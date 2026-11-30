@@ -5,6 +5,7 @@ import { CHAT_SURFACE_CSS, CHAT_SURFACE_JS } from './ui-chat-surface.js';
 import { UI_BUTTON_CSS, UI_BUTTON_JS } from './ui-buttons.js';
 import { UI_SEARCH_CSS } from './ui-search.js';
 import { WORKSPACE_SEARCH_CSS, WORKSPACE_SEARCH_JS } from './ui-workspace-search.js';
+import { SETTINGS_COWORK_CSS } from './ui-settings-theme.js';
 import { COWORK_GALLERY_CSS, COWORK_GALLERY_JS } from './ui-gallery.js';
 import { COWORK_PROFILE_CSS, COWORK_PROFILE_JS } from './ui-cowork-profile.js';
 import { COWORK_DASHBOARD_CSS, COWORK_DASHBOARD_JS } from './ui-cowork-dashboard.js';
@@ -46,6 +47,7 @@ export const UI_HTML = renderUiDocument(UI_ASSETS, {
   COWORK_DASHBOARD_CSS,
   CHAT_SURFACE_CSS,
   WORKSPACE_SEARCH_CSS,
+  SETTINGS_COWORK_CSS,
   SUBAGENT_CSS,
   ONBOARDING_HTML,
   UI_MOTION_JS,

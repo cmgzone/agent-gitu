@@ -405,7 +405,10 @@ export function SettingsConsoleView({
         <VStack gap={3}>
           {navGroups.map(group => (
             <VStack key={group.title} gap={1}>
-              <Text type="supporting" color="secondary">
+              <Text
+                type="supporting"
+                color="secondary"
+                className="gitu-settings-eyebrow">
                 {group.title}
               </Text>
               <List density="compact" hasDividers={false} edge="flush">
@@ -427,7 +430,7 @@ export function SettingsConsoleView({
           ))}
         </VStack>
       </StackItem>
-      <Card variant="muted" padding={3}>
+      <Card variant="muted" padding={3} className="gitu-settings-account">
         <VStack gap={1}>
           <Heading level={6}>Agent Gitu Console</Heading>
           <Text type="supporting" color="secondary">
@@ -446,7 +449,7 @@ export function SettingsConsoleView({
 
   return (
     <VStack
-      className="gitu-astryx-overlay"
+      className="gitu-astryx-overlay gitu-settings-console"
       width="100%"
       height="100%"
       padding={0}
@@ -454,9 +457,9 @@ export function SettingsConsoleView({
       <Layout
         height="fill"
         header={
-          <LayoutHeader hasDivider padding={isMobile ? 3 : 4}>
+          <LayoutHeader padding={isMobile ? 3 : 4}>
             <HStack vAlign="center" hAlign="between" gap={2} width="100%">
-              <HStack gap={2} vAlign="center">
+              <HStack gap={2} vAlign="center" className="gitu-settings-crumbs">
                 <AppIcon icon={Layers} size="sm" color="accent" />
                 <Text color="secondary">Console</Text>
                 <Text color="secondary">/</Text>
@@ -466,7 +469,7 @@ export function SettingsConsoleView({
                 </Heading>
               </HStack>
 
-              <HStack gap={2} vAlign="center">
+              <HStack gap={2} vAlign="center" className="gitu-settings-actions">
                 <IconButton
                   label={
                     themeMode === 'dark'
@@ -492,7 +495,11 @@ export function SettingsConsoleView({
         }
         start={
           isMobile ? undefined : (
-            <LayoutPanel width={248} hasDivider role="navigation" label="Settings">
+            <LayoutPanel
+              width={264}
+              role="navigation"
+              label="Settings"
+              className="gitu-settings-rail">
               {sidebarNav}
             </LayoutPanel>
           )
@@ -516,7 +523,7 @@ export function SettingsConsoleView({
               {activeSection === 'overview' ? (
                 <VStack gap={4}>
                   <Grid columns={isMobile ? 2 : 3} gap={3}>
-                    <Card padding={4}>
+                    <Card padding={4} className="gitu-settings-stat">
                       <VStack gap={1}>
                         <Text color="secondary">Active workspace</Text>
                         <Heading level={4} maxLines={1}>
@@ -527,7 +534,7 @@ export function SettingsConsoleView({
                         </Text>
                       </VStack>
                     </Card>
-                    <Card padding={4}>
+                    <Card padding={4} className="gitu-settings-stat">
                       <VStack gap={1}>
                         <Text color="secondary">Default model</Text>
                         <Heading level={4} maxLines={1}>
@@ -538,7 +545,7 @@ export function SettingsConsoleView({
                         </Text>
                       </VStack>
                     </Card>
-                    <Card padding={4}>
+                    <Card padding={4} className="gitu-settings-stat">
                       <VStack gap={1}>
                         <Text color="secondary">Agent team</Text>
                         <Heading level={4}>
@@ -575,6 +582,7 @@ export function SettingsConsoleView({
                           key={item.id}
                           label={item.title}
                           padding={4}
+                          className="gitu-settings-tile"
                           onClick={() => onSelectSection(item.id)}>
                           <VStack gap={2}>
                             <HStack gap={2} vAlign="center">

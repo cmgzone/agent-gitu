@@ -3381,8 +3381,6 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       if(node.id==='cwLive'||node.id==='cwWorkingBubble'||node.id==='cwCodingActivity'||node.id==='cwWorkReceipt'){var live=Array.from(wrap.children).find(function(item){return item.id===node.id;});if(live){keep.add(live);return live;}}
       return node;
     });
-    var computer=Array.from(wrap.children).find(function(node){return node.id==='cwInlineComputer';});
-    if(computer){keep.add(computer);next.push(computer);}
     // Leave live players connected. Inserting surrounding messages does not
     // reload their iframe or reset playback when an agent posts an update.
     Array.from(wrap.children).forEach(function(node){if(!keep.has(node))node.remove();});

@@ -6,7 +6,7 @@ export const COWORK_COLORS_CSS = String.raw`
   .cw-info[data-character-color] { background:color-mix(in srgb,var(--character-color) 2%,var(--bg)); }
   .cw-chat[data-character-color] .cw-bubble a { color:var(--accent); }
   body.cowork[data-character-color] :is(.cw-widget-toggle,.cw-computer-toggle,.cw-gallery-toggle,.cw-info-toggle,.cw-jump-latest,.cw-profile-close,.workspace-search-trigger,.cw-attach,.voice-phone:not([aria-pressed=true]),.cw-panel-card-icon,.cw-widget-link-icon,.cw-widget-close,.cw-widget-dismiss,.cw-widget-new) svg,
-  body.cowork[data-character-color] :is(.cw-computer-inline header>svg,.cw-gallery-empty>svg,.cw-clean-status svg,.cw-media-lightbox header button svg,.cw-media-lightbox header a svg,.cw-media-lightbox footer button svg,.cw-widget-options) { color:var(--cw-control-color)!important; }
+  body.cowork[data-character-color] :is(.cw-computer-dock header>svg,.cw-gallery-empty>svg,.cw-clean-status svg,.cw-media-lightbox header button svg,.cw-media-lightbox header a svg,.cw-media-lightbox footer button svg,.cw-widget-options) { color:var(--cw-control-color)!important; }
   .cw-character-color { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-top:14px; }
   .cw-character-color label { margin:0; letter-spacing:0; text-transform:none; color:var(--muted); font-size:12px; }
   .cw-character-color input[type=color] { width:32px; height:32px; padding:2px; border-radius:50%; cursor:pointer; }

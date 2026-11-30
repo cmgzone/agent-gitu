@@ -10,7 +10,6 @@
   }
 
   function openToolPanel(kind) {
-    if (kind === 'browser' && $('stream')) { showChatBrowser(); return; }
     var panel = $('toolPanel');
     if (!panel) return;
     if (!panel.hidden && S.panelKind === kind) { closeToolPanel(); return; }
@@ -185,10 +184,8 @@
     $('sideBody').innerHTML='<iframe title="Workspace browser" src="/api/server-browser/workspace/view" style="width:100%;height:75dvh;border:0;border-radius:12px"></iframe>';
   }
   function showChatBrowser() {
-    var stream=$('stream');if(!stream)return;
-    var card=$('chatBrowserCard');
-    if(!card){card=document.createElement('section');card.id='chatBrowserCard';card.className='chat-browser-card';card.setAttribute('aria-label','Workspace browser');card.innerHTML='<header><strong>Browser</strong><span style="flex:1"></span><button type="button" class="btn ghost" data-expand>Expand</button><button type="button" class="btn ghost" data-close>Close</button></header><iframe title="Workspace browser" src="/api/server-browser/workspace/view"></iframe>';stream.appendChild(card);card.querySelector('[data-close]').onclick=function(){card.remove();};card.querySelector('[data-expand]').onclick=function(){card.classList.toggle('is-expanded');this.textContent=card.classList.contains('is-expanded')?'Collapse':'Expand';};}
-    card.scrollIntoView({block:'nearest'});
+    // The browser lives in the side panel so the transcript never reflows around it.
+    openToolPanel('browser');
   }
 
   function reportText(r) {

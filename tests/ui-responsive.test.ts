@@ -186,6 +186,15 @@ describe('UI — responsive task shell and trustworthy controls', () => {
     expect(UI_HTML).not.toContain('id="rsResize"');
   });
 
+  it('docks the browser in the side panel instead of the transcript', () => {
+    const open = /function openToolPanel\(kind\) \{([\s\S]*?)\n  \}/.exec(UI_HTML)![1]!;
+    expect(open).toContain("if (kind === 'browser') showBrowserPanel(S.active)");
+    expect(open).not.toContain('showChatBrowser');
+    expect(UI_HTML).not.toContain('<section class="chat-browser-card"');
+    expect(UI_HTML).toContain('id="sideBody"');
+    expect(UI_HTML).toContain('function showChatBrowser()');
+  });
+
   it('finishes history replay before closing a stopped task stream', () => {
     expect(UI_HTML).toContain("if (sess.session && sess.session.status !== 'running') setWorking(null);");
     expect(UI_HTML).toContain("es.addEventListener('replay-end'");

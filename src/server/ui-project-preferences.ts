@@ -16,7 +16,7 @@ export const PROJECT_PREFERENCES_JS = String.raw`
     state.projects[key]=value;persist();
   }
   function homeWorkspaceSnapshot() {
-    var state=homeWorkspaceState(),snapshot={projects:state.projects,drafts:{},followDrafts:{}};
+    var state=homeWorkspaceState(),snapshot={projects:state.projects,drafts:{},followDrafts:{},navOpen:state.navOpen};
     ['drafts','followDrafts'].forEach(function(area){Object.keys(state[area]).forEach(function(key){
       if(typeof state[area][key]==='string')snapshot[area][key]=credentialChatInput(state[area][key]).safeText;
     });});

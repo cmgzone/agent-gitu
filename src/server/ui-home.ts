@@ -49,7 +49,7 @@ export const HOME_CSS = String.raw`
   .home-sky .home-character,.home-sky .cw-plush.home-character { width:64px; height:64px; animation:none; flex:none; }
   .home-sky .home-brand h1 { font-size:28px; line-height:1.2; letter-spacing:-.035em; justify-content:center; text-align:center; color:var(--text); font-weight:600; }
   .home-sky .home-brand-copy { color:var(--muted); margin:6px 0 0; font-size:13.5px; text-align:center; }
-  /* Slide-over navigation drawer (closed by default on desktop & mobile so Code matches Cowork's calm canvas). */
+  /* Slide-over navigation drawer. Opens by default on desktop home; closed by default on mobile and in runs. */
   .home-sidebar { display:none; position:fixed; inset:10px auto 10px 10px; z-index:50; width:min(296px, 86vw); flex-direction:column; padding:0; border:1px solid var(--border); border-radius:20px; background:var(--sidebar); box-shadow:var(--shadow-float); overflow:hidden; }
   .home-nav-backdrop { display:none; }
   .home-sky[data-nav-open=true] .home-sidebar { display:flex; }
@@ -533,17 +533,29 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
         '<button type="button" class="cw-tool-item" id="codeSettingsMenuBtn">'+cwIcon('sliders')+'<span>Settings</span></button>' +
       '</div>';
   }
-  function homeCloseNavigation() {
-    var menu=$('homeMenu');if(!menu)return;var root=menu.closest('.home-sky');if(root)root.dataset.navOpen='false';menu.setAttribute('aria-expanded','false');menu.setAttribute('aria-label','Projects and sessions');
+  function homeNavigationPreference() {
+    var stored=homeWorkspaceState().navOpen;
+    if(stored==='open')return true;
+    if(stored==='closed')return false;
+    return typeof window.matchMedia==='function'&&window.matchMedia('(min-width: 721px)').matches;
   }
+  function homeSetNavigation(open,remember) {
+    var menu=$('homeMenu'),root=menu?menu.closest('.home-sky'):null;
+    if(!root)return;
+    root.dataset.navOpen=String(open);
+    if(menu){menu.setAttribute('aria-expanded',String(open));menu.setAttribute('aria-label',open?'Close drawer':'Projects and sessions');}
+    if(remember){homeWorkspaceState().navOpen=open?'open':'closed';persist();}
+  }
+  function homeCloseNavigation() { homeSetNavigation(false,false); }
   function homeBindNavigation() {
     var root=document.querySelector('.home-sky'),menu=$('homeMenu');
-    var collapse=$('homeCollapse');
+    var collapse=$('homeCollapse'),isHomeCanvas=Boolean(root&&root.classList.contains('home'));
     function close(){homeCloseNavigation();}
-    if(collapse)collapse.onclick=function(){close();if(menu&&menu.focus)menu.focus();};
-    menu.onclick=function(){var open=root.dataset.navOpen!=='true';root.dataset.navOpen=String(open);menu.setAttribute('aria-expanded',String(open));menu.setAttribute('aria-label',open?'Close drawer':'Projects and sessions');if(open&&$('homeSidebarSearch'))$('homeSidebarSearch').focus();};
-    $('homeNavBackdrop').onclick=close;
-    root.addEventListener('keydown',function(event){if(root.dataset.navOpen==='true'&&event.key==='Escape'){event.preventDefault();close();menu.focus();}});
+    homeSetNavigation(isHomeCanvas?homeNavigationPreference():false,false);
+    if(collapse)collapse.onclick=function(){homeSetNavigation(false,isHomeCanvas);if(menu&&menu.focus)menu.focus();};
+    menu.onclick=function(){var open=root.dataset.navOpen!=='true';homeSetNavigation(open,isHomeCanvas);if(open&&$('homeSidebarSearch'))$('homeSidebarSearch').focus();};
+    $('homeNavBackdrop').onclick=function(){homeSetNavigation(false,isHomeCanvas);};
+    root.addEventListener('keydown',function(event){if(root.dataset.navOpen==='true'&&event.key==='Escape'){event.preventDefault();homeSetNavigation(false,isHomeCanvas);menu.focus();}});
     var codeToolsBtn=$('codeToolsBtn'),codeToolsMenu=$('codeToolsMenu');
     if(codeToolsBtn&&codeToolsMenu){
       codeToolsBtn.onclick=function(){

@@ -470,7 +470,7 @@ export class CoworkComputer {
         this.runtime.onNeedsControl?.(this.agentId, tool, conversationId);
         return { ok: false, output: 'The user put this desktop to sleep. Wait for them to wake it; do not switch computers.' };
       }
-      if (this.control === 'user' && ['desktop_input', 'browse', 'browser_auth_prepare', 'browser_auth_submit', 'run_command', 'computer_process', 'write_file', 'apply_edit', 'receive_file'].includes(tool)) {
+      if (this.control === 'user' && ['desktop_input', 'browse', 'browser_auth_prepare', 'browser_auth_submit', 'vault_browser_fill', 'vault_desktop_type', 'run_command', 'computer_process', 'write_file', 'apply_edit', 'receive_file'].includes(tool)) {
         this.runtime.onNeedsControl?.(this.agentId, tool, conversationId);
         return { ok: false, output: 'The user has control of this desktop. Wait for the handoff response or ask_user; do not interact with their apps or fall back to another computer.' };
       }

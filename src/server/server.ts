@@ -143,6 +143,7 @@ import { resolveEmbedder } from '../llm/providers.js';
 import { removeStoredKey, setStoredKey, storedKeyVars } from '../llm/keys.js';
 import { DEFAULT_PIKROUTER_CREDITS_URL, loginPikRouter, registerPikRouter, fetchPikRouterCredits, usdToPikRouterCredits, formatPikRouterCredits, buildPikRouterTopupUrl, type PikRouterCreditsResponse } from '../llm/pikrouter.js';
 import { getVault } from '../vault/vault.js';
+import { getPersonalVault, type PersonalVaultCategory, type PersonalVaultFields } from '../vault/personal-vault.js';
 import { SessionStore, type SessionUsage, type StoredSessionFile } from './session-store.js';
 import { McpManager } from '../mcp/client.js';
 import { Reporter } from '../report/reporter.js';
@@ -11311,6 +11312,109 @@ export class GituServer {
           return;
         }
         this.sendJson(res, 200, { ok: true, deleted: secretName });
+        return;
+      }
+    }
+
+    if (method === 'GET' && path === '/api/vault/policy') {
+      const pv = getPersonalVault();
+      this.sendJson(res, 200, { policy: pv.getPolicy() });
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/vault/policy') {
+      try {
+        const body = await this.readBody(req);
+        const pv = getPersonalVault();
+        const policy = pv.setPolicy({
+          ...(typeof body['agentAccessEnabled'] === 'boolean' ? { agentAccessEnabled: body['agentAccessEnabled'] } : {}),
+          ...(typeof body['enforceSiteMatch'] === 'boolean' ? { enforceSiteMatch: body['enforceSiteMatch'] } : {}),
+          ...(typeof body['blockInsecureHttp'] === 'boolean' ? { blockInsecureHttp: body['blockInsecureHttp'] } : {}),
+        });
+        this.sendJson(res, 200, { ok: true, policy });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/vault/items') {
+      const pv = getPersonalVault();
+      const rawCat = url.searchParams.get('category')?.trim();
+      const category =
+        rawCat === 'login' || rawCat === 'card' || rawCat === 'identity' || rawCat === 'note'
+          ? (rawCat as PersonalVaultCategory)
+          : undefined;
+      const query = url.searchParams.get('q') ?? undefined;
+      const site = url.searchParams.get('site') ?? undefined;
+      this.sendJson(res, 200, { items: pv.list({ category, query, site }), policy: pv.getPolicy() });
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/vault/items') {
+      try {
+        const body = await this.readBody(req);
+        const category = String(body['category'] ?? '').trim() as PersonalVaultCategory;
+        const label = String(body['label'] ?? '').trim();
+        const sites = Array.isArray(body['sites']) ? body['sites'].map(String) : [];
+        const fields = (body['fields'] && typeof body['fields'] === 'object' ? body['fields'] : {}) as PersonalVaultFields;
+        const pv = getPersonalVault();
+        const item = pv.create({ category, label, sites, fields });
+        this.sendJson(res, 200, { ok: true, item });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
+    const personalVaultMatch = path.match(/^\/api\/vault\/items\/(pv-[A-Za-z0-9_-]+)$/);
+    if (personalVaultMatch) {
+      const itemId = personalVaultMatch[1]!;
+      const pv = getPersonalVault();
+      if (method === 'GET') {
+        const reveal = url.searchParams.get('reveal') === '1' || url.searchParams.get('reveal') === 'true';
+        if (reveal) {
+          const full = pv.getFull(itemId);
+          if (!full) {
+            this.sendJson(res, 404, { error: 'Vault item not found.' });
+            return;
+          }
+          this.sendJson(res, 200, { item: full, meta: pv.getMeta(itemId) });
+          return;
+        }
+        const meta = pv.getMeta(itemId);
+        if (!meta) {
+          this.sendJson(res, 404, { error: 'Vault item not found.' });
+          return;
+        }
+        this.sendJson(res, 200, { item: meta });
+        return;
+      }
+      if (method === 'PUT' || method === 'PATCH') {
+        try {
+          const body = await this.readBody(req);
+          const updated = pv.update(itemId, {
+            ...(typeof body['label'] === 'string' ? { label: body['label'] } : {}),
+            ...(Array.isArray(body['sites']) ? { sites: body['sites'].map(String) } : {}),
+            ...(body['fields'] && typeof body['fields'] === 'object' ? { fields: body['fields'] as PersonalVaultFields } : {}),
+          });
+          if (!updated) {
+            this.sendJson(res, 404, { error: 'Vault item not found.' });
+            return;
+          }
+          this.sendJson(res, 200, { ok: true, item: updated });
+        } catch (err) {
+          this.sendJson(res, 400, { error: (err as Error).message });
+        }
+        return;
+      }
+      if (method === 'DELETE') {
+        const deleted = pv.delete(itemId);
+        if (!deleted) {
+          this.sendJson(res, 404, { error: 'Vault item not found.' });
+          return;
+        }
+        this.sendJson(res, 200, { ok: true, deleted: itemId });
         return;
       }
     }

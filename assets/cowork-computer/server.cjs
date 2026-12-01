@@ -265,6 +265,90 @@ async function browse(id, p) {
     jobs.delete(id);
   }
 }
+async function vaultBrowserFill(id, p) {
+  const entries = Array.isArray(p.entries) ? p.entries : [];
+  if (!entries.length) throw new Error('No vault fields provided.');
+  const page = await browserPage(id);
+  jobs.set(id, () => {
+    void browser?.close().catch(() => {});
+    browser = undefined;
+  });
+  try {
+    const rawUrl = page.url();
+    let parsed;
+    try { parsed = new URL(rawUrl); } catch { throw new Error('Open an HTTPS website before filling vault data.'); }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('Open an HTTPS website before filling vault data.');
+    if (parsed.username || parsed.password) throw new Error('Refused to fill on a URL containing embedded credentials.');
+    const hasSecret = entries.some(e => e && e.secret);
+    if (hasSecret && p.blockInsecureHttp !== false && parsed.protocol === 'http:') {
+      const h = parsed.hostname.toLowerCase();
+      if (h !== 'localhost' && h !== '127.0.0.1' && h !== '::1' && h !== '[::1]') {
+        throw new Error(`Refused to paste secrets on insecure http://${parsed.host}. Navigate to https:// first.`);
+      }
+    }
+    if (p.enforceSiteMatch === true && Array.isArray(p.allowedSites) && p.allowedSites.length > 0) {
+      const targetHost = parsed.hostname.toLowerCase().replace(/^www\./, '');
+      const ok = p.allowedSites.some(site => {
+        const clean = String(site || '').trim().toLowerCase().replace(/^www\./, '');
+        return clean && (targetHost === clean || targetHost.endsWith('.' + clean));
+      });
+      if (!ok) throw new Error(`Vault item "${String(p.itemLabel || 'item')}" is restricted to: ${p.allowedSites.join(', ')}.`);
+    }
+    for (const e of entries) {
+      if (e && e.secret && typeof e.value === 'string') browserAuth.addSecret(e.value);
+    }
+    const filled = [];
+    for (const e of entries) {
+      const val = typeof e.value === 'string' ? e.value : '';
+      if (!val) continue;
+      if (e.selector && e.mode !== 'type') {
+        const loc = page.locator(String(e.selector)).first();
+        if (e.secret) {
+          await loc.evaluate(el => {
+            if (el && el.tagName === 'INPUT' && el.type !== 'password') {
+              el.style.setProperty('-webkit-text-security', 'disc', 'important');
+            }
+          }).catch(() => {});
+        }
+        await loc.fill(val);
+      } else {
+        await page.keyboard.insertText(val);
+      }
+      filled.push(`${String(e.label || e.field || 'field')}${e.secret ? ' [secret]' : ''}`);
+    }
+    if (p.submitSelector) {
+      await page.locator(String(p.submitSelector)).first().click();
+    }
+    return {
+      ok: true,
+      output: browserAuth.redact(`Filled ${filled.length} vault field(s) from "${String(p.itemLabel || 'Vault item')}" (${filled.join(', ')}) on ${parsed.origin} without exposing secret values.${p.submitSelector ? ' Clicked submit.' : ''}`),
+    };
+  } finally {
+    jobs.delete(id);
+  }
+}
+async function vaultDesktopType(p) {
+  const entries = Array.isArray(p.entries) ? p.entries : [];
+  if (!entries.length) throw new Error('No vault fields provided.');
+  for (const e of entries) {
+    if (e && e.secret && typeof e.value === 'string') browserAuth.addSecret(e.value);
+  }
+  const typed = [];
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    const val = typeof e.value === 'string' ? e.value : '';
+    if (!val) continue;
+    await desktopInput({ action: 'type', text: val });
+    typed.push(`${String(e.label || e.field || 'field')}${e.secret ? ' [secret]' : ''}`);
+    if (i < entries.length - 1 && p.tabBetween !== false) {
+      await desktopInput({ action: 'key', key: 'Tab' });
+    }
+  }
+  return {
+    ok: true,
+    output: browserAuth.redact(`Typed ${typed.length} vault field(s) from "${String(p.itemLabel || 'Vault item')}" (${typed.join(', ')}) into the active desktop window without exposing secret values.`),
+  };
+}
 async function execute({ id, tool, params: p = {} }) {
   if (tool === 'browser_auth_prepare' || tool === 'browser_auth_submit') {
     const next = browserQueue.then(async () => {
@@ -273,6 +357,20 @@ async function execute({ id, tool, params: p = {} }) {
       try { return await browserAuth.execute(id, p, tool === 'browser_auth_submit'); } finally { jobs.delete(id); }
     });
     browserQueue = next.catch(() => {}); return next;
+  }
+  if (tool === 'vault_browser_fill') {
+    const next = browserQueue.then(async () => {
+      if (cancelled.has(id)) return { ok: false, output: 'Browser action cancelled.' };
+      return await vaultBrowserFill(id, p);
+    });
+    browserQueue = next.catch(() => {}); return next;
+  }
+  if (tool === 'vault_desktop_type') {
+    const next = screenQueue.then(() => {
+      if (cancelled.has(id)) throw new Error('Computer operation cancelled.');
+      return vaultDesktopType(p);
+    });
+    screenQueue = next.catch(() => {}); return next;
   }
   if (tool === 'desktop_screenshot' || tool === 'desktop_input') {
     const next = screenQueue.then(() => {

@@ -53,6 +53,8 @@ import {
   toolUpdateSkill,
   toolUseSkill,
   toolUseSkillReference,
+  toolVaultFill,
+  toolVaultList,
   toolWebFetch,
   toolWebSearch,
   toolWriteFile,
@@ -62,6 +64,7 @@ import {
   type BackgroundDelegateFn,
   type ToolContext,
 } from '../tools/tools.js';
+import { getPersonalVault } from '../vault/personal-vault.js';
 
 import {
   isPiToolsEnabled,
@@ -99,6 +102,8 @@ const EXECUTOR_TOOL_NAMES = [
   'configure_mcp',
   'list_connections',
   'update_connection',
+  'vault_list',
+  'vault_fill',
   'run_command',
   'connection_read',
   'inspect_connection_response',
@@ -715,6 +720,12 @@ export class Executor {
         case 'update_connection':
           result = toolUpdateConnection(ctx, req.params);
           break;
+        case 'vault_list':
+          result = toolVaultList(req.params);
+          break;
+        case 'vault_fill':
+          result = await toolVaultFill(ctx, req.params);
+          break;
         case 'use_skill':
           result = toolUseSkill(ctx, req.params);
           break;
@@ -770,6 +781,8 @@ export class Executor {
       const msg = (err as Error).message;
       result = { ok: false, output: `Tool crashed: ${msg}`, errorSignature: msg.slice(0, 16) };
     }
+
+    result = { ...result, output: getPersonalVault().redact(result.output) };
 
     // Durable implementation knowledge rides beside the action record: facts
     // learned from what was actually read/written, bound to the content

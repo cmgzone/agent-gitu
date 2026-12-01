@@ -1,8 +1,11 @@
 package dev.agentgitu.mobile.data.network
 
 import dev.agentgitu.mobile.data.model.PendingAttachment
+import dev.agentgitu.mobile.data.model.PersonalVaultFields
 import dev.agentgitu.mobile.data.model.RunEvent
 import dev.agentgitu.mobile.data.model.TeamConversation
+import dev.agentgitu.mobile.data.model.TeamThread
+import dev.agentgitu.mobile.data.model.Teammate
 import dev.agentgitu.mobile.ui.viewmodel.GituAppViewModel
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
@@ -12,6 +15,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -445,5 +449,252 @@ class GituApiClientTest {
         val request = server.takeRequest()
         assertEquals("/api/auth/status", request.path)
         assertEquals("gitu_session=restored-cookie", request.getHeader("Cookie"))
+    }
+
+    @Test
+    fun dedupeDirectConversationsPreservesDistinctNamedSessions() {
+        val defaultDm = TeamConversation(
+            id = "cc-default",
+            kind = "dm",
+            title = "P.A",
+            memberIds = listOf("ca-pa"),
+            updatedAt = "2026-11-27T21:02:49.508Z",
+        )
+        val namedSession = TeamConversation(
+            id = "cc-launch",
+            kind = "dm",
+            title = "Launch Research",
+            memberIds = listOf("ca-pa"),
+            updatedAt = "2026-11-28T10:00:00.000Z",
+        )
+
+        val deduped = GituAppViewModel.dedupeDirectConversations(listOf(defaultDm, namedSession))
+        assertEquals(listOf("cc-default", "cc-launch"), deduped.map { it.id })
+    }
+
+    @Test
+    fun resolveNewSessionTitleHandlesExplicitFirstAndSubsequentSessions() {
+        val pa = Teammate(id = "ca-pa", name = "P.A")
+        val atlas = Teammate(id = "ca-atlas", name = "Atlas")
+        val existingDm = TeamConversation(
+            id = "cc-1",
+            kind = "dm",
+            title = "P.A",
+            memberIds = listOf("ca-pa"),
+        )
+
+        assertEquals(
+            "Sprint Kickoff",
+            GituAppViewModel.resolveNewSessionTitle(
+                memberIds = listOf("ca-pa"),
+                rawTitle = "  Sprint Kickoff  ",
+                teammates = listOf(pa, atlas),
+                existingConversations = listOf(existingDm),
+            ),
+        )
+        assertNull(
+            GituAppViewModel.resolveNewSessionTitle(
+                memberIds = listOf("ca-atlas"),
+                rawTitle = null,
+                teammates = listOf(pa, atlas),
+                existingConversations = listOf(existingDm),
+            ),
+        )
+        assertNull(
+            GituAppViewModel.resolveNewSessionTitle(
+                memberIds = listOf("ca-pa", "ca-atlas"),
+                rawTitle = "",
+                teammates = listOf(pa, atlas),
+                existingConversations = listOf(existingDm),
+            ),
+        )
+        assertEquals(
+            "P.A · Session 2",
+            GituAppViewModel.resolveNewSessionTitle(
+                memberIds = listOf("ca-pa"),
+                rawTitle = null,
+                teammates = listOf(pa, atlas),
+                existingConversations = listOf(existingDm),
+            ),
+        )
+    }
+
+    @Test
+    fun uniqueConversationThreadsDeduplicatesByIdAndKeepsMainNamedThread() {
+        val serverThreads = listOf(
+            TeamThread(id = "main", title = "main"),
+            TeamThread(id = "cth-1", title = "main"),
+            TeamThread(id = "cth-2", title = "mobile-fcm"),
+            TeamThread(id = "cth-2", title = "mobile-fcm duplicate"),
+        )
+
+        val unique = GituAppViewModel.uniqueConversationThreads(serverThreads)
+        assertEquals(listOf("main", "cth-1", "cth-2"), unique.map { it.id })
+    }
+
+    @Test
+    fun createTeamThreadPostsTitleAndOptionalTopic() = runTest {
+        server.enqueue(
+            MockResponse().setBody("""{"ok":true,"thread":{"id":"cth-9","title":"mobile-fcm","topic":"Push fixes"}}"""),
+        )
+        val client = GituApiClient(server.url("").toString().trimEnd('/'))
+
+        val thread = client.createTeamThread("conv_1", "mobile-fcm", "Push fixes")
+        assertEquals("cth-9", thread.id)
+        assertEquals("mobile-fcm", thread.title)
+        assertEquals("Push fixes", thread.topic)
+
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/api/cowork/conversations/conv_1/threads", req.path)
+        val body = req.body.readUtf8()
+        assertTrue(body.contains(""""title":"mobile-fcm""""))
+        assertTrue(body.contains(""""topic":"Push fixes""""))
+    }
+
+    @Test
+    fun createConversationCreatesDmAndGroup() = runTest {
+        server.enqueue(
+            MockResponse().setBody("""{"ok":true,"conversation":{"id":"cc-dm","kind":"dm","title":"P.A","memberIds":["ca-pa"]}}"""),
+        )
+        server.enqueue(
+            MockResponse().setBody("""{"ok":true,"conversation":{"id":"cc-grp","kind":"group","title":"Launch Team","memberIds":["ca-pa","ca-forge"],"chiefId":"ca-pa"}}"""),
+        )
+        val client = GituApiClient(server.url("").toString().trimEnd('/'))
+
+        val dm = client.createConversation(listOf("ca-pa"), "P.A", null)
+        assertEquals("cc-dm", dm.id)
+        assertEquals("dm", dm.kind)
+
+        val group = client.createConversation(listOf("ca-pa", "ca-forge"), "Launch Team", "ca-pa")
+        assertEquals("cc-grp", group.id)
+        assertEquals("group", group.kind)
+
+        val dmReq = server.takeRequest()
+        assertEquals("/api/cowork/conversations", dmReq.path)
+        assertTrue(dmReq.body.readUtf8().contains(""""kind":"dm""""))
+
+        val grpReq = server.takeRequest()
+        assertEquals("/api/cowork/conversations", grpReq.path)
+        val grpBody = grpReq.body.readUtf8()
+        assertTrue(grpBody.contains(""""kind":"group""""))
+        assertTrue(grpBody.contains(""""chiefId":"ca-pa""""))
+    }
+
+    @Test
+    fun startRunPostsGoalAndDecodesRunId() = runTest {
+        server.enqueue(MockResponse().setResponseCode(202).setBody("""{"runId":"run_42"}"""))
+        val client = GituApiClient(server.url("").toString().trimEnd('/'))
+
+        val started = client.startRun(
+            goal = "Fix session creation",
+            projectPath = "/workspace/app",
+            mode = "agent",
+            provider = "openai",
+            model = "gpt-5",
+            effort = "high",
+        )
+        assertEquals("run_42", started.runId)
+
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/api/runs", req.path)
+        val body = req.body.readUtf8()
+        assertTrue(body.contains(""""goal":"Fix session creation""""))
+        assertTrue(body.contains(""""projectPath":"/workspace/app""""))
+    }
+
+    @Test
+    fun personalVaultEndpointsMatchServer() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"items":[{"id":"pv-1","category":"login","label":"Acme","sites":["acme.com"],"summary":"alice@acme.com · acme.com","fields":[{"field":"email","label":"Email","secret":false,"preview":"alice@acme.com","hasValue":true},{"field":"password","label":"Password","secret":true,"hasValue":true}]}],"policy":{"agentAccessEnabled":true,"enforceSiteMatch":false,"blockInsecureHttp":true}}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"item":{"id":"pv-1","category":"login","label":"Acme","sites":["acme.com"],"fields":{"email":"alice@acme.com","password":"secret-pw"}},"meta":{"id":"pv-1","category":"login","label":"Acme"}}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"ok":true,"item":{"id":"pv-2","category":"card","label":"Visa","sites":["shop.example.com"],"summary":"Visa · •••• 4444","cardBrand":"Visa","cardLast4":"4444","fields":[]}}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"ok":true,"item":{"id":"pv-2","category":"card","label":"Visa Corp","sites":["shop.example.com"],"summary":"Visa · •••• 4444","cardBrand":"Visa","cardLast4":"4444","fields":[]}}""",
+            ),
+        )
+        server.enqueue(MockResponse().setBody("""{"ok":true,"deleted":"pv-2"}"""))
+        server.enqueue(
+            MockResponse().setBody(
+                """{"ok":true,"policy":{"agentAccessEnabled":false,"enforceSiteMatch":true,"blockInsecureHttp":true}}""",
+            ),
+        )
+
+        val client = GituApiClient(server.url("").toString().trimEnd('/'))
+
+        val listed = client.listVaultItems()
+        assertEquals(1, listed.items.size)
+        assertEquals("pv-1", listed.items.first().id)
+        assertTrue(listed.policy.agentAccessEnabled)
+
+        val detail = client.getVaultItem("pv-1", reveal = true)
+        assertEquals("secret-pw", detail.item.fields.password)
+
+        val created = client.createVaultItem(
+            category = "card",
+            label = "Visa",
+            sites = listOf("shop.example.com"),
+            fields = PersonalVaultFields(cardholderName = "Alice", cardNumber = "4111222233334444", cvv = "731"),
+        )
+        assertEquals("pv-2", created.id)
+        assertEquals("4444", created.cardLast4)
+
+        val updated = client.updateVaultItem(
+            id = "pv-2",
+            label = "Visa Corp",
+            sites = listOf("shop.example.com"),
+            fields = PersonalVaultFields(cardholderName = "Alice"),
+        )
+        assertEquals("Visa Corp", updated.label)
+
+        client.deleteVaultItem("pv-2")
+
+        val policy = client.updateVaultPolicy(agentAccessEnabled = false, enforceSiteMatch = true)
+        assertEquals(false, policy.agentAccessEnabled)
+        assertEquals(true, policy.enforceSiteMatch)
+
+        val listReq = server.takeRequest()
+        assertEquals("GET", listReq.method)
+        assertEquals("/api/vault/items", listReq.path)
+
+        val getReq = server.takeRequest()
+        assertEquals("GET", getReq.method)
+        assertEquals("/api/vault/items/pv-1?reveal=1", getReq.path)
+
+        val postReq = server.takeRequest()
+        assertEquals("POST", postReq.method)
+        assertEquals("/api/vault/items", postReq.path)
+        val postBody = postReq.body.readUtf8()
+        assertTrue(postBody.contains(""""category":"card""""))
+        assertTrue(postBody.contains(""""cardNumber":"4111222233334444""""))
+
+        val putReq = server.takeRequest()
+        assertEquals("PUT", putReq.method)
+        assertEquals("/api/vault/items/pv-2", putReq.path)
+        assertTrue(putReq.body.readUtf8().contains(""""label":"Visa Corp""""))
+
+        val delReq = server.takeRequest()
+        assertEquals("DELETE", delReq.method)
+        assertEquals("/api/vault/items/pv-2", delReq.path)
+
+        val polReq = server.takeRequest()
+        assertEquals("POST", polReq.method)
+        assertEquals("/api/vault/policy", polReq.path)
+        val polBody = polReq.body.readUtf8()
+        assertTrue(polBody.contains(""""agentAccessEnabled":false"""))
+        assertTrue(polBody.contains(""""enforceSiteMatch":true"""))
     }
 }

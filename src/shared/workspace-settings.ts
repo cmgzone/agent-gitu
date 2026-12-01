@@ -20,6 +20,7 @@ export const WORKSPACE_SETTINGS_CATALOG: WorkspaceSettingDefinition[] = [
   { id: 'workspace', icon: 'folder', title: 'Workspace', detail: 'Project locations, files, and constraints', group: 'Workspace & Safety' },
   { id: 'cron', icon: 'clock', title: 'Schedules', detail: 'Scheduled tasks and recurring heartbeats', group: 'Workspace & Safety', keywords: 'cron heartbeat scheduled jobs' },
   { id: 'cowork', icon: 'users', title: 'Cowork', detail: 'Team preferences, learning, and skill approvals', group: 'Workspace & Safety' },
+  { id: 'vault', icon: 'key', title: 'Vault', detail: 'Encrypted passwords, credit cards, and autofill data for agents', group: 'Workspace & Safety', keywords: 'vault passwords credit cards autofill secrets logins payment cvv', aliases: ['passwords', 'cards', 'autofill', 'secrets'] },
   { id: 'permissions', icon: 'shield', title: 'Permissions', detail: 'Workspace access and action approvals', group: 'Workspace & Safety' },
   { id: 'files', icon: 'folder', title: 'Files & storage', detail: 'Choose attachment size limits and manage file transfers', group: 'Workspace & Safety', hidden: true, keywords: 'uploads attachments storage' },
   { id: 'project', icon: 'search', title: 'Project', detail: 'Inspect your current project', group: 'More', hidden: true },

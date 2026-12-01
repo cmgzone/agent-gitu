@@ -200,6 +200,12 @@ private fun AgentGituRoot(vm: GituAppViewModel) {
                     vm = vm,
                     onBack = { vm.closeSchedules() },
                 )
+            } else if (state.showVaultScreen) {
+                VaultScreen(
+                    state = state,
+                    vm = vm,
+                    onBack = { vm.closeVault() },
+                )
             } else {
                 val showBottomBar = state.selectedConversationId == null &&
                     state.selectedInboxRoomId == null &&

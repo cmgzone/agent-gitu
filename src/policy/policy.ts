@@ -217,6 +217,7 @@ export class PolicyEngine {
       case 'list_connections':
       case 'connection_read':
       case 'inspect_connection_response':
+      case 'vault_list':
       case 'use_skill':
       case 'lsp_diagnostics':
       case 'lsp_definition':
@@ -239,6 +240,10 @@ export class PolicyEngine {
         // (promotion requires evidence); no workspace/filesystem effect.
         tier = 'moderate';
         why = tool === 'memory' ? 'memory state change' : 'workspace or agent state change';
+        break;
+      case 'vault_fill':
+        tier = 'moderate';
+        why = 'blind-fill saved vault field into browser';
         break;
       case 'configure_mcp':
         tier = 'dangerous';

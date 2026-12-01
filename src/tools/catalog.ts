@@ -238,6 +238,49 @@ const TOOLS: ToolDescriptor[] = [
   { id: 'inspect_connection_response', routes: { coding: coding(), cowork: cowork() } },
   { id: 'update_connection', routes: { coding: coding(), cowork: cowork('config') } },
   {
+    id: 'vault_list',
+    description: 'List saved Personal Vault entries (metadata, masked previews, and field names only — never raw passwords or card numbers).',
+    schema: {
+      type: 'object',
+      properties: {
+        category: { type: 'string', enum: ['login', 'card', 'identity', 'note'], description: 'Optional category filter.' },
+        query: { type: 'string', description: 'Optional search text (label, domain, username).' },
+        site: { type: 'string', description: 'Optional site/domain filter.' },
+      },
+    },
+    routes: { coding: coding(), cowork: cowork() },
+  },
+  {
+    id: 'vault_fill',
+    description: 'Blind-fill a saved Personal Vault field (password, card number, CVV, username, address) directly into the active website or desktop input without revealing the secret to the model.',
+    schema: {
+      type: 'object',
+      properties: {
+        itemId: { type: 'string', description: 'Vault item ID from vault_list.' },
+        field: { type: 'string', description: 'Single field name to fill (e.g. password, username, email, cardNumber, expDate, cvv, fullName).' },
+        selector: { type: 'string', description: 'CSS selector for the target input element.' },
+        mode: { type: 'string', enum: ['fill', 'type'], description: 'Fill via selector or type into focused input.' },
+        fields: {
+          type: 'array',
+          description: 'Multiple fields to fill in sequence.',
+          items: {
+            type: 'object',
+            properties: {
+              field: { type: 'string' },
+              selector: { type: 'string' },
+              mode: { type: 'string', enum: ['fill', 'type'] },
+            },
+            required: ['field'],
+          },
+        },
+        submitSelector: { type: 'string', description: 'Optional CSS selector to click after filling.' },
+        target: { type: 'string', enum: ['browser', 'desktop'], description: 'Fill inside the browser (default) or type into focused desktop window.' },
+      },
+      required: ['itemId'],
+    },
+    routes: { coding: coding(), cowork: cowork('browser') },
+  },
+  {
     id: 'gitu_task',
     description: 'Gitu task supervision. Inspect durable state, set acceptance criteria, or link REAL recorded evidence to a criterion.',
     schema: {

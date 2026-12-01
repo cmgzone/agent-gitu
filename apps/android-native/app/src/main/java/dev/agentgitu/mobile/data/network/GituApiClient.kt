@@ -1027,11 +1027,14 @@ class GituApiClient(
             body = buildJsonObject {},
         )
 
-    suspend fun createTeamThread(conversationId: String, title: String): TeamThread =
+    suspend fun createTeamThread(conversationId: String, title: String, topic: String? = null): TeamThread =
         request<CreateThreadResponse>(
             "/api/cowork/conversations/${encodeQuery(conversationId)}/threads",
             method = "POST",
-            body = buildJsonObject { put("title", title) },
+            body = buildJsonObject {
+                put("title", title)
+                if (!topic.isNullOrBlank()) put("topic", topic.trim())
+            },
         ).thread
 
     suspend fun resolveTeamRequest(
@@ -1450,6 +1453,65 @@ class GituApiClient(
             "/api/schedules/${encodeQuery(source)}/${encodeQuery(sourceId)}",
             method = "DELETE",
         )
+
+    // --- Personal Vault ---
+
+    suspend fun listVaultItems(): PersonalVaultListResponse =
+        request("/api/vault/items")
+
+    suspend fun getVaultItem(id: String, reveal: Boolean = false): PersonalVaultDetailResponse =
+        request("/api/vault/items/${encodeQuery(id)}${if (reveal) "?reveal=1" else ""}")
+
+    suspend fun createVaultItem(
+        category: String,
+        label: String,
+        sites: List<String>,
+        fields: PersonalVaultFields,
+    ): PersonalVaultItemMeta = request<PersonalVaultItemResponse>(
+        "/api/vault/items",
+        method = "POST",
+        body = buildJsonObject {
+            put("category", category)
+            put("label", label.trim())
+            putJsonArray("sites") { sites.forEach { if (it.isNotBlank()) add(it.trim()) } }
+            put("fields", json.encodeToJsonElement(PersonalVaultFields.serializer(), fields))
+        },
+    ).item
+
+    suspend fun updateVaultItem(
+        id: String,
+        label: String,
+        sites: List<String>,
+        fields: PersonalVaultFields,
+    ): PersonalVaultItemMeta = request<PersonalVaultItemResponse>(
+        "/api/vault/items/${encodeQuery(id)}",
+        method = "PUT",
+        body = buildJsonObject {
+            put("label", label.trim())
+            putJsonArray("sites") { sites.forEach { if (it.isNotBlank()) add(it.trim()) } }
+            put("fields", json.encodeToJsonElement(PersonalVaultFields.serializer(), fields))
+        },
+    ).item
+
+    suspend fun deleteVaultItem(id: String): JsonElement =
+        request(
+            "/api/vault/items/${encodeQuery(id)}",
+            method = "DELETE",
+        )
+
+    suspend fun updateVaultPolicy(
+        agentAccessEnabled: Boolean? = null,
+        enforceSiteMatch: Boolean? = null,
+        blockInsecureHttp: Boolean? = null,
+    ): PersonalVaultPolicy = request<PersonalVaultPolicyResponse>(
+        "/api/vault/policy",
+        method = "POST",
+        body = buildJsonObject {
+            if (agentAccessEnabled != null) put("agentAccessEnabled", agentAccessEnabled)
+            if (enforceSiteMatch != null) put("enforceSiteMatch", enforceSiteMatch)
+            if (blockInsecureHttp != null) put("blockInsecureHttp", blockInsecureHttp)
+        },
+    ).policy
 
     suspend fun localLinkStatus(): LocalLinkStatusResponse =
         request("/api/local-link/status")

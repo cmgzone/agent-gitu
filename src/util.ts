@@ -428,6 +428,16 @@ export function summarizeParams(tool: string, params: Record<string, unknown>): 
       return `request credential ${String(params['label'] ?? params['provider'] ?? '').slice(0, 50)}`.trim();
     case 'request_browser_auth':
       return `request sign-in (${String(params['mode'] ?? 'signin').slice(0, 20)})`;
+    case 'vault_list':
+      return 'list personal vault entries';
+    case 'vault_fill': {
+      const fields = Array.isArray(params['fields'])
+        ? (params['fields'] as Array<Record<string, unknown>>).map((f) => String(f?.['field'] ?? '')).filter(Boolean)
+        : typeof params['field'] === 'string'
+          ? [params['field']]
+          : [];
+      return `vault blind-fill ${String(params['itemId'] ?? '').slice(0, 40)} (${fields.join(', ') || 'fields'})`;
+    }
     case 'computer_handoff':
       return 'handoff desktop';
     case 'create_document':

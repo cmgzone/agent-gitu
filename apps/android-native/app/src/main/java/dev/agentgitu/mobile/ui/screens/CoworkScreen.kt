@@ -154,10 +154,17 @@ fun CoworkScreen(
     if (showNewChatDialog) {
         CreateConversationDialog(
             teammates = state.teammates,
+            existingConversations = state.conversations,
             onDismiss = { showNewChatDialog = false },
             onCreate = { memberIds, title, chiefId ->
                 showNewChatDialog = false
-                vm.createConversation(memberIds, title, chiefId)
+                val resolvedTitle = GituAppViewModel.resolveNewSessionTitle(
+                    memberIds = memberIds,
+                    rawTitle = title,
+                    teammates = state.teammates,
+                    existingConversations = state.conversations,
+                )
+                vm.createConversation(memberIds, resolvedTitle, chiefId)
             },
         )
     }
@@ -338,7 +345,7 @@ private fun CoworkHubContent(
                 )
                 StitchCircleIconButton(
                     icon = Icons.Default.EditNote,
-                    contentDescription = "New thread",
+                    contentDescription = "New session",
                     primary = true,
                     onClick = onNewChat,
                 )
@@ -1077,19 +1084,9 @@ private fun CoworkChatScreen(
         }
     }
 
-    // Deduplicate threads so "#main" never appears twice
+    // Deduplicate threads by id so "#main" never appears twice while preserving real threads
     val uniqueThreads = remember(view?.threads) {
-        val out = mutableListOf(TeamThread(id = "main", title = "main"))
-        val seenIds = mutableSetOf("main")
-        val seenTitles = mutableSetOf("main")
-        for (t in view?.threads.orEmpty()) {
-            val cleanId = t.id.trim()
-            val cleanTitle = t.title.trim().ifBlank { cleanId }
-            if (cleanId.isNotBlank() && seenIds.add(cleanId) && seenTitles.add(cleanTitle.lowercase())) {
-                out.add(t.copy(title = cleanTitle))
-            }
-        }
-        out
+        GituAppViewModel.uniqueConversationThreads(view?.threads.orEmpty())
     }
 
     val listState = rememberLazyListState()
@@ -1118,7 +1115,7 @@ private fun CoworkChatScreen(
                     isRefreshing = state.isRefreshing,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = if (uniqueThreads.size > 1) 120.dp else 92.dp),
+                        .padding(top = 120.dp),
                 )
             },
             modifier = Modifier.fillMaxSize(),
@@ -1127,7 +1124,7 @@ private fun CoworkChatScreen(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    top = if (uniqueThreads.size > 1) 128.dp else 98.dp,
+                    top = 128.dp,
                     bottom = if (state.referencedMessageIds.isNotEmpty()) 142.dp else 112.dp,
                     start = 12.dp,
                     end = 12.dp,
@@ -1546,43 +1543,41 @@ private fun CoworkChatScreen(
                 }
             }
 
-            // Floating Topic Threads & Tagged Folders Pills
+            // Floating Topic Threads & Tagged Folders Pills (always visible so users can create a first thread)
             val taggedFolders = view?.folders.orEmpty()
-            if (uniqueThreads.size > 1 || taggedFolders.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (uniqueThreads.size > 1) {
-                        uniqueThreads.forEach { thread ->
-                            StitchThreadPill(
-                                label = "#${thread.title}",
-                                selected = state.selectedThreadId == thread.id,
-                            ) { vm.switchThread(thread.id) }
-                        }
-                    }
-                    taggedFolders.forEach { folder ->
-                        val label = folder.label?.ifBlank { folder.path.substringAfterLast('/').substringAfterLast('\\') }
-                            ?: folder.path.substringAfterLast('/').substringAfterLast('\\')
-                        Surface(
-                            shape = CircleShape,
-                            color = s.surfaceContainerLowest.copy(alpha = 0.92f),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, s.outlineVariant),
-                            shadowElevation = 3.dp,
-                            modifier = Modifier.clickable { vm.removeConversationFolder(folder.id) },
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                uniqueThreads.forEach { thread ->
+                    StitchThreadPill(
+                        label = "#${thread.title}",
+                        selected = state.selectedThreadId == thread.id,
+                    ) { vm.switchThread(thread.id) }
+                }
+                if (uniqueThreads.size == 1) {
+                    Surface(
+                        shape = CircleShape,
+                        color = s.surfaceContainerLowest.copy(alpha = 0.92f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, s.outlineVariant),
+                        shadowElevation = 3.dp,
+                        modifier = Modifier.stitchPressBounce(pressedScale = 0.93f) { showNewThreadDialog = true },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(Icons.Default.Folder, contentDescription = null, tint = s.primary, modifier = Modifier.size(12.dp))
-                                Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = s.onSurface)
-                                Icon(Icons.Default.Close, contentDescription = "Remove folder", tint = s.onSurfaceVariant, modifier = Modifier.size(11.dp))
-                            }
+                            Icon(Icons.Default.Add, contentDescription = "New thread", tint = s.primary, modifier = Modifier.size(13.dp))
+                            Text(
+                                text = "New thread",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = s.primary,
+                            )
                         }
                     }
+                } else {
                     Box(
                         modifier = Modifier
                             .size(24.dp)
@@ -1593,7 +1588,28 @@ private fun CoworkChatScreen(
                             .stitchPressBounce(pressedScale = 0.88f) { showNewThreadDialog = true },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = "Add thread", tint = s.primary, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Default.Add, contentDescription = "New thread", tint = s.primary, modifier = Modifier.size(14.dp))
+                    }
+                }
+                taggedFolders.forEach { folder ->
+                    val label = folder.label?.ifBlank { folder.path.substringAfterLast('/').substringAfterLast('\\') }
+                        ?: folder.path.substringAfterLast('/').substringAfterLast('\\')
+                    Surface(
+                        shape = CircleShape,
+                        color = s.surfaceContainerLowest.copy(alpha = 0.92f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, s.outlineVariant),
+                        shadowElevation = 3.dp,
+                        modifier = Modifier.clickable { vm.removeConversationFolder(folder.id) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Default.Folder, contentDescription = null, tint = s.primary, modifier = Modifier.size(12.dp))
+                            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = s.onSurface)
+                            Icon(Icons.Default.Close, contentDescription = "Remove folder", tint = s.onSurfaceVariant, modifier = Modifier.size(11.dp))
+                        }
                     }
                 }
             }
@@ -1992,15 +2008,35 @@ private fun CoworkChatScreen(
 
     if (showNewThreadDialog) {
         var title by remember { mutableStateOf("") }
+        var topic by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showNewThreadDialog = false },
             containerColor = s.surfaceContainerLowest,
             title = { Text("New topic thread", color = s.onSurface) },
-            text = { StitchInputField(value = title, onValueChange = { title = it }, label = "Thread name", placeholder = "mobile-fcm", mono = true) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StitchInputField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = "Thread name",
+                        placeholder = "mobile-fcm",
+                        mono = true,
+                    )
+                    StitchInputField(
+                        value = topic,
+                        onValueChange = { topic = it },
+                        label = "Topic / instructions (optional)",
+                        placeholder = "Focus on Android push notifications and deep links",
+                        singleLine = false,
+                        minLines = 2,
+                        maxLines = 4,
+                    )
+                }
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        vm.createThread(title)
+                        vm.createThread(title, topic.ifBlank { null })
                         showNewThreadDialog = false
                     },
                     enabled = title.isNotBlank(),
@@ -2637,6 +2673,7 @@ private fun StitchChatMessageRow(
 @Composable
 private fun CreateConversationDialog(
     teammates: List<Teammate>,
+    existingConversations: List<TeamConversation> = emptyList(),
     onDismiss: () -> Unit,
     onCreate: (List<String>, String?, String?) -> Unit,
 ) {
@@ -2647,34 +2684,64 @@ private fun CreateConversationDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = s.surfaceContainerLowest,
-        title = { Text("New Cowork thread", color = s.onSurface) },
+        title = { Text("New Cowork session", color = s.onSurface) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                StitchInputField(value = title, onValueChange = { title = it }, label = "Title (optional)", placeholder = "Core Product Team")
-                teammates.forEach { ag ->
-                    val checked = ag.id in selected
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (checked) s.surfaceContainer else Color.Transparent)
-                            .clickable { if (checked) selected.remove(ag.id) else selected.add(ag.id) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        Checkbox(checked = checked, onCheckedChange = { if (it) selected.add(ag.id) else selected.remove(ag.id) })
-                        StitchCharacterAvatar(
-                            label = ag.name,
-                            accentHex = ag.avatar.color,
-                            shapeName = ag.avatar.shape,
-                            imageUrl = ag.avatar.imageUrl,
-                            size = 30.dp,
-                        )
-                        Text(ag.name, color = s.onSurface, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = "Choose one teammate for a new session, or multiple for a team room.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = s.onSurfaceVariant,
+                )
+                StitchInputField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = "Title (optional)",
+                    placeholder = "Launch research or Core Product Team",
+                )
+                if (teammates.isEmpty()) {
+                    Text(
+                        text = "No AI teammates yet. Hire a teammate from the roster to start a session.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = s.onSurfaceVariant,
+                    )
+                } else {
+                    teammates.forEach { ag ->
+                        val checked = ag.id in selected
+                        val existingCount = existingConversations.count {
+                            it.kind == "dm" && it.memberIds == listOf(ag.id)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (checked) s.surfaceContainer else Color.Transparent)
+                                .clickable { if (checked) selected.remove(ag.id) else selected.add(ag.id) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Checkbox(checked = checked, onCheckedChange = { if (it) selected.add(ag.id) else selected.remove(ag.id) })
+                            StitchCharacterAvatar(
+                                label = ag.name,
+                                accentHex = ag.avatar.color,
+                                shapeName = ag.avatar.shape,
+                                imageUrl = ag.avatar.imageUrl,
+                                size = 30.dp,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(ag.name, color = s.onSurface, style = MaterialTheme.typography.bodyMedium)
+                                if (existingCount > 0) {
+                                    Text(
+                                        text = "$existingCount existing session${if (existingCount == 1) "" else "s"}",
+                                        color = s.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -45,6 +45,7 @@ export function isObservationTool(tool: string, params: Record<string, unknown> 
       'list_connections',
       'connection_read',
       'inspect_connection_response',
+      'vault_list',
     ].includes(tool)
   )
     return true;

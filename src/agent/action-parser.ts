@@ -143,6 +143,10 @@ export function visibleActionSummary(action: ParsedAction): string | undefined {
           return 'I’m searching the web through a connected API.';
         case 'web_fetch':
           return 'I’m reading the requested page.';
+        case 'vault_list':
+          return 'I\u2019m checking your saved Personal Vault entries.';
+        case 'vault_fill':
+          return 'I\u2019m autofilling your saved vault fields into the page without reading the secrets.';
         case 'browse':
           return 'I’m checking the page in the browser.';
         default:

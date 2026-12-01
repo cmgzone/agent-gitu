@@ -951,6 +951,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       connection_test: ['plug', 'Checking connection'], update_connection: ['plug', 'Updating connection'],
       inspect_connection_response: ['eye', 'Inspecting response'], edit_file: ['edit', 'Editing a file'],
       request_credential: ['eye', 'Connecting account'], request_browser_auth: ['globe', 'Signing in'], computer_handoff: ['external', 'Desktop handoff'],
+      vault_list: ['eye', 'Checking Vault'], vault_fill: ['globe', 'Autofilling from Vault'],
     };
     var entry = byName[tool] || ['bolt', 'Using a tool'];
     return '<span class="cw-tool-ico" title="' + esc(entry[1]) + '">' + cwIcon(entry[0]) + '</span>';

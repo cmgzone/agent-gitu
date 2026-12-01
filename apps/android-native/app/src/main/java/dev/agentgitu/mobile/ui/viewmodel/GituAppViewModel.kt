@@ -94,6 +94,7 @@ data class AppUiState(
     val runs: List<Run> = emptyList(),
     val selectedRunId: String? = null,
     val activeRun: Run? = null,
+    val startingRun: Boolean = false,
     val activeRunEvents: List<RunEvent> = emptyList(),
     val activeRunCursor: Int = -1,
     val activeCheckpoints: List<RunCheckpoint> = emptyList(),
@@ -139,6 +140,13 @@ data class AppUiState(
     val schedulesHasProject: Boolean = false,
     val schedulesLoading: Boolean = false,
     val busyScheduleIds: Set<String> = emptySet(),
+
+    // Native Personal Vault Page
+    val showVaultScreen: Boolean = false,
+    val vaultItems: List<PersonalVaultItemMeta> = emptyList(),
+    val vaultPolicy: PersonalVaultPolicy = PersonalVaultPolicy(),
+    val vaultLoading: Boolean = false,
+    val vaultRevealedItem: PersonalVaultItemDetail? = null,
 
     // Inbox
     val inboxState: InboxStateResponse? = null,
@@ -635,6 +643,8 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                     selectedRunId = null,
                     selectedConversationId = null,
                     selectedInboxRoomId = null,
+                    showVaultScreen = false,
+                    vaultRevealedItem = null,
                     liveSurface = null,
                     pushStatus = PushStatus(),
                     pushStatusError = null,
@@ -715,23 +725,48 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
 
     fun startRun(goal: String, mode: String, provider: String?, model: String?, effort: String?) {
         val client = api ?: return
+        if (_uiState.value.startingRun) return
         val projectPath = _uiState.value.selectedProjectPath
-        if (goal.isBlank()) return
+        val trimmedGoal = goal.trim()
+        if (trimmedGoal.isBlank()) return
+        _uiState.update { it.copy(startingRun = true, errorMessage = null) }
         viewModelScope.launch {
             try {
                 val started = client.startRun(
-                    goal = goal.trim(),
+                    goal = trimmedGoal,
                     projectPath = projectPath,
                     mode = mode,
                     provider = provider,
                     model = model,
                     effort = effort,
                 )
-                refreshAgentWorkspace()
                 if (started.runId.isNotBlank()) {
+                    val placeholder = Run(
+                        runId = started.runId,
+                        goal = trimmedGoal,
+                        status = "running",
+                        projectPath = projectPath.ifBlank { null },
+                        provider = provider,
+                        model = model,
+                        mode = mode,
+                    )
+                    _uiState.update { state ->
+                        state.copy(
+                            startingRun = false,
+                            selectedRunId = started.runId,
+                            activeRun = placeholder,
+                            activeRunEvents = emptyList(),
+                            activeRunCursor = -1,
+                            runs = listOf(placeholder) + state.runs.filterNot { it.runId == started.runId },
+                        )
+                    }
                     openRun(started.runId)
+                } else {
+                    _uiState.update { it.copy(startingRun = false) }
                 }
+                refreshAgentWorkspace()
             } catch (err: Exception) {
+                _uiState.update { it.copy(startingRun = false) }
                 handleApiError(err)
             }
         }
@@ -771,7 +806,11 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                                 activeRun = session,
                                 activeRunEvents = merged,
                                 activeRunCursor = cursor,
-                                runs = state.runs.map { if (it.runId == session.runId) session else it },
+                                runs = if (state.runs.any { it.runId == session.runId }) {
+                                    state.runs.map { if (it.runId == session.runId) session else it }
+                                } else {
+                                    listOf(session) + state.runs
+                                },
                                 offlineMode = false,
                             )
                         }
@@ -1167,8 +1206,15 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             runCatching { client.createConversation(memberIds, title?.trim(), chiefId) }
                 .onSuccess { conv ->
-                    refreshCowork()
+                    _uiState.update { st ->
+                        st.copy(
+                            conversations = dedupeDirectConversations(
+                                listOf(conv) + st.conversations.filterNot { it.id == conv.id },
+                            ),
+                        )
+                    }
                     openConversation(conv.id)
+                    refreshCowork()
                 }
                 .onFailure { handleApiError(it) }
         }
@@ -1176,12 +1222,28 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
 
     fun openConversation(conversationId: String, threadId: String = "main") {
         teamPollJob?.cancel()
-        val conv = _uiState.value.conversations.firstOrNull { it.id == conversationId }
+        val currentState = _uiState.value
+        val sameConversation = currentState.selectedConversationId == conversationId
+        val sameThread = sameConversation && currentState.selectedThreadId == threadId
+        val conv = currentState.conversations.firstOrNull { it.id == conversationId }
         val primaryAgentId = conv?.memberIds?.firstOrNull().orEmpty()
         _uiState.update {
+            val nextTeamView = when {
+                !sameConversation -> null
+                !sameThread -> it.activeTeamView?.copy(
+                    messages = emptyList(),
+                    threadId = if (threadId == "main") null else threadId,
+                    busy = false,
+                    working = null,
+                    progresses = emptyList(),
+                    workHistory = emptyList(),
+                )
+                else -> it.activeTeamView
+            }
             it.copy(
                 selectedConversationId = conversationId,
                 selectedThreadId = threadId,
+                activeTeamView = nextTeamView,
                 referencedMessageIds = emptyList(),
                 inlineComputerAgentId = null,
                 inlineComputerDismissedKey = null,
@@ -1245,13 +1307,25 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         openConversation(convId, threadId)
     }
 
-    fun createThread(title: String) {
+    fun createThread(title: String, topic: String? = null) {
         val client = api ?: return
         val convId = _uiState.value.selectedConversationId ?: return
-        if (title.isBlank()) return
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank()) return
+        val cleanTopic = topic?.trim()?.takeIf { it.isNotBlank() }
         viewModelScope.launch {
-            runCatching { client.createTeamThread(convId, title.trim()) }
-                .onSuccess { thread -> openConversation(convId, thread.id) }
+            runCatching { client.createTeamThread(convId, cleanTitle, cleanTopic) }
+                .onSuccess { thread ->
+                    _uiState.update { st ->
+                        val curView = st.activeTeamView
+                        if (curView != null && curView.threads.none { it.id == thread.id }) {
+                            st.copy(activeTeamView = curView.copy(threads = curView.threads + thread))
+                        } else {
+                            st
+                        }
+                    }
+                    openConversation(convId, thread.id)
+                }
                 .onFailure { handleApiError(it) }
         }
     }
@@ -2372,6 +2446,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
             val chief = runCatching { client.chiefSettings() }.getOrNull()
             val cron = runCatching { client.cronJobs() }.getOrElse { emptyList() }
             val sched = runCatching { client.schedules() }.getOrNull()
+            val vault = runCatching { client.listVaultItems() }.getOrNull()
             val link = runCatching { client.localLinkStatus() }.getOrNull()
             var push: PushStatus? = null
             var pushErr: String? = null
@@ -2391,6 +2466,8 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                     schedules = sched?.items ?: it.schedules,
                     schedulesTimezone = sched?.timezone ?: it.schedulesTimezone,
                     schedulesHasProject = sched?.hasProject ?: it.schedulesHasProject,
+                    vaultItems = vault?.items ?: it.vaultItems,
+                    vaultPolicy = vault?.policy ?: it.vaultPolicy,
                     localLinkStatus = link ?: it.localLinkStatus,
                     pushStatus = push ?: it.pushStatus,
                     pushStatusError = if (push != null) null else pushErr,
@@ -2550,6 +2627,120 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         openConversation(conversationId)
+    }
+
+    // --- Native Personal Vault Page ---
+
+    fun openVault() {
+        _uiState.update { it.copy(showVaultScreen = true, vaultRevealedItem = null) }
+        refreshVault()
+    }
+
+    fun closeVault() {
+        _uiState.update { it.copy(showVaultScreen = false, vaultRevealedItem = null) }
+    }
+
+    fun refreshVault() {
+        val client = api ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(vaultLoading = true) }
+            runCatching { client.listVaultItems() }
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            vaultItems = res.items,
+                            vaultPolicy = res.policy,
+                            vaultLoading = false,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(vaultLoading = false) }
+                    handleApiError(err)
+                }
+        }
+    }
+
+    fun revealVaultItem(id: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.getVaultItem(id, reveal = true) }
+                .onSuccess { res ->
+                    _uiState.update { it.copy(vaultRevealedItem = res.item) }
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun clearRevealedVaultItem() {
+        _uiState.update { it.copy(vaultRevealedItem = null) }
+    }
+
+    fun saveVaultItem(
+        id: String?,
+        category: String,
+        label: String,
+        sites: List<String>,
+        fields: PersonalVaultFields,
+    ) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching {
+                if (id.isNullOrBlank()) {
+                    client.createVaultItem(category, label, sites, fields)
+                } else {
+                    client.updateVaultItem(id, label, sites, fields)
+                }
+            }
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            vaultRevealedItem = null,
+                            bannerMessage = if (id.isNullOrBlank()) "Saved in Personal Vault." else "Vault item updated.",
+                        )
+                    }
+                    refreshVault()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun deleteVaultItem(id: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.deleteVaultItem(id) }
+                .onSuccess {
+                    _uiState.update { it.copy(bannerMessage = "Removed from Personal Vault.") }
+                    refreshVault()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun updateVaultPolicy(
+        agentAccessEnabled: Boolean? = null,
+        enforceSiteMatch: Boolean? = null,
+        blockInsecureHttp: Boolean? = null,
+    ) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching {
+                client.updateVaultPolicy(
+                    agentAccessEnabled = agentAccessEnabled,
+                    enforceSiteMatch = enforceSiteMatch,
+                    blockInsecureHttp = blockInsecureHttp,
+                )
+            }
+                .onSuccess { policy ->
+                    _uiState.update {
+                        it.copy(
+                            vaultPolicy = policy,
+                            bannerMessage = "Vault autofill settings saved.",
+                        )
+                    }
+                }
+                .onFailure { handleApiError(it) }
+        }
     }
 
     fun updateAutonomy(persistent: Boolean, maxCostUsd: Double?) {
@@ -3522,18 +3713,20 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
 
         /**
          * Legacy workspaces can hold more than one single-member DM for the same
-         * teammate. The phone should show one entry per teammate, keeping the
-         * most recently active conversation and leaving both histories on disk.
+         * teammate with the same default title. Keep one entry per distinct
+         * (memberIds, title) pair, preserving explicitly named sessions.
          */
         fun dedupeDirectConversations(conversations: List<TeamConversation>): List<TeamConversation> =
             conversations.filter { conversation ->
                 if (conversation.kind != "dm" || conversation.memberIds.size != 1) {
                     true
                 } else {
+                    val normalizedTitle = conversation.title.trim()
                     conversations.none { other ->
                         other.id != conversation.id &&
                             other.kind == "dm" &&
                             other.memberIds == conversation.memberIds &&
+                            other.title.trim().equals(normalizedTitle, ignoreCase = true) &&
                             (
                                 other.updatedAt > conversation.updatedAt ||
                                     (other.updatedAt == conversation.updatedAt && other.id > conversation.id)
@@ -3541,6 +3734,53 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             }
+
+        /**
+         * Builds the thread pill list starting with `#main` followed by unique server
+         * threads deduplicated by trimmed `id` (preserving real threads even if titled "main").
+         */
+        fun uniqueConversationThreads(threads: List<TeamThread>): List<TeamThread> {
+            val out = mutableListOf(TeamThread(id = "main", title = "main"))
+            val seenIds = mutableSetOf("main")
+            for (t in threads) {
+                val cleanId = t.id.trim()
+                if (cleanId.isNotBlank() && seenIds.add(cleanId)) {
+                    val cleanTitle = t.title.trim().ifBlank { cleanId }
+                    out.add(t.copy(id = cleanId, title = cleanTitle))
+                }
+            }
+            return out
+        }
+
+        /**
+         * Resolves the title when creating a new Cowork session. Explicit titles are kept;
+         * if creating a subsequent untitled single-member DM for a teammate who already has
+         * one, assigns a distinct `"<Agent> · Session N"` title so it stays distinguishable.
+         */
+        fun resolveNewSessionTitle(
+            memberIds: List<String>,
+            rawTitle: String?,
+            teammates: List<Teammate>,
+            existingConversations: List<TeamConversation>,
+        ): String? {
+            val trimmed = rawTitle?.trim()
+            if (!trimmed.isNullOrBlank()) return trimmed
+            if (memberIds.size != 1) return null
+            val targetId = memberIds.first()
+            val existingDms = existingConversations.filter {
+                it.kind == "dm" && it.memberIds == listOf(targetId)
+            }
+            if (existingDms.isEmpty()) return null
+            val agentName = teammates.firstOrNull { it.id == targetId }?.name?.trim()?.ifBlank { "Session" } ?: "Session"
+            var index = existingDms.size + 1
+            while (true) {
+                val candidate = "$agentName · Session $index"
+                if (existingDms.none { it.title.trim().equals(candidate, ignoreCase = true) }) {
+                    return candidate
+                }
+                index++
+            }
+        }
 
         fun extractReasoningText(events: List<RunEvent>): String {
             val sb = StringBuilder()

@@ -125,8 +125,11 @@ fun AgentScreen(
 
     // Auto-select latest run ONLY for the current project (never another project's messages!)
     var userClearedRun by remember(state.selectedProjectPath) { mutableStateOf(false) }
-    LaunchedEffect(state.selectedProjectPath, projectRuns, userClearedRun) {
-        if (!userClearedRun && state.selectedRunId == null && projectRuns.isNotEmpty()) {
+    LaunchedEffect(state.selectedRunId) {
+        if (state.selectedRunId != null) userClearedRun = false
+    }
+    LaunchedEffect(state.selectedProjectPath, projectRuns, userClearedRun, state.startingRun) {
+        if (!userClearedRun && !state.startingRun && state.selectedRunId == null && projectRuns.isNotEmpty()) {
             vm.openRun(projectRuns.first().runId)
         }
     }
@@ -371,8 +374,8 @@ fun AgentScreen(
                                                     vm.startRun(
                                                         goal = prompt,
                                                         mode = codingMode,
-                                                        provider = state.modelsCatalog.provider,
-                                                        model = state.modelsCatalog.model,
+                                                        provider = state.modelsCatalog.effectiveProvider,
+                                                        model = state.modelsCatalog.effectiveModel,
                                                         effort = effort,
                                                     )
                                                 }
@@ -1399,17 +1402,16 @@ fun AgentScreen(
                     StitchCircleIconButton(
                         icon = if (showStop) Icons.Default.Stop else Icons.Default.ArrowUpward,
                         contentDescription = if (showStop) "Stop run" else "Send",
-                        primary = !showStop && composer.isNotBlank(),
-                        outlined = !showStop && composer.isBlank(),
+                        primary = !showStop && composer.isNotBlank() && !state.startingRun,
+                        outlined = !showStop && (composer.isBlank() || state.startingRun),
                         danger = showStop,
                         size = 38.dp,
                         onClick = {
                             if (showStop && activeRun != null) {
                                 vm.stopRun(activeRun.runId)
-                            } else {
+                            } else if (!state.startingRun) {
                                 val text = composer.trim()
                                 if (text.isNotEmpty()) {
-                                    userClearedRun = false
                                     if (activeRun != null && activeRun.isRunning) {
                                         vm.sendRunMessage(activeRun.runId, text)
                                     } else {

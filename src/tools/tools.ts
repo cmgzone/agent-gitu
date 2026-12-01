@@ -22,6 +22,13 @@ import { readSearchText } from './search-text.js';
 import { isGeneratedIndexDirectory } from '../context/generated-directory.js';
 import { readRuntimeSelection } from '../workspace/runtime-selection.js';
 import { getVault } from '../vault/vault.js';
+import {
+  getPersonalVault,
+  isSafeFillUrl,
+  siteMatchesUrl,
+  type PersonalVaultCategory,
+  type PersonalVaultPolicy,
+} from '../vault/personal-vault.js';
 
 export interface ToolContext {
   appManagement?: (params: Record<string, unknown>, actor: { agentId: string; conversationId?: string }) => Promise<ToolResult>;
@@ -97,6 +104,8 @@ export const KNOWN_TOOL_NAMES = new Set([
   'connection_read',
   'inspect_connection_response',
   'update_connection',
+  'vault_list',
+  'vault_fill',
   'use_skill',
   'use_skill_reference',
   'run_command',
@@ -644,7 +653,41 @@ export function validateToolParams(tool: string, params: unknown): ToolValidatio
     case 'list_skills':
     case 'list_mcp':
     case 'list_connections':
+    case 'vault_list':
       return { valid: true };
+    case 'vault_fill': {
+      const idErr = checkNonEmptyString('itemId');
+      if (idErr) {
+        return {
+          valid: false,
+          error: idErr,
+          schema: `vault_fill({ itemId: string, field?: string, selector?: string, fields?: [{ field: string, selector?: string, mode?: 'fill'|'type' }], submitSelector?: string, target?: 'browser'|'desktop' })`,
+          correction: 'Call vault_list first to get the exact itemId and available field names.',
+        };
+      }
+      const hasSingle = typeof p['field'] === 'string' && p['field'].trim().length > 0;
+      const fieldsArr = Array.isArray(p['fields']) ? p['fields'] : undefined;
+      if (!hasSingle && (!fieldsArr || fieldsArr.length === 0)) {
+        return {
+          valid: false,
+          error: 'Provide "field" or a non-empty "fields" array.',
+          schema: `vault_fill({ itemId: string, field: string, selector?: string })`,
+          correction: 'Pass either field (e.g. "password") or fields: [{ field: "username", selector: "#user" }, { field: "password", selector: "#pass" }].',
+        };
+      }
+      if (fieldsArr) {
+        for (const item of fieldsArr) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            return { valid: false, error: 'Each entry in "fields" must be an object with a non-empty "field" string.' };
+          }
+          const f = (item as Record<string, unknown>)['field'];
+          if (typeof f !== 'string' || !f.trim()) {
+            return { valid: false, error: 'Each entry in "fields" must include a non-empty "field" name.' };
+          }
+        }
+      }
+      return { valid: true };
+    }
     case 'connection_read': {
       const err = checkNonEmptyString('connectionId');
       if (err) return { valid: false, error: err };
@@ -2259,6 +2302,10 @@ export function formatPageDiagnostics(shot: { consoleErrors?: string[]; textDige
 }
 
 export async function toolBrowse(ctx: ToolContext, params: Record<string, unknown>): Promise<ToolResult> {
+  const redactOut = (res: ToolResult): ToolResult => ({
+    ...res,
+    output: getPersonalVault().redact(getVault().redact(res.output)),
+  });
   if (!ctx.browser || !ctx.browser.available()) {
     return {
       ok: false,
@@ -2275,10 +2322,10 @@ export async function toolBrowse(ctx: ToolContext, params: Record<string, unknow
         // Non-visual evidence rides along with every navigation when the
         // bridge supports page probes — the default "look", cheaper than vision.
         const evidence = await collectBrowserEvidence(ctx.browser).catch(() => undefined);
-        return {
+        return redactOut({
           ok: true,
           output: `navigated to ${st.url} — "${st.title}"${evidence && evidence.collected ? `\n${formatBrowserEvidence(evidence)}` : ''}`,
-        };
+        });
       }
       case 'evidence': {
         // Structured non-visual verification pass: DOM, accessibility,
@@ -2289,77 +2336,77 @@ export async function toolBrowse(ctx: ToolContext, params: Record<string, unknow
         const viewports = resolveViewports(params['viewports']);
         if (viewports && viewports.length > 1) {
           const responsive = await collectViewportEvidence(ctx.browser, viewports);
-          return { ok: true, output: formatResponsiveEvidence(responsive) };
+          return redactOut({ ok: true, output: formatResponsiveEvidence(responsive) });
         }
         const evidence = await collectBrowserEvidence(ctx.browser);
-        return { ok: true, output: formatBrowserEvidence(evidence) };
+        return redactOut({ ok: true, output: formatBrowserEvidence(evidence) });
       }
       case 'back': {
         const st = await ctx.browser.back();
-        return { ok: true, output: `back to ${st.url} — "${st.title}"` };
+        return redactOut({ ok: true, output: `back to ${st.url} — "${st.title}"` });
       }
       case 'forward': {
         const st = await ctx.browser.forward();
-        return { ok: true, output: `forward to ${st.url} — "${st.title}"` };
+        return redactOut({ ok: true, output: `forward to ${st.url} — "${st.title}"` });
       }
       case 'reload': {
         const st = await ctx.browser.reload();
-        return { ok: true, output: `reloaded ${st.url} — "${st.title}"` };
+        return redactOut({ ok: true, output: `reloaded ${st.url} — "${st.title}"` });
       }
       case 'click': {
         const selector = typeof params['selector'] === 'string' && params['selector'] ? String(params['selector']) : undefined;
         if (selector) {
           if (!ctx.browser.clickSelector) return fail('browse click by selector is not supported by this browser');
           const st = await ctx.browser.clickSelector(selector);
-          return { ok: true, output: `clicked element "${selector}" on ${st.url}` };
+          return redactOut({ ok: true, output: `clicked element "${selector}" on ${st.url}` });
         }
         const x = Number(params['x'] ?? 0);
         const y = Number(params['y'] ?? 0);
         if (!Number.isFinite(x) || !Number.isFinite(y)) return fail('browse click: x and y must be numbers (or use "selector")');
         const st = await ctx.browser.click(x, y);
-        return { ok: true, output: `clicked (${x}, ${y}) on ${st.url}` };
+        return redactOut({ ok: true, output: `clicked (${x}, ${y}) on ${st.url}` });
       }
       case 'hover': {
         if (!ctx.browser.hover) return fail('browse hover is not supported by this browser');
         const st = await ctx.browser.hover(Number(params['x'] ?? 0), Number(params['y'] ?? 0));
-        return { ok: true, output: `hovered (${params['x']}, ${params['y']}) on ${st.url}` };
+        return redactOut({ ok: true, output: `hovered (${params['x']}, ${params['y']}) on ${st.url}` });
       }
       case 'scroll': {
         if (!ctx.browser.scroll) return fail('browse scroll is not supported by this browser');
         const st = await ctx.browser.scroll(Number(params['x'] ?? 640), Number(params['y'] ?? 450), Number(params['deltaY'] ?? 300));
         const position = await ctx.browser.evaluate?.('({x:window.scrollX,y:window.scrollY,height:document.documentElement.scrollHeight,viewport:window.innerHeight})').catch(() => undefined);
         const state = position && typeof position === 'object' ? position as Record<string, unknown> : undefined;
-        return { ok: true, output: `scrolled ${Number(params['deltaY'] ?? 300)}px on ${st.url}` + (typeof state?.['y'] === 'number' ? `; position x=${state['x']}, y=${state['y']}, page height=${state['height']}, viewport=${state['viewport']}` : ''), ...(state ? { payload: { browserPosition: state } } : {}) };
+        return redactOut({ ok: true, output: `scrolled ${Number(params['deltaY'] ?? 300)}px on ${st.url}` + (typeof state?.['y'] === 'number' ? `; position x=${state['x']}, y=${state['y']}, page height=${state['height']}, viewport=${state['viewport']}` : ''), ...(state ? { payload: { browserPosition: state } } : {}) });
       }
       case 'fill': {
         if (!ctx.browser.fill) return fail('browse fill is not supported by this browser');
         const sel = String(params['selector'] ?? '');
         if (!sel) return fail('browse fill: "selector" is required');
         const st = await ctx.browser.fill(sel, String(params['text'] ?? ''));
-        return { ok: true, output: `filled "${sel}" with ${String(params['text'] ?? '').length} character(s) on ${st.url}` };
+        return redactOut({ ok: true, output: `filled "${sel}" with ${String(params['text'] ?? '').length} character(s) on ${st.url}` });
       }
       case 'select': {
         if (!ctx.browser.select) return fail('browse select is not supported by this browser');
         const st = await ctx.browser.select(String(params['selector'] ?? ''), String(params['value'] ?? ''));
-        return { ok: true, output: `selected "${params['value']}" in "${params['selector']}" on ${st.url}` };
+        return redactOut({ ok: true, output: `selected "${params['value']}" in "${params['selector']}" on ${st.url}` });
       }
       case 'press': {
         if (!ctx.browser.press) return fail('browse press is not supported by this browser');
         const st = await ctx.browser.press(String(params['key'] ?? 'Enter'));
-        return { ok: true, output: `pressed key "${params['key'] ?? 'Enter'}" on ${st.url}` };
+        return redactOut({ ok: true, output: `pressed key "${params['key'] ?? 'Enter'}" on ${st.url}` });
       }
       case 'wait': {
         if (!ctx.browser.wait) return fail('browse wait is not supported by this browser');
         const rawMs = Number(params['ms'] ?? 1000);
         const ms = Number.isFinite(rawMs) ? Math.max(0, rawMs) : 1000;
         const st = await ctx.browser.wait(ms);
-        return { ok: true, output: `waited ${ms}ms on ${st.url}` };
+        return redactOut({ ok: true, output: `waited ${ms}ms on ${st.url}` });
       }
       case 'type': {
         const text = String(params['text'] ?? '');
         if (!text) return fail('browse type: "text" is required');
         const st = await ctx.browser.type(text);
-        return { ok: true, output: `typed ${text.length} character(s) on ${st.url}` };
+        return redactOut({ ok: true, output: `typed ${text.length} character(s) on ${st.url}` });
       }
       case 'screenshot': {
         const shot = await ctx.browser.screenshot();
@@ -2367,19 +2414,211 @@ export async function toolBrowse(ctx: ToolContext, params: Record<string, unknow
         const mime = shot.mime ?? 'image/png';
         const ext = mime === 'image/jpeg' ? 'jpeg' : mime === 'image/webp' ? 'webp' : 'png';
         const diagnostics = formatPageDiagnostics(shot);
-        return {
+        return redactOut({
           ok: true,
           output:
             `screenshot of ${shot.state.url} — "${shot.state.title}" (${Math.round((shot.pngBase64.length * 3) / 4 / 1024)} KB ${ext} attached)` +
             (diagnostics ? `\n${diagnostics}` : ''),
           image: `data:${mime};base64,${shot.pngBase64}`,
-        };
+        });
       }
       default:
         return fail(`browse: unknown action "${action}" (navigate|screenshot|back|forward|reload|click|hover|scroll|type|fill|select|press|wait)`);
     }
   } catch (err) {
-    return fail(`browse failed: ${(err as Error).message}`);
+    return redactOut(fail(`browse failed: ${(err as Error).message}`));
+  }
+}
+
+export function toolVaultList(params: Record<string, unknown>): ToolResult {
+  const pv = getPersonalVault();
+  const policy = pv.getPolicy();
+  if (!policy.agentAccessEnabled) {
+    return {
+      ok: true,
+      output: JSON.stringify({
+        agentAccessEnabled: false,
+        items: [],
+        message: 'Personal Vault agent autofill is currently disabled in Settings -> Vault.',
+      }),
+    };
+  }
+  const rawCat = typeof params['category'] === 'string' ? params['category'].trim().toLowerCase() : '';
+  const category =
+    rawCat === 'login' || rawCat === 'card' || rawCat === 'identity' || rawCat === 'note'
+      ? (rawCat as PersonalVaultCategory)
+      : undefined;
+  const query = typeof params['query'] === 'string' ? params['query'] : undefined;
+  const site = typeof params['site'] === 'string' ? params['site'] : undefined;
+  return {
+    ok: true,
+    output: JSON.stringify({
+      agentAccessEnabled: true,
+      enforceSiteMatch: policy.enforceSiteMatch,
+      blockInsecureHttp: policy.blockInsecureHttp,
+      items: pv.list({ category, query, site }),
+    }),
+  };
+}
+
+export interface PreparedVaultFillEntry {
+  field: string;
+  label: string;
+  selector?: string;
+  mode?: 'fill' | 'type';
+  value: string;
+  secret: boolean;
+}
+
+export function prepareVaultFillEntries(
+  params: Record<string, unknown>,
+):
+  | {
+      ok: true;
+      itemLabel: string;
+      sites: string[];
+      policy: PersonalVaultPolicy;
+      entries: PreparedVaultFillEntry[];
+      submitSelector?: string;
+      target: 'browser' | 'desktop';
+    }
+  | { ok: false; output: string } {
+  const pv = getPersonalVault();
+  const policy = pv.getPolicy();
+  if (!policy.agentAccessEnabled) {
+    return {
+      ok: false,
+      output: 'Personal Vault agent autofill is disabled in Settings -> Vault. Ask the user to enable it if they want you to autofill saved credentials.',
+    };
+  }
+  const itemId = String(params['itemId'] ?? '').trim();
+  if (!itemId) {
+    return { ok: false, output: 'vault_fill: itemId is required. Call vault_list first.' };
+  }
+  const meta = pv.getMeta(itemId);
+  if (!meta) {
+    return { ok: false, output: `vault_fill: Vault item "${itemId}" not found. Call vault_list to see available items.` };
+  }
+
+  const rawRequests: Array<{ field: string; selector?: string; mode?: 'fill' | 'type' }> = [];
+  if (Array.isArray(params['fields']) && params['fields'].length > 0) {
+    for (const row of params['fields']) {
+      if (!row || typeof row !== 'object') continue;
+      const r = row as Record<string, unknown>;
+      const fName = String(r['field'] ?? '').trim();
+      if (!fName) continue;
+      rawRequests.push({
+        field: fName,
+        selector: typeof r['selector'] === 'string' && r['selector'].trim() ? r['selector'].trim() : undefined,
+        mode: r['mode'] === 'type' ? 'type' : 'fill',
+      });
+    }
+  } else if (typeof params['field'] === 'string' && params['field'].trim()) {
+    rawRequests.push({
+      field: params['field'].trim(),
+      selector: typeof params['selector'] === 'string' && params['selector'].trim() ? params['selector'].trim() : undefined,
+      mode: params['mode'] === 'type' ? 'type' : 'fill',
+    });
+  }
+
+  if (rawRequests.length === 0) {
+    return { ok: false, output: 'vault_fill: Specify a field or fields list to fill.' };
+  }
+
+  const entries: PreparedVaultFillEntry[] = [];
+  for (const req of rawRequests) {
+    const resolved = pv.resolveField(itemId, req.field);
+    if (!resolved || !resolved.value) {
+      const available = meta.fields.map((f) => f.field).join(', ');
+      return {
+        ok: false,
+        output: `vault_fill: Field "${req.field}" is not available on "${meta.label}". Available fields: ${available || '(none)'}.`,
+      };
+    }
+    entries.push({
+      field: resolved.field,
+      label: resolved.label,
+      selector: req.selector,
+      mode: req.mode,
+      value: resolved.value,
+      secret: resolved.secret,
+    });
+  }
+
+  const submitSelector = typeof params['submitSelector'] === 'string' && params['submitSelector'].trim()
+    ? params['submitSelector'].trim()
+    : undefined;
+  const target = params['target'] === 'desktop' ? 'desktop' : 'browser';
+
+  return {
+    ok: true,
+    itemLabel: meta.label,
+    sites: meta.sites,
+    policy,
+    entries,
+    submitSelector,
+    target,
+  };
+}
+
+export async function toolVaultFill(ctx: ToolContext, params: Record<string, unknown>): Promise<ToolResult> {
+  const prepared = prepareVaultFillEntries(params);
+  if (!prepared.ok) return fail(prepared.output);
+
+  if (!ctx.browser || !ctx.browser.available()) {
+    return {
+      ok: false,
+      output: 'vault_fill: no in-app browser connected (navigate to the target page first with browse).',
+      errorSignature: 'browser-unavailable',
+    };
+  }
+
+  const currentUrl = ctx.browser.state().url;
+  const hasSecret = prepared.entries.some((e) => e.secret);
+  if (hasSecret) {
+    const safety = isSafeFillUrl(currentUrl, prepared.policy.blockInsecureHttp);
+    if (!safety.ok) return fail(safety.reason ?? 'Unsafe browser URL for vault fill.');
+  }
+  if (prepared.policy.enforceSiteMatch && prepared.sites.length > 0 && !siteMatchesUrl(prepared.sites, currentUrl)) {
+    return fail(`vault_fill: "${prepared.itemLabel}" is restricted to ${prepared.sites.join(', ')}. Current page is ${currentUrl || '(unknown)'}.`);
+  }
+
+  let originLabel = currentUrl;
+  try {
+    originLabel = new URL(currentUrl).origin;
+  } catch {
+    // Keep raw label when non-standard
+  }
+
+  const filledLabels: string[] = [];
+  try {
+    for (const entry of prepared.entries) {
+      if (entry.selector && entry.mode !== 'type') {
+        if (!ctx.browser.fill) return fail('vault_fill: browser fill by selector is not supported by this browser.');
+        if (entry.secret && ctx.browser.evaluate) {
+          await ctx.browser
+            .evaluate(
+              `(function(sel){var el=document.querySelector(sel);if(el&&el.tagName==='INPUT'&&el.type!=='password'){el.style.setProperty('-webkit-text-security','disc','important');}})(${JSON.stringify(entry.selector)})`,
+            )
+            .catch(() => {});
+        }
+        await ctx.browser.fill(entry.selector, entry.value);
+      } else {
+        await ctx.browser.type(entry.value);
+      }
+      filledLabels.push(`${entry.label}${entry.secret ? ' [secret]' : ''}`);
+    }
+    if (prepared.submitSelector) {
+      if (!ctx.browser.clickSelector) return fail('vault_fill: submitSelector requires selector click support on this browser.');
+      await ctx.browser.clickSelector(prepared.submitSelector);
+    }
+    return {
+      ok: true,
+      output: `Filled ${filledLabels.length} vault field(s) from "${prepared.itemLabel}" (${filledLabels.join(', ')}) on ${originLabel} without exposing secret values.${prepared.submitSelector ? ' Clicked submit.' : ''}`,
+    };
+  } catch (err) {
+    const safeMsg = getPersonalVault().redact(getVault().redact((err as Error).message));
+    return fail(`vault_fill failed: ${safeMsg}`);
   }
 }
 

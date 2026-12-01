@@ -1184,3 +1184,103 @@ data class CachedTeamSnapshot(
     val view: TeamView,
     val savedAtMs: Long = 0L,
 )
+
+// --- Personal Vault ---
+
+@Serializable
+data class PersonalVaultPolicy(
+    val agentAccessEnabled: Boolean = true,
+    val enforceSiteMatch: Boolean = false,
+    val blockInsecureHttp: Boolean = true,
+)
+
+@Serializable
+data class PersonalVaultCustomField(
+    val key: String = "",
+    val label: String = "",
+    val value: String = "",
+    val secret: Boolean = true,
+)
+
+@Serializable
+data class PersonalVaultFieldSummary(
+    val field: String = "",
+    val label: String = "",
+    val secret: Boolean = false,
+    val preview: String? = null,
+    val hasValue: Boolean = false,
+)
+
+@Serializable
+data class PersonalVaultItemMeta(
+    val id: String = "",
+    val category: String = "login",
+    val label: String = "",
+    val sites: List<String> = emptyList(),
+    val summary: String = "",
+    val cardBrand: String? = null,
+    val cardLast4: String? = null,
+    val fields: List<PersonalVaultFieldSummary> = emptyList(),
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class PersonalVaultFields(
+    val username: String? = null,
+    val email: String? = null,
+    val password: String? = null,
+    val cardholderName: String? = null,
+    val cardNumber: String? = null,
+    val expMonth: String? = null,
+    val expYear: String? = null,
+    val cvv: String? = null,
+    val billingZip: String? = null,
+    val billingAddress: String? = null,
+    val fullName: String? = null,
+    val phone: String? = null,
+    val addressLine1: String? = null,
+    val addressLine2: String? = null,
+    val city: String? = null,
+    val state: String? = null,
+    val postalCode: String? = null,
+    val country: String? = null,
+    val company: String? = null,
+    val notes: String? = null,
+    val customFields: List<PersonalVaultCustomField>? = null,
+)
+
+@Serializable
+data class PersonalVaultItemDetail(
+    val id: String = "",
+    val category: String = "login",
+    val label: String = "",
+    val sites: List<String> = emptyList(),
+    val fields: PersonalVaultFields = PersonalVaultFields(),
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class PersonalVaultListResponse(
+    val items: List<PersonalVaultItemMeta> = emptyList(),
+    val policy: PersonalVaultPolicy = PersonalVaultPolicy(),
+)
+
+@Serializable
+data class PersonalVaultItemResponse(
+    val ok: Boolean = true,
+    val item: PersonalVaultItemMeta = PersonalVaultItemMeta(),
+)
+
+@Serializable
+data class PersonalVaultDetailResponse(
+    val item: PersonalVaultItemDetail = PersonalVaultItemDetail(),
+    val meta: PersonalVaultItemMeta? = null,
+)
+
+@Serializable
+data class PersonalVaultPolicyResponse(
+    val ok: Boolean = true,
+    val policy: PersonalVaultPolicy = PersonalVaultPolicy(),
+)

@@ -74,8 +74,8 @@ export function Teams({ api, selected, select }: { api: GituApi; selected?: stri
             <Button primary icon={Plus} onPress={() => setProfile('new')}>
               Add teammate
             </Button>
-            <Button icon={Users} disabled={roster.agents.length < 2} onPress={() => setNewGroup(true)}>
-              New group
+            <Button icon={Users} disabled={!roster.agents.length} onPress={() => setNewGroup(true)}>
+              New session
             </Button>
           </View>
           {!roster.agents.length && (
@@ -215,8 +215,8 @@ function NewGroup({ api, roster, close, created }: { api: GituApi; roster: TeamR
     }
   };
   return (
-    <Sheet title="Assemble a team" subtitle="Choose at least two teammates." onClose={() => !busy && close()}>
-      <Field label="Group name (optional)" value={title} onChangeText={setTitle} editable={!busy} />
+    <Sheet title="New session" subtitle="Choose one teammate for a fresh session, or two or more for a group." onClose={() => !busy && close()}>
+      <Field label="Session name (optional)" value={title} onChangeText={setTitle} editable={!busy} />
       {roster.agents.map((agent) => (
         <CheckRow
           key={agent.id}
@@ -228,7 +228,7 @@ function NewGroup({ api, roster, close, created }: { api: GituApi; roster: TeamR
           }}
         />
       ))}
-      {!!members.length && (
+      {members.length >= 2 && (
         <View style={{ gap: 6, marginVertical: 16 }}>
           <Text style={s.label}>Chief of staff</Text>
           <CheckRow label="No chief — default coordinator triages" checked={!chief} onPress={() => { if (busy) return; setChiefPicked(true); setChief(''); }} />
@@ -240,8 +240,8 @@ function NewGroup({ api, roster, close, created }: { api: GituApi; roster: TeamR
         </View>
       )}
       <ErrorNotice error={error} />
-      <Button primary busy={busy} disabled={members.length < 2} onPress={() => void create()}>
-        Create group
+      <Button primary busy={busy} disabled={members.length < 1} onPress={() => void create()}>
+        {members.length > 1 ? 'Create group' : 'Create session'}
       </Button>
     </Sheet>
   );

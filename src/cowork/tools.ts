@@ -28,11 +28,15 @@ import {
   toolUpdateConnection,
   toolUpdateSkill,
   toolUseSkill,
+  toolVaultFill,
+  toolVaultList,
+  prepareVaultFillEntries,
   toolWebFetch,
   toolWebSearch,
   toolWriteFile,
   validateToolParams,
 } from '../tools/tools.js';
+import { getPersonalVault } from '../vault/personal-vault.js';
 import {
   isPiToolsEnabled,
   piReadFile,
@@ -286,6 +290,8 @@ export const COWORK_TOOLS: CoworkToolDoc[] = [
     doc: 'Add or update an MCP server (command + args) to gain new tool powers. params: {"name":"search","command":"npx","args":["-y","some-mcp-server"],"global":true}',
   },
   { name: 'list_connections', doc: 'List saved API and SSH connections (metadata only, never credentials). params: {}' },
+  { name: 'vault_list', doc: 'List saved Personal Vault entries (logins, credit cards, identities, secure notes — metadata and field names only, never raw passwords or card numbers). params: {"category":"optional login|card|identity|note","query":"optional search","site":"optional domain"}' },
+  { name: 'vault_fill', doc: 'Blind-fill saved Personal Vault fields (password, cardNumber, cvv, username, address) directly into the active website or desktop form without seeing the secret values. First call vault_list to get itemId and field names, navigate with browse, then call vault_fill. params: {"itemId":"pv-...","fields":[{"field":"username","selector":"#email"},{"field":"password","selector":"#pass"}],"submitSelector":"button[type=submit]"} or {"itemId":"pv-...","field":"password","selector":"#password"}.' },
   { name: 'connection_test', doc: 'Check a saved API connection NOW using its authenticated read-only test route and saved credential. params: {"connectionId":"exact saved id"}. Use once to diagnose authentication before requesting a replacement key. A successful fresh check supersedes older 401 reports; a timeout or route error does not prove an invalid key. REST verification does not configure an MCP server.' },
   {
     name: 'connection_read',
@@ -546,7 +552,8 @@ function hostContextWithFolders(ctx: ToolContext, scope?: CoworkToolScope): Tool
 export async function executeCoworkTool(ctx: ToolContext, tool: string, params: Record<string, unknown>, perms: CoworkToolPerms, scope?: CoworkToolScope): Promise<ToolResult> {
   const authorization = await ctx.authorizeTool?.(tool, params);
   if (authorization) return authorization;
-  const result = await executeAuthorizedCoworkTool(ctx, tool, params, perms, scope);
+  const rawResult = await executeAuthorizedCoworkTool(ctx, tool, params, perms, scope);
+  const result = { ...rawResult, output: getPersonalVault().redact(rawResult.output) };
   ctx.toolDidExecute?.(tool, params, result);
   return result;
 }
@@ -703,6 +710,68 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
     if (scope && !scope.isSubAgent && ['computer_status', 'desktop_screenshot', 'desktop_input'].includes(tool)) {
       const shared = await ctx.sharedBrowserTool?.(tool, params, scope.signal, scope.conversationId);
       if (shared) return shared;
+    }
+    if (tool === 'vault_fill') {
+      const prepared = prepareVaultFillEntries(params);
+      if (!prepared.ok) return { ok: false, output: prepared.output };
+      if (prepared.target === 'desktop' && scope && !scope.isSubAgent && ctx.sharedBrowserTool) {
+        const typedLabels: string[] = [];
+        let handledByShared = false;
+        for (let i = 0; i < prepared.entries.length; i++) {
+          const entry = prepared.entries[i]!;
+          const res = await ctx.sharedBrowserTool('desktop_input', { action: 'type', text: entry.value }, scope.signal, scope.conversationId);
+          if (!res) break;
+          handledByShared = true;
+          if (!res.ok) return res;
+          typedLabels.push(`${entry.label}${entry.secret ? ' [secret]' : ''}`);
+          if (i < prepared.entries.length - 1) {
+            await ctx.sharedBrowserTool('desktop_input', { action: 'key', key: 'Tab' }, scope.signal, scope.conversationId);
+          }
+        }
+        if (handledByShared) {
+          return {
+            ok: true,
+            output: `Typed ${typedLabels.length} vault field(s) from "${prepared.itemLabel}" (${typedLabels.join(', ')}) into the shared Chrome window without exposing secret values.`,
+          };
+        }
+      }
+      if (!scope?.agent.useHostComputer && scope?.computerFor) {
+        const computer = scope.computerFor(scope.agent.id, scope.agent);
+        const computerTool = prepared.target === 'desktop' ? 'vault_desktop_type' : 'vault_browser_fill';
+        const result = await computer.execute(
+          computerTool,
+          {
+            entries: prepared.entries,
+            submitSelector: prepared.submitSelector,
+            itemLabel: prepared.itemLabel,
+            blockInsecureHttp: prepared.policy.blockInsecureHttp,
+            enforceSiteMatch: prepared.policy.enforceSiteMatch,
+            allowedSites: prepared.sites,
+          },
+          scope.signal,
+          scope.conversationId,
+        );
+        if (result.ok) ctx.onComputerLocation?.('private');
+        if (
+          result.ok ||
+          Boolean(scope.privateWorkingDirectory) ||
+          Boolean(scope.agent.cloudConnectionId) ||
+          computer.status().state !== 'unavailable'
+        ) {
+          return result;
+        }
+        const first = !scope.hostFallbackNoticed;
+        scope.hostFallbackNoticed = true;
+        ctx.onComputerLocation?.('host');
+        if (scope.acquireHostBrowser && !scope.releaseHostBrowser) scope.releaseHostBrowser = await scope.acquireHostBrowser();
+        const hostRes = await toolVaultFill(ctx, params);
+        return first ? { ...hostRes, output: HOST_FALLBACK_NOTICE + hostRes.output } : hostRes;
+      }
+      if (prepared.target === 'desktop') {
+        return { ok: false, output: 'Desktop typing requires a private computer or shared Chrome handoff. Use target:"browser" (default) with browse.' };
+      }
+      if (scope?.acquireHostBrowser && !scope.releaseHostBrowser) scope.releaseHostBrowser = await scope.acquireHostBrowser();
+      return await toolVaultFill(ctx, params);
     }
     if (scope?.agent.useHostComputer && tool === 'computer_status') {
       return {
@@ -959,6 +1028,11 @@ async function dispatchHostTool(ctx: ToolContext, tool: string, params: Record<s
         return toolConfigureMcp(ctx, params);
       case 'list_connections':
         return { ok: true, output: `${toolListConnections(ctx).output}\n${new SshConnectionRegistry().renderForAgent()}` };
+      case 'vault_list':
+        return toolVaultList(params);
+      case 'vault_fill':
+        if (!perms.browser) return blocked(tool);
+        return await toolVaultFill(ctx, params);
       case 'connection_test': {
         const registry = ctx.connections ?? new ConnectionRegistry();
         const profile = registry.resolveConnectionProfile(String(params['connectionId'] ?? ''));

@@ -1,7 +1,26 @@
 /* Host-authored secure form flow. Returned metadata never contains input values. */
 exports.createBrowserAuth = function createBrowserAuth(getPage) {
   const challenges = new Map(), secrets = new Set();
-  const redact = text => { for (const secret of secrets) if (secret) text = text.split(secret).join('[redacted]'); return text; };
+  const addSecret = value => {
+    const raw = typeof value === 'string' ? value : '';
+    if (raw.length < 4) return;
+    if (secrets.size >= 256) secrets.delete(secrets.values().next().value);
+    secrets.add(raw);
+    const digits = raw.replace(/\D+/g, '');
+    if (digits.length >= 12 && digits.length <= 19) {
+      const groups = digits.match(/.{1,4}/g);
+      secrets.add(digits);
+      if (groups && groups.length > 1) {
+        secrets.add(groups.join(' '));
+        secrets.add(groups.join('-'));
+      }
+    }
+  };
+  const redact = text => {
+    const ordered = Array.from(secrets).filter(Boolean).sort((a, b) => b.length - a.length);
+    for (const secret of ordered) text = text.split(secret).join('[redacted]');
+    return text;
+  };
   async function execute(id, p, submit) {
     const page = await getPage(id), url = new URL(page.url());
     if (url.protocol !== 'https:' || url.username || url.password) throw Error('Open the HTTPS website first.');
@@ -72,5 +91,5 @@ exports.createBrowserAuth = function createBrowserAuth(getPage) {
       await page.locator('[data-gitu-auth-field^="' + p.challengeId + '-"]').evaluateAll(elements => elements.forEach(e => { e.value = ''; })).catch(() => {});
     }
   }
-  return { redact, async execute(id, p, submit) { try { return await execute(id, p, submit); } catch { return { ok: false, output: submit ? 'Secure submission could not be confirmed. Request a fresh card and inspect the browser before retrying.' : 'Open a visible HTTPS sign-in or sign-up form in the agent browser, then request a secure card.' }; } } };
+  return { redact, addSecret, async execute(id, p, submit) { try { return await execute(id, p, submit); } catch { return { ok: false, output: submit ? 'Secure submission could not be confirmed. Request a fresh card and inspect the browser before retrying.' : 'Open a visible HTTPS sign-in or sign-up form in the agent browser, then request a secure card.' }; } } };
 };

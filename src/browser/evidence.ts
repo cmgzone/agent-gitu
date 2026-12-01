@@ -117,7 +117,8 @@ const PROBE = `(function(){
     var zero = r.width < 1 || r.height < 1;
     if (!invisible && !zero && out.controls.length < 24) {
       var role = (el.getAttribute('role') || (tag === 'INPUT' ? (el.getAttribute('type') || 'input') : tag.toLowerCase())).slice(0, 30);
-      var controlName = ((el.textContent || '').trim() || accessibleName(el) || el.value || '').replace(/\\s+/g, ' ').slice(0, 80);
+      var safeVal = tag === 'INPUT' && /^(submit|button|reset)$/i.test(el.type || '') ? (el.value || '') : '';
+      var controlName = ((el.textContent || '').trim() || accessibleName(el) || safeVal || el.getAttribute('placeholder') || el.getAttribute('name') || '').replace(/\\s+/g, ' ').slice(0, 80);
       var destination = controlDestination(el);
       out.controls.push({ role: role, name: controlName || '(unnamed)', selector: sel(el), region: controlRegion(el), destination: destination });
     }

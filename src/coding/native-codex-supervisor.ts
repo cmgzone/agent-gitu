@@ -226,6 +226,7 @@ export async function runNativeCodexTask(input: {
         'web_fetch',
         'list_connections',
         'connection_read',
+        'vault_list',
         'list_skills',
         'use_skill',
         'agent_status',

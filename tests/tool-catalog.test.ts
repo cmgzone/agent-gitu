@@ -54,6 +54,7 @@ const HISTORICAL_GATES: Record<string, 'shell' | 'writes' | 'config' | 'chief' |
   team_manage: 'chief',
   update_connection: 'config',
   update_skill: 'config',
+  vault_fill: 'browser',
   write_file: 'writes',
   apply_edit: 'writes',
 };

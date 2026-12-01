@@ -35,6 +35,7 @@ import {
 } from '../components/AppIcons';
 import {LocalLinkSection} from './LocalLinkSection';
 import {ScheduleCalendarSection} from './ScheduleCalendarSection';
+import {VaultSection} from './VaultSection';
 
 const NATIVE_SECTIONS = new Set([
   'overview',
@@ -42,6 +43,7 @@ const NATIVE_SECTIONS = new Set([
   'local-link',
   'cron',
   'permissions',
+  'vault',
   'cowork',
   'workspace',
   'developer',
@@ -1015,6 +1017,8 @@ export function SettingsConsoleView({
               ) : null}
 
               {activeSection === 'local-link' ? <LocalLinkSection /> : null}
+
+              {activeSection === 'vault' ? <VaultSection /> : null}
 
               {activeSection === 'cron' ? (
                 <ScheduleCalendarSection

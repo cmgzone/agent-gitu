@@ -260,6 +260,17 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GovernanceTile(
+                        icon = Icons.Default.VpnKey,
+                        title = "Vault",
+                        subtitle = if (state.vaultItems.isNotEmpty()) "${state.vaultItems.size} saved · ${if (state.vaultPolicy.agentAccessEnabled) "Blind-fill on" else "Paused"}" else "Passwords & cards",
+                        highlightSubtitle = state.vaultItems.isNotEmpty() && state.vaultPolicy.agentAccessEnabled,
+                        onClick = { vm.openVault() },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.weight(1f))
+                }
             }
 
             // Divided Preferences Card (Models, Spend ceiling, Coding access, Appearance, FCM Push)

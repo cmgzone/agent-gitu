@@ -1,6 +1,6 @@
 import { createContext, Script } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { COWORK_COMPUTER_JS } from '../src/server/ui-cowork-computer.js';
+import { COWORK_COMPUTER_CSS, COWORK_COMPUTER_JS } from '../src/server/ui-cowork-computer.js';
 import { COWORK_JS } from '../src/server/ui-cowork.js';
 
 function fixture() {
@@ -8,8 +8,9 @@ function fixture() {
   const cw:any={agents:[agent],convs:[{id:'chat',memberIds:['gitu']}],active:'chat',busy:false,computers:[{agentId:'gitu',state:'running',control:'shared'}],requests:[],progresses:[]};
   const nodes:Record<string,any>={};
   function element() {
-    const children:any[]=[],attrs:Record<string,string>={},parts:Record<string,any>={};
+    const children:any[]=[],attrs:Record<string,string>={},parts:Record<string,any>={},classes=new Set<string>();
     return {children,attrs,hidden:false,innerHTML:'',textContent:'',scrollTop:0,scrollHeight:500,clientHeight:500,scrollIntoView:vi.fn(),
+      classList:{add:(c:string)=>classes.add(c),remove:(c:string)=>classes.delete(c),toggle:(c:string)=>classes.has(c)?(classes.delete(c),false):(classes.add(c),true),contains:(c:string)=>classes.has(c)},
       setAttribute:(name:string,value:string)=>{attrs[name]=value;},removeAttribute:(name:string)=>{delete attrs[name];},querySelector:(selector:string)=>parts[selector]??=element(),
       appendChild:(child:any)=>{children.push(child);if(child.id)nodes[child.id]=child;},replaceChildren:vi.fn(()=>{children.length=0;}),
       remove:vi.fn(function(this:any){if(this.id)delete nodes[this.id];})};
@@ -17,7 +18,7 @@ function fixture() {
   nodes.cw=element();nodes.cwMsgs=element();nodes.cwComputerBtn=element();
   const frames:any[]=[];
   const context=createContext({S:{active:'cowork'},cwEnsure:()=>cw,cwActiveConv:()=>cw.convs.find((conv:any)=>conv.id===cw.active),cwConvMembers:(conv:any)=>cw.agents.filter((member:any)=>conv.memberIds.includes(member.id)),
-    $:(id:string)=>nodes[id],cwIcon:(name:string)=>'<svg>'+name+'</svg>',cwOpenDesktop:vi.fn(),cwAnimateChatBubbles:vi.fn(),
+    cwAgentById:(id:string)=>cw.agents.find((member:any)=>member.id===id),$:(id:string)=>nodes[id],cwIcon:(name:string)=>'<svg>'+name+'</svg>',cwOpenDesktop:vi.fn(),cwOpenDm:vi.fn(async()=>{}),cwRenderChat:vi.fn(),cwRenderWorkbench:vi.fn(),cwAnimateChatBubbles:vi.fn(),
     window:{matchMedia:()=>({matches:true})},document:{createElement:(tag:string)=>{const node=element();if(tag==='iframe')frames.push(node);return node;}},api:vi.fn()});
   new Script(COWORK_COMPUTER_JS).runInContext(context);
   return {context,cw,agent,nodes,frames};
@@ -112,5 +113,42 @@ describe('side-docked computer',()=>{
     f.context.cwRenderComputerActivity();
     expect(f.nodes.cw.children.filter((node:any)=>node===card)).toHaveLength(1);
     expect(f.frames).toHaveLength(1);
+  });
+  it('allows dismissing a private-computer dock and keeps Agent Gitu branding + mobile-safe expand CSS',()=>{
+    const f=fixture();f.cw.busy=true;f.cw.progresses=[{agentId:'gitu',tool:'desktop_screenshot'}];f.context.cwRenderComputerActivity();
+    const card=f.nodes.cwInlineComputer;
+    expect(card.innerHTML).toContain('/brand/agent-gitu-mark.svg');
+    const close=card.querySelector('[data-close-browser]');
+    expect(close.hidden).toBe(false);
+    close.onclick();
+    expect(f.nodes.cwInlineComputer).toBeUndefined();
+    expect(f.cw.computerDockDismissed).toBeTruthy();
+    f.context.cwRenderComputerActivity();
+    expect(f.nodes.cwInlineComputer).toBeUndefined();
+    expect(COWORK_COMPUTER_CSS).toContain('border-radius:24px');
+    expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock.cw-browser-expanded { position:fixed; inset:12px;');
+    expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock,.cw-computer-dock.cw-browser-expanded { position:absolute; inset:0; width:100%;');
+  });
+  it('resets expanded browser state when switching to a private-computer dock and toggles cwOpenBrowser cleanly',async()=>{
+    const f=fixture();
+    f.agent.useHostComputer=true;
+    f.cw.workbench={open:true};
+    await f.context.cwOpenBrowser('gitu');
+    expect(f.cw.workbench.open).toBe(false);
+    expect(f.context.cwRenderWorkbench).toHaveBeenCalledOnce();
+    const card=f.nodes.cwInlineComputer;
+    const expandBtn=card.querySelector('[data-expand-computer]');
+    expandBtn.onclick();
+    expect(card.classList.contains('cw-browser-expanded')).toBe(true);
+    expect(expandBtn.querySelector('span').textContent).toBe('Collapse');
+    f.agent.useHostComputer=false;f.cw.inlineBrowser=null;f.cw.busy=true;f.cw.progresses=[{agentId:'gitu',tool:'desktop_screenshot'}];
+    f.context.cwRenderComputerActivity();
+    expect(card.classList.contains('cw-browser-expanded')).toBe(false);
+    expect(expandBtn.querySelector('span').textContent).toBe('Expand');
+    f.agent.useHostComputer=true;
+    await f.context.cwOpenBrowser('gitu');
+    expect(f.nodes.cwInlineComputer).toBeDefined();
+    await f.context.cwOpenBrowser('gitu');
+    expect(f.nodes.cwInlineComputer).toBeUndefined();
   });
 });

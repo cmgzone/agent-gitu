@@ -1,5 +1,16 @@
 export const REPORT_DETAILS_CSS = String.raw`
   #toolPanel.run-side { inset:12px auto 12px 12px; width:min(400px,calc(100vw - 24px)); border:1px solid color-mix(in srgb,var(--card) 46%,transparent); border-radius:24px; background:color-mix(in srgb,var(--card) 78%,transparent); box-shadow:0 18px 60px -24px rgba(18,44,70,.3); backdrop-filter:blur(28px) saturate(1.15); -webkit-backdrop-filter:blur(28px) saturate(1.15); overflow:hidden; animation:taskDetailsEnter .3s cubic-bezier(.22,1,.36,1); }
+  #toolPanel .tool-panel-brand { display:none; width:22px; height:22px; border-radius:6px; flex:none; }
+  #toolPanel[data-kind=browser] .tool-panel-brand { display:block; }
+  #toolPanel .tool-panel-expand { margin-left:auto; border:1px solid var(--border2); border-radius:999px; background:var(--card); color:var(--text); font:inherit; font-size:11.5px; font-weight:500; padding:5px 11px; cursor:pointer; }
+  #toolPanel .tool-panel-expand:hover { border-color:#159AF5; background:var(--hover); }
+  #toolPanel .tool-panel-expand:not([hidden]) + .close { margin-left:4px; }
+  #toolPanel.run-side[data-kind=browser] { left:auto; right:12px; top:12px; bottom:12px; width:min(560px,calc(100vw - 24px)); border:1px solid color-mix(in srgb,#159AF5 26%,var(--border2)); box-shadow:0 24px 72px -20px rgba(4,10,26,.48); }
+  #toolPanel.run-side[data-kind=browser]::before { content:''; position:absolute; inset:0 0 auto; height:2px; background:linear-gradient(90deg,#19D8F4,#159AF5 55%,#315CFF); pointer-events:none; z-index:2; }
+  #toolPanel[data-kind=browser] .side-body { padding:0; overflow:hidden; display:flex; flex-direction:column; }
+  .tool-browser-frame { flex:1; width:100%; height:100%; min-height:0; border:0; display:block; background:var(--bg); }
+  #toolPanel.run-side[data-kind=browser][data-expanded=true] { inset:12px; width:auto; max-width:none; z-index:10020; }
+  @media(max-width:720px) { #toolPanel.run-side[data-kind=browser] { inset:0; width:100%; border-radius:0; } #toolPanel[data-kind=browser] .tool-panel-expand { display:none; } }
   #toolPanel .side-panel-head { min-height:62px; padding:12px 18px; border-bottom:1px solid color-mix(in srgb,var(--border) 45%,transparent); font-size:14px; font-weight:600; letter-spacing:-.015em; background:transparent; }
   #toolPanel .side-panel-head .close { width:34px; height:34px; border-radius:50%; display:grid; place-items:center; transition:background-color .18s,transform .18s; }
   #toolPanel .side-panel-head .close:active { transform:scale(.94); }

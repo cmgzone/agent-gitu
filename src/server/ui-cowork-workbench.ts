@@ -38,6 +38,7 @@ export const COWORK_WORKBENCH_CSS = String.raw`
 
   /* ---- Side-by-Side Live Workbench (Canvas) ---- */
   .cw-workbench { width: min(460px, 44vw); flex: none; border-left: 1px solid var(--border); background: var(--card); display: flex; flex-direction: column; min-height: 0; z-index: 14; }
+  @media (min-width: 901px) { .cw-workbench { border: 1px solid var(--border); border-radius: 24px; margin-left: 10px; box-shadow: var(--shadow); overflow: hidden; } }
   .cw-workbench[hidden] { display: none !important; }
   .cw-workbench-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border); background: var(--card2); }
   .cw-workbench-head strong { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -686,6 +687,11 @@ export const COWORK_WORKBENCH_JS = String.raw`
         ts: new Date().toISOString()
       });
       wb.activeIndex = 0;
+    }
+    var cw = cwEnsure();
+    if (cw.inlineBrowser) {
+      cw.inlineBrowser = null;
+      if (typeof cwRenderComputerActivity === 'function') cwRenderComputerActivity();
     }
     wb.open = true;
     cwRenderWorkbench();

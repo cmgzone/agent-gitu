@@ -26,10 +26,10 @@ export function desktopView(agentId: string, chromeProfile = false): string {
   const endpoint = JSON.stringify(chromeProfile ? '/api/chrome-profile/vnc' : '/api/cowork/agents/' + encodeURIComponent(agentId) + '/computer/vnc');
   const audioEndpoint = JSON.stringify(chromeProfile ? '/api/chrome-profile/audio' : '/api/cowork/agents/' + encodeURIComponent(agentId) + '/computer/audio');
   const inputEndpoint = JSON.stringify(chromeProfile ? '/api/chrome-profile' : '/api/cowork/agents/' + encodeURIComponent(agentId) + '/computer');
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Shared desktop</title><style>html,body,#screen{width:100%;height:100%;margin:0;overflow:hidden;background:#151821}#message{position:fixed;inset:0;display:grid;place-items:center;color:#c3c6d1;font:14px system-ui;pointer-events:none}#message[hidden]{display:none}${DESKTOP_TOUCH_CSS}</style></head><body><div id="screen"></div><div id="message">Connecting to live desktop…</div>${DESKTOP_TOUCH_HTML}<script type="module">
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Agent Gitu Computer</title><style>html,body,#screen{width:100%;height:100%;margin:0;overflow:hidden;background:radial-gradient(90% 60% at 50% 0%,rgba(21,154,245,.14),transparent 55%),#071127}#message{position:fixed;inset:0;display:grid;place-items:center;padding:20px;color:#dbe7ff;font:14px/1.45 system-ui,-apple-system,sans-serif;pointer-events:none;background:radial-gradient(80% 55% at 50% 25%,rgba(25,216,244,.12),transparent 60%),#071127}#message[hidden]{display:none}.dv-card{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;max-width:320px}.dv-mark{width:54px;height:54px;border-radius:16px;padding:3px;background:linear-gradient(155deg,#142B62,#071127);border:1px solid rgba(58,120,255,.4);box-shadow:0 16px 36px -12px rgba(21,154,245,.55)}.dv-mark svg{width:100%;height:100%;display:block}.dv-title{font-size:15px;font-weight:600;letter-spacing:-.01em;color:#f4f8ff}.dv-sub{font-size:12.5px;color:#9db2d4}.dv-bar{width:140px;height:3px;border-radius:999px;background:rgba(58,120,255,.22);overflow:hidden;margin-top:4px}.dv-bar i{display:block;width:45%;height:100%;border-radius:999px;background:linear-gradient(90deg,#19D8F4,#159AF5,#46E68A);animation:dvSlide 1.4s ease-in-out infinite}@keyframes dvSlide{0%{transform:translateX(-110%)}100%{transform:translateX(240%)}}${DESKTOP_TOUCH_CSS}</style></head><body><div id="screen"></div><div id="message"><div class="dv-card"><div class="dv-mark"><svg viewBox="0 0 256 256" aria-hidden="true"><defs><linearGradient id="dv-s" x1="24" y1="20" x2="232" y2="236" gradientUnits="userSpaceOnUse"><stop stop-color="#142B62"/><stop offset="1" stop-color="#071127"/></linearGradient><linearGradient id="dv-b" x1="68" y1="72" x2="194" y2="190" gradientUnits="userSpaceOnUse"><stop stop-color="#19D8F4"/><stop offset=".48" stop-color="#159AF5"/><stop offset="1" stop-color="#315CFF"/></linearGradient></defs><rect width="256" height="256" rx="56" fill="url(#dv-s)"/><path d="M190 68H105L68 105v46l37 37h85v-35h-61" fill="none" stroke="url(#dv-b)" stroke-width="25" stroke-linecap="round" stroke-linejoin="round"/><path d="m101 111 27 18-27 18" fill="none" stroke="#F4FCFF" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/><circle cx="191" cy="153" r="10" fill="#46E68A"/></svg></div><strong class="dv-title">Agent Gitu Computer</strong><span id="messageText" class="dv-sub">Connecting to live desktop…</span><span class="dv-bar" aria-hidden="true"><i></i></span></div></div>${DESKTOP_TOUCH_HTML}<script type="module">
 import RFB from '/api/desktop-assets/core/rfb.js';
 let rfb, activeSocket, audioSocket, audioCtx, audioTime=0, audioCarry, timer, frames, monitorTimer, closed=false;
-const message=document.getElementById('message'),screen=document.getElementById('screen');
+const message=document.getElementById('message'),messageText=document.getElementById('messageText')||message,screen=document.getElementById('screen');
 const options=new URLSearchParams(location.search),diagnostic=options.has('diagnostic');
 const preview=options.get('preview')==='1';
 const humanInputEndpoint=${inputEndpoint};
@@ -87,7 +87,7 @@ function teachBadge(){
   if(!teachOn)return;
   if(!badge){
     badge=document.createElement('div');
-    badge.style.cssText='position:fixed;left:12px;top:12px;z-index:20;display:flex;align-items:center;gap:8px;padding:7px 13px;border-radius:999px;background:#171624e8;color:#fff;font:12px system-ui;pointer-events:none;box-shadow:0 4px 14px #0006';
+    badge.style.cssText='position:fixed;left:12px;top:12px;z-index:20;display:flex;align-items:center;gap:8px;padding:7px 13px;border-radius:999px;background:#071127e8;border:1px solid rgba(58,120,255,.45);color:#fff;font:12px system-ui;pointer-events:none;box-shadow:0 8px 24px #040a1a80';
     badge.innerHTML='<span style="width:8px;height:8px;border-radius:50%;background:#f43f5e"></span><span data-teach-label>Recording — Teacher Mode</span>';
     document.body.appendChild(badge);
   }
@@ -198,8 +198,8 @@ function connect(){
       requests++;
     },40);
   });
-  rfb.addEventListener('disconnect',()=>{stopFrames();stopAudio();touchControls?.disconnected();if(closed)return;message.hidden=false;message.textContent='Reconnecting to desktop…';status('Reconnecting…');timer=setTimeout(connect,2000);});
-  rfb.addEventListener('securityfailure',()=>{stopAudio();message.hidden=false;message.textContent='Desktop access was rejected.';status(message.textContent);});
+  rfb.addEventListener('disconnect',()=>{stopFrames();stopAudio();touchControls?.disconnected();if(closed)return;message.hidden=false;messageText.textContent='Reconnecting to desktop…';status('Reconnecting…');timer=setTimeout(connect,2000);});
+  rfb.addEventListener('securityfailure',()=>{stopAudio();message.hidden=false;messageText.textContent='Desktop access was rejected.';status(messageText.textContent);});
 }
 addEventListener('pagehide',()=>{closed=true;touchControls?.close();clearTimeout(timer);clearInterval(monitorTimer);stopFrames();stopAudio();try{audioCtx?.close?.();}catch{}rfb?.disconnect();});
 connect();

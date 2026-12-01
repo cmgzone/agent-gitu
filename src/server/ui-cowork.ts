@@ -46,26 +46,17 @@ export const COWORK_CSS = String.raw`
   .cw-message-status, .cw-message-refs { font-size: 11px; color: var(--muted); }
   .cw-message-status.failed { color: var(--err); }
   .cw-desktop-dialog .box { width: min(1320px, calc(100vw - 32px)); max-width: none; height: min(860px, calc(100dvh - 32px)); max-height: calc(100dvh - 32px); }
-  .cw-desktop-screen { display: flex; flex: 1; align-items: center; justify-content: center; min-height: 0; background: #151821; overflow: hidden; }
+  .cw-desktop-screen { display: flex; flex: 1; align-items: center; justify-content: center; min-height: 0; background: #071127; overflow: hidden; }
   .cw-desktop-screen iframe { display: block; width: 100%; height: 100%; border: 0; }
   .cw-desktop-screen iframe[hidden] { display: none; }
   .cw-desktop-placeholder { padding: 48px 24px; text-align: center; color: #c3c6d1; max-width: 520px; }
   .cw-desktop-toolbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 16px; }
   .cw-desktop-status { flex: 1; min-width: 180px; color: var(--muted); font-size: 12px; }
-  .cw-desktop-dialog .box { background: #171624; color: #efeafa; border: 1px solid #b29bff26; border-radius: 20px; box-shadow: 0 24px 100px #05040c88; overflow: hidden; }
-  .cw-desktop-dialog .bar { background: #211e31; border-bottom: 1px solid #c4b5fd1a; padding: 12px 16px; }
-  .cw-desktop-dialog .btn { background: #2a263b; border: 1px solid #c4b5fd24; color: #eee9fb; border-radius: 10px; padding: 8px 11px; font-size: 12px; }
-  .cw-desktop-dialog .btn:hover { background: #3a3154; }
-  .cw-desktop-dialog .btn:focus-visible { outline: 2px solid #b5a0f4; outline-offset: 2px; }
-  .cw-desktop-toolbar { background: #211e31; gap: 6px; padding: 10px 14px; }
-  .cw-desktop-status { color: #c6bed8; min-width: 140px; }
-  .cw-desktop-dialog .chip { color: #c6bed8; background: #ffffff05; border-color: #c4b5fd24; }
-  .cw-desktop-handoff { padding: 10px 16px; background: #7660ba28; border-bottom: 1px solid #bba7ff24; color: #e2d8fc; font-size: 13px; }
+  .cw-desktop-handoff { padding: 10px 16px; background: var(--selected); border-bottom: 1px solid var(--border); color: var(--text); font-size: 13px; }
   .cw-desktop-handoff[hidden] { display: none; }
   .cw-desktop-handoff b { margin-right: 10px; }
-  .cw-desktop-dialog [data-control] { background: #7660ba; border-color: #a993e1; }
   .cw-desktop-dialog .box:fullscreen { width: 100vw; height: 100dvh; max-height: none; border-radius: 0; }
-  @media(max-width:720px),(pointer:coarse) { .cw-desktop-dialog { padding:0;align-items:stretch; }.cw-desktop-dialog .box { width:100%;height:var(--desktop-visible-height,100dvh);max-height:var(--desktop-visible-height,100dvh);max-width:none;margin:0;border:0;border-radius:0; }.cw-desktop-dialog .bar { padding:6px max(8px,env(safe-area-inset-right)) 6px max(8px,env(safe-area-inset-left));gap:6px; }.cw-desktop-dialog .bar b { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px; }.cw-desktop-dialog .btn { min-height:44px;min-width:44px;font-size:13px;touch-action:manipulation; }.cw-desktop-toolbar { flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding:6px 8px max(6px,env(safe-area-inset-bottom)); }.cw-desktop-toolbar::-webkit-scrollbar{display:none}.cw-desktop-toolbar > * { flex:none;white-space:nowrap; }.cw-desktop-dialog [data-control] { order:-1;position:sticky;left:0;z-index:1;background:var(--text);color:var(--bg); }.cw-desktop-status { min-width:0;max-width:180px;overflow:hidden;text-overflow:ellipsis; }.cw-desktop-dialog .chip { display:none; }.cw-desktop-handoff { font-size:12px;padding:6px 10px;max-height:64px;overflow:auto; } }
+  @media(max-width:720px),(pointer:coarse) { .cw-desktop-dialog { padding:0;align-items:stretch; }.cw-desktop-dialog .box { width:100%;height:var(--desktop-visible-height,100dvh);max-height:var(--desktop-visible-height,100dvh);max-width:none;margin:0;border:0;border-radius:0; }.cw-desktop-dialog .bar { padding:6px max(8px,env(safe-area-inset-right)) 6px max(8px,env(safe-area-inset-left));gap:6px; }.cw-desktop-dialog .bar b { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px; }.cw-desktop-dialog .btn { min-height:44px;min-width:44px;font-size:13px;touch-action:manipulation; }.cw-desktop-toolbar { flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding:6px 8px max(6px,env(safe-area-inset-bottom)); }.cw-desktop-toolbar::-webkit-scrollbar{display:none}.cw-desktop-toolbar > * { flex:none;white-space:nowrap; }.cw-desktop-status { min-width:0;max-width:180px;overflow:hidden;text-overflow:ellipsis; }.cw-desktop-dialog .chip { display:none; }.cw-desktop-handoff { font-size:12px;padding:6px 10px;max-height:64px;overflow:auto; } }
   .cw-message-refs { margin-top: 6px; overflow-wrap: anywhere; }
   .cw-references > span { max-width: 280px; }
 
@@ -4244,6 +4235,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
   function cwOpenDesktop(agentId) {
     var cw = cwEnsure(), agent = cwAgentById(agentId);
     if (!agent) return;
+    cw.computerDockDismissed = null;
     if (agent.useHostComputer) { cwOpenBrowser(agentId); return; }
     if (cw.desktopSession && cw.desktopSession.agentId === agentId) { cw.desktopSession.focus(); return; }
     if (cw.closeDesktop) cw.closeDesktop();
@@ -4251,18 +4243,31 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     modal.className = 'modal cw-desktop-dialog';
     modal.setAttribute('role', 'dialog'); modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-label', agent.name + ' desktop');
-    modal.innerHTML = '<div class="box"><div class="bar"><b>' + esc(agent.name) + ' · Desktop</b><span style="flex:1"></span><button class="btn ghost" data-fullscreen>Fullscreen</button><button class="btn ghost" data-close>Close</button></div>' +
+    modal.innerHTML = '<div class="box"><div class="bar"><img class="cw-desktop-brand" src="/brand/agent-gitu-mark.svg" alt="" width="26" height="26"><div class="cw-desktop-title-wrap"><b>' + esc(agent.name) + ' · Desktop</b><span class="cw-desktop-badge">Agent Gitu Computer</span></div><button class="btn ghost" data-fullscreen>' + cwIcon('external') + '<span>Fullscreen</span></button><button class="btn ghost" data-close>' + cwIcon('close') + '<span>Close</span></button></div>' +
       '<div class="cw-desktop-handoff" data-handoff hidden><b>Your turn</b><span data-handoff-reason></span></div>' +
-      '<div class="cw-desktop-screen"><iframe data-desktop hidden title="' + esc(agent.name) + ' interactive Linux desktop" allow="clipboard-read; clipboard-write"></iframe><p class="cw-desktop-placeholder" data-placeholder>Connecting to this teammate’s desktop…</p></div>' +
-      '<div class="cw-desktop-toolbar"><span class="cw-desktop-status" role="status" data-status>Checking computer…</span><span class="chip">Shared computer</span><button class="btn" data-browser title="Regular Google Chrome for manual sign-in">Browser</button><button class="btn" data-agent_browser title="Browser used by the agent’s automated tools">Agent browser</button><button class="btn" data-files>Files</button><button class="btn" data-terminal>Terminal</button><button class="btn" data-control>Take control</button><button class="btn" data-teach title="Record a demonstration so this teammate can learn it as a skill">Teach me</button><button class="btn" data-sleep title="Pause the desktop and preserve open windows">Sleep</button><button class="btn" data-lock title="Sign out of this workspace on this device">Sign out</button><button class="btn" data-start>Start desktop</button><button class="btn ghost" data-stop>Stop</button></div></div>';
+      '<div class="cw-desktop-screen"><iframe data-desktop hidden title="' + esc(agent.name) + ' interactive Linux desktop" allow="clipboard-read; clipboard-write"></iframe><div class="cw-desktop-standby" data-standby><div class="cw-desktop-standby-mark"><img src="/brand/agent-gitu-mark.svg" alt="" width="44" height="44"></div><strong>Agent Gitu Private Desktop</strong><p class="cw-desktop-placeholder" data-placeholder>Connecting to this teammate’s desktop…</p></div></div>' +
+      '<div class="cw-desktop-toolbar"><div class="cw-desktop-status-wrap"><span class="cw-desktop-status-dot" data-status-dot data-state="idle"></span><span class="cw-desktop-status" role="status" data-status>Checking computer…</span></div><span class="chip">Shared computer</span><span class="cw-desktop-group"><button class="btn" data-browser title="Regular Google Chrome for manual sign-in">' + cwIcon('globe') + '<span>Browser</span></button><button class="btn" data-agent_browser title="Browser used by the agent’s automated tools">' + cwIcon('panel') + '<span>Agent browser</span></button><button class="btn" data-files>' + cwIcon('folder') + '<span>Files</span></button><button class="btn" data-terminal>' + cwIcon('terminal') + '<span>Terminal</span></button></span><span class="cw-desktop-group"><button class="btn" data-control>' + cwIcon('user') + '<span>Take control</span></button><button class="btn" data-teach title="Record a demonstration so this teammate can learn it as a skill">' + cwIcon('bolt') + '<span>Teach me</span></button></span><span class="cw-desktop-group"><button class="btn" data-sleep title="Pause the desktop and preserve open windows">' + cwIcon('clock') + '<span>Sleep</span></button><button class="btn" data-lock title="Sign out of this workspace on this device">' + cwIcon('lock') + '<span>Sign out</span></button><button class="btn" data-start>' + cwIcon('play') + '<span>Start desktop</span></button><button class="btn ghost" data-stop>' + cwIcon('stop') + '<span>Stop</span></button></span></div></div>';
     var chatTheme=$('cwChat');
     if(chatTheme&&typeof getComputedStyle==='function'){var computed=getComputedStyle(chatTheme);['--accent','--selected','--cw-sidebar-tint'].forEach(function(property){modal.style.setProperty(property,computed.getPropertyValue(property));});}
     cwThemeElement(modal,agent);
     document.body.appendChild(modal);
-    var screen = modal.querySelector('[data-desktop]'), placeholder = modal.querySelector('[data-placeholder]');
-    var status = modal.querySelector('[data-status]'), start = modal.querySelector('[data-start]'), stop = modal.querySelector('[data-stop]');
+    var screen = modal.querySelector('[data-desktop]'), standby = modal.querySelector('[data-standby]'), placeholder = modal.querySelector('[data-placeholder]');
+    var status = modal.querySelector('[data-status]'), statusDot = modal.querySelector('[data-status-dot]'), start = modal.querySelector('[data-start]'), stop = modal.querySelector('[data-stop]'), controlBtn = modal.querySelector('[data-control]');
     var controller = new AbortController(), timer = null, closed = false, pending = false, queuedAction = null, host = agent.useHostComputer, userControl = false, controlPending = false, controlRevision = 0, lastComputer = null, streamState = 'Connecting to live desktop…';
     var endpoint = '/api/cowork/agents/' + encodeURIComponent(agentId) + '/computer';
+    function setBtnLabel(btn, text) {
+      if (!btn) return;
+      var span = btn.querySelector('span');
+      if (span) span.textContent = text;
+      else btn.textContent = text;
+    }
+    function syncStatusDot(computer) {
+      if (!statusDot) return;
+      if (computer && computer.control === 'user') statusDot.setAttribute('data-state', 'handoff');
+      else if (computer && computer.state === 'running') statusDot.setAttribute('data-state', 'live');
+      else if (computer && computer.state === 'starting') statusDot.setAttribute('data-state', 'starting');
+      else statusDot.setAttribute('data-state', 'idle');
+    }
     function sizeDesktop() {
       var height = window.visualViewport?.height || window.innerHeight;
       if (height > 0) modal.style.setProperty('--desktop-visible-height', Math.round(height) + 'px');
@@ -4297,7 +4302,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     async function changeControl(action) {
       if (closed || host || controlPending) return false;
       controlPending = true; controlRevision++;
-      modal.querySelector('[data-control]').disabled = true;
+      controlBtn.disabled = true;
       status.textContent = action === 'take-control' ? 'Giving you control…' : 'Returning control to the agent…';
       if (action === 'return-control') screen.contentWindow?.postMessage({ type: 'gitu-desktop-control', action: 'privacy' }, window.location.origin);
       try {
@@ -4312,7 +4317,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         return false;
       } finally {
         controlPending = false;
-        if (!closed) modal.querySelector('[data-control]').disabled = host || lastComputer?.state !== 'running';
+        if (!closed) controlBtn.disabled = host || lastComputer?.state !== 'running';
       }
     }
     async function launch(app) {
@@ -4327,21 +4332,28 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       lastComputer = computer;
       host = Boolean(computer.useHostComputer);
       ['browser', 'agent_browser', 'files', 'terminal', 'control', 'sleep'].forEach(function (app) { modal.querySelector('[data-' + app + ']').disabled = host || computer.state !== 'running'; });
+      teachButton.disabled = !teaching && (host || computer.state !== 'running');
       userControl = computer.control === 'user';
-      modal.querySelector('[data-control]').disabled = controlPending || host || computer.state !== 'running';
-      modal.querySelector('[data-control]').textContent = userControl ? 'Return to agent' : 'Take control';
+      controlBtn.disabled = controlPending || host || computer.state !== 'running';
+      controlBtn.setAttribute('data-active', String(userControl));
+      setBtnLabel(controlBtn, userControl ? 'Return to agent' : 'Take control');
       modal.querySelector('[data-handoff]').hidden = !userControl;
       modal.querySelector('[data-handoff-reason]').textContent = computer.handoff?.reason || 'The agent is waiting while you use the computer. Return control when finished.';
-      start.textContent = host ? 'Use private desktop' : computer.state === 'sleeping' ? 'Wake desktop' : computer.state === 'unavailable' ? 'Retry startup' : 'Start desktop';
+      setBtnLabel(start, host ? 'Use private desktop' : computer.state === 'sleeping' ? 'Wake desktop' : computer.state === 'unavailable' ? 'Retry startup' : 'Start desktop');
       start.disabled = !host && (computer.state === 'starting' || computer.state === 'running');
       stop.disabled = host || (computer.state !== 'starting' && computer.state !== 'running' && computer.state !== 'sleeping');
       status.textContent = host ? 'Using My computer' : computer.state === 'running' ? streamState : computer.state;
+      syncStatusDot(computer);
       if (host || computer.state !== 'running') {
-        disconnect(); placeholder.hidden = false;
+        disconnect();
+        if (standby) standby.hidden = false;
+        placeholder.hidden = false;
         placeholder.textContent = host ? 'Give this teammate its own Linux desktop with a private browser and workspace. Its next tasks will use that private computer.' : computer.error || (computer.state === 'sleeping' ? 'Sleeping. Your apps and open windows are preserved. Wake the desktop to continue.' : computer.state === 'starting' ? 'Starting the private desktop. First startup may take several minutes.' : 'Start this teammate’s private desktop to view its screen.');
       } else {
         if (!screen.getAttribute('src')) screen.src = endpoint + '/view';
-        screen.hidden = false; placeholder.hidden = true;
+        screen.hidden = false;
+        if (standby) standby.hidden = true;
+        placeholder.hidden = true;
       }
       cwRenderComputerActivity();
     }
@@ -4359,7 +4371,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         cwSetAgentComputer(agentId, d && d.computer);
         if (d && d.computer) update(d.computer);
       } catch (e) {
-        if (!closed && (action || (revision === controlRevision && !controlPending))) { status.textContent = e.message || 'Desktop connection unavailable'; start.disabled = false; if (screen.hidden) { placeholder.hidden = false; placeholder.textContent = status.textContent; } }
+        if (!closed && (action || (revision === controlRevision && !controlPending))) { status.textContent = e.message || 'Desktop connection unavailable'; start.disabled = false; if (screen.hidden) { if (standby) standby.hidden = false; placeholder.hidden = false; placeholder.textContent = status.textContent; } }
       } finally {
         pending = false;
         if (!closed) { var nextAction = queuedAction; queuedAction = null; timer = setTimeout(function () { refresh(nextAction); }, nextAction ? 0 : 3000); }
@@ -4372,10 +4384,11 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     start.onclick = function () { refresh(host ? 'use-private' : 'start'); };
     stop.onclick = function () { disconnect(); refresh('stop'); };
     ['browser', 'agent_browser', 'files', 'terminal'].forEach(function (app) { modal.querySelector('[data-' + app + ']').onclick = function () { launch(app); }; });
-    modal.querySelector('[data-control]').onclick = function () { return changeControl(userControl ? 'return-control' : 'take-control'); };
+    controlBtn.onclick = function () { return changeControl(userControl ? 'return-control' : 'take-control'); };
     // Teacher Mode: the user demonstrates on the live desktop while this panel
     // records. Done hands the recording to the agent for reflection.
     var teachButton = modal.querySelector('[data-teach]'), teaching = false, teachStarted = 0, teachTimer = null;
+    teachButton.disabled = host || (cwFindComputer(agentId)?.state !== 'running');
     function teachLabel() {
       if (!teaching) return 'Teach me';
       var secs = Math.max(0, Math.round((Date.now() - teachStarted) / 1000));
@@ -4386,7 +4399,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     }
     async function teachToggle() {
       if (teaching) {
-        teaching = false; clearInterval(teachTimer); teachTimer = null; teachButton.disabled = true; teachButton.textContent = 'Learning…';
+        teaching = false; clearInterval(teachTimer); teachTimer = null; teachButton.disabled = true; teachButton.setAttribute('data-recording', 'false'); setBtnLabel(teachButton, 'Learning…');
         // Flush the buffered packets BEFORE ending the episode. The view holds
         // events in a 400ms batch, so stopping first would drop the last click.
         // Await its acknowledgement, with a timeout so a stuck view cannot
@@ -4407,7 +4420,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
           toast('Learning from your demonstration…');
           status.textContent = 'Learning from your demonstration…';
         } catch (e) { if (!closed) status.textContent = e.message || 'Could not finish the demonstration'; }
-        finally { teachButton.disabled = false; teachButton.textContent = 'Teach me'; }
+        finally { teachButton.disabled = host || (lastComputer?.state !== 'running'); teachButton.setAttribute('data-recording', 'false'); setBtnLabel(teachButton, 'Teach me'); }
         return;
       }
       teachButton.disabled = true;
@@ -4417,9 +4430,10 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         teaching = true; teachStarted = Date.now();
         cwSetAgentComputer(agentId, started && started.computer); if (started && started.computer) update(started.computer);
         screen.contentWindow?.postMessage({ type: 'gitu-desktop-control', action: 'teach-start' }, window.location.origin);
-        teachButton.textContent = teachLabel();
+        teachButton.setAttribute('data-recording', 'true');
+        setBtnLabel(teachButton, teachLabel());
         teachTimer = setInterval(function () {
-          teachButton.textContent = teachLabel();
+          setBtnLabel(teachButton, teachLabel());
           // A quarter-hour demonstration is almost certainly forgotten.
           if (Date.now() - teachStarted > 15 * 60 * 1000) { clearInterval(teachTimer); teachTimer = null; void teachToggle(); }
         }, 1000);
@@ -4427,7 +4441,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         focusDesktop();
       } catch (e) {
         if (!closed) status.textContent = e.message || 'Could not start recording';
-      } finally { if (!teaching) teachButton.disabled = false; }
+      } finally { if (!teaching) { teachButton.disabled = host || (lastComputer?.state !== 'running'); teachButton.setAttribute('data-recording', 'false'); } }
     }
     teachButton.onclick = function () { return teachToggle(); };
     modal.querySelector('[data-sleep]').onclick = function () { disconnect(); refresh('sleep'); };

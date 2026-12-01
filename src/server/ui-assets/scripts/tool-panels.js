@@ -4,6 +4,10 @@
     var panel = $('toolPanel');
     if (!panel || panel.hidden) return;
     panel.hidden = true;
+    panel.removeAttribute('data-kind');
+    panel.removeAttribute('data-expanded');
+    var expandBtn = $('toolPanelExpand');
+    if (expandBtn) expandBtn.hidden = true;
     S.panelKind = '';
     stopBrowserPoll();
     renderSidebar();
@@ -17,7 +21,16 @@
     stopBrowserPoll();
     S.panelKind = kind;
     panel.hidden = false;
-    $('toolPanelTitle').textContent = kind === 'browser' ? 'Browser' : kind === 'git' ? 'Git' : kind==='files'?'Files & details':'Task details';
+    panel.setAttribute('data-kind', kind);
+    panel.removeAttribute('data-expanded');
+    $('toolPanelTitle').textContent = kind === 'browser' ? 'Agent Gitu Browser' : kind === 'git' ? 'Git' : kind==='files'?'Files & details':'Task details';
+    var expandBtn = $('toolPanelExpand');
+    if (expandBtn) {
+      expandBtn.hidden = kind !== 'browser';
+      expandBtn.textContent = 'Expand';
+      expandBtn.setAttribute('aria-expanded', 'false');
+      expandBtn.onclick = function () { var next = panel.getAttribute('data-expanded') !== 'true'; if (next) panel.setAttribute('data-expanded', 'true'); else panel.removeAttribute('data-expanded'); expandBtn.textContent = next ? 'Collapse' : 'Expand'; expandBtn.setAttribute('aria-expanded', String(next)); };
+    }
     $('sideBody').innerHTML = '';
     $('sideBody')._runFilesSignature=null;
     toggleMobileNav(false);
@@ -181,7 +194,7 @@
 
   function showBrowserPanel() {
     stopBrowserPoll();
-    $('sideBody').innerHTML='<iframe title="Workspace browser" src="/api/server-browser/workspace/view" style="width:100%;height:75dvh;border:0;border-radius:12px"></iframe>';
+    $('sideBody').innerHTML='<iframe title="Workspace browser" src="/api/server-browser/workspace/view" class="tool-browser-frame"></iframe>';
   }
   function showChatBrowser() {
     // The browser lives in the side panel so the transcript never reflows around it.

@@ -126,8 +126,19 @@ describe('side-docked computer',()=>{
     f.context.cwRenderComputerActivity();
     expect(f.nodes.cwInlineComputer).toBeUndefined();
     expect(COWORK_COMPUTER_CSS).toContain('border-radius:24px');
+    expect(COWORK_COMPUTER_CSS).toContain('-webkit-line-clamp:2');
+    expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock[data-modal-open=true]');
     expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock.cw-browser-expanded { position:fixed; inset:12px;');
     expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock,.cw-computer-dock.cw-browser-expanded { position:absolute; inset:0; width:100%;');
+  });
+  it('marks the dock as modal-open when cw.desktopSession is active',()=>{
+    const f=fixture();f.cw.busy=true;f.cw.progresses=[{agentId:'gitu',tool:'desktop_input'}];f.context.cwRenderComputerActivity();
+    const card=f.nodes.cwInlineComputer;
+    expect(card.attrs['data-modal-open']).toBe('false');
+    f.cw.desktopSession={agentId:'gitu'};f.context.cwRenderComputerActivity();
+    expect(card.attrs['data-modal-open']).toBe('true');
+    f.cw.desktopSession=null;f.context.cwRenderComputerActivity();
+    expect(card.attrs['data-modal-open']).toBe('false');
   });
   it('resets expanded browser state when switching to a private-computer dock and toggles cwOpenBrowser cleanly',async()=>{
     const f=fixture();

@@ -1,17 +1,64 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="2560" height="1600" viewBox="0 0 2560 1600">
   <defs>
-    <linearGradient id="night" x2="1" y2="1"><stop stop-color="#101429"/><stop offset=".5" stop-color="#191b37"/><stop offset="1" stop-color="#2d2047"/></linearGradient>
-    <radialGradient id="light"><stop stop-color="#ad91ef" stop-opacity=".55"/><stop offset="1" stop-color="#7251d1" stop-opacity="0"/></radialGradient>
-    <linearGradient id="wave" x1="0" y1="0" x2="1" y2=".8"><stop stop-color="#8062d0"/><stop offset=".4" stop-color="#ab95e4"/><stop offset="1" stop-color="#493576"/></linearGradient>
-    <linearGradient id="edge" x2="1"><stop stop-color="#b8adf7" stop-opacity=".05"/><stop offset=".5" stop-color="#e0d5ff" stop-opacity=".65"/><stop offset="1" stop-color="#ad91ef" stop-opacity=".05"/></linearGradient>
-    <linearGradient id="low" x1="0" y1="0" x2=".6" y2="1"><stop stop-color="#493477"/><stop offset="1" stop-color="#15162d"/></linearGradient>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#050b1a"/>
+      <stop offset=".52" stop-color="#0b1736"/>
+      <stop offset="1" stop-color="#0f2554"/>
+    </linearGradient>
+    <radialGradient id="cyanGlow" cx=".78" cy=".24" r=".55">
+      <stop stop-color="#19D8F4" stop-opacity=".28"/>
+      <stop offset=".55" stop-color="#159AF5" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#071127" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="greenGlow" cx=".88" cy=".78" r=".42">
+      <stop stop-color="#46E68A" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#071127" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ribbon1" x1="0" y1=".2" x2="1" y2=".9">
+      <stop stop-color="#112a63" stop-opacity=".88"/>
+      <stop offset=".48" stop-color="#159AF5" stop-opacity=".38"/>
+      <stop offset="1" stop-color="#091533" stop-opacity=".92"/>
+    </linearGradient>
+    <linearGradient id="ribbonEdge" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#19D8F4" stop-opacity=".08"/>
+      <stop offset=".52" stop-color="#19D8F4" stop-opacity=".68"/>
+      <stop offset="1" stop-color="#46E68A" stop-opacity=".42"/>
+    </linearGradient>
+    <linearGradient id="ribbon2" x1=".1" y1="0" x2=".9" y2="1">
+      <stop stop-color="#0b1d4a" stop-opacity=".95"/>
+      <stop offset=".6" stop-color="#1a479e" stop-opacity=".42"/>
+      <stop offset="1" stop-color="#060d1f" stop-opacity=".98"/>
+    </linearGradient>
+    <linearGradient id="markSurface" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#142B62"/>
+      <stop offset="1" stop-color="#071127"/>
+    </linearGradient>
+    <linearGradient id="markStroke" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#19D8F4"/>
+      <stop offset=".5" stop-color="#159AF5"/>
+      <stop offset="1" stop-color="#315CFF"/>
+    </linearGradient>
   </defs>
-  <path fill="url(#night)" d="M0 0h2560v1600H0z"/>
-  <ellipse cx="1920" cy="550" rx="1100" ry="850" fill="url(#light)"/>
-  <path d="M-180 1180C350 780 700 1400 1240 925S2060 410 2800 950v850H-180Z" fill="url(#wave)"/>
-  <path d="M-180 1180C350 780 700 1400 1240 925S2060 410 2800 950" fill="none" stroke="url(#edge)" stroke-width="3"/>
-  <path d="M-150 1450C560 1070 990 1650 1510 1160S2200 1050 2720 1220v580H-150Z" fill="url(#low)"/>
-  <path d="M-150 1450C560 1070 990 1650 1510 1160S2200 1050 2720 1220" fill="none" stroke="#a898d8" stroke-opacity=".2" stroke-width="2"/>
-  <g fill="#e5dcff" opacity=".35"><circle cx="420" cy="225" r="2"/><circle cx="835" cy="430" r="1.5"/><circle cx="1530" cy="185" r="2"/><circle cx="2220" cy="305" r="1.5"/><circle cx="1170" cy="570" r="1"/></g>
-  <g transform="translate(2260 124)" fill="none" stroke="#e0d5ff" stroke-width="5" opacity=".65"><rect width="112" height="112" rx="34"/><path d="M79 46a29 29 0 1 0 0 33V62H57" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <rect width="2560" height="1600" fill="url(#bg)"/>
+  <rect width="2560" height="1600" fill="url(#cyanGlow)"/>
+  <rect width="2560" height="1600" fill="url(#greenGlow)"/>
+  <path d="M-180 1160C360 760 740 1360 1280 910S2080 420 2780 920v860H-180Z" fill="url(#ribbon1)"/>
+  <path d="M-180 1160C360 760 740 1360 1280 910S2080 420 2780 920" fill="none" stroke="url(#ribbonEdge)" stroke-width="3"/>
+  <path d="M-140 1440C540 1050 980 1620 1520 1160S2210 1040 2740 1210v560H-140Z" fill="url(#ribbon2)"/>
+  <path d="M-140 1440C540 1050 980 1620 1520 1160S2210 1040 2740 1210" fill="none" stroke="#3A78FF" stroke-opacity=".28" stroke-width="2"/>
+  <g fill="#BFEFFF" opacity=".28">
+    <circle cx="440" cy="240" r="2.2"/><circle cx="880" cy="410" r="1.6"/>
+    <circle cx="1520" cy="195" r="2.2"/><circle cx="1960" cy="460" r="1.8"/>
+    <circle cx="1210" cy="560" r="1.4"/><circle cx="2320" cy="590" r="2"/>
+  </g>
+  <g transform="translate(2260 118)" opacity=".92">
+    <rect width="124" height="124" rx="28" fill="url(#markSurface)" stroke="#3A78FF" stroke-opacity=".35" stroke-width="2"/>
+    <g transform="translate(14 14) scale(0.375)">
+      <path d="M190 68H105L68 105v46l37 37h85v-35h-61" fill="none" stroke="url(#markStroke)" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="m101 111 27 18-27 18" fill="none" stroke="#F4FCFF" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="191" cy="153" r="11" fill="#46E68A"/>
+      <circle cx="191" cy="153" r="4.5" fill="#E9FFF3"/>
+    </g>
+  </g>
+  <text x="2322" y="274" text-anchor="middle" fill="#9DB9EA" opacity=".72" font-family="Inter, sans-serif" font-size="16" font-weight="600" letter-spacing="4">AGENT GITU</text>
 </svg>

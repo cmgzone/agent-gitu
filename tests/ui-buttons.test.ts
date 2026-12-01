@@ -1,6 +1,6 @@
 import { createContext, Script } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { UI_BUTTON_JS } from '../src/server/ui-buttons.js';
+import { UI_BUTTON_CSS, UI_BUTTON_JS } from '../src/server/ui-buttons.js';
 
 function controls() {
   const context = createContext({
@@ -8,8 +8,8 @@ function controls() {
     MutationObserver: class { observe() {} }, icon: (name: string) => `<svg data-icon="${name}"></svg>`,
   });
   new Script(UI_BUTTON_JS).runInContext(context);
-  function button(text: string, existing = false) {
-    return { textContent: text, matches: () => false, querySelector: () => existing ? { tagName: 'svg', setAttribute: vi.fn() } : null,
+  function button(text: string, existing = false, closestMatch = false) {
+    return { textContent: text, matches: () => false, closest: () => closestMatch ? {} : null, querySelector: () => existing ? { tagName: 'svg', setAttribute: vi.fn() } : null,
       getAttribute: () => null, setAttribute: vi.fn(), insertAdjacentHTML: vi.fn() };
   }
   return { context, button };
@@ -46,5 +46,18 @@ describe('Button icon decoration', () => {
       f.context.decorateActionButton(card);
       expect(card.insertAdjacentHTML).not.toHaveBeenCalled();
     }
+  });
+
+  it('preserves styled buttons inside the Computer UI, Desktop dialog, and Browser expand control', () => {
+    expect(UI_BUTTON_CSS).toContain('.cw-desktop-dialog *');
+    expect(UI_BUTTON_CSS).toContain('.cw-computer-dock *');
+    expect(UI_BUTTON_CSS).toContain('#toolPanel .tool-panel-expand');
+
+    const f = controls();
+    const controlBtn = f.button('Return to agent');
+    controlBtn.closest = (selector: string) =>
+      selector.includes('.cw-desktop-dialog') && selector.includes('.cw-computer-dock') ? {} : null;
+    f.context.decorateActionButton(controlBtn);
+    expect(controlBtn.insertAdjacentHTML).not.toHaveBeenCalled();
   });
 });

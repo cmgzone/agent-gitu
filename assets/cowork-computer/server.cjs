@@ -35,13 +35,15 @@ async function configureDesktop() {
     property('xfce4-panel', '/panels/panel-2/size', 'uint', '48'),
   ]);
   // XFCE's image loader can omit SVG support in minimal containers. Render the
-  // bundled vector once with the existing browser and use a native PNG backdrop.
-  const wallpaper = '/tmp/gitu-wallpaper.png';
+  // bundled vector once per wallpaper revision and use a native PNG backdrop.
+  const wallpaperSvg = fs.readFileSync('/computer/gitu-wallpaper.svg', 'utf8');
+  const wallpaperHash = require('node:crypto').createHash('sha256').update(wallpaperSvg).digest('hex').slice(0, 12);
+  const wallpaper = `/tmp/gitu-wallpaper-${wallpaperHash}.png`;
   if (!fs.existsSync(wallpaper)) {
     const renderer = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
     try {
       const page = await renderer.newPage({ viewport: { width: 2560, height: 1600 } });
-      await page.setContent(fs.readFileSync('/computer/gitu-wallpaper.svg', 'utf8'));
+      await page.setContent(wallpaperSvg);
       await page.addStyleTag({ content: 'html,body{margin:0}svg{display:block}' });
       await page.screenshot({ path: wallpaper });
     } finally { await renderer.close(); }
@@ -182,7 +184,7 @@ async function command(id, params) {
 async function browserPage(id) {
   if (cancelled.has(id)) throw new Error('Browser operation cancelled.');
   if (!browser) {
-    const context = await chromium.launchPersistentContext('/home/agent/browser', { ...(fs.existsSync('/usr/bin/google-chrome-stable') ? { channel: 'chrome' } : {}), headless: !process.env.DISPLAY, viewport: { width: 1280, height: 720 }, args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required', '--ignore-gpu-blocklist'] });
+    const context = await chromium.launchPersistentContext('/home/agent/browser', { ...(fs.existsSync('/usr/bin/google-chrome-stable') ? { channel: 'chrome' } : {}), headless: !process.env.DISPLAY, viewport: { width: 1280, height: 720 }, args: ['--no-sandbox', '--start-maximized', '--autoplay-policy=no-user-gesture-required', '--ignore-gpu-blocklist'] });
     browser = context;
     context.on('close', () => { if (browser === context) browser = undefined; });
   }
@@ -207,6 +209,7 @@ async function browse(id, p) {
       case 'navigate': {
         const url = new URL(p.url);
         if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Only HTTP(S) navigation is supported.');
+        await page.bringToFront().catch(() => {});
         await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
         break;
       }

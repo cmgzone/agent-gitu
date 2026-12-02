@@ -4269,8 +4269,32 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       else statusDot.setAttribute('data-state', 'idle');
     }
     function sizeDesktop() {
-      var height = window.visualViewport?.height || window.innerHeight;
-      if (height > 0) modal.style.setProperty('--desktop-visible-height', Math.round(height) + 'px');
+      var vw = window.visualViewport?.width || window.innerWidth;
+      var vh = window.visualViewport?.height || window.innerHeight;
+      if (vh > 0) modal.style.setProperty('--desktop-visible-height', Math.round(vh) + 'px');
+      var box = modal.querySelector('.box');
+      if (!box) return;
+      if (document.fullscreenElement === box || vw <= 720) {
+        box.style.width = '';
+        box.style.height = '';
+        return;
+      }
+      var bar = modal.querySelector('.bar');
+      var handoff = modal.querySelector('[data-handoff]');
+      var toolbar = modal.querySelector('.cw-desktop-toolbar');
+      function fit() {
+        var availW = Math.max(320, Math.min(1360, vw - 32));
+        var availH = Math.max(280, Math.min(920, vh - 32));
+        var chromeH = (bar ? bar.offsetHeight : 0) + (handoff && !handoff.hidden ? handoff.offsetHeight : 0) + (toolbar ? toolbar.offsetHeight : 0) + 2;
+        var maxScreenH = Math.max(200, availH - chromeH);
+        var maxScreenW = Math.max(320, availW - 2);
+        var screenH = Math.min(maxScreenH, maxScreenW / 1.6);
+        var screenW = Math.round(screenH * 1.6);
+        box.style.width = (screenW + 2) + 'px';
+        box.style.height = Math.min(availH, Math.round(screenH + chromeH)) + 'px';
+      }
+      fit();
+      fit();
     }
     function disconnect() {
       screen.hidden = true; screen.removeAttribute('src'); streamState = 'Connecting to live desktop…';
@@ -4279,6 +4303,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       if (document.fullscreenElement === modal.querySelector('.box')) document.exitFullscreen().catch(function () {});
       closed = true; clearTimeout(timer); controller.abort(); disconnect(); modal.remove();
       document.removeEventListener('keydown', keydown);
+      document.removeEventListener('fullscreenchange', sizeDesktop);
       window.removeEventListener('message', desktopMessage);
       window.removeEventListener('resize', sizeDesktop);
       window.visualViewport?.removeEventListener('resize', sizeDesktop);
@@ -4355,6 +4380,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         if (standby) standby.hidden = true;
         placeholder.hidden = true;
       }
+      sizeDesktop();
       cwRenderComputerActivity();
     }
     async function refresh(action) {
@@ -4454,6 +4480,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       else modal.querySelector('.box').requestFullscreen?.();
     };
     document.addEventListener('keydown', keydown);
+    document.addEventListener('fullscreenchange', sizeDesktop);
     window.addEventListener('message', desktopMessage);
     window.addEventListener('resize', sizeDesktop);
     window.visualViewport?.addEventListener('resize', sizeDesktop);

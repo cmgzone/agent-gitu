@@ -129,7 +129,9 @@ describe('side-docked computer',()=>{
     expect(COWORK_COMPUTER_CSS).toContain('-webkit-line-clamp:2');
     expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock[data-modal-open=true]');
     expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock.cw-browser-expanded { position:fixed; inset:12px;');
-    expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock,.cw-computer-dock.cw-browser-expanded { position:absolute; inset:0; width:100%;');
+    expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock[data-browser=true],.cw-computer-dock.cw-browser-expanded { position:absolute; inset:0; width:100%;');
+    expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock[data-browser=false] { position:absolute; top:68px; right:20px; width:min(410px,34vw); height:auto;');
+    expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock[data-browser=false] .cw-computer-preview { flex:none; display:block; width:100%; aspect-ratio:16/10; padding:0;');
   });
   it('marks the dock as modal-open when cw.desktopSession is active',()=>{
     const f=fixture();f.cw.busy=true;f.cw.progresses=[{agentId:'gitu',tool:'desktop_input'}];f.context.cwRenderComputerActivity();

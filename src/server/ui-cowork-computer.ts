@@ -30,22 +30,24 @@ export const COWORK_COMPUTER_CSS = String.raw`
   .cw-computer-preview { position:relative; flex:1; min-height:0; background:var(--bg); }
   .cw-computer-preview iframe { width:100%; height:100%; display:block; border:0; pointer-events:none; }
   .cw-computer-dock[data-browser=true] .cw-computer-preview iframe { pointer-events:auto; }
-  .cw-computer-dock[data-browser=false] .cw-computer-preview { flex:none; display:block; padding:14px; background:radial-gradient(120% 80% at 50% 0%,rgba(25,216,244,.14),transparent 58%),linear-gradient(180deg,#0c1730 0%,#071127 100%); }
-  .cw-computer-dock[data-browser=false] .cw-computer-preview iframe { width:100%; height:auto; aspect-ratio:16/10; border-radius:14px; border:1px solid rgba(58,120,255,.34); box-shadow:0 20px 44px -18px rgba(0,0,0,.75),0 0 0 1px rgba(25,216,244,.12); background:#071127; }
-  .cw-computer-foot { flex:1; min-height:0; display:flex; flex-direction:column; justify-content:flex-start; gap:12px; padding:16px 14px; border-top:1px solid var(--border); background:var(--card); font-size:12px; color:var(--muted); overflow-y:auto; }
-  .cw-computer-foot-status { display:inline-flex; align-items:center; gap:7px; min-width:0; color:var(--text); font-weight:600; font-size:12.5px; }
+  .cw-computer-dock[data-browser=false] { position:absolute; top:68px; right:20px; width:min(410px,34vw); height:auto; align-self:auto; margin:0; border-radius:20px; box-shadow:0 22px 60px -16px rgba(4,10,26,.6); z-index:24; }
+  .cw-computer-dock[data-browser=false] .cw-computer-preview { flex:none; display:block; width:100%; aspect-ratio:16/10; padding:0; background:#071127; }
+  .cw-computer-dock[data-browser=false] .cw-computer-preview iframe { width:100%; height:100%; aspect-ratio:auto; border:0; border-radius:0; box-shadow:none; background:#071127; }
+  .cw-computer-foot { flex:none; display:flex; flex-direction:row; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px; border-top:1px solid var(--border); background:var(--card2); font-size:12px; color:var(--muted); }
+  .cw-computer-foot-status { display:inline-flex; align-items:center; gap:7px; min-width:0; color:var(--text); font-weight:600; font-size:12px; }
+  .cw-computer-foot-status span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .cw-computer-foot-status i { width:7px; height:7px; border-radius:50%; background:#46E68A; box-shadow:0 0 6px #46E68A; flex:none; }
   .cw-computer-dock[data-handoff=true] .cw-computer-foot-status i { background:#f59e0b; box-shadow:0 0 6px #f59e0b; }
-  .cw-computer-foot-copy { margin:0; font-size:11.5px; line-height:1.5; color:var(--muted); }
-  .cw-computer-foot [data-foot-open] { width:100%; min-height:38px; background:linear-gradient(135deg,#159AF5,#315CFF); color:#fff; border-color:transparent; box-shadow:0 6px 16px -6px rgba(21,154,245,.6); font-weight:600; }
+  .cw-computer-foot [data-foot-open] { flex:none; width:auto; min-height:32px; padding:6px 12px; background:linear-gradient(135deg,#159AF5,#315CFF); color:#fff; border-color:transparent; box-shadow:0 6px 16px -6px rgba(21,154,245,.6); font-weight:600; }
   .cw-computer-foot [data-foot-open]:hover { filter:brightness(1.06); background:linear-gradient(135deg,#159AF5,#315CFF); border-color:transparent; color:#fff; }
   .cw-computer-dock[data-browser=true] header > div { min-width:0; }
   .cw-computer-dock[data-browser=true] header p { display:none; }
   .cw-computer-dock.cw-browser-expanded { position:fixed; inset:12px; width:auto; height:auto; margin:0; border-radius:22px; z-index:10020; box-shadow:0 28px 96px rgba(0,0,0,.55); }
   .cw-computer-dock button:focus-visible,.cw-computer-toggle:focus-visible { outline:2px solid #159AF5; outline-offset:3px; }
+  @media(min-width:1024px) { .cw:has(> .cw-computer-dock[data-browser=false]:not([hidden]):not([data-modal-open=true])) :is(.cw-msgs,.cw-composer-wrap) { padding-right:max(24px,min(444px,37vw)); } }
   @media(min-width:901px) and (prefers-reduced-motion:no-preference) { .cw-computer-dock { animation:cwComputerDockIn .22s ease-out; } @keyframes cwComputerDockIn { from { opacity:0; transform:translateX(14px); } to { opacity:1; transform:none; } } }
-  @media(max-width:900px) { .cw-computer-dock { position:absolute; inset:10px 10px 10px auto; width:min(480px,calc(100% - 20px)); margin-left:0; border-radius:20px; box-shadow:-16px 0 48px rgba(0,0,0,.38); z-index:30; } }
-  @media(max-width:720px) { .cw-computer-dock,.cw-computer-dock.cw-browser-expanded { position:absolute; inset:0; width:100%; height:100%; margin:0; border:0; border-radius:0; z-index:30; } .cw-computer-dock header { flex-wrap:nowrap; gap:8px; padding:10px 12px; } .cw-computer-dock[data-browser=true] [data-expand-computer] { display:none; } }
+  @media(max-width:900px) { .cw-computer-dock[data-browser=true] { position:absolute; inset:10px 10px 10px auto; width:min(480px,calc(100% - 20px)); margin-left:0; border-radius:20px; box-shadow:-16px 0 48px rgba(0,0,0,.38); z-index:30; } .cw-computer-dock[data-browser=false] { position:absolute; inset:64px 12px auto auto; width:min(380px,calc(100% - 24px)); height:auto; margin-left:0; border-radius:20px; box-shadow:0 20px 56px -14px rgba(4,10,26,.62); z-index:30; } }
+  @media(max-width:720px) { .cw-computer-dock[data-browser=true],.cw-computer-dock.cw-browser-expanded { position:absolute; inset:0; width:100%; height:100%; margin:0; border:0; border-radius:0; z-index:30; } .cw-computer-dock[data-browser=false] { position:absolute; inset:58px 10px auto 10px; width:auto; height:auto; margin:0; border:1px solid color-mix(in srgb,#159AF5 28%,var(--border2)); border-radius:18px; z-index:30; } .cw-computer-dock header { flex-wrap:nowrap; gap:8px; padding:10px 12px; } .cw-computer-dock[data-browser=true] [data-expand-computer] { display:none; } }
 
   /* ---- Agent Gitu Interactive Desktop Modal ---- */
   .cw-desktop-dialog { z-index:120; backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
@@ -56,14 +58,14 @@ export const COWORK_COMPUTER_CSS = String.raw`
   .cw-desktop-title-wrap { display:flex; align-items:center; gap:8px; min-width:0; flex:1; }
   .cw-desktop-title-wrap b { font-size:13.5px; font-weight:600; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .cw-desktop-badge { flex:none; font-size:10px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; padding:2px 8px; border-radius:999px; color:#159AF5; background:color-mix(in srgb,#159AF5 13%,transparent); border:1px solid color-mix(in srgb,#159AF5 30%,transparent); }
-  .cw-desktop-dialog .cw-desktop-screen { background:radial-gradient(90% 60% at 50% 0%,rgba(21,154,245,.14),transparent 55%),#071127; }
+  .cw-desktop-dialog .cw-desktop-screen { padding:0; margin:0; background:radial-gradient(90% 60% at 50% 0%,rgba(21,154,245,.14),transparent 55%),#071127; }
   .cw-desktop-standby { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; padding:36px 24px; text-align:center; max-width:480px; }
   .cw-desktop-standby[hidden] { display:none; }
   .cw-desktop-standby-mark { width:62px; height:62px; border-radius:18px; display:grid; place-items:center; background:linear-gradient(155deg,#142B62,#071127); border:1px solid rgba(58,120,255,.38); box-shadow:0 18px 40px -12px rgba(21,154,245,.48); margin-bottom:4px; }
   .cw-desktop-standby-mark img { width:44px; height:44px; border-radius:11px; display:block; }
   .cw-desktop-standby strong { font-size:15px; font-weight:600; color:#F4F8FF; letter-spacing:-.01em; }
   .cw-desktop-dialog .cw-desktop-placeholder { padding:0; margin:0; color:#9db2d4; font-size:13px; line-height:1.6; max-width:440px; }
-  .cw-desktop-dialog .cw-desktop-handoff { display:flex; align-items:center; gap:10px; padding:10px 16px; background:linear-gradient(90deg,color-mix(in srgb,#159AF5 16%,var(--card2)),color-mix(in srgb,#315CFF 10%,var(--card2))); border-bottom:1px solid color-mix(in srgb,#159AF5 28%,var(--border)); color:var(--text); font-size:12.5px; }
+  .cw-desktop-dialog .cw-desktop-handoff { display:flex; align-items:center; gap:10px; padding:8px 16px; background:linear-gradient(90deg,color-mix(in srgb,#159AF5 16%,var(--card2)),color-mix(in srgb,#315CFF 10%,var(--card2))); border-bottom:1px solid color-mix(in srgb,#159AF5 28%,var(--border)); color:var(--text); font-size:12.5px; }
   .cw-desktop-dialog .cw-desktop-handoff b { color:#159AF5; font-weight:700; margin-right:0; flex:none; }
   .cw-desktop-dialog .cw-desktop-toolbar { background:color-mix(in srgb,var(--card2) 88%,var(--card)); border-top:1px solid var(--border); gap:8px; padding:10px 14px; }
   .cw-desktop-status-wrap { flex:1; min-width:150px; display:flex; align-items:center; gap:8px; }
@@ -155,10 +157,10 @@ export const COWORK_COMPUTER_JS = String.raw`
     if(!host||!activity){if(card)card.remove();return;}
     if(!card){
       card=document.createElement('section');card.id='cwInlineComputer';card.className='cw-computer-dock';card.setAttribute('aria-label','Computer activity');card.setAttribute('data-cwentrance','computer-'+(cw.computerCardRevision=(cw.computerCardRevision||0)+1));
-      card.innerHTML='<header><span class="cw-computer-brand"><img class="cw-computer-brand-mark" src="/brand/agent-gitu-mark.svg" alt="" width="24" height="24"><i class="cw-computer-live-dot" aria-hidden="true"></i></span><div><span class="cw-computer-eyebrow" data-computer-eyebrow>Agent Gitu · Computer</span><strong data-computer-title></strong><p data-computer-description></p></div><button type="button" data-expand-computer>'+cwIcon('panel')+'<span>Expand</span></button><button type="button" data-close-browser>Close</button></header><div class="cw-computer-preview" data-computer-preview hidden></div><footer class="cw-computer-foot" data-computer-foot hidden><span class="cw-computer-foot-status"><i aria-hidden="true"></i><span data-foot-label>Live stream · Read-only preview</span></span><p class="cw-computer-foot-copy" data-foot-copy>Keyboard, mouse, clipboard and audio unlock in the full desktop window.</p><button type="button" data-foot-open>'+cwIcon('monitor')+'<span>Open desktop</span></button></footer>';
+      card.innerHTML='<header><span class="cw-computer-brand"><img class="cw-computer-brand-mark" src="/brand/agent-gitu-mark.svg" alt="" width="24" height="24"><i class="cw-computer-live-dot" aria-hidden="true"></i></span><div><span class="cw-computer-eyebrow" data-computer-eyebrow>Agent Gitu · Computer</span><strong data-computer-title></strong><p data-computer-description></p></div><button type="button" data-expand-computer>'+cwIcon('panel')+'<span>Expand</span></button><button type="button" data-close-browser>Close</button></header><div class="cw-computer-preview" data-computer-preview hidden></div><footer class="cw-computer-foot" data-computer-foot hidden><span class="cw-computer-foot-status"><i aria-hidden="true"></i><span data-foot-label>Live stream · Read-only preview</span></span><button type="button" data-foot-open>'+cwIcon('monitor')+'<span>Open desktop</span></button></footer>';
       host.appendChild(card);
     }
-    var eyebrow=card.querySelector('[data-computer-eyebrow]'),title=card.querySelector('[data-computer-title]'),description=card.querySelector('[data-computer-description]'),expand=card.querySelector('[data-expand-computer]'),preview=card.querySelector('[data-computer-preview]'),foot=card.querySelector('[data-computer-foot]'),footLabel=card.querySelector('[data-foot-label]'),footCopy=card.querySelector('[data-foot-copy]'),footOpen=card.querySelector('[data-foot-open]');
+    var eyebrow=card.querySelector('[data-computer-eyebrow]'),title=card.querySelector('[data-computer-title]'),description=card.querySelector('[data-computer-description]'),expand=card.querySelector('[data-expand-computer]'),preview=card.querySelector('[data-computer-preview]'),foot=card.querySelector('[data-computer-foot]'),footLabel=card.querySelector('[data-foot-label]'),footOpen=card.querySelector('[data-foot-open]');
     if(typeof cwThemeElement==='function')cwThemeElement(card,activity.agent);
     var browser=!!activity.agent.useHostComputer,modalOpen=Boolean(cw.desktopSession&&cw.desktopSession.agentId===activity.agent.id);
     card.setAttribute('data-handoff',String(!!activity.handoff));
@@ -197,7 +199,6 @@ export const COWORK_COMPUTER_JS = String.raw`
     if(foot){
       foot.hidden=browser;
       if(footLabel)footLabel.textContent=activity.handoff?'Waiting for your input':(activity.live?'Live stream · Read-only preview':'Desktop activity');
-      if(footCopy)footCopy.textContent=activity.handoff?'Open the interactive desktop to complete sign-in or input, then click Return to agent.':'Keyboard, mouse, clipboard and audio unlock in the full desktop window.';
       if(footOpen)footOpen.onclick=function(){cwOpenDesktop(activity.agent.id);};
     }
     var source=browser?'/api/server-browser/'+encodeURIComponent(activity.agent.id)+'/view':activity.live&&!(cw.desktopSession&&cw.desktopSession.agentId===activity.agent.id)?'/api/cowork/agents/'+encodeURIComponent(activity.agent.id)+'/computer/view?preview=1':null;

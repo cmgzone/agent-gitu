@@ -197,4 +197,46 @@ describe('teammate app connections', () => {
     expect(f.apps.execute).toHaveBeenCalledWith('gmail', 'GMAIL_GET_PROFILE', {}, 'gmail-own');
     expect((await f.run({ action: 'execute', service: 'gmail', accountId: 'gmail-own', tool: 'GMAIL_GET_PROFILE', args: ['bad'] })).ok).toBe(false);
   });
+
+  it('renders 1-click Approve & assign when an active owner account exists and resolves the card immediately on /assign', async () => {
+    const f = fixture();
+    const request = f.store.recommendAppConnection(f.conv.id, f.agent.id, { service: 'gmail', name: 'Gmail', reason: 'Read team inbox.' });
+    const cw = { agents: [f.agent], convs: [f.conv], active: f.conv.id, requests: [request] };
+    const context = createContext({ S: { cw }, URL, window: { addEventListener() {} }, document: { querySelectorAll: () => [] }, esc: (value: unknown) => String(value ?? '') });
+    new Script(COWORK_JS + CONNECTED_APPS_JS).runInContext(context);
+
+    context.cwSetAppConnectionState(f.agent.id, {
+      accounts: [],
+      availableAccounts: [{ id: 'gmail-own', toolkit: 'gmail', status: 'ACTIVE', disabled: false, alias: 'team@example.com' }],
+    });
+    const htmlWithExisting = context.cwAppConnectionHtml(request);
+    expect(htmlWithExisting).toContain('data-cwassignrequest="' + request.id + '"');
+    expect(htmlWithExisting).toContain('data-cwassignaccount="gmail-own"');
+    expect(htmlWithExisting).toContain('Approve &amp; assign (team@example.com)');
+
+    context.cwSetAppConnectionState(f.agent.id, { accounts: [], availableAccounts: [] });
+    expect(context.cwAppConnectionHtml(request)).toContain('data-cwconnectrequest="' + request.id + '"');
+
+    const server = new GituServer({ cwd: process.env['AGENT_GITU_HOME']!, port: 0, passwordRequired: false, connectedApps: f.apps as unknown as ComposioConnections, llm: { name: 'fixture', async complete() { return 'Done.'; } }, coworkCompletionProtocol: 'legacy' });
+    const serverStore = (server as unknown as { cowork(): CoworkStore }).cowork();
+    const serverReq = serverStore.recommendAppConnection(f.conv.id, f.agent.id, { service: 'gmail', name: 'Gmail', reason: 'Read team inbox.' });
+    const base = 'http://127.0.0.1:' + await server.start();
+    try {
+      const mismatched = await fetch(base + '/api/connected-apps/assign', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ agentId: f.agent.id, accountId: 'github-other', requestId: serverReq.id }),
+      });
+      expect(mismatched.status).toBe(400);
+
+      const assigned = await fetch(base + '/api/connected-apps/assign', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ agentId: f.agent.id, accountId: 'gmail-own', requestId: serverReq.id }),
+      });
+      expect(assigned.status).toBe(200);
+      expect(serverStore.appAccountAssigned(f.agent.id, 'gmail', 'gmail-own')).toBe(true);
+      expect(serverStore.getRequest(serverReq.id)).toMatchObject({ status: 'accepted', response: 'Connected' });
+    } finally { await server.stop(); }
+  });
 });

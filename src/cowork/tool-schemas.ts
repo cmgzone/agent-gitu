@@ -93,7 +93,29 @@ const schemas: Record<string, { fields: Fields; required?: string[] }> = {
   request_credential: { fields: { prompt: text, provider: text, requestId: text, connectionId: text, baseUrl: text, label: text, validationPath: text, documentationUrl: text, auth: object }, required: ['prompt', 'provider'] },
   request_permission: { fields: { permission: text, reason: text }, required: ['permission', 'reason'] },
   recommend: { fields: { title: text, reason: text, action: text }, required: ['title', 'reason', 'action'] },
-  team_manage: { fields: { action: text, name: text, tagline: text, instructions: text, title: text, topic: text, members: strings, chief: text }, required: ['action'] },
+  team_manage: {
+    fields: {
+      action: text,
+      name: text,
+      agentId: text,
+      tagline: text,
+      instructions: text,
+      title: text,
+      topic: text,
+      members: strings,
+      chief: text,
+      allowShell: boolean,
+      allowWrites: boolean,
+      allowConfig: boolean,
+      useHostComputer: boolean,
+      skills: strings,
+      apps: strings,
+      app: text,
+      service: text,
+      reason: text,
+    },
+    required: ['action'],
+  },
   local_pc: {
     fields: {
       action: {

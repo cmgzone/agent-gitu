@@ -344,7 +344,8 @@ export async function connectedAppsRoutes(req: IncomingMessage, res: ServerRespo
       const body = await deps.readBody(req);
       const store = deps.cowork(),
         agentId = String(body['agentId'] ?? ''),
-        accountId = String(body['accountId'] ?? '');
+        accountId = String(body['accountId'] ?? ''),
+        requestId = typeof body['requestId'] === 'string' ? body['requestId'] : '';
       if (!store.getAgent(agentId)) {
         deps.sendJson(res, 400, { error: 'Choose a teammate for this connection.' });
         return;
@@ -354,8 +355,30 @@ export async function connectedAppsRoutes(req: IncomingMessage, res: ServerRespo
         deps.sendJson(res, 400, { error: 'Choose an active account belonging to you.' });
         return;
       }
+      if (requestId) {
+        const requested = store.getRequest(requestId);
+        if (!requested?.appConnection || requested.agentId !== agentId || requested.appConnection.service !== account.toolkit || requested.status === 'dismissed') {
+          deps.sendJson(res, 400, { error: 'This app recommendation belongs to another teammate or service.' });
+          return;
+        }
+      }
       store.assignAppAccount(agentId, account.toolkit, account.id);
-      deps.onAppConnected?.(agentId, account.toolkit, account.id);
+      let resumed = false;
+      const requests = store
+        .listConversations()
+        .flatMap((conversation) => store.requests(conversation.id))
+        .filter((request) => request.agentId === agentId && request.status === 'open' && request.appConnection?.service === account.toolkit);
+      for (const request of requests) {
+        store.resolveRequest(request.id, 'accepted', 'Connected');
+        deps.publishCowork(request.conversationId);
+        if (request.appConnection?.resumeWork) {
+          resumed = true;
+          const instruction = `${request.appConnection.name} is now connected specifically for you. Continue the user's pending task that needed this app; use connected_apps list to select your active account. If no pending task needs it, acknowledge the connection briefly.`;
+          if (!deps.dispatchAgentWake(request.conversationId, request.agentId, instruction))
+            store.addFollowUp({ conversationId: request.conversationId, agentId: request.agentId, note: instruction, dueAt: new Date().toISOString() });
+        }
+      }
+      deps.onAppConnected?.(agentId, account.toolkit, account.id, { resumed });
       deps.sendJson(res, 200, { ok: true });
       return;
     }

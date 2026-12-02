@@ -801,6 +801,111 @@ describe('cowork capability tools', () => {
     expect(selfDelete.ok).toBe(false);
   });
 
+  it('lets chief scope permissions/skills, configure teammates, and propose app assignments without self-granting', async () => {
+    const teamStore = new CoworkStore(path.join(tempHome('chief-tools-apps'), 'cowork.json'));
+    const chief = teamStore.saveAgent(makeAgentInput('chief-caps', {
+      chiefOfStaff: true,
+      allowShell: false,
+      allowWrites: true,
+      allowConfig: false,
+      useHostComputer: true,
+      skills: ['productivity'],
+    }));
+    const otherChief = teamStore.saveAgent(makeAgentInput('co-chief', { chiefOfStaff: true }));
+    const conv = teamStore.saveConversation({ kind: 'group', memberIds: [chief.id, otherChief.id], chiefId: chief.id });
+    const perms = { allowShell: false, allowWrites: true, allowConfig: false, chief: true, browser: false };
+    const teamScope = { store: teamStore, agent: chief, memory: CoworkMemory.forWorkspace(), conversationId: conv.id };
+
+    const created = await executeCoworkTool(noopCtx, 'team_manage', {
+      action: 'create',
+      name: 'DevBot',
+      tagline: 'Release Engineer',
+      instructions: 'Inspect PRs and send status updates.',
+      allowShell: true,
+      allowWrites: true,
+      allowConfig: true,
+      useHostComputer: false,
+      skills: ['productivity', 'deploy-check'],
+      apps: ['github', 'mail'],
+      reason: 'Access repository and release notifications.',
+    }, perms, teamScope);
+    expect(created.ok).toBe(true);
+    expect(created.output).toContain('Capped permission(s) (allowShell, allowConfig)');
+    expect(created.output).toContain('Posted app approval cards in chat for DevBot');
+
+    const devBot = teamStore.listAgents().find(a => a.name === 'DevBot')!;
+    expect(devBot).toBeDefined();
+    expect(devBot.allowShell).toBe(false);
+    expect(devBot.allowWrites).toBe(true);
+    expect(devBot.allowConfig).toBe(false);
+    expect(devBot.useHostComputer).toBe(false);
+    expect(devBot.skills).toEqual(['browser-workflow', 'productivity', 'deploy-check']);
+    // Security invariant: apps are proposed via cards, never self-assigned
+    expect(teamStore.appConnections(devBot.id)).toEqual([]);
+    const cards = teamStore.requests(conv.id).filter(r => r.agentId === devBot.id && r.appConnection);
+    expect(cards.map(c => c.appConnection!.service)).toEqual(['github', 'mail']);
+
+    // Configure existing teammate within Chief's grants
+    const configured = await executeCoworkTool(noopCtx, 'team_manage', {
+      action: 'configure',
+      name: 'DevBot',
+      allowWrites: false,
+      useHostComputer: true,
+      allowShell: true,
+      skills: ['custom-skill'],
+    }, perms, teamScope);
+    expect(configured.ok).toBe(true);
+    expect(configured.output).toContain('Capped permission(s) (allowShell)');
+    const updatedDevBot = teamStore.getAgent(devBot.id)!;
+    expect(updatedDevBot.allowWrites).toBe(false);
+    expect(updatedDevBot.useHostComputer).toBe(true);
+    expect(updatedDevBot.allowShell).toBe(false);
+    expect(updatedDevBot.skills).toEqual(['browser-workflow', 'custom-skill']);
+
+    // Cannot configure another chief of staff
+    const blockedChief = await executeCoworkTool(noopCtx, 'team_manage', {
+      action: 'configure',
+      name: 'co-chief',
+      allowWrites: false,
+    }, perms, teamScope);
+    expect(blockedChief.ok).toBe(false);
+
+    // assign_apps detects already assigned, rejects unknown slugs, and never self-assigns
+    teamStore.assignAppAccount(devBot.id, 'github', 'gh-acc-1');
+    const assignedReq = await executeCoworkTool(noopCtx, 'team_manage', {
+      action: 'assign_apps',
+      name: 'DevBot',
+      apps: ['github', 'slack', 'nonexistent-app-xyz'],
+      reason: 'Team updates.',
+    }, perms, teamScope);
+    expect(assignedReq.ok).toBe(true);
+    expect(assignedReq.output).toContain('Already assigned: github');
+    expect(assignedReq.output).toContain('Slack');
+    expect(assignedReq.output).toContain('Unknown or unavailable app slug(s): nonexistent-app-xyz');
+    expect(teamStore.appConnections(devBot.id).map(c => c.service)).toEqual(['github']);
+
+    const badOnly = await executeCoworkTool(noopCtx, 'team_manage', {
+      action: 'assign_apps',
+      name: 'DevBot',
+      apps: ['nonexistent-app-xyz'],
+    }, perms, teamScope);
+    expect(badOnly.ok).toBe(false);
+
+    // Non-chief cannot run assign_apps or configure
+    const plain = teamStore.saveAgent(makeAgentInput('plain-worker'));
+    const plainPerms = { allowShell: false, allowWrites: true, allowConfig: false, chief: false, browser: false };
+    const plainScope = { store: teamStore, agent: plain, memory: CoworkMemory.forWorkspace(), conversationId: conv.id };
+    expect((await executeCoworkTool(noopCtx, 'team_manage', { action: 'assign_apps', name: 'DevBot', apps: ['slack'] }, plainPerms, plainScope)).ok).toBe(false);
+    expect((await executeCoworkTool(noopCtx, 'team_manage', { action: 'configure', name: 'DevBot', allowWrites: false }, plainPerms, plainScope)).ok).toBe(false);
+
+    // list returns permissions, skills, and assignedApps
+    const listed = await executeCoworkTool(noopCtx, 'team_manage', { action: 'list' }, perms, teamScope);
+    const listData = JSON.parse(listed.output) as Array<{ name: string; permissions: Record<string, boolean>; skills: string[]; assignedApps: string[] }>;
+    const listedDevBot = listData.find(item => item.name === 'DevBot')!;
+    expect(listedDevBot.permissions).toEqual({ allowShell: false, allowWrites: false, allowConfig: false, useHostComputer: true });
+    expect(listedDevBot.assignedApps).toEqual(['github']);
+  });
+
   it('gives chief-hired teammates different shapes and colors in the chief chat', async () => {
     const teamStore = new CoworkStore(path.join(tempHome('hired-avatars'), 'cowork.json'));
     const chief = teamStore.saveAgent(makeAgentInput('avatar-chief', { chiefOfStaff: true }));

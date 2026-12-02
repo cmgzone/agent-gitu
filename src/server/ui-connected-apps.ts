@@ -108,9 +108,9 @@ export const CONNECTED_APPS_JS = String.raw`
   }
   function cwSetAppConnectionState(agentId,data) {
     var cw=cwEnsure(),states=cw.appAccountStates||(cw.appAccountStates={}),previous=states[agentId];
-    var accounts=data.accounts||[],celebrations=cw.appCelebrations||(cw.appCelebrations={});
+    var accounts=data.accounts||[],availableAccounts=data.availableAccounts||(previous&&previous.availableAccounts)||[],celebrations=cw.appCelebrations||(cw.appCelebrations={});
     if(previous)accounts.forEach(function(account){if(account.status==='ACTIVE'&&!account.disabled&&!previous.accounts.some(function(old){return old.id===account.id&&old.status==='ACTIVE'&&!old.disabled;}))celebrations[agentId+':'+account.toolkit]=Date.now();});
-    states[agentId]={accounts:accounts,requests:data.requests||previous&&previous.requests||[],checked:Date.now()};
+    states[agentId]={accounts:accounts,availableAccounts:availableAccounts,requests:data.requests||previous&&previous.requests||[],checked:Date.now()};
     (cw.requests||[]).forEach(function(request){if(request.agentId===agentId&&request.appConnection&&accounts.some(function(account){return account.toolkit===request.appConnection.service&&account.status==='ACTIVE'&&!account.disabled;})&&cw.appAuthLinks)delete cw.appAuthLinks[request.id];});
     if(data.requests)cw.requests=(cw.requests||[]).map(function(request){return data.requests.find(function(updated){return updated.id===request.id;})||request;});
   }
@@ -118,15 +118,32 @@ export const CONNECTED_APPS_JS = String.raw`
     var cw=cwEnsure(),app=request.appConnection,agent=cwAgentById(request.agentId),state=cw.appAccountStates&&cw.appAccountStates[request.agentId];
     var connected=state?state.accounts.some(function(account){return account.toolkit===app.service&&account.status==='ACTIVE'&&!account.disabled;}):request.response==='Connected';
     var justConnected=connected&&Date.now()-((cw.appCelebrations||{})[request.agentId+':'+app.service]||0)<1200;
+    var avail=(state&&state.availableAccounts||[]).filter(function(account){return account.toolkit===app.service&&account.status==='ACTIVE'&&!account.disabled;});
     var link=(cw.appAuthLinks||{})[request.id],dismissed=request.status==='dismissed',controls;
     if(connected)controls='<span class="cw-app-connected'+(justConnected?' just-connected':'')+'" role="status">'+cwIcon('check')+'Connected</span>';
     else if(dismissed)controls='<span class="cw-request-result">Skipped</span>';
+    else if(!link&&avail.length>0){
+      var acc=avail[0],accLabel=String(acc.alias||acc.email||acc.label||'').trim();
+      controls='<button class="btn dark" data-cwassignrequest="'+esc(request.id)+'" data-cwassignaccount="'+esc(acc.id)+'">Approve &amp; assign'+(accLabel?' ('+esc(accLabel.slice(0,32))+')':'')+'</button>'
+        +(avail.length>1?'<button class="btn ghost" data-cwappmanage="'+esc(request.agentId)+'">Choose account</button>':'<button class="btn ghost" data-cwconnectrequest="'+esc(request.id)+'">Connect new</button>')
+        +'<button class="btn ghost" data-cwrequest="'+esc(request.id)+'" data-action="dismiss">Skip</button>';
+    }
     else controls=(link?'<a class="btn dark" href="'+esc(link)+'" target="_blank" rel="noopener noreferrer">Continue sign-in</a>':'<button class="btn dark" data-cwconnectrequest="'+esc(request.id)+'">Connect</button>')+'<button class="btn ghost" data-cwrequest="'+esc(request.id)+'" data-action="dismiss">Skip</button><button class="btn ghost" data-cwappmanage="'+esc(request.agentId)+'">Use existing account</button>';
     return '<div class="cw-row cw-request-row" data-cwrequest-row="'+esc(request.id)+'"><div class="cw-bubble cw-app-suggestion'+(justConnected?' just-connected':'')+'"><div class="cw-meta"><span class="nm">'+esc(agent?agent.name:'Teammate')+'</span><span class="tg">Suggested app</span></div><div class="cw-app-suggestion-head">'+cwServiceIcon(app)+'<div><strong>'+esc(app.name)+'</strong><small>For '+esc(agent?agent.name:'this teammate')+' only</small></div></div><p>'+esc(app.reason)+'</p><div class="cw-app-controls">'+controls+'</div></div></div>';
   }
   function cwBindAppConnections(root) {
     cwBindServiceIcons(root);
     root.querySelectorAll('[data-cwappmanage]').forEach(function(button){button.onclick=function(){cwOpenConnections(button.getAttribute('data-cwappmanage'));};});
+    root.querySelectorAll('[data-cwassignrequest]').forEach(function(button){button.onclick=async function(){
+      var cw=cwEnsure(),request=(cw.requests||[]).find(function(item){return item.id===button.getAttribute('data-cwassignrequest');}),accountId=button.getAttribute('data-cwassignaccount')||'';
+      if(!request||!request.appConnection||!accountId||button.disabled)return;button.disabled=true;
+      var app=request.appConnection,agent=cwAgentById(request.agentId);
+      try{
+        await api('/api/connected-apps/assign',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({agentId:request.agentId,accountId:accountId,requestId:request.id})});
+        cw.appConnectionsChecked=0;cwPollAppConnections();
+        toast('Assigned '+(app.name||app.service)+' to '+(agent?agent.name:'teammate')+'.');
+      }catch(e){toast(e&&e.message?e.message:'Could not assign app account.',true);button.disabled=false;}
+    };});
     root.querySelectorAll('[data-cwconnectrequest]').forEach(function(button){button.onclick=async function(){
       var cw=cwEnsure(),request=(cw.requests||[]).find(function(item){return item.id===button.getAttribute('data-cwconnectrequest');});
       if(!request||!request.appConnection||button.disabled)return;button.disabled=true;

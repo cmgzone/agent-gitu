@@ -72,7 +72,7 @@ import { connectionSetupAddress, documentedConnectionSetup } from '../connection
 import { createHash } from 'node:crypto';
 import type { ConnectedAppsProvider } from '../connections/provider.js';
 import { ComposioExecutionUncertainError } from '../connections/composio.js';
-import { isNativeMailRead, isNativeMailTool, requiresMessageReview } from '../connections/provider.js';
+import { isNativeMailRead, isNativeMailTool, MAIL_SERVICE_CARD, requiresMessageReview } from '../connections/provider.js';
 import { coworkToolSchema } from './tool-schemas.js';
 import { normalizeQuestionOptions } from './question-cards.js';
 import type { LocalLinkAction, LocalLinkBridge } from '../peer/local-link-protocol.js';
@@ -355,7 +355,7 @@ export const COWORK_TOOLS: CoworkToolDoc[] = [
   },
   {
     name: 'team_manage',
-    doc: 'As chief of staff: list the actual persistent teammate roster, hire teammates, remove them, create a group chat, or start a shared topic without asking the user to switch. New hires join this conversation with distinct characters. Temporary task workers use spawn_sub_agent instead. create_thread moves the current team turn to that topic and wakes its teammates to work on the brief; all replies stay there. params: {"action":"list"} | {"action":"create","name":"Scout","tagline":"Research assistant","instructions":"..."} | {"action":"delete","name":"Scout"} | {"action":"create_group","title":"Launch room","members":["Scout","Writer"],"chief":"Scout"} | {"action":"create_thread","title":"Launch copy","topic":"Only landing page copy"}.',
+    doc: 'As chief of staff: list the actual persistent teammate roster (with permissions, skills, and assigned apps), hire teammates with optional scoped permissions/skills/apps, configure a teammate’s tool permissions and skills (within your own grants), propose apps for user approval in chat, remove teammates, create a group chat, or start a shared topic. Temporary task workers use spawn_sub_agent instead. params: {"action":"list"} | {"action":"create","name":"Scout","tagline":"Research assistant","instructions":"...","allowShell":false,"allowWrites":true,"allowConfig":false,"useHostComputer":true,"skills":["productivity"],"apps":["github","mail"],"reason":"..."} | {"action":"configure","name":"Scout","allowShell":true,"allowWrites":true,"skills":["productivity"],"apps":["gmail"],"reason":"..."} | {"action":"assign_apps","name":"Scout","apps":["gmail","slack"],"reason":"Handle support inbox and team alerts"} | {"action":"delete","name":"Scout"} | {"action":"create_group","title":"Launch room","members":["Scout","Writer"],"chief":"Scout"} | {"action":"create_thread","title":"Launch copy","topic":"Only landing page copy"}. Only the user can approve/assign connected apps via the posted chat cards.',
   },
   {
     name: 'local_pc',
@@ -1154,7 +1154,7 @@ async function dispatchHostTool(ctx: ToolContext, tool: string, params: Record<s
         return coworkRecommend(scope, params);
       case 'team_manage':
         if(params['action']==='delete'&&scope?.agent.chiefOfStaff&&ctx.appManagement){const target=scope.store.listAgents().find(agent=>agent.name.toLowerCase()===String(params['name']??'').trim().toLowerCase());if(!target)return{ok:false,output:'Teammate not found.'};return await ctx.appManagement({action:'delete_agent',agentId:target.id},{agentId:scope.agent.id});}
-        return coworkTeamManage(scope, params);
+        return await coworkTeamManage(ctx, scope, params);
       case 'folder_manage':
         return coworkFolderManage(scope, params);
       case 'widget_manage':
@@ -1641,7 +1641,187 @@ async function connectedAppTool(apps: ConnectedAppsProvider | undefined, params:
   }
 }
 
-function coworkTeamManage(scope: CoworkToolScope | undefined, params: Record<string, unknown>): ToolResult {
+const KNOWN_APP_NAMES: Record<string, string> = {
+  mail: 'Mailbox',
+  gmail: 'Gmail',
+  outlook: 'Outlook',
+  github: 'GitHub',
+  googledrive: 'Google Drive',
+  googlecalendar: 'Google Calendar',
+  slack: 'Slack',
+  facebook: 'Facebook',
+  instagram: 'Instagram',
+  alibaba: 'Alibaba',
+};
+
+const APP_ALIASES: Record<string, string> = {
+  email: 'mail',
+  mailbox: 'mail',
+  inbox: 'mail',
+  'google calendar': 'googlecalendar',
+  'google-calendar': 'googlecalendar',
+  calendar: 'googlecalendar',
+  'google drive': 'googledrive',
+  'google-drive': 'googledrive',
+  drive: 'googledrive',
+  'outlook email': 'outlook',
+  outlookmail: 'outlook',
+};
+
+function parseSkillList(raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (Array.isArray(raw)) return raw.map((item) => String(item ?? '').trim()).filter(Boolean);
+  if (typeof raw === 'string') return raw.split(',').map((item) => item.trim()).filter(Boolean);
+  return undefined;
+}
+
+function parseAppTokens(raw: unknown): string[] {
+  const list = Array.isArray(raw)
+    ? raw.map((item) => String(item ?? '').trim())
+    : typeof raw === 'string'
+      ? raw.split(',').map((item) => item.trim())
+      : [];
+  return list.filter(Boolean).slice(0, 6);
+}
+
+function resolveCappedPermissions(
+  chief: CoworkAgent,
+  params: Record<string, unknown>,
+  base: Pick<CoworkAgent, 'allowShell' | 'allowWrites' | 'allowConfig' | 'useHostComputer'>,
+): {
+  permissions: Pick<CoworkAgent, 'allowShell' | 'allowWrites' | 'allowConfig' | 'useHostComputer'>;
+  capped: string[];
+} {
+  const permissions = {
+    allowShell: base.allowShell,
+    allowWrites: base.allowWrites,
+    allowConfig: base.allowConfig,
+    useHostComputer: base.useHostComputer,
+  };
+  const capped: string[] = [];
+  for (const key of ['allowShell', 'allowWrites', 'allowConfig', 'useHostComputer'] as const) {
+    if (typeof params[key] !== 'boolean') continue;
+    if (params[key] === false) {
+      permissions[key] = false;
+    } else if (chief[key] || base[key]) {
+      permissions[key] = true;
+    } else {
+      permissions[key] = false;
+      capped.push(key);
+    }
+  }
+  return { permissions, capped };
+}
+
+function findTeammateTarget(store: CoworkStore, params: Record<string, unknown>): CoworkAgent | undefined {
+  const id = typeof params['agentId'] === 'string' ? params['agentId'].trim() : '';
+  if (id) return store.getAgent(id);
+  const name = String(params['name'] ?? '').trim().toLowerCase();
+  return name ? store.listAgents().find((candidate) => candidate.name.toLowerCase() === name) : undefined;
+}
+
+async function proposeTeammateApps(
+  ctx: ToolContext,
+  scope: CoworkToolScope,
+  target: CoworkAgent,
+  rawApps: unknown,
+  customReason?: string,
+): Promise<{
+  proposed: { service: string; name: string; requestId: string }[];
+  alreadyAssigned: string[];
+  dismissed: string[];
+  unknown: string[];
+}> {
+  const tokens = parseAppTokens(rawApps);
+  const proposed: { service: string; name: string; requestId: string }[] = [];
+  const alreadyAssigned: string[] = [];
+  const dismissed: string[] = [];
+  const unknown: string[] = [];
+  const seen = new Set<string>();
+  const scopeConv = scope.conversationId ? scope.store.getConversation(scope.conversationId) : undefined;
+  const targetConversationId =
+    scopeConv && scopeConv.memberIds.includes(target.id)
+      ? scopeConv.id
+      : scope.store.listConversations().find((conv) => conv.kind === 'dm' && conv.memberIds[0] === target.id)?.id ??
+        scope.store.saveConversation({ kind: 'dm', memberIds: [target.id] }).id;
+
+  for (const rawToken of tokens) {
+    const rawLower = rawToken.toLowerCase();
+    const normalized = APP_ALIASES[rawLower] ?? rawLower.replace(/\s+/g, '');
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+
+    if (scope.store.appConnections(target.id).some((connection) => connection.service === normalized)) {
+      alreadyAssigned.push(normalized);
+      continue;
+    }
+
+    let resolved: { service: string; name: string; logo?: string } | undefined;
+    if (normalized === 'mail') {
+      resolved = { service: 'mail', name: MAIL_SERVICE_CARD.name, logo: MAIL_SERVICE_CARD.logo };
+    } else if (ctx.connectedApps?.configured) {
+      try {
+        const catalog = await ctx.connectedApps.catalog(normalized);
+        const match = catalog.services.find(
+          (item) => item.slug.toLowerCase() === normalized || item.name.toLowerCase() === rawLower,
+        );
+        if (match) {
+          resolved = { service: match.slug, name: match.name, logo: match.logo };
+        }
+      } catch {
+        if (KNOWN_APP_NAMES[normalized]) resolved = { service: normalized, name: KNOWN_APP_NAMES[normalized]! };
+      }
+    } else if (KNOWN_APP_NAMES[normalized]) {
+      resolved = { service: normalized, name: KNOWN_APP_NAMES[normalized]! };
+    }
+
+    if (!resolved) {
+      unknown.push(rawToken);
+      continue;
+    }
+
+    if (scope.store.appConnections(target.id).some((connection) => connection.service === resolved!.service)) {
+      alreadyAssigned.push(resolved.service);
+      continue;
+    }
+
+    const reason =
+      customReason ||
+      `Allow ${target.name} to use ${resolved.name} for ${target.tagline || 'assigned team tasks'}.`;
+    const card = scope.store.recommendAppConnection(targetConversationId, target.id, {
+      service: resolved.service,
+      name: resolved.name,
+      logo: resolved.logo,
+      reason,
+      resumeWork: false,
+    });
+    if (card.status === 'dismissed') {
+      dismissed.push(resolved.service);
+    } else {
+      proposed.push({ service: resolved.service, name: resolved.name, requestId: card.id });
+    }
+  }
+
+  return { proposed, alreadyAssigned, dismissed, unknown };
+}
+
+function summarizeAppProposal(
+  targetName: string,
+  result: Awaited<ReturnType<typeof proposeTeammateApps>>,
+): string {
+  const parts: string[] = [];
+  if (result.proposed.length) {
+    parts.push(
+      `Posted app approval card${result.proposed.length === 1 ? '' : 's'} in chat for ${targetName}: ${result.proposed.map((item) => `${item.name} (${item.requestId})`).join(', ')}. Only the user can approve or assign app accounts using the card buttons.`,
+    );
+  }
+  if (result.alreadyAssigned.length) parts.push(`Already assigned: ${result.alreadyAssigned.join(', ')}.`);
+  if (result.dismissed.length) parts.push(`Previously skipped by user: ${result.dismissed.join(', ')}.`);
+  if (result.unknown.length) parts.push(`Unknown or unavailable app slug(s): ${result.unknown.join(', ')}.`);
+  return parts.join(' ');
+}
+
+async function coworkTeamManage(ctx: ToolContext, scope: CoworkToolScope | undefined, params: Record<string, unknown>): Promise<ToolResult> {
   if (!scope) return { ok: false, output: 'team_manage is unavailable in this session.' };
   const { store, agent } = scope;
   if (!agent.chiefOfStaff) return blocked('team_manage');
@@ -1651,7 +1831,21 @@ function coworkTeamManage(scope: CoworkToolScope | undefined, params: Record<str
       return {
         ok: true,
         output: JSON.stringify(
-          store.listAgents().map((teammate) => ({ id: teammate.id, name: teammate.name, role: teammate.tagline, character: teammate.avatar, chief: teammate.chiefOfStaff })),
+          store.listAgents().map((teammate) => ({
+            id: teammate.id,
+            name: teammate.name,
+            role: teammate.tagline,
+            character: teammate.avatar,
+            chief: teammate.chiefOfStaff,
+            permissions: {
+              allowShell: teammate.allowShell,
+              allowWrites: teammate.allowWrites,
+              allowConfig: teammate.allowConfig,
+              useHostComputer: teammate.useHostComputer,
+            },
+            skills: teammate.skills,
+            assignedApps: store.appConnections(teammate.id).map((connection) => connection.service),
+          })),
         ),
       };
     if (action === 'create') {
@@ -1662,6 +1856,8 @@ function coworkTeamManage(scope: CoworkToolScope | undefined, params: Record<str
       const name = String(params['name'] ?? '').trim();
       const tagline = typeof params['tagline'] === 'string' ? params['tagline'].trim() : '';
       const instructions = String(params['instructions'] ?? '').trim();
+      const { permissions, capped } = resolveCappedPermissions(agent, params, agent);
+      const skills = parseSkillList(params['skills']) ?? agent.skills;
       const created = store.saveAgent({
         name,
         tagline,
@@ -1673,22 +1869,82 @@ function coworkTeamManage(scope: CoworkToolScope | undefined, params: Record<str
         avatar: nextTeammateAvatar(store.listAgents()),
         provider: agent.provider,
         model: agent.model,
-        allowShell: agent.allowShell,
-        allowWrites: agent.allowWrites,
-        allowConfig: agent.allowConfig,
-        useHostComputer: agent.useHostComputer,
-        cloudConnectionId: agent.cloudConnectionId,
-        skills: agent.skills,
+        ...permissions,
+        cloudConnectionId: permissions.useHostComputer ? undefined : agent.cloudConnectionId,
+        skills,
       });
-      store.recommendRoleApps(created.id);
       if (scope.conversationId) {
         const conversation = store.getConversation(scope.conversationId);
         if (conversation) store.updateConversation(conversation.id, { memberIds: [...conversation.memberIds, created.id], chiefId: conversation.chiefId ?? agent.id });
       }
+      const rawApps = params['apps'] ?? params['app'] ?? params['service'];
+      const hasExplicitApps = params['apps'] !== undefined || params['app'] !== undefined || params['service'] !== undefined;
+      let appNote = '';
+      if (hasExplicitApps) {
+        const customReason = typeof params['reason'] === 'string' ? params['reason'].trim() : undefined;
+        const appResult = await proposeTeammateApps(ctx, scope, created, rawApps, customReason);
+        appNote = summarizeAppProposal(created.name, appResult);
+      } else {
+        store.recommendRoleApps(created.id);
+      }
+      const capNote = capped.length
+        ? ` Capped permission(s) (${capped.join(', ')}) because chief of staff lacks them — the user can enable them in ${created.name}'s profile.`
+        : '';
       return {
         ok: true,
-        output: `Teammate "${created.name}" created (${created.tagline || 'no tagline'}) with a distinct ${created.avatar.shape} character and color. ${scope.conversationId ? `Added to this team chat. Mention @${created.name} in your reply to have them participate now, or create a shared topic thread to start the team automatically.` : 'They appear in the team list.'} The user manages their permissions and profile.`,
+        output: `Teammate "${created.name}" created (${created.tagline || 'no tagline'}) with a distinct ${created.avatar.shape} character and color. Permissions: shell=${created.allowShell}, writes=${created.allowWrites}, config=${created.allowConfig}, host=${created.useHostComputer}. Skills: ${created.skills.join(', ')}.${capNote}${appNote ? ` ${appNote}` : ''} ${scope.conversationId ? `Added to this team chat. Mention @${created.name} in your reply to have them participate now, or create a shared topic thread to start the team automatically.` : 'They appear in the team list.'}`,
       };
+    }
+    if (action === 'configure' || action === 'update') {
+      const target = findTeammateTarget(store, params);
+      if (!target) return { ok: false, output: `No teammate named "${params['name'] ?? params['agentId'] ?? ''}".` };
+      if (target.chiefOfStaff && target.id !== agent.id) {
+        return { ok: false, output: `"${target.name}" is a chief of staff — only the user can change another chief of staff.` };
+      }
+      const { permissions, capped } = resolveCappedPermissions(agent, params, target);
+      const nextSkills = parseSkillList(params['skills']);
+      const nextTagline = typeof params['tagline'] === 'string' ? params['tagline'].trim() : target.tagline;
+      const nextInstructions =
+        typeof params['instructions'] === 'string' && params['instructions'].trim()
+          ? params['instructions'].trim()
+          : target.systemPrompt;
+      const updated = store.saveAgent({
+        ...target,
+        tagline: nextTagline,
+        systemPrompt: nextInstructions,
+        ...permissions,
+        ...(nextSkills !== undefined ? { skills: nextSkills } : {}),
+      });
+      const rawApps = params['apps'] ?? params['app'] ?? params['service'];
+      const hasExplicitApps = params['apps'] !== undefined || params['app'] !== undefined || params['service'] !== undefined;
+      let appNote = '';
+      if (hasExplicitApps) {
+        const customReason = typeof params['reason'] === 'string' ? params['reason'].trim() : undefined;
+        const appResult = await proposeTeammateApps(ctx, scope, updated, rawApps, customReason);
+        appNote = summarizeAppProposal(updated.name, appResult);
+      }
+      const capNote = capped.length
+        ? ` Capped permission(s) (${capped.join(', ')}) because chief of staff lacks them — the user can enable them in ${updated.name}'s profile.`
+        : '';
+      return {
+        ok: true,
+        output: `Updated "${updated.name}". Permissions: shell=${updated.allowShell}, writes=${updated.allowWrites}, config=${updated.allowConfig}, host=${updated.useHostComputer}. Skills: ${updated.skills.join(', ')}.${capNote}${appNote ? ` ${appNote}` : ''}`,
+      };
+    }
+    if (action === 'assign_apps') {
+      const target = findTeammateTarget(store, params);
+      if (!target) return { ok: false, output: `No teammate named "${params['name'] ?? params['agentId'] ?? ''}".` };
+      const rawApps = params['apps'] ?? params['app'] ?? params['service'];
+      if (!parseAppTokens(rawApps).length) {
+        return { ok: false, output: 'assign_apps requires non-empty "apps" (or "app"/"service").' };
+      }
+      const customReason = typeof params['reason'] === 'string' ? params['reason'].trim() : undefined;
+      const appResult = await proposeTeammateApps(ctx, scope, target, rawApps, customReason);
+      const summary = summarizeAppProposal(target.name, appResult);
+      if (!appResult.proposed.length && !appResult.alreadyAssigned.length && !appResult.dismissed.length) {
+        return { ok: false, output: summary || 'No matching apps found to propose.' };
+      }
+      return { ok: true, output: summary };
     }
     if (action === 'delete') {
       const name = String(params['name'] ?? '')
@@ -1748,7 +2004,7 @@ function coworkTeamManage(scope: CoworkToolScope | undefined, params: Record<str
         output: `Shared topic "${thread.title}" is active (${thread.id}). Continue the task here. Every participating teammate's work and replies belong to this topic; the team starts automatically without a user switch.`,
       };
     }
-    return { ok: false, output: 'team_manage action must be "list", "create", "delete", "create_group", or "create_thread".' };
+    return { ok: false, output: 'team_manage action must be "list", "create", "configure", "assign_apps", "delete", "create_group", or "create_thread".' };
   } catch (err) {
     return { ok: false, output: `team_manage failed: ${(err as Error).message}` };
   }

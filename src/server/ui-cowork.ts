@@ -2384,13 +2384,13 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     };});
   }
 
-  function cwRequestHtml(request) {
+  function cwRequestHtml(request, opts) {
     if (request.hiddenAt) return '';
     if (request.kind === 'browser-auth') return cwBrowserAuthHtml(request);
     if (request.appConnection) return cwAppConnectionHtml(request);
     var cw = cwEnsure();
     var agent = cwAgentById(request.agentId);
-    if(request.kind==='question'&&!request.appAction)return '<div class="cw-row cw-request-row" data-cwrequest-row="'+esc(request.id)+'">'+cwAva(agent)+'<div class="cw-bubble"><div class="cw-meta"><span class="nm">'+esc(agent?agent.name:'Teammate')+'</span><span class="tg">'+cwTime(request.createdAt)+'</span></div>'+chatQuestionHtml(request,cw,'cowork:'+(request.conversationId||cw.active))+'</div></div>';
+    if(request.kind==='question'&&!request.appAction)return '<div class="cw-row cw-request-row'+(opts&&opts.grouped?' cw-grouped':'')+'" data-cwrequest-row="'+esc(request.id)+'">'+cwAva(agent)+'<div class="cw-bubble"><div class="cw-meta"><span class="nm">'+esc(agent?agent.name:'Teammate')+'</span><span class="tg">'+cwTime(request.createdAt)+'</span></div>'+chatQuestionHtml(request,cw,'cowork:'+(request.conversationId||cw.active),opts)+'</div></div>';
     var appApproval = cwAppApprovalPresentation(request), presentation = cardRequestPresentation(request);
     var label = appApproval ? 'App approval' : request.kind === 'permission' ? 'Permission request' : request.kind === 'question' ? 'Question' : request.kind === 'credential' ? 'Secure credential request' : 'Recommendation';
     var controls = '';
@@ -3233,7 +3233,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
             var speakerKey = entry.message.role === 'user' ? 'user' : 'agent:' + String(entry.message.agentId || entry.message.agentName || '');
             var isGrouped = Boolean(prevSpeaker && prevSpeaker.key === speakerKey && (!entry.time || !prevSpeaker.time || Math.abs(entry.time - prevSpeaker.time) < 5 * 60 * 1000));
             if (isGrouped) rendered = rendered.replace(/(<div\b[^>]*\bclass="cw-row)\b/, '$1 cw-grouped');
-            prevSpeaker = { key: speakerKey, time: entry.time };
+            prevSpeaker = { key: speakerKey, time: entry.time, text: entry.message.role === 'agent' ? String(entry.message.text || '').trim() : '' };
           } else {
             prevSpeaker = null;
           }
@@ -3259,7 +3259,18 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       var key = String(cw.active || '') + ':' + String(first.id || first.ts || entry.time);
       html.push('<details class="cw-checkpoints" data-cwcheckpoint="' + esc(key) + '"><summary><span class="cw-checkpoint-check" aria-hidden="true">✓</span><span class="cw-checkpoint-count">' + group.length + ' checkpoint' + (group.length === 1 ? '' : 's') + ' completed</span><span class="cw-checkpoint-action">View history</span></summary><ol>' + group.map(function (item) { return '<li>Checkpoint ' + esc(item.number) + '<time>' + esc(cwTime(item.time)) + '</time></li>'; }).join('') + '</ol></details>');
     }
-    (cw.requests || []).filter(function(request){return request.status === 'open';}).forEach(function(request){html.push(cwRequestHtml(request));});
+    (cw.requests || []).filter(function(request){return request.status === 'open';}).forEach(function(request){
+      var isQuickCandidate = request.kind === 'question' && !request.appAction && !request.appConnection && !request.desktopHandoff && !request.delegatedGate && !request.permission && (request.options || []).length > 0 && !/^(?:Approve\s|Review\s)/i.test(String(request.title || '')) && !/control over (the )?computer|return (desktop |computer )?control|take (desktop |computer )?control|computer control|desktop handoff/i.test(String(request.title || '') + ' ' + String(request.detail || ''));
+      var opts;
+      if (isQuickCandidate && prevSpeaker && prevSpeaker.key === 'agent:' + String(request.agentId || '')) {
+        var normPrev = prevSpeaker.text.toLowerCase();
+        var normTitle = String(request.title || '').trim().toLowerCase();
+        var hideTitle = Boolean(normTitle && (normPrev === normTitle || (normPrev.length > normTitle.length && normPrev.slice(-normTitle.length) === normTitle)));
+        opts = { grouped: true, hideTitle: hideTitle };
+        prevSpeaker = null;
+      }
+      html.push(cwRequestHtml(request, opts));
+    });
     return html.join('');
   }
 

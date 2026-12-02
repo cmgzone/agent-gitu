@@ -4,7 +4,6 @@ import nodePath from 'node:path';
 import { setTimeout as waitForRetry } from 'node:timers/promises';
 import { resilientLlm } from '../llm/resilient.js';
 import { recoveringLlm, completionDisposition } from '../agent/task-recovery.js';
-import { ensureQuestionCard } from './question-cards.js';
 import type { ToolContext } from '../tools/tools.js';
 import { canonicalJson, excerpt, sha256, summarizeParams } from '../util.js';
 import { isBackgroundRead } from './proactive-apps.js';
@@ -353,7 +352,7 @@ function systemPrompt(agent: CoworkAgent, conversation: CoworkConversation, memb
     'When native functions are provided, call the named tool directly with its documented parameters. Use <tool> JSON markers only when native function calling is unavailable. A TOOL RESULT message is the actual execution result of your preceding call.',
   ];
   if (deps?.requireCompletionState) parts.push(
-    'QUESTION CARDS: When you need an answer or choice from the user, call ask_user with the question and useful options (and set recommended to your suggested pick when one choice is best). Only include clickable options when they represent real, actionable choices (2-5 options); omit options for open-ended questions. Do not ask for that answer only in plain prose. For website credentials use request_browser_auth; for service credentials use request_credential. Never collect secrets in a question card. COMPLETION STATE: Every reply that contains no tool call must end with exactly one machine marker on its own line: <cowork_state>working</cowork_state>, <cowork_state>done</cowork_state>, or <cowork_state>waiting</cowork_state>. Use working when you still have work to do now; the same turn will continue automatically. Use done only after you have answered or finished your own part, including a completed teammate handoff. Use waiting when you need the user to answer or approve something; explain what is needed and use ask_user or request_permission when available. Never mark a progress update done. Do not put the marker in a code block or mention it in the visible reply. Tool-call replies need no marker because the tool result continues the turn.',
+    'QUESTIONS & CHOICES: Ask ordinary open-ended questions, clarifications, and optional follow-ups (such as offering next steps) in plain chat prose so the user can reply naturally. Only call ask_user when you are blocked mid-task on a structured multiple-choice decision with 2–5 concrete clickable options (set recommended when one choice is clearly best). Never call ask_user for open-ended chat or casual closing offers. For website credentials use request_browser_auth; for service credentials use request_credential. Never collect secrets in a question card. COMPLETION STATE: Every reply that contains no tool call must end with exactly one machine marker on its own line: <cowork_state>working</cowork_state>, <cowork_state>done</cowork_state>, or <cowork_state>waiting</cowork_state>. Use working when you still have work to do now; the same turn will continue automatically. Use done only after you have answered or finished your own part, including a completed teammate handoff. Use waiting when you need the user to answer or approve something; explain what is needed and use ask_user or request_permission when available. Never mark a progress update done. Do not put the marker in a code block or mention it in the visible reply. Tool-call replies need no marker because the tool result continues the turn.',
   );
   if (deps?.browser) parts.push(BROWSER_WORKFLOW_SKILL.instructions);
   parts.push(PRODUCTIVITY_SKILL.instructions);
@@ -878,10 +877,6 @@ async function agentTurn(input: {
         todo.agentId === agent.id && (todo.status === 'pending' || todo.status === 'in_progress') && initialTodos.get(todo.id) !== JSON.stringify(todo));
       const state = completionState(reply);
       const visible = visibleCoworkText(reply);
-      if (visible && state !== 'working') {
-        const question = ensureQuestionCard(deps.store,conversation.id,agent.id,visible);
-        if (question) { usedTools.push({name:'ask_user',ok:true}); progress('Waiting for your answer in the question card.','ask_user',true);endedByWaiting=true;break; }
-      }
       const ownChecklist = deps.store?.todos(conversation.id).filter(todo => todo.agentId === agent.id) ?? [];
       const deliveredArtifacts = (deps.store?.artifacts(conversation.id) ?? []).map(artifact => ({ id: artifact.id, name: artifact.name }));
       const assessment = deps.requireCompletionState && visible && state !== 'working' && turn.kind !== 'refusal'
@@ -893,10 +888,6 @@ async function agentTurn(input: {
           && !mentionNames(visible, members).some(member => member.id !== agent.id)
           && !usedTools.some(tool => tool.ok && ['schedule_followup', 'schedule_manage', 'message_teammate'].includes(tool.name)));
       if (completionDisposition(!unfinished, !unfinished && (assessment.state === 'waiting' || turn.kind === 'refusal')) !== 'working') {
-        if (assessment.state === 'waiting') {
-          const question = ensureQuestionCard(deps.store,conversation.id,agent.id,visible);
-          if (question) { usedTools.push({name:'ask_user',ok:true}); progress('Waiting for your answer in the question card.','ask_user',true); }
-        }
         endedByWaiting = assessment.state === 'waiting' || turn.kind === 'refusal';
         break;
       }
@@ -972,7 +963,8 @@ async function agentTurn(input: {
       }
       const appReview = result.ok && call.tool === 'connected_apps' && /^(?:Review \S+ posted\.|Waiting for review \S+\.)/.test(result.output);
       if (result.ok && (['ask_user', 'request_permission', 'computer_handoff', 'request_browser_auth', 'request_credential'].includes(call.tool) || appReview)) {
-        reply = appReview ? 'This action is waiting for your approval in the card above.' : call.tool === 'request_credential' ? 'I posted a secure connection card for you above. Please enter your credentials to continue.' : visibleCoworkText(reply) || 'I’m waiting for your response to the card above.';
+        const questionFallback = String(call.params['question'] ?? '').trim() || 'Waiting for your choice.';
+        reply = appReview ? 'This action is waiting for your approval in the card above.' : call.tool === 'request_credential' ? 'I posted a secure connection card for you above. Please enter your credentials to continue.' : visibleCoworkText(reply) || (call.tool === 'ask_user' ? questionFallback : 'I’m waiting for your response to the card above.');
         waitingForUser = true;
         endedByWaiting = true;
         for (const pendingCall of calls.slice(callIndex + 1)) appendResult(pendingCall, { ok: false, output: 'Not executed: the turn is paused for the user. Continue only after the dependency is resolved.' });

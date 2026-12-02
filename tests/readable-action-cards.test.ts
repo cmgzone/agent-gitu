@@ -39,43 +39,76 @@ it('dynamically formats arbitrary commands, MCP/custom tools, and external paths
   expect(extWrite.preview).toContain('composio.ts');
 });
 
-it('keeps the custom answer input collapsed until the user presses Custom answer, while keeping open-ended questions expanded',()=>{
+it('renders multi-choice questions as a 1-click quick-reply bar, toggles Other…, and keeps full cards deliberate',async()=>{
   const c=fixture(),owner:Record<string,any>={};
-  const withChoices=c.chatQuestionHtml({id:'q-opt',title:'Choose region',detail:'Pick a launch region',kind:'question',status:'open',options:['Europe','US']},owner,'cw');
+  const withChoices=c.chatQuestionHtml({id:'q-opt',title:'Choose region',detail:'Choose region',kind:'question',status:'open',options:['Europe','US']},owner,'cw');
+  expect(withChoices).toContain('is-quick-reply');
+  expect(withChoices).not.toContain('<p class="chat-question-detail">');
+  expect(withChoices).toContain('<details class="chat-question-remember-disclosure">');
   expect(withChoices).toContain('data-question-custom aria-expanded="false"');
-  expect(withChoices).toContain('>Custom answer</button>');
+  expect(withChoices).toContain('>Other…</button>');
   expect(withChoices).toContain('data-question-custom-wrap hidden>');
+  expect(withChoices).toContain('data-question-footer hidden>');
 
-  // Pressing the Custom answer button opens the textarea and focuses it; pressing again closes it.
+  // Grouped bubble duplicate title hiding: omit <h3> when hideTitle is true and there is no extra detail.
+  const deduped=c.chatQuestionHtml({id:'q-opt',title:'Choose region',detail:'Choose region',kind:'question',status:'open',options:['Europe','US']},owner,'cw',{grouped:true,hideTitle:true});
+  expect(deduped).not.toContain('<h3>Choose region</h3>');
+
+  // Clicking a quick-reply choice submits immediately when Other… is collapsed; opening Other… keeps submit deliberate.
   let focused=0;
+  const submitted:Array<[string,string]>=[];
   const attrs:Record<string,string>={'aria-expanded':'false'};
+  const choiceAttrs:Record<string,string>={'aria-pressed':'false'};
   const customWrap={hidden:true};
+  const footerEl={hidden:true};
+  const stateEl={hidden:true,textContent:'Needs your answer'};
   const hintEl={textContent:''};
   const input={value:'',focus(){focused++;},setAttribute(){}};
-  const customBtn={textContent:'Custom answer',onclick:null as null|(()=>void),setAttribute(k:string,v:string){attrs[k]=v;}};
+  const customBtn={textContent:'Other…',onclick:null as null|(()=>void),setAttribute(k:string,v:string){attrs[k]=v;}};
+  const euBtn={textContent:'Europe',onclick:null as null|(()=>void),getAttribute:(k:string)=>k==='data-question-choice'?'Europe':null,setAttribute(k:string,v:string){choiceAttrs[k]=v;},disabled:false};
+  const cardClasses=new Set(['chat-question','is-quick-reply']);
+  const cardEl={classList:{contains:(cls:string)=>cardClasses.has(cls),add:(cls:string)=>cardClasses.add(cls)},getAttribute:()=>'Needs your answer',setAttribute(){},querySelector:(sel:string)=>sel==='.chat-question-state'?stateEl:null};
   const form={
     getAttribute:()=>'q-opt',
-    closest:()=>({getAttribute:()=>'Needs your answer'}),
-    querySelector:(sel:string)=>sel==='[data-question-answer]'?input:sel==='[data-question-custom]'?customBtn:sel==='[data-question-custom-wrap]'?customWrap:sel==='.chat-question-hint'?hintEl:sel==='.chat-question-error'?{textContent:''}:sel==='[type=submit]'?{textContent:'Send answer'}:null,
-    querySelectorAll:()=>[],
+    closest:()=>cardEl,
+    querySelector:(sel:string)=>sel==='[data-question-answer]'?input:sel==='[data-question-custom]'?customBtn:sel==='[data-question-custom-wrap]'?customWrap:sel==='[data-question-footer]'?footerEl:sel==='.chat-question-hint'?hintEl:sel==='.chat-question-error'?{textContent:''}:sel==='[type=submit]'?{textContent:'Send answer',disabled:false}:null,
+    querySelectorAll:(sel:string)=>sel==='[data-question-choice]'?[euBtn]:[euBtn],
   };
   const root={querySelectorAll:(sel:string)=>sel==='[data-question-form]'?[form]:[]};
-  c.chatBindQuestions(root,owner,'cw',async()=>{});
+  c.chatBindQuestions(root,owner,'cw',async(id:string,response:string)=>{submitted.push([id,response]);});
+
+  // Opening Other… reveals the textarea + footer and prevents auto-submit on option click.
   customBtn.onclick!();
   expect(customWrap.hidden).toBe(false);
+  expect(footerEl.hidden).toBe(false);
   expect(attrs['aria-expanded']).toBe('true');
   expect(focused).toBe(1);
   expect(owner.questionCards.cw['q-opt'].customOpen).toBe(true);
+  euBtn.onclick!();
+  expect(submitted).toEqual([]);
+  expect(choiceAttrs['aria-pressed']).toBe('true');
+
   // Re-rendering while open keeps it expanded.
   const reopened=c.chatQuestionHtml({id:'q-opt',title:'Choose region',detail:'Pick a launch region',kind:'question',status:'open',options:['Europe','US']},owner,'cw');
   expect(reopened).toContain('data-question-custom aria-expanded="true"');
   expect(reopened).not.toContain('data-question-custom-wrap hidden>');
+  expect(reopened).not.toContain('data-question-footer hidden>');
+
+  // Closing Other… hides textarea + footer again, then 1-click option sends immediately.
   customBtn.onclick!();
   expect(customWrap.hidden).toBe(true);
+  expect(footerEl.hidden).toBe(true);
   expect(attrs['aria-expanded']).toBe('false');
+  euBtn.onclick!();
+  await new Promise(resolve=>setTimeout(resolve,0));
+  expect(submitted).toEqual([['q-opt','Europe']]);
+  expect(stateEl.textContent).toBe('Answered');
 
-  // Open-ended questions with no options show the textarea right away without a Custom answer toggle.
+  // Full cards (e.g. approval / delegated question / open-ended) stay deliberate without is-quick-reply.
+  const delegated=c.chatQuestionHtml({id:'d1',title:'Confirm migration?',detail:'Confirm migration?',kind:'question',delegatedGate:'questions',status:'open',options:['Yes','No']},owner,'cw');
+  expect(delegated).not.toContain('is-quick-reply');
   const openEnded=c.chatQuestionHtml({id:'q-free',title:'What is your goal?',detail:'Describe your target outcome.',kind:'question',status:'open',options:[]},owner,'cw');
+  expect(openEnded).not.toContain('is-quick-reply');
   expect(openEnded).not.toContain('data-question-custom ');
   expect(openEnded).not.toContain('data-question-custom-wrap hidden>');
 });

@@ -73,11 +73,22 @@ async function finish(input: NativeTaskInput, text = 'Done.'): Promise<void> {
 }
 
 describe('native Cowork execution', () => {
-  it('creates a real question card for a direct unanswered question in a native final',async()=>{
-    const f=fixture(input=>finish(input,'Which region should I use?\n- Europe\n- Africa'));
-    const result=await f.run();
-    expect(result.waiting).toBe(true);expect(f.store.requests(f.conversation.id)).toEqual([expect.objectContaining({kind:'question',title:'Which region should I use?',options:['Europe','Africa']})]);
-    expect(f.onTool).toHaveBeenCalledWith('ask_user',expect.anything(),expect.objectContaining({ok:true}));
+  it('leaves plain-prose questions conversational without creating a card, while explicit ask_user calls wait for user choice',async()=>{
+    const plain=fixture(input=>finish(input,'Which region should I use?\n- Europe\n- Africa'));
+    const plainResult=await plain.run();
+    expect(plainResult.waiting).toBe(false);
+    expect(plain.store.requests(plain.conversation.id)).toEqual([]);
+    expect(plain.onTool).not.toHaveBeenCalledWith('ask_user',expect.anything(),expect.anything());
+
+    const explicit=fixture(async input=>{
+      const call=await input.onRequest('item/tool/call',{turnId:'native-turn',callId:'ask-1',tool:'ask_user',arguments:{question:'Which region should I use?',options:['Europe','Africa'],recommended:'Europe'}});
+      expect(call['success']).toBe(true);
+      await finish(input,'Choose a region to continue.');
+    });
+    const explicitResult=await explicit.run();
+    expect(explicitResult.waiting).toBe(true);
+    expect(explicit.store.requests(explicit.conversation.id)).toEqual([expect.objectContaining({kind:'question',title:'Which region should I use?',options:['Europe','Africa'],recommended:'Europe',status:'open'})]);
+    expect(explicit.onTool).toHaveBeenCalledWith('ask_user',expect.anything(),expect.objectContaining({ok:true}));
   });
   it('reconciles separate items and authoritative text before the turn closes', async () => {
     const updates: string[] = [];

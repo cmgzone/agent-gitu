@@ -6,7 +6,6 @@ import type { ToolContext } from '../tools/tools.js';
 import type { ToolResult } from '../types.js';
 import { canonicalJson, sha256, summarizeParams } from '../util.js';
 import { executeCoworkTool, type CoworkToolPerms, type CoworkToolScope } from './tools.js';
-import { ensureQuestionCard } from './question-cards.js';
 import type { CoworkAgent, CoworkNativeSession, CoworkStore } from './store.js';
 import { visibleCoworkText } from './visible-text.js';
 
@@ -158,7 +157,7 @@ export async function runNativeCoworkTurn(input: {
       .join('\n\n') +
     '\n\nGITU SUPERVISED EXECUTION: You own the agent loop. Call the provided functions directly through code mode. Use gitu_cowork({tool:"name",params:{...}}) when a newly permitted tool is absent from the saved native catalog. Currently permitted functions: ' +
     [...tools.keys()].join(', ') +
-    ". Before calling functions or when your next step changes, stream a brief plain-language status update explaining what you are working on so the user can follow your progress live. Do not emit <tool> markers, <cowork_state> tags or Agent Gitu action JSON. Native turn events manage completion; your final response is readable prose. Direct OS tools are disabled; all effects use the permission-gated Gitu functions. When a built-in shell or patch attempt is denied or unavailable, perform the same operation with the listed guarded functions and continue; a denied built-in attempt is not a blocker. Reuse actual tool results, command job IDs and stored todos. A progress statement is not completion. Publish a final response only after doing the requested work or identifying a concrete blocker. QUESTION CARDS: When you need an answer or choice from the user, call ask_user with the question and useful options (and recommended when helpful; omit options for open-ended questions). Do not ask for that answer only in plain prose. For website credentials use request_browser_auth; for service credentials use request_credential. Never collect secrets in a question card. On a user question/permission card or app approval, stop work and explain what is awaiting the user. Do not retry unchanged failures. Never use Get-Job with a cmd-N ID; use run_command action=status with that ID.";
+    ". Before calling functions or when your next step changes, stream a brief plain-language status update explaining what you are working on so the user can follow your progress live. Do not emit <tool> markers, <cowork_state> tags or Agent Gitu action JSON. Native turn events manage completion; your final response is readable prose. Direct OS tools are disabled; all effects use the permission-gated Gitu functions. When a built-in shell or patch attempt is denied or unavailable, perform the same operation with the listed guarded functions and continue; a denied built-in attempt is not a blocker. Reuse actual tool results, command job IDs and stored todos. A progress statement is not completion. Publish a final response only after doing the requested work or identifying a concrete blocker. QUESTIONS & CHOICES: Ask ordinary open-ended questions, clarifications, and optional follow-ups (such as offering next steps) in plain chat prose so the user can reply naturally. Only call ask_user when you are blocked mid-task on a structured multiple-choice decision with 2–5 concrete clickable options (set recommended when one choice is clearly best). Never call ask_user for open-ended chat or casual closing offers. For website credentials use request_browser_auth; for service credentials use request_credential. Never collect secrets in a question card. On a user question/permission card or app approval, stop work and explain what is awaiting the user. Do not retry unchanged failures. Never use Get-Job with a cmd-N ID; use run_command action=status with that ID.";
   try {
     const config = nativeCodexPermissions(input.ctx.guard) as Record<string, unknown>;
     config['compactionContext'] = {
@@ -309,10 +308,6 @@ export async function runNativeCoworkTurn(input: {
         input.store?.clearNativeCodexSession(key);
         throw new LlmError('Native Cowork returned no final response. Progress is saved; it was not automatically restarted.', { kind: 'protocol_error' });
       }
-    }
-    if (!waiting && !input.scope?.isSubAgent) {
-      const question = ensureQuestionCard(input.store,input.conversationId,input.agent.id,text);
-      if (question) { waiting = true; input.onTool?.('ask_user',{question:question.title,options:question.options},{ok:true,output:'Question '+question.id+' posted. Waiting for the user’s answer.'}); }
     }
     session!.historyKeys = keys;
     persist();

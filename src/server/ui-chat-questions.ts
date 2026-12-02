@@ -60,6 +60,24 @@ export const CHAT_QUESTION_CSS = String.raw`
   .cw-request-row .cw-bubble:has(>.chat-question),.cw-request-row .cw-bubble:has(>.chat-question):hover{padding:0;background:transparent !important;background-color:transparent !important;border:0;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;transform:none}
   .cw-request-row .cw-bubble:has(>.chat-question)>.cw-meta{min-height:28px;padding:0 34px 6px 2px;margin-bottom:0}
   .cw-request-row .cw-bubble:has(>.chat-question)>.cw-card-remove{top:-3px;right:0;width:28px;height:28px;font-size:18px;display:inline-flex;align-items:center;justify-content:center}
+  .chat-question.is-quick-reply{padding:11px 13px;border-radius:14px;box-shadow:none;background:color-mix(in srgb,var(--card) 92%,var(--accent) 4%)}
+  .chat-question.is-quick-reply::before{display:none}
+  .chat-question.is-quick-reply>.chat-question-state{display:inline-block;margin-bottom:6px}
+  .chat-question.is-quick-reply h3{font-size:13.5px;line-height:1.4;font-weight:600}
+  .chat-question.is-quick-reply .chat-question-detail{font-size:12.5px;line-height:1.5;margin-top:4px}
+  .chat-question.is-quick-reply .chat-question-form{margin-top:0;padding-top:0;border-top:0}
+  .chat-question.is-quick-reply :is(h3,.chat-question-detail,.card-technical) + .chat-question-form{margin-top:9px}
+  .chat-question.is-quick-reply .chat-question-choices{gap:7px;margin:0}
+  .chat-question.is-quick-reply .chat-question-choice{border-radius:999px;padding:6px 13px;min-height:34px;font-size:12.5px}
+  .chat-question.is-quick-reply .chat-question-custom-wrap{margin-top:10px}
+  .chat-question-footer[hidden],.chat-question-state[hidden]{display:none}
+  .chat-question-remember-disclosure{margin-top:8px}
+  .chat-question-remember-disclosure>summary{font-size:11px;color:var(--muted);cursor:pointer;list-style:none;display:inline-flex;align-items:center;gap:5px;user-select:none;opacity:.82}
+  .chat-question-remember-disclosure>summary::-webkit-details-marker{display:none}
+  .chat-question-remember-disclosure>summary:hover{color:var(--text);opacity:1}
+  .chat-question-remember-disclosure .chat-question-remember-box{margin-top:6px}
+  .cw-request-row.cw-grouped .chat-question.is-quick-reply{padding-right:34px}
+  .cw-request-row.cw-grouped .cw-bubble:has(>.chat-question.is-quick-reply)>.cw-card-remove{top:5px;right:5px}
   @media(max-width:600px){.chat-question{padding:14px 15px}.chat-question-remember-opts{grid-template-columns:1fr}.chat-question-footer{align-items:flex-start;flex-direction:column}.chat-question .chat-question-submit{align-self:flex-end}.chat-question-hint{line-height:1.5}}
 `;
 
@@ -202,15 +220,19 @@ export const CHAT_QUESTION_JS = String.raw`
     var scopes=owner.questionCards||(owner.questionCards=Object.create(null)),cards=scopes[scope]||(scopes[scope]=Object.create(null));
     return cards[id]||(cards[id]={selected:'',text:'',customOpen:false,pending:false,error:'',answered:false,response:'',remember:false,pattern:'',scope:'global'});
   }
-  function chatQuestionHtml(request,owner,scope){
+  function chatQuestionHtml(request,owner,scope,opts){
     var presentation=cardRequestPresentation(request),state=chatQuestionState(owner,scope,request.id),closed=request.status!=='open'||state.answered,answer=state.answered?state.response:request.response,
       inputId='question-'+encodeURIComponent(scope)+'-'+encodeURIComponent(request.id),errorId=inputId+'-error',hintId=inputId+'-hint',pending=state.pending?' disabled':'';
     var isComputer=Boolean(request.desktopHandoff||request.permission==='host'||/control over (the )?computer|return (desktop |computer )?control|take (desktop |computer )?control|computer control|desktop handoff/i.test(String(request.title||'')+' '+String(request.detail||'')));
     var isApproval=!isComputer&&presentation.kind==='approval';
     var isPlan=!isComputer&&presentation.kind==='plan_review';
+    var isDelegated=Boolean(request.delegatedGate);
     var isProjectPicker=/^Which project folder should I use\?$/i.test(String(request.title||'').trim());
     var canRemember=!isComputer&&!isApproval&&!isPlan&&!isProjectPicker;
     var hasChoices=(request.options||[]).length>0;
+    var isQuickReply=!isComputer&&!isApproval&&!isPlan&&!isDelegated&&hasChoices;
+    var showDetail=Boolean(presentation.detail&&presentation.detail.trim().toLowerCase()!==presentation.title.trim().toLowerCase());
+    var showTitle=!(isQuickReply&&opts&&opts.hideTitle&&!showDetail&&!presentation.technical);
     var customOpen=!hasChoices||Boolean(state.customOpen||state.text||state.error);
     var isChiefResolved=closed&&request.resolvedBy==='chief';
     var icon=isComputer
@@ -228,28 +250,33 @@ export const CHAT_QUESTION_JS = String.raw`
     var handoffBtn=(isComputer&&!closed&&request.agentId)?'<div style="margin:12px 0 4px"><button type="button" class="btn dark chat-question-handoff" data-cwhandoff="'+esc(request.agentId)+'">Open computer</button></div>':'';
     var patternVal=state.pattern||String(request.title||'');
     var rememberRow=canRemember
-      ? '<div class="chat-question-remember-box">' +
-          '<label class="chat-question-remember"><input type="checkbox" class="chat-question-remember-cb"'+(state.remember?' checked':'')+pending+'> Remember this answer for Chief of Staff</label>' +
-          '<div class="chat-question-remember-opts"'+(state.remember?'':' hidden')+'>' +
-            '<div class="chat-question-remember-field"><span>Match phrase</span><input type="text" class="chat-question-remember-pattern" value="'+esc(patternVal)+'" placeholder="Question text or /regex/"'+pending+'></div>' +
-            '<div class="chat-question-remember-field"><span>Scope</span><select class="chat-question-remember-scope"'+pending+'><option value="global"'+(state.scope!=='conversation'?' selected':'')+'>All chats</option><option value="conversation"'+(state.scope==='conversation'?' selected':'')+'>This chat only</option></select></div>' +
+      ? '<details class="chat-question-remember-disclosure"'+(state.remember?' open':'')+'><summary>Remember for Chief</summary>' +
+          '<div class="chat-question-remember-box">' +
+            '<label class="chat-question-remember"><input type="checkbox" class="chat-question-remember-cb"'+(state.remember?' checked':'')+pending+'> Remember this answer for Chief of Staff</label>' +
+            '<div class="chat-question-remember-opts"'+(state.remember?'':' hidden')+'>' +
+              '<div class="chat-question-remember-field"><span>Match phrase</span><input type="text" class="chat-question-remember-pattern" value="'+esc(patternVal)+'" placeholder="Question text or /regex/"'+pending+'></div>' +
+              '<div class="chat-question-remember-field"><span>Scope</span><select class="chat-question-remember-scope"'+pending+'><option value="global"'+(state.scope!=='conversation'?' selected':'')+'>All chats</option><option value="conversation"'+(state.scope==='conversation'?' selected':'')+'>This chat only</option></select></div>' +
+            '</div>' +
           '</div>' +
-        '</div>'
+        '</details>'
       : '';
-    var customToggleLabel=isApproval?'Add note':'Custom answer';
+    var customToggleLabel=isApproval?'Add note':isQuickReply?'Other…':'Custom answer';
     var inputLabel=hasChoices?(isApproval?'Note (optional)':'Custom answer'):'Your answer';
     var inputPlaceholder=hasChoices?(isApproval?'Optional note or reason…':'Write a custom answer or extra details…'):'Write your answer…';
     var hintText=hasChoices?(customOpen?'Ctrl / ⌘ + Enter to send':'Pick an option above or press '+customToggleLabel):'Ctrl / ⌘ + Enter to send';
-    var classes='chat-question'+(hasChoices?' has-choices':'')+(isComputer?' is-computer':isApproval?' is-approval':isPlan?' is-plan':'')+(closed?' is-closed':'')+(isChiefResolved?' is-chief-resolved':'');
+    var headingHtml=(isQuickReply&&!closed)
+      ? '<span class="chat-question-state"'+(state.pending?'':' hidden')+'>'+stateLabel+'</span>'
+      : '<div class="chat-question-heading"><span class="chat-question-label">'+icon+esc(label)+'</span><span class="chat-question-state">'+stateLabel+'</span></div>';
+    var classes='chat-question'+(hasChoices?' has-choices':'')+(isQuickReply?' is-quick-reply':'')+(isComputer?' is-computer':isApproval?' is-approval':isPlan?' is-plan':'')+(closed?' is-closed':'')+(isChiefResolved?' is-chief-resolved':'');
     return '<section class="'+classes+'" data-question-card="'+esc(request.id)+'" data-open-state="'+esc(openStateLabel)+'" aria-label="'+esc(label)+': '+esc(request.title)+'" aria-busy="'+String(state.pending)+'">'+
-      '<div class="chat-question-heading"><span class="chat-question-label">'+icon+esc(label)+'</span><span class="chat-question-state">'+stateLabel+'</span></div>'+
-      '<h3>'+esc(presentation.title)+'</h3>'+(presentation.detail?'<p class="chat-question-detail">'+esc(presentation.detail)+'</p>':'')+cardTechnicalDetails(presentation.technical,request.id)+handoffBtn+
+      headingHtml+
+      (showTitle?'<h3>'+esc(presentation.title)+'</h3>':'')+(showDetail?'<p class="chat-question-detail">'+esc(presentation.detail)+'</p>':'')+cardTechnicalDetails(presentation.technical,request.id)+handoffBtn+
       (closed?(answer?'<div class="chat-question-answer cw-request-result"><strong>'+receiptLabel+'</strong>'+esc(answer)+'</div>':''):
       '<form class="chat-question-form" data-question-form="'+esc(request.id)+'">'+
       (hasChoices?'<div class="chat-question-choices" role="group" aria-label="Suggested answers">'+request.options.map(function(option){var isRec=Boolean(request.recommended&&request.recommended===option);return '<button type="button" class="chat-question-choice'+(isRec?' is-recommended':'')+'" data-question-choice="'+esc(option)+'" aria-pressed="'+String(state.selected===option)+'"'+pending+'>'+(isRec?'<span class="chat-question-rec-badge">Recommended</span>':'')+esc(option)+'</button>';}).join('')+'<button type="button" class="chat-question-choice is-custom-toggle" data-question-custom aria-expanded="'+String(customOpen)+'"'+pending+'>'+esc(customToggleLabel)+'</button></div>':'')+
       '<div class="chat-question-custom-wrap" data-question-custom-wrap'+(customOpen?'':' hidden')+'><label for="'+esc(inputId)+'">'+esc(inputLabel)+'</label><textarea id="'+esc(inputId)+'" data-question-answer data-cwanswer="'+esc(request.id)+'" aria-label="Answer: '+esc(request.title)+'" rows="'+(hasChoices?2:3)+'" placeholder="'+esc(inputPlaceholder)+'" aria-describedby="'+esc(hintId)+' '+esc(errorId)+'" aria-invalid="'+String(Boolean(state.error))+'"'+pending+'>'+esc(state.text)+'</textarea></div>'+
       rememberRow+
-      '<div class="chat-question-footer"><span id="'+esc(hintId)+'" class="chat-question-hint">'+esc(hintText)+'</span><button type="submit" class="btn dark chat-question-submit"'+pending+'>'+(state.pending?'Sending…':'Send answer')+'</button></div><p id="'+esc(errorId)+'" class="chat-question-error" role="alert">'+esc(state.error)+'</p></form>')+'</section>';
+      '<div class="chat-question-footer" data-question-footer'+(isQuickReply&&!customOpen?' hidden':'')+'><span id="'+esc(hintId)+'" class="chat-question-hint">'+esc(hintText)+'</span><button type="submit" class="btn dark chat-question-submit"'+pending+'>'+(state.pending?'Sending…':'Send answer')+'</button></div><p id="'+esc(errorId)+'" class="chat-question-error" role="alert">'+esc(state.error)+'</p></form>')+'</section>';
   }
   function chatBindQuestions(root,owner,scope,submit,settled){
     root.querySelectorAll('[data-cwhandoff]').forEach(function(btn){
@@ -260,11 +287,13 @@ export const CHAT_QUESTION_JS = String.raw`
       };
     });
     root.querySelectorAll('[data-question-form]').forEach(function(form){
-      var id=form.getAttribute('data-question-form'),state=chatQuestionState(owner,scope,id),input=form.querySelector('[data-question-answer]'),customBtn=form.querySelector('[data-question-custom]'),customWrap=form.querySelector('[data-question-custom-wrap]'),hintEl=form.querySelector('.chat-question-hint'),rememberCb=form.querySelector('.chat-question-remember-cb'),rememberOpts=form.querySelector('.chat-question-remember-opts'),patternInput=form.querySelector('.chat-question-remember-pattern'),scopeSelect=form.querySelector('.chat-question-remember-scope'),card=form.closest('[data-question-card]'),error=form.querySelector('.chat-question-error'),button=form.querySelector('[type=submit]');
+      var id=form.getAttribute('data-question-form'),state=chatQuestionState(owner,scope,id),input=form.querySelector('[data-question-answer]'),customBtn=form.querySelector('[data-question-custom]'),customWrap=form.querySelector('[data-question-custom-wrap]'),footerEl=form.querySelector('[data-question-footer]'),hintEl=form.querySelector('.chat-question-hint'),rememberCb=form.querySelector('.chat-question-remember-cb'),rememberOpts=form.querySelector('.chat-question-remember-opts'),patternInput=form.querySelector('.chat-question-remember-pattern'),scopeSelect=form.querySelector('.chat-question-remember-scope'),card=form.closest('[data-question-card]'),stateEl=card?card.querySelector('.chat-question-state'):null,error=form.querySelector('.chat-question-error'),button=form.querySelector('[type=submit]');
       var openStateLabel=(card&&card.getAttribute('data-open-state'))||'Needs your answer';
+      var isQuickReply=Boolean(card&&card.classList&&typeof card.classList.contains==='function'&&card.classList.contains('is-quick-reply'));
       function setCustomOpen(open,shouldFocus){
         state.customOpen=Boolean(open);
         if(customWrap)customWrap.hidden=!state.customOpen;
+        if(footerEl&&isQuickReply)footerEl.hidden=!state.customOpen;
         if(customBtn)customBtn.setAttribute('aria-expanded',String(state.customOpen));
         if(hintEl&&customBtn)hintEl.textContent=state.customOpen?'Ctrl / ⌘ + Enter to send':'Pick an option above or press '+(customBtn.textContent||'Custom answer');
         if(state.customOpen&&shouldFocus&&input&&typeof input.focus==='function')input.focus();
@@ -273,10 +302,10 @@ export const CHAT_QUESTION_JS = String.raw`
         form.querySelectorAll('[data-question-choice]').forEach(function(choice){choice.setAttribute('aria-pressed',String(choice.getAttribute('data-question-choice')===state.selected));});
       }
       function clearError(){
-        state.error='';error.textContent='';input.setAttribute('aria-invalid','false');
+        state.error='';if(error)error.textContent='';if(input)input.setAttribute('aria-invalid','false');
       }
       function sync(){
-        state.text=input.value;
+        state.text=input?input.value:'';
         if(state.text&&customBtn&&!state.customOpen)setCustomOpen(true,false);
         if(rememberCb)state.remember=Boolean(rememberCb.checked);
         if(patternInput)state.pattern=patternInput.value;
@@ -284,7 +313,34 @@ export const CHAT_QUESTION_JS = String.raw`
         clearError();
         syncChoices();
       }
-      input.oninput=sync;
+      async function submitAnswer(){
+        if(state.pending)return;
+        var selected=String(state.selected||'').trim();
+        var extra=input?input.value.trim():'';
+        var response=selected&&extra?(extra.indexOf(selected)===0?extra:selected+'\n'+extra):(selected||extra);
+        if(!response){state.error='Write an answer or choose a suggestion.';if(error)error.textContent=state.error;if(input)input.setAttribute('aria-invalid','true');if(customBtn)setCustomOpen(true,true);else if(input&&typeof input.focus==='function')input.focus();return;}
+        var rememberForChief=Boolean(rememberCb&&rememberCb.checked);
+        var chiefPattern=patternInput?patternInput.value.trim():'';
+        var chiefScope=scopeSelect?scopeSelect.value:'global';
+        sync();state.pending=true;if(card)card.setAttribute('aria-busy','true');form.querySelectorAll('button,textarea,input,select').forEach(function(control){control.disabled=true;});if(button)button.textContent='Sending…';if(stateEl){stateEl.hidden=false;stateEl.textContent='Sending…';}
+        try{
+          await submit(id,response,{rememberForChief:rememberForChief,chiefPattern:chiefPattern,chiefScope:chiefScope});
+          state.answered=true;state.response=response;state.selected='';state.text='';state.customOpen=false;state.remember=false;state.pattern='';state.scope='global';state.error='';
+          if(card&&card.classList)card.classList.add('is-closed');
+          if(stateEl){stateEl.hidden=false;stateEl.textContent='Answered';}
+          if(typeof document!=='undefined'&&typeof document.createElement==='function'&&typeof form.replaceWith==='function'){
+            var receipt=document.createElement('div');receipt.className='chat-question-answer cw-request-result';var label=document.createElement('strong');label.textContent='Your answer';receipt.appendChild(label);receipt.appendChild(document.createTextNode(response));form.replaceWith(receipt);
+          }
+        }
+        catch(failure){
+          state.error=failure.message||'Could not send your answer. Try again.';if(error)error.textContent=state.error;
+          if(stateEl){stateEl.textContent=openStateLabel;if(isQuickReply)stateEl.hidden=true;}
+          form.querySelectorAll('button,textarea,input,select').forEach(function(control){control.disabled=false;});if(button)button.textContent='Send answer';
+        }
+        finally{state.pending=false;if(card)card.setAttribute('aria-busy','false');}
+        if(settled)Promise.resolve().then(settled).catch(function(failure){if(typeof toast==='function')toast(failure.message,true);});
+      }
+      if(input)input.oninput=sync;
       if(customBtn)customBtn.onclick=function(){
         if(state.pending)return;
         setCustomOpen(!state.customOpen,true);
@@ -299,37 +355,20 @@ export const CHAT_QUESTION_JS = String.raw`
         choice.onclick=function(){
           if(state.pending)return;
           var picked=choice.getAttribute('data-question-choice')||'';
+          if(isQuickReply&&!state.customOpen){
+            state.selected=picked;
+            clearError();
+            syncChoices();
+            void submitAnswer();
+            return;
+          }
           state.selected=state.selected===picked?'':picked;
           clearError();
           syncChoices();
         };
       });
-      input.onkeydown=function(event){if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)&&!event.isComposing){event.preventDefault();form.requestSubmit();}};
-      form.onsubmit=async function(event){
-        event.preventDefault();if(state.pending)return;
-        var selected=String(state.selected||'').trim();
-        var extra=input.value.trim();
-        var response=selected&&extra?(extra.indexOf(selected)===0?extra:selected+'\n'+extra):(selected||extra);
-        if(!response){state.error='Write an answer or choose a suggestion.';error.textContent=state.error;input.setAttribute('aria-invalid','true');if(customBtn)setCustomOpen(true,true);else input.focus();return;}
-        var rememberForChief=Boolean(rememberCb&&rememberCb.checked);
-        var chiefPattern=patternInput?patternInput.value.trim():'';
-        var chiefScope=scopeSelect?scopeSelect.value:'global';
-        sync();state.pending=true;card.setAttribute('aria-busy','true');form.querySelectorAll('button,textarea,input,select').forEach(function(control){control.disabled=true;});button.textContent='Sending…';card.querySelector('.chat-question-state').textContent='Sending…';
-        try{
-          await submit(id,response,{rememberForChief:rememberForChief,chiefPattern:chiefPattern,chiefScope:chiefScope});
-          state.answered=true;state.response=response;state.selected='';state.text='';state.customOpen=false;state.remember=false;state.pattern='';state.scope='global';state.error='';
-          card.classList.add('is-closed');
-          card.querySelector('.chat-question-state').textContent='Answered';
-          var receipt=document.createElement('div');receipt.className='chat-question-answer cw-request-result';var label=document.createElement('strong');label.textContent='Your answer';receipt.appendChild(label);receipt.appendChild(document.createTextNode(response));form.replaceWith(receipt);
-        }
-        catch(failure){
-          state.error=failure.message||'Could not send your answer. Try again.';error.textContent=state.error;
-          card.querySelector('.chat-question-state').textContent=openStateLabel;
-          form.querySelectorAll('button,textarea,input,select').forEach(function(control){control.disabled=false;});button.textContent='Send answer';
-        }
-        finally{state.pending=false;card.setAttribute('aria-busy','false');}
-        if(settled)Promise.resolve().then(settled).catch(function(failure){toast(failure.message,true);});
-      };
+      if(input)input.onkeydown=function(event){if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)&&!event.isComposing){event.preventDefault();void submitAnswer();}};
+      form.onsubmit=function(event){if(event&&typeof event.preventDefault==='function')event.preventDefault();return submitAnswer();};
     });
   }
 `;

@@ -6101,6 +6101,21 @@ export class GituServer {
       this.publishCowork(conversationId);
       return { ok: true, answering: true, message: trigger };
     }
+    if (!meta?.widgetRequest) {
+      const openQuestions = store.requests(conversationId).filter((request) =>
+        request.status === 'open' && !request.hiddenAt && request.kind === 'question' &&
+        !request.desktopHandoff && !request.permission && !request.appAction &&
+        !request.appConnection && !request.delegatedGate && !this.codingFollowupCards.has(request.id),
+      );
+      const candidates = trigger.mentionedAgentIds?.length
+        ? openQuestions.filter((request) => trigger.mentionedAgentIds!.includes(request.agentId))
+        : openQuestions;
+      let resolvedAny = false;
+      for (const request of candidates) {
+        if (store.resolveRequest(request.id, 'answered', trimmed)) resolvedAny = true;
+      }
+      if (resolvedAny) this.publishCowork(conversationId);
+    }
     const active = this.coworkRuns.get(conversationId);
     if (delivery === 'steer' && active?.busy && !active.abort.signal.aborted && (active.threadId ?? null) === (threadId ?? null) && !active.missionId) {
       active.live ??= new CoworkLiveMailbox();

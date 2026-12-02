@@ -339,7 +339,7 @@ export const COWORK_TOOLS: CoworkToolDoc[] = [
   },
   {
     name: 'ask_user',
-    doc: 'Post a real question card and wait for the answer. params: {"question":"Which region?","detail":"Why this is needed","options":["EU","US"],"recommended":"EU"}. Provide 2-5 short concrete options and recommend the best one when useful; omit options for open-ended questions. Never use this for API keys, tokens, passwords or verification codes. Use request_credential for service connections, or request_browser_auth for website sign-in, signup and verification.',
+    doc: 'Post a compact quick-reply choice bar only when blocked mid-task on a structured multiple-choice decision (2-5 short concrete options; set recommended when one choice is best). Ask ordinary open-ended questions, clarifications, and optional follow-ups in plain chat text instead of calling this tool. params: {"question":"Which region?","detail":"Why this is needed","options":["EU","US"],"recommended":"EU"}. Never use this for API keys, tokens, passwords or verification codes. Use request_credential for service connections, or request_browser_auth for website sign-in, signup and verification.',
   },
   {
     name: 'request_credential',

@@ -6408,6 +6408,11 @@ export class GituServer {
           resolveSubAgentModel: (request, parentAgent) => this.resolveSubAgentModel(request, parentAgent),
           availableSubAgentModels: () => this.availableSubAgentModelsSummary(),
           onBackgroundSubAgentSettled: (instance, result) => this.notifyBackgroundSubAgentOutcome(instance, result),
+          dispatchGroupTurn: (targetConversationId, groupTrigger) => {
+            const started = this.beginCoworkTurn(targetConversationId, groupTrigger);
+            this.publishCowork(conversationId);
+            return started;
+          },
           localLink: this.localLinkHub.asBridge(),
           signal: abort.signal,
           onWorking: (agent) => {
@@ -6592,6 +6597,11 @@ export class GituServer {
           resolveSubAgentModel: (request, parentAgent) => this.resolveSubAgentModel(request, parentAgent),
           availableSubAgentModels: () => this.availableSubAgentModelsSummary(),
           onBackgroundSubAgentSettled: (instance, result) => this.notifyBackgroundSubAgentOutcome(instance, result),
+          dispatchGroupTurn: (targetConversationId, groupTrigger) => {
+            const started = this.beginCoworkTurn(targetConversationId, groupTrigger);
+            this.publishCowork(conversationId);
+            return started;
+          },
           localLink: this.localLinkHub.asBridge(),
           signal: abort.signal,
           onProgress: (progress) => {

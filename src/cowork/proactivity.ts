@@ -160,7 +160,7 @@ export class Proactivity {
     if(data.assistantId){
       const assigned=store.getAgent(data.assistantId);
       if(assigned){
-        const skills=[...new Set(['browser-workflow','pikpam-ecosystem',...assigned.skills])];
+        const skills=[...new Set(['browser-workflow','pikpam-ecosystem','team-design',...assigned.skills])];
         const systemPrompt=withPikpamRouting(assigned.systemPrompt);
         const changed=skills.length!==assigned.skills.length||skills.some((skill,index)=>skill!==assigned.skills[index])||systemPrompt!==assigned.systemPrompt||!assigned.chiefOfStaff||assigned.useHostComputer||!assigned.allowShell||assigned.cloudConnectionId!==undefined;
         const agent=changed?store.saveAgent({...assigned,skills,systemPrompt,chiefOfStaff:true,allowShell:true,useHostComputer:false,cloudConnectionId:''}):assigned;
@@ -193,7 +193,7 @@ export class Proactivity {
         proactivity: 'proactive',
       },
     });
-    const skills=[...new Set(['browser-workflow','pikpam-ecosystem',...agent.skills])];
+    const skills=[...new Set(['browser-workflow','pikpam-ecosystem','team-design',...agent.skills])];
     const systemPrompt=withPikpamRouting(agent.systemPrompt);
     if(skills.length!==agent.skills.length||skills.some((skill,index)=>skill!==agent.skills[index])||systemPrompt!==agent.systemPrompt)agent=store.saveAgent({...agent,skills,systemPrompt});
     const conversation =

@@ -26,6 +26,7 @@ it('provides one proactive P.A, adopts an existing assistant and preserves later
   const assistant = f.ledger.ensureAssistant(f.store)!;
   expect(assistant.id).toBe(old.id);
   expect(assistant.chiefOfStaff).toBe(true);
+  expect(assistant.skills).toContain('team-design');
   expect(assistant.personality?.proactivity).toBe('proactive');
   expect(assistant.allowShell).toBe(false);
   expect(assistant.systemPrompt).toContain('existing responsibilities');

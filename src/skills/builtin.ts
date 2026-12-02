@@ -265,8 +265,28 @@ export function builtinSkills(): ResolvedBuiltinSkill[] {
   // BROWSER_SKILL is capability-gated (requires the `browser` tool), so hosts
   // without a provisioned browser simply fail its requirements instead of
   // receiving instructions they cannot follow.
-  return [...Object.values(STRATEGY_SKILLS), FRONTEND_QUALITY_SKILL, BROWSER_SKILL, BROWSER_WORKFLOW_SKILL, PIKPAM_ECOSYSTEM_SKILL, PRODUCTIVITY_SKILL];
+  return [...Object.values(STRATEGY_SKILLS), FRONTEND_QUALITY_SKILL, BROWSER_SKILL, BROWSER_WORKFLOW_SKILL, PIKPAM_ECOSYSTEM_SKILL, PRODUCTIVITY_SKILL, TEAM_DESIGN_SKILL];
 }
+
+export const TEAM_DESIGN_SKILL: ResolvedBuiltinSkill = def({
+  name: 'team-design',
+  description: 'Consult the user before creating teammates or groups: propose recommended roles, tools, apps, and workspace routing with interactive choices so the user can select what they want or accept your recommendation.',
+  instructions: `TEAM DESIGN CONSULTATION (before creating new teammates or groups):
+1. Check existing teammates first with \`team_manage\` \`action:"list"\` so you know who already exists and avoid duplicates.
+2. Consult the user BEFORE creating — when the user asks to create new agents, teammates, or a new team group (unless they already approved a proposal or explicitly provided exact names/roles and asked you to create them right away), pause before calling \`team_manage create\` or \`create_group\` and propose your recommended setup:
+   - Agent type: permanent character teammates (TEAM sidebar, own memory and apps) vs temporary background sub-agents (\`spawn_sub_agent\`).
+   - Recommended teammates: clear names, specialties, and what each will handle.
+   - Workspace routing: a new dedicated group room (recommended for multi-agent projects) vs adding to the current chat.
+   - Scoped tools/permissions (\`allowWrites\`, \`allowShell\`, \`allowConfig\`) and suggested connected apps (e.g. \`mail\`, \`gmail\`, \`github\`, \`slack\`, \`googledrive\`, \`googlecalendar\`) for user approval.
+3. Let the user pick or accept your recommendation with interactive UI:
+   - Emit a compact \`\`\`output form\`\`\` block pre-selecting your recommended defaults (e.g. a \`multiselect\` \`"style":"chips"\` for the recommended teammates, a \`select\` \`"style":"chips"\` for \`"New dedicated group"\` vs \`"Current chat"\` vs \`"Temporary sub-agents instead"\`, an optional \`multiselect\` for apps to propose, a \`text\` field \`"Custom roles or instructions (optional)"\`, \`"submitLabel":"Create selected team"\`, and \`"cancelLabel":"Discuss first"\`).
+   - Or, for a simple 2–4 option choice, call \`ask_user\` (setting \`recommended\` on your top pick) or emit \`\`\`output suggestions\`\`\`.
+   - Wait for the user's selection or feedback before calling \`team_manage create\` or \`create_group\`.
+4. Once the user confirms or adjusts their picks:
+   - Create ONLY the selected teammates via \`team_manage create\` (pass \`addToCurrentChat:false\` when creating a dedicated group, plus scoped permissions, \`skills\`, and \`apps\` for 1-click approval cards).
+   - If a dedicated group was selected, call \`team_manage create_group\` with \`brief\` (or \`send_to_group\`) so the teammates start working inside that new group instead of your current chat.
+5. Never block routine delegation to existing teammates or internal \`spawn_sub_agent\` workers for an already-requested task.`,
+});
 
 export const PRODUCTIVITY_SKILL: ResolvedBuiltinSkill = def({
   name: 'productivity',

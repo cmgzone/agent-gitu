@@ -167,3 +167,19 @@ describe('browser workflow as a capability-gated skill', () => {
     expect(store.get('browser@2')).toBeUndefined();
   });
 });
+
+describe('team-design consultative hiring skill', () => {
+  it('registers as a built-in skill and instructs consulting with interactive choices before hiring', () => {
+    const store = SkillStore.forProject(makeProject());
+    const entry = store.get('team-design');
+    expect(entry?.scope).toBe('builtin');
+
+    const skill = builtinSkillByName('team-design')!;
+    expect(skill).toBeTruthy();
+    expect(skill.instructions).toContain('team_manage');
+    expect(skill.instructions).toContain('output form');
+    expect(skill.instructions).toContain('ask_user');
+    expect(skill.instructions).toContain('create_group');
+    expect(skill.instructions).toContain('addToCurrentChat:false');
+  });
+});

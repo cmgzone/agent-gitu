@@ -45,7 +45,7 @@ import {
   piListFiles,
   piSearchFiles,
 } from '../tools/adapters/index.js';
-import type { CoworkAgent, CoworkAvatar, CoworkStore, CoworkThread, CoworkWidgetKind } from './store.js';
+import type { CoworkAgent, CoworkAvatar, CoworkConversation, CoworkMessage, CoworkStore, CoworkThread, CoworkWidgetKind } from './store.js';
 import { COWORK_WIDGET_KINDS, MAX_ARTIFACT_BYTES } from './store.js';
 import type { CoworkDelegation } from './delegation.js';
 import type { CoworkMemory } from './memory.js';
@@ -136,6 +136,12 @@ export interface CoworkToolScope {
   groupMemberIds?: string[];
   /** Summon a fellow group member right inside the active group chat instead of a private DM inbox. */
   summonInGroup?: (agentId: string, brief: string) => void;
+  /** Teammates hired during the current conversation turn. */
+  createdAgentIds?: Set<string>;
+  /** Teammates handed off to a separate group during the current turn (must not be woken in originating chat). */
+  handedOffToGroupAgentIds?: Set<string>;
+  /** Start a Cowork turn in a newly created or target group chat. */
+  dispatchGroupTurn?: (conversationId: string, trigger: CoworkMessage) => { ok: boolean; queued?: boolean; error?: string };
   /** Direct Cloud-to-Local PC link bridge when a Local PC is paired. */
   localLink?: LocalLinkBridge;
 }
@@ -355,7 +361,7 @@ export const COWORK_TOOLS: CoworkToolDoc[] = [
   },
   {
     name: 'team_manage',
-    doc: 'As chief of staff: list the actual persistent teammate roster (with permissions, skills, and assigned apps), hire teammates with optional scoped permissions/skills/apps, configure a teammate’s tool permissions and skills (within your own grants), propose apps for user approval in chat, remove teammates, create a group chat, or start a shared topic. Temporary task workers use spawn_sub_agent instead. params: {"action":"list"} | {"action":"create","name":"Scout","tagline":"Research assistant","instructions":"...","allowShell":false,"allowWrites":true,"allowConfig":false,"useHostComputer":true,"skills":["productivity"],"apps":["github","mail"],"reason":"..."} | {"action":"configure","name":"Scout","allowShell":true,"allowWrites":true,"skills":["productivity"],"apps":["gmail"],"reason":"..."} | {"action":"assign_apps","name":"Scout","apps":["gmail","slack"],"reason":"Handle support inbox and team alerts"} | {"action":"delete","name":"Scout"} | {"action":"create_group","title":"Launch room","members":["Scout","Writer"],"chief":"Scout"} | {"action":"create_thread","title":"Launch copy","topic":"Only landing page copy"}. Only the user can approve/assign connected apps via the posted chat cards.',
+    doc: 'As chief of staff: list the actual persistent teammate roster (with permissions, skills, and assigned apps), hire teammates with optional scoped permissions/skills/apps (pass addToCurrentChat:false when hiring exclusively for a new group room), configure a teammate’s tool permissions and skills (within your own grants), propose apps for user approval in chat, remove teammates, create a group chat AND optionally start work inside it right away via brief, send a work brief to an existing group via send_to_group, or start a shared topic in the current group. Temporary task workers use spawn_sub_agent instead. params: {"action":"list"} | {"action":"create","name":"Scout","tagline":"Research assistant","instructions":"...","allowShell":false,"allowWrites":true,"allowConfig":false,"useHostComputer":true,"addToCurrentChat":false,"skills":["productivity"],"apps":["github","mail"],"reason":"..."} | {"action":"configure","name":"Scout","allowShell":true,"allowWrites":true,"skills":["productivity"],"apps":["gmail"],"reason":"..."} | {"action":"assign_apps","name":"Scout","apps":["gmail","slack"],"reason":"Handle support inbox and team alerts"} | {"action":"delete","name":"Scout"} | {"action":"create_group","title":"Launch room","members":["Scout","Writer"],"chief":"Scout","brief":"Research competitors and draft launch copy"} | {"action":"send_to_group","group":"Launch room","brief":"Start drafting the launch copy now","members":["Scout","Writer"]} | {"action":"create_thread","title":"Launch copy","topic":"Only landing page copy"}. Only the user can approve/assign connected apps via the posted chat cards.',
   },
   {
     name: 'local_pc',
@@ -1821,6 +1827,63 @@ function summarizeAppProposal(
   return parts.join(' ');
 }
 
+function kickoffGroupWork(
+  scope: CoworkToolScope,
+  agent: CoworkAgent,
+  groupConv: CoworkConversation,
+  brief: string,
+  explicitMembers?: unknown,
+): {
+  kickoff: CoworkMessage;
+  workerIds: string[];
+  dispatched?: { ok: boolean; queued?: boolean; error?: string };
+} {
+  const { store } = scope;
+  const requestedNames = Array.isArray(explicitMembers)
+    ? explicitMembers.map((v) => String(v ?? '').trim()).filter(Boolean)
+    : typeof explicitMembers === 'string'
+      ? explicitMembers.split(',').map((v) => v.trim()).filter(Boolean)
+      : [];
+  let workerIds: string[] = [];
+  if (requestedNames.length > 0) {
+    for (const token of requestedNames) {
+      const lower = token.toLowerCase().replace(/^@/, '');
+      const member = groupConv.memberIds
+        .map((id) => store.getAgent(id))
+        .find((candidate) => candidate && (candidate.id === token || candidate.name.toLowerCase() === lower));
+      if (member && !workerIds.includes(member.id)) workerIds.push(member.id);
+    }
+  }
+  if (workerIds.length === 0) {
+    workerIds = groupConv.memberIds.filter((id) => id !== agent.id);
+  }
+  if (workerIds.length === 0) {
+    workerIds = [...groupConv.memberIds];
+  }
+  for (const id of workerIds) scope.handedOffToGroupAgentIds?.add(id);
+
+  const workerAgents = workerIds
+    .map((id) => store.getAgent(id))
+    .filter((candidate): candidate is CoworkAgent => Boolean(candidate));
+  const hasAnyMention = workerAgents.some((worker) => {
+    const escaped = worker.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[^\\w@])@${escaped}\\b`, 'i').test(brief);
+  });
+  const mentionsPrefix = workerAgents.map((worker) => `@${worker.name}`).join(' ');
+  const kickoffText = hasAnyMention || !mentionsPrefix ? brief : `${mentionsPrefix} — ${brief}`;
+
+  const kickoff = store.appendMessage(groupConv.id, {
+    role: 'agent',
+    agentId: agent.id,
+    agentName: agent.name,
+    via: 'agent',
+    text: kickoffText,
+    mentionedAgentIds: workerIds,
+  });
+  const dispatched = scope.dispatchGroupTurn?.(groupConv.id, kickoff);
+  return { kickoff, workerIds, dispatched };
+}
+
 async function coworkTeamManage(ctx: ToolContext, scope: CoworkToolScope | undefined, params: Record<string, unknown>): Promise<ToolResult> {
   if (!scope) return { ok: false, output: 'team_manage is unavailable in this session.' };
   const { store, agent } = scope;
@@ -1873,9 +1936,15 @@ async function coworkTeamManage(ctx: ToolContext, scope: CoworkToolScope | undef
         cloudConnectionId: permissions.useHostComputer ? undefined : agent.cloudConnectionId,
         skills,
       });
-      if (scope.conversationId) {
+      scope.createdAgentIds?.add(created.id);
+      const addToCurrentChat = params['addToCurrentChat'] !== false;
+      let addedToCurrentChat = false;
+      if (scope.conversationId && addToCurrentChat) {
         const conversation = store.getConversation(scope.conversationId);
-        if (conversation) store.updateConversation(conversation.id, { memberIds: [...conversation.memberIds, created.id], chiefId: conversation.chiefId ?? agent.id });
+        if (conversation) {
+          store.updateConversation(conversation.id, { memberIds: [...conversation.memberIds, created.id], chiefId: conversation.chiefId ?? agent.id });
+          addedToCurrentChat = true;
+        }
       }
       const rawApps = params['apps'] ?? params['app'] ?? params['service'];
       const hasExplicitApps = params['apps'] !== undefined || params['app'] !== undefined || params['service'] !== undefined;
@@ -1892,7 +1961,7 @@ async function coworkTeamManage(ctx: ToolContext, scope: CoworkToolScope | undef
         : '';
       return {
         ok: true,
-        output: `Teammate "${created.name}" created (${created.tagline || 'no tagline'}) with a distinct ${created.avatar.shape} character and color. Permissions: shell=${created.allowShell}, writes=${created.allowWrites}, config=${created.allowConfig}, host=${created.useHostComputer}. Skills: ${created.skills.join(', ')}.${capNote}${appNote ? ` ${appNote}` : ''} ${scope.conversationId ? `Added to this team chat. Mention @${created.name} in your reply to have them participate now, or create a shared topic thread to start the team automatically.` : 'They appear in the team list.'}`,
+        output: `Teammate "${created.name}" created (${created.tagline || 'no tagline'}) with a distinct ${created.avatar.shape} character and color. Permissions: shell=${created.allowShell}, writes=${created.allowWrites}, config=${created.allowConfig}, host=${created.useHostComputer}. Skills: ${created.skills.join(', ')}.${capNote}${appNote ? ` ${appNote}` : ''} ${addedToCurrentChat ? `Added to this team chat. Mention @${created.name} in your reply to have them participate here, or move them into a separate group with create_group.` : 'Ready to join a group via create_group or appear in the team list.'}`,
       };
     }
     if (action === 'configure' || action === 'update') {
@@ -1981,9 +2050,68 @@ async function coworkTeamManage(ctx: ToolContext, scope: CoworkToolScope | undef
         .toLowerCase();
       const chief = roster.find((candidate) => picked.includes(candidate.id) && candidate.name.toLowerCase() === requestedChief) ?? agent;
       const conversation = store.saveConversation({ kind: 'group', title, memberIds: picked, chiefId: chief.id });
+
+      // Mark handed-off teammates so the originating chat will not run them locally.
+      for (const id of picked) {
+        if (id !== agent.id) scope.handedOffToGroupAgentIds?.add(id);
+      }
+      const currentConv = scope.conversationId ? store.getConversation(scope.conversationId) : undefined;
+      if (currentConv && currentConv.id !== conversation.id) {
+        if (currentConv.kind === 'dm') {
+          const primaryId = currentConv.memberIds[0];
+          const remaining = currentConv.memberIds.filter((id) => id === primaryId || id === agent.id || !picked.includes(id));
+          if (remaining.length > 0 && remaining.length < currentConv.memberIds.length) {
+            store.updateConversation(currentConv.id, { memberIds: remaining });
+          }
+        } else if (currentConv.kind === 'group' && scope.createdAgentIds?.size) {
+          const remaining = currentConv.memberIds.filter(
+            (id) => id === agent.id || !scope.createdAgentIds!.has(id) || !picked.includes(id),
+          );
+          if (remaining.length >= 2 && remaining.length < currentConv.memberIds.length) {
+            store.updateConversation(currentConv.id, { memberIds: remaining });
+          }
+        }
+      }
+
+      const brief = String(params['brief'] ?? params['task'] ?? params['goal'] ?? params['topic'] ?? params['message'] ?? '').trim();
+      const memberTags = picked.map((id) => '@' + (roster.find((candidate) => candidate.id === id)?.name ?? id)).join(', ');
+      if (brief) {
+        const started = kickoffGroupWork(scope, agent, conversation, brief);
+        const workerTags = started.workerIds.map((id) => '@' + (roster.find((candidate) => candidate.id === id)?.name ?? id)).join(', ');
+        return {
+          ok: true,
+          output: `Group chat "${conversation.title}" created (${conversation.id}) with ${memberTags} (Chief: ${chief.name}). Work has started inside "${conversation.title}" for ${workerTags}. Do NOT summon or run those teammates in this chat — reply briefly to the user that the team is now working in "${conversation.title}".`,
+        };
+      }
       return {
         ok: true,
-        output: `Group chat "${conversation.title}" created (${conversation.id}) with ${picked.map((id) => '@' + (roster.find((candidate) => candidate.id === id)?.name ?? id)).join(', ')}. Chief: ${chief.name}. Open it from the CHATS list to work there.`,
+        output: `Group chat "${conversation.title}" created (${conversation.id}) with ${memberTags} (Chief: ${chief.name}). No brief was posted in that group yet. Call team_manage action:"send_to_group" with group:"${conversation.title}" and brief:"..." now to start the team working in that group. Do NOT summon them to work in this chat.`,
+      };
+    }
+    if (action === 'send_to_group') {
+      const targetId = typeof params['conversationId'] === 'string' ? params['conversationId'].trim() : '';
+      const groupName = String(params['group'] ?? params['title'] ?? '').trim().toLowerCase();
+      const groups = store.listConversations().filter((conv) => conv.kind === 'group');
+      const targetGroup = targetId
+        ? groups.find((conv) => conv.id === targetId)
+        : groups.find((conv) => conv.title.toLowerCase() === groupName);
+      if (!targetGroup) {
+        return {
+          ok: false,
+          output: `No group chat found matching "${targetId || params['group'] || params['title'] || ''}". Available groups: ${groups.map((g) => `"${g.title}"`).join(', ') || 'none'}.`,
+        };
+      }
+      const brief = String(params['brief'] ?? params['task'] ?? params['goal'] ?? params['message'] ?? params['text'] ?? '').trim();
+      if (!brief) {
+        return { ok: false, output: 'send_to_group requires a non-empty "brief" (or "task"/"goal").' };
+      }
+      const started = kickoffGroupWork(scope, agent, targetGroup, brief, params['members']);
+      const workerTags = started.workerIds
+        .map((id) => '@' + (store.getAgent(id)?.name ?? id))
+        .join(', ');
+      return {
+        ok: true,
+        output: `Posted kickoff brief in group "${targetGroup.title}" (${targetGroup.id}) and started ${workerTags} working there. Do NOT summon or run them in this chat — reply briefly to the user that work has started in "${targetGroup.title}".`,
       };
     }
     if (action === 'create_thread') {
@@ -2004,7 +2132,7 @@ async function coworkTeamManage(ctx: ToolContext, scope: CoworkToolScope | undef
         output: `Shared topic "${thread.title}" is active (${thread.id}). Continue the task here. Every participating teammate's work and replies belong to this topic; the team starts automatically without a user switch.`,
       };
     }
-    return { ok: false, output: 'team_manage action must be "list", "create", "configure", "assign_apps", "delete", "create_group", or "create_thread".' };
+    return { ok: false, output: 'team_manage action must be "list", "create", "configure", "assign_apps", "delete", "create_group", "send_to_group", or "create_thread".' };
   } catch (err) {
     return { ok: false, output: `team_manage failed: ${(err as Error).message}` };
   }

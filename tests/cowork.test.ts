@@ -603,6 +603,13 @@ describe('cowork runner', () => {
     const dmConv = store.saveConversation({ kind: 'dm', memberIds: [b.id] });
     const dmMessages = buildCoworkMessages(b, dmConv, [b], []);
     expect(dmMessages[0]!.content as string).not.toContain('CHIEF OF STAFF');
+    expect(dmMessages[0]!.content as string).not.toContain('TEAM DESIGN CONSULTATION');
+
+    const chiefAgent = store.saveAgent(makeAgentInput('p-pa-chief', { chiefOfStaff: true }));
+    const chiefDm = store.saveConversation({ kind: 'dm', memberIds: [chiefAgent.id] });
+    const chiefDmSystem = buildCoworkMessages(chiefAgent, chiefDm, [chiefAgent], [])[0]!.content as string;
+    expect(chiefDmSystem).toContain('TEAM DESIGN CONSULTATION');
+    expect(chiefDmSystem).toContain('- team-design:');
   });
 });
 
@@ -957,6 +964,122 @@ describe('cowork capability tools', () => {
     const thread = await executeCoworkTool(noopCtx, 'team_manage', { action: 'create_thread', title: 'Launch copy' }, chiefPerms, workspaceScope);
     expect(thread.ok).toBe(true);
     expect(featureStore.threads(conv.id)[0]!.title).toBe('Launch copy');
+
+    // create with addToCurrentChat:false leaves current conversation untouched, and send_to_group kicks off work
+    const solo = await executeCoworkTool(noopCtx, 'team_manage', { action: 'create', name: 'designer-ws', addToCurrentChat: false }, chiefPerms, workspaceScope);
+    expect(solo.ok).toBe(true);
+    const designer = featureStore.listAgents().find(a => a.name === 'designer-ws')!;
+    expect(featureStore.getConversation(conv.id)!.memberIds).not.toContain(designer.id);
+    const sentDispatches: Array<{ conversationId: string; triggerText: string }> = [];
+    const sendScope = {
+      ...workspaceScope,
+      handedOffToGroupAgentIds: new Set<string>(),
+      dispatchGroupTurn: (cid: string, msg: { text: string }) => { sentDispatches.push({ conversationId: cid, triggerText: msg.text }); return { ok: true }; },
+    };
+    const sentGroup = await executeCoworkTool(noopCtx, 'team_manage', { action: 'send_to_group', group: 'Launch room', brief: 'Draft the hero tagline' }, chiefPerms, sendScope);
+    expect(sentGroup.ok).toBe(true);
+    expect(sentDispatches).toHaveLength(1);
+    expect(sentDispatches[0]!.conversationId).toBe(createdGroup!.id);
+    expect(sentDispatches[0]!.triggerText).toContain('@writer-ws');
+    expect(sentDispatches[0]!.triggerText).toContain('Draft the hero tagline');
+  });
+
+  it('starts work inside the new group and keeps P.A DM isolated when hiring teammates and creating a group', async () => {
+    const teamStore = new CoworkStore(path.join(tempHome('pa-group-handoff'), 'cowork.json'));
+    const memory = CoworkMemory.forWorkspace();
+    const pa = teamStore.saveAgent(makeAgentInput('P.A', { chiefOfStaff: true }));
+    const dm = teamStore.saveConversation({ kind: 'dm', memberIds: [pa.id] });
+    const trigger = teamStore.appendMessage(dm.id, { role: 'user', text: 'Create Scout and Writer, make a group called Launch Team, and have them draft our launch plan.', via: 'web' });
+
+    const dispatched: Array<{ conversationId: string; kickoff: ReturnType<CoworkStore['appendMessage']> }> = [];
+    const ranAgents: Array<{ conversationId: string; agentName: string; promptText: string }> = [];
+    let paCalls = 0;
+
+    const resolveLlm = (actingAgent: { id: string; name: string }): LlmClient => ({
+      name: actingAgent.name,
+      async complete(messages) {
+        const flat = messages.map(m => typeof m.content === 'string' ? m.content : '').join('\n');
+        if (actingAgent.id === pa.id) {
+          paCalls += 1;
+          if (paCalls === 1) {
+            return [
+              '<tool>{"name":"team_manage","params":{"action":"create","name":"Scout","tagline":"Researcher","instructions":"Research market."}}</tool>',
+              '<tool>{"name":"team_manage","params":{"action":"create","name":"Writer","tagline":"Copywriter","instructions":"Write launch plan."}}</tool>',
+              '<tool>{"name":"team_manage","params":{"action":"create_group","title":"Launch Team","members":["Scout","Writer"],"brief":"Research and draft the launch plan"}}</tool>',
+            ].join('\n');
+          }
+          if (paCalls === 2) {
+            // Even if P.A mentions @Scout and @Writer in the closing DM reply, neither should run in the DM.
+            return 'Created Launch Team and sent @Scout and @Writer to work there.';
+          }
+          ranAgents.push({ conversationId: 'group-synth', agentName: actingAgent.name, promptText: flat });
+          return 'Launch Team summary complete.';
+        }
+        ranAgents.push({ conversationId: 'group', agentName: actingAgent.name, promptText: flat });
+        return `${actingAgent.name} completed part of the launch plan.`;
+      },
+    });
+
+    const dmResult = await runConversationTurn({
+      conversation: dm,
+      history: [trigger],
+      trigger,
+      deps: {
+        agents: teamStore.listAgents(),
+        resolveLlm,
+        toolContext: () => noopCtx,
+        store: teamStore,
+        memory,
+        autoLearn: false,
+        dispatchGroupTurn: (conversationId, kickoff) => {
+          dispatched.push({ conversationId, kickoff });
+          return { ok: true };
+        },
+      },
+      append: message => teamStore.appendMessage(dm.id, message),
+    });
+
+    const scout = teamStore.listAgents().find(a => a.name === 'Scout')!;
+    const writer = teamStore.listAgents().find(a => a.name === 'Writer')!;
+    expect(scout).toBeDefined();
+    expect(writer).toBeDefined();
+
+    // 1. P.A's DM stays 1-on-1 and only P.A spoke there (Scout/Writer never ran in DM).
+    expect(teamStore.getConversation(dm.id)!.memberIds).toEqual([pa.id]);
+    expect(dmResult.messages.map(m => m.agentId)).toEqual([pa.id]);
+    expect(ranAgents).toEqual([]);
+
+    // 2. Launch Team group was created with kickoff brief targeting Scout & Writer, and dispatchGroupTurn fired.
+    const launchGroup = teamStore.listConversations().find(c => c.kind === 'group' && c.title === 'Launch Team')!;
+    expect(launchGroup).toBeDefined();
+    expect(launchGroup.memberIds).toEqual([pa.id, scout.id, writer.id]);
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]!.conversationId).toBe(launchGroup.id);
+    expect(dispatched[0]!.kickoff.mentionedAgentIds).toEqual([scout.id, writer.id]);
+    expect(dispatched[0]!.kickoff.text).toContain('@Scout @Writer');
+    expect(dispatched[0]!.kickoff.text).toContain('Research and draft the launch plan');
+
+    // 3. Running that dispatched trigger inside Launch Team executes Scout, Writer, and P.A synthesis in the group!
+    const kickoff = dispatched[0]!.kickoff;
+    const groupTurn = await runConversationTurn({
+      conversation: launchGroup,
+      history: teamStore.messages(launchGroup.id),
+      trigger: kickoff,
+      deps: {
+        agents: teamStore.listAgents(),
+        resolveLlm,
+        toolContext: () => noopCtx,
+        store: teamStore,
+        memory,
+        autoLearn: false,
+      },
+      append: message => teamStore.appendMessage(launchGroup.id, message),
+    });
+    expect(groupTurn.messages.map(m => m.agentName)).toEqual(expect.arrayContaining(['Scout', 'Writer', 'P.A']));
+    const scoutRun = ranAgents.find(r => r.agentName === 'Scout')!;
+    const writerRun = ranAgents.find(r => r.agentName === 'Writer')!;
+    expect(scoutRun.promptText).toContain('GROUP BRIEF FROM @P.A:');
+    expect(writerRun.promptText).toContain('GROUP BRIEF FROM @P.A:');
   });
 
   it('lets host tools work inside a tagged folder outside the agent workspace', async () => {

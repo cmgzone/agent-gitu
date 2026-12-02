@@ -190,7 +190,7 @@ export const ONBOARDING_JS = String.raw`
       allowWrites: true,
       allowConfig: true,
       useHostComputer: false,
-      skills: ['browser-workflow', 'pikpam-ecosystem', 'productivity'],
+      skills: ['browser-workflow', 'pikpam-ecosystem', 'productivity', 'team-design'],
       systemPrompt: 'You are P.A, Chief of Staff on Pikpam. Coordinate specialists, keep priorities clear, delegate coding or Pikpam Cloud deployment when helpful, verify returned results, and deliver concise outcomes.'
     },
     {

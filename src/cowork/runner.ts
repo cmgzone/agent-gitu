@@ -25,7 +25,7 @@ import type { CoworkDelegation } from './delegation.js';
 import type { CoworkMemory } from './memory.js';
 import type { CoworkRecall } from './recall.js';
 import type { CoworkAgent, CoworkConversation, CoworkMessage, CoworkMessageInput, CoworkMission, CoworkStore, CoworkThread } from './store.js';
-import { BROWSER_WORKFLOW_SKILL, PRODUCTIVITY_SKILL, builtinSkillByName } from '../skills/builtin.js';
+import { BROWSER_WORKFLOW_SKILL, PRODUCTIVITY_SKILL, TEAM_DESIGN_SKILL, builtinSkillByName } from '../skills/builtin.js';
 import type { ToolResult } from '../types.js';
 import { summarizeCheckpoint, type CheckpointAction } from './checkpoint.js';
 import { agentProfileInstructions } from './profile-config.js';
@@ -132,6 +132,8 @@ export interface CoworkRunnerDeps {
   onWorking?: (agent: CoworkAgent) => void;
   /** A coordinator opened a shared topic during this turn. */
   onThreadActivated?: (thread: CoworkThread) => void;
+  /** Start a Cowork turn in a newly created or target group chat. */
+  dispatchGroupTurn?: (conversationId: string, trigger: CoworkMessage) => { ok: boolean; queued?: boolean; error?: string };
   /** Require an explicit completion state for text-only chat replies. The
    * server enables this; standalone legacy callers may omit it. */
   requireCompletionState?: boolean;
@@ -361,6 +363,7 @@ function systemPrompt(agent: CoworkAgent, conversation: CoworkConversation, memb
   );
   if (deps?.browser) parts.push(BROWSER_WORKFLOW_SKILL.instructions);
   parts.push(PRODUCTIVITY_SKILL.instructions);
+  if (agent.chiefOfStaff || agent.skills.includes('team-design')) parts.push(TEAM_DESIGN_SKILL.instructions);
   if (conversation.schedule) parts.push(`EXISTING RECURRING SCHEDULE: ${JSON.stringify(conversation.schedule)}. Use schedule_manage to update it.`);
   if (deps?.store) {
     parts.push('PERSISTENT TEAMMATE ROSTER (separate from temporary workers):\n' + deps.store.listAgents().map(teammate => `- ${teammate.name}: ${teammate.tagline || 'AI teammate'}`).join('\n'));
@@ -426,11 +429,16 @@ function systemPrompt(agent: CoworkAgent, conversation: CoworkConversation, memb
     );
     if (agent.id === chief?.id) {
       parts.push(
-        `YOU ARE THE CHIEF OF STAFF for this group. You remain responsible for the user's outcome. Complete work with your own tools when sufficient; choose bounded delegation when a teammate's specialty or parallel work helps. Summon needed group teammates directly in this group reply with @Name mentions so they collaborate visibly here in parallel (never use message_teammate for members already in this group). After results arrive, inspect the evidence, resolve remaining work you can handle, and deliver one clear answer with any concrete blockers. A teammate saying "done" is a report to verify. You may create or configure teammates' tool permissions and skills (within your own grants) and propose connected apps for user approval via team_manage (create, configure, assign_apps). You may create a shared topic with team_manage create_thread when it helps organize substantial work; do not ask the user to create or switch threads. Creating a topic starts its teammates on the brief and keeps replies together automatically. Simple requests need no delegation or new topic.`,
+        `YOU ARE THE CHIEF OF STAFF for this group. You remain responsible for the user's outcome. Complete work with your own tools when sufficient; choose bounded delegation when a teammate's specialty or parallel work helps. Summon needed group teammates directly in this group reply with @Name mentions so they collaborate visibly here in parallel (never use message_teammate for members already in this group). After results arrive, inspect the evidence, resolve remaining work you can handle, and deliver one clear answer with any concrete blockers. A teammate saying "done" is a report to verify. You may create or configure teammates' tool permissions and skills (within your own grants) and propose connected apps for user approval via team_manage (create, configure, assign_apps). When hiring teammates for a new group room, pass brief directly in team_manage create_group (or call team_manage send_to_group) so they work inside that new group — do not summon them to work in this chat, and reply briefly to the user that the team has started in the new group. You may create a shared topic with team_manage create_thread when it helps organize substantial work; do not ask the user to create or switch threads. Creating a topic starts its teammates on the brief and keeps replies together automatically. Simple requests need no delegation or new topic.`,
       );
     }
   } else {
-    parts.push(`You are in a direct one-on-one chat with the user. Be helpful and keep replies as short as possible — state only what is important and what the user asked for, with no extra explanations.`);
+    parts.push(
+      `You are in a direct one-on-one chat with the user. Be helpful and keep replies as short as possible — state only what is important and what the user asked for, with no extra explanations.` +
+        (agent.chiefOfStaff
+          ? ` As Chief of Staff, if the user asks you to create teammates and put them in a group to do work, call team_manage create (with addToCurrentChat:false or hire normally) and then team_manage create_group with brief:"<exact task for the team>" (or send_to_group) so the teammates work inside that new group rather than in this 1-on-1 chat. Do not summon them to work in this DM; tell the user they are working in the new group.`
+          : ''),
+    );
   }
   const selectedProject = selectedHostProjectPrompt(agent);
   if (selectedProject) parts.push(selectedProject);
@@ -469,7 +477,11 @@ function systemPrompt(agent: CoworkAgent, conversation: CoworkConversation, memb
       'PIKPAM_PLATFORM_ACCESS: You can directly manage Pikpam Cloud (https://pikpam.com) through the saved pikpam connection using list_connections, connection_read (GETs), and connection_operation (approved writes). The pikpam connection (connectionId: "pikpam") and workspace API key are automatically provisioned directly without the user needing to add a key — call connection_read or connection_operation with connectionId: "pikpam" immediately. Activate the pikpam-ecosystem skill with use_skill first to load the exact endpoints for domains (search, TLD pricing, my-domains, external domain connect & TXT ownership verification, DNS records CRUD, routing to VPS apps, DNS/SSL verification, renewal quotes), VPS instances (plans, instances, services, telemetry, logs, env, start/stop/restart, backups), projects & apps, S3 storage volumes, and custom-domain email/mailboxes. Only use request_credential (providerHint: "pikpam", baseUrl: "https://pikpam.com", validationPath: "/api/cloud/vps/my-instances") if list_connections explicitly reports that no pikpam credential is present. Ordering or renewing a domain, VPS, or storage volume returns a Paystack checkout link a human must pay — hand it over and never claim the purchase completed until verified.',
     );
   }
-  const effectiveSkills = hasPikpamRole && !agent.skills.includes('pikpam-ecosystem') ? [...agent.skills, 'pikpam-ecosystem'] : agent.skills;
+  const effectiveSkills = [
+    ...(hasPikpamRole && !agent.skills.includes('pikpam-ecosystem') ? ['pikpam-ecosystem'] : []),
+    ...(agent.chiefOfStaff && !agent.skills.includes('team-design') ? ['team-design'] : []),
+    ...agent.skills,
+  ];
   const skills =
     effectiveSkills.length > 0
       ? `\n${effectiveSkills
@@ -664,6 +676,8 @@ async function agentTurn(input: {
   media?: CoworkTriggerMedia[];
   append: (m: CoworkMessageInput) => CoworkMessage;
   onGroupSummon?: (targetId: string, brief: string) => void;
+  createdAgentIds?: Set<string>;
+  handedOffToGroupAgentIds?: Set<string>;
 }): Promise<void> {
   if (input.deps.withAgent) {
     return input.deps.withAgent(input.agent, () => agentTurn({ ...input, deps: { ...input.deps, withAgent: undefined } }));
@@ -716,6 +730,9 @@ async function agentTurn(input: {
           acquireHostBrowser: deps.acquireHostBrowser,
           subAgents: subAgentBridgeFor(agent, conversation.id, undefined, deps, threadId),
           creationKind: agentCreationKind(deps.userRequest ?? ''),
+          ...(input.createdAgentIds ? { createdAgentIds: input.createdAgentIds } : {}),
+          ...(input.handedOffToGroupAgentIds ? { handedOffToGroupAgentIds: input.handedOffToGroupAgentIds } : {}),
+          ...(deps.dispatchGroupTurn ? { dispatchGroupTurn: deps.dispatchGroupTurn } : {}),
           ...(deps.localLink ? { localLink: deps.localLink } : {}),
           ...(isGroup
             ? {
@@ -1244,6 +1261,8 @@ export async function runConversationTurn(input: {
   try {
     let coordinatorSpoke = false;
     let firstSpeakerId: string | undefined;
+    const createdAgentIds = new Set<string>();
+    const handedOffToGroupAgentIds = new Set<string>();
     const pendingGroupSummons = new Map<string, string[]>();
     const recordGroupSummon = (targetId: string, brief: string): void => {
       const list = pendingGroupSummons.get(targetId) ?? [];
@@ -1252,6 +1271,7 @@ export async function runConversationTurn(input: {
     };
     const drainGroupSummons = (targetQueue: CoworkAgent[], seen: Set<string>, current: CoworkAgent[]): void => {
       for (const targetId of pendingGroupSummons.keys()) {
+        if (handedOffToGroupAgentIds.has(targetId)) continue;
         const summoned = current.find((member) => member.id === targetId);
         if (!summoned || seen.has(summoned.id)) continue;
         seen.add(summoned.id);
@@ -1263,14 +1283,15 @@ export async function runConversationTurn(input: {
       const agent = forced ?? members[0]!;
       firstSpeakerId = agent.id;
       deps.onWorking?.(agent);
-      await agentTurn({ agent, conversation, members, history, deps, threadId, media: input.media, append: track, onGroupSummon: recordGroupSummon });
+      await agentTurn({ agent, conversation, members, history, deps, threadId, media: input.media, append: track, onGroupSummon: recordGroupSummon, createdAgentIds, handedOffToGroupAgentIds });
       conversation = deps.store?.getConversation(conversation.id) ?? conversation;
       members = currentMembers(conversation, deps);
       if (members.length < 2 || (forced && !topicStarted && pendingGroupSummons.size === 0)) return { messages };
       coordinatorSpoke = true;
     }
 
-    const mentioned = coordinatorSpoke ? mentionedAgents([...messages].reverse().find(m => m.role === 'agent') ?? trigger, members).filter(member => member.id !== firstSpeakerId) : mentionedAgents(trigger, members);
+    const mentioned = (coordinatorSpoke ? mentionedAgents([...messages].reverse().find(m => m.role === 'agent') ?? trigger, members).filter(member => member.id !== firstSpeakerId) : mentionedAgents(trigger, members))
+      .filter((member) => !handedOffToGroupAgentIds.has(member.id));
     const workerErrors: string[] = [];
     const chief = resolveChief(conversation, members)!;
     const existingRequestIds = new Set((deps.store?.requests(conversation.id) ?? []).map((request) => request.id));
@@ -1289,7 +1310,7 @@ export async function runConversationTurn(input: {
       members = currentMembers(conversation, deps);
       turnBudget = Math.max(turnBudget, members.length);
       for (const member of members) {
-        if (member.id === chief.id || responded.has(member.id)) continue;
+        if (member.id === chief.id || responded.has(member.id) || handedOffToGroupAgentIds.has(member.id)) continue;
         responded.add(member.id);
         queue.push(member);
       }
@@ -1307,13 +1328,15 @@ export async function runConversationTurn(input: {
         media: input.media,
         append: track,
         onGroupSummon: recordGroupSummon,
+        createdAgentIds,
+        handedOffToGroupAgentIds,
       });
       // The chief's reply is the delegation contract: seed the worker waves
       // from the teammates it summoned, not from every member.
       const triageReply = [...messages].reverse().find((m) => m.role === 'agent' && m.agentId === chief.id);
       members = currentMembers(conversation, deps);
       for (const summoned of mentionedAgents(triageReply ?? trigger, members)) {
-        if (responded.has(summoned.id)) continue;
+        if (responded.has(summoned.id) || handedOffToGroupAgentIds.has(summoned.id)) continue;
         responded.add(summoned.id);
         queue.push(summoned);
       }
@@ -1338,11 +1361,18 @@ export async function runConversationTurn(input: {
         deps.onWorking?.(agent);
         const briefs = pendingGroupSummons.get(agent.id);
         if (briefs) pendingGroupSummons.delete(agent.id);
-        const agentHistory = briefs?.length
-          ? [...historyAtStart, { ...trigger, role: 'system' as const, text: `GROUP HANDOFF FOR YOU (${agent.name}): ${briefs.join(' | ')}. Reply visibly here in the group chat.` }]
+        const kickoffNote = trigger.role === 'agent' && trigger.via === 'agent'
+          ? `GROUP BRIEF FROM @${trigger.agentName ?? 'Chief'}: Complete your assigned part of this brief using your tools and reply visibly here in this group chat.`
+          : '';
+        const handoffNote = briefs?.length
+          ? `GROUP HANDOFF FOR YOU (${agent.name}): ${briefs.join(' | ')}. Reply visibly here in the group chat.`
+          : '';
+        const combinedBrief = [kickoffNote, handoffNote].filter(Boolean).join('\n');
+        const agentHistory = combinedBrief
+          ? [...historyAtStart, { ...trigger, role: 'system' as const, text: combinedBrief }]
           : historyAtStart;
         try {
-          await agentTurn({ agent, conversation, members, history: agentHistory, deps, threadId, media: input.media, append: track, onGroupSummon: recordGroupSummon });
+          await agentTurn({ agent, conversation, members, history: agentHistory, deps, threadId, media: input.media, append: track, onGroupSummon: recordGroupSummon, createdAgentIds, handedOffToGroupAgentIds });
         } catch (err) {
           deps.signal?.throwIfAborted();
           const error = err instanceof Error ? err.message : String(err);
@@ -1356,7 +1386,7 @@ export async function runConversationTurn(input: {
       for (const message of messages.slice(firstBatchMessage)) {
         if (message.role !== 'agent' || message.status === 'failed') continue;
         for (const summoned of mentionedAgents(message, members)) {
-          if (responded.has(summoned.id)) continue;
+          if (responded.has(summoned.id) || handedOffToGroupAgentIds.has(summoned.id)) continue;
           responded.add(summoned.id);
           queue.push(summoned);
         }

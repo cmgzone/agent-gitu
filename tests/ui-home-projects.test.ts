@@ -1,6 +1,6 @@
 import { createContext, Script } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { HOME_WORKSPACE_JS } from '../src/server/ui-home.js';
+import { HOME_CSS, HOME_WORKSPACE_JS } from '../src/server/ui-home.js';
 
 function fixture() {
   const buttons: Record<string, any[]> = {};
@@ -181,5 +181,27 @@ describe('Home projects', () => {
     expect(f.elements.homeSelectedAgentChip.textContent).toBe('Luna');
     expect(f.elements.homeAgentGroups.innerHTML).not.toContain('Docs Council');
     expect(f.elements.homeAgentGroups.innerHTML).toContain('CI Bench');
+  });
+
+  it('keeps the Code sidebar body scrollable so Projects stay accessible, and renders New project triggers', () => {
+    expect(HOME_CSS).toContain('.home-sidebar-body { display:flex; flex-direction:column; flex:1; min-height:0; padding:0 10px 12px; overflow-y:auto; overflow-x:hidden; }');
+    expect(HOME_CSS).toContain('.home-sidebar-scroll { flex:none; overflow:visible; margin-top:10px; }');
+
+    const f = fixture();
+    const html = f.context.homeNavigationHtml(null);
+    expect(html).toContain('id="homeNewProjectNav"');
+    expect(html).toContain('id="homeNewProject"');
+    expect(html.indexOf('class="home-projects"')).toBeLessThan(html.indexOf('class="home-groups"'));
+
+    f.state.settings.projectPath = '';
+    const emptyBtn: any = { onclick: null };
+    f.buttons['[data-home-new-project]'] = [emptyBtn];
+    f.context.homeRenderProjects(f.target, [], []);
+    expect(f.target.innerHTML).toContain('data-home-new-project');
+    f.context.homeCloseNavigation = vi.fn();
+    f.context.newProject = vi.fn();
+    emptyBtn.onclick();
+    expect(f.context.homeCloseNavigation).toHaveBeenCalledOnce();
+    expect(f.context.newProject).toHaveBeenCalledOnce();
   });
 });

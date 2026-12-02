@@ -163,9 +163,11 @@
   }
 
   function updateProjChip() {
+    var chip = $('projChip');
+    if (!chip) return;
     var name = effectiveProjectName();
-    $('projChip').textContent = ' ' + name;
-    $('projChip').title = effectiveProjectPath() ? 'Active project: ' + effectiveProjectPath() + ' — click to change' : 'Choose a project folder';
+    chip.textContent = ' ' + name;
+    chip.title = effectiveProjectPath() ? 'Active project: ' + effectiveProjectPath() + ' — click to change' : 'Choose a project folder';
   }
 
   function newProject() {
@@ -178,25 +180,38 @@
       '</div>' +
       '<div class="foot"><span style="flex:1"></span><button class="btn ghost" id="npCancel">Cancel</button><button class="btn dark" id="npGo">Create project</button></div></div>';
     document.body.appendChild(modal);
+    var close = function () { document.removeEventListener('keydown', onKey); modal.remove(); };
+    var onKey = function (e) { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+    document.addEventListener('keydown', onKey);
+    modal.onclick = function (e) { if (e.target === modal) close(); };
     api('/api/home').then(function (h) { var w = $('npWhere'); if (w) w.innerHTML = 'Created under <span style="font-family:var(--mono)">' + esc(h.projectsPath) + '</span>'; }).catch(function () {});
+    var go = modal.querySelector('#npGo');
     var create = function () {
-      var name = $('npName').value.trim();
-      if (!name) { $('npName').focus(); return; }
+      var nameEl = $('npName');
+      var name = nameEl ? nameEl.value.trim() : '';
+      if (!name) { if (nameEl) nameEl.focus(); return; }
+      if (go && go.disabled) return;
+      if (go) { go.disabled = true; go.textContent = 'Creating…'; }
       api('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: name }) })
         .then(function (d) {
-          modal.remove();
+          close();
           homeSelectProject({path:d.path,name:basename(d.path)});
           api('/api/model-selection', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ projectPath: d.path }) }).catch(function () {});
           if (typeof cwSyncActiveProject === 'function') cwSyncActiveProject(d.path, basename(d.path));
+          var cards = $('homeProjectCards');
+          if (cards) cards._markup = null;
           updateProjChip();
           renderSidebar();
           toast('Project created at ' + d.path);
           if (S.active !== 'cowork') openHome();
         })
-        .catch(function (e) { toast(e.message, true); });
+        .catch(function (e) {
+          if (go) { go.disabled = false; go.textContent = 'Create project'; }
+          toast(e.message, true);
+        });
     };
-    modal.querySelector('#npCancel').onclick = function () { modal.remove(); };
-    modal.querySelector('#npGo').onclick = create;
+    modal.querySelector('#npCancel').onclick = close;
+    if (go) go.onclick = create;
     modal.querySelector('#npName').addEventListener('keydown', function (e) { if (e.key === 'Enter') create(); });
     setTimeout(function () { var n = $('npName'); if (n) n.focus(); }, 0);
   }

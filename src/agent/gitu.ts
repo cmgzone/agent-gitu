@@ -1161,7 +1161,7 @@ export class Gitu {
         this.emit('activity reasoning-reset');
         messages.push({
           role: 'user',
-          content: `User request (chat mode — answer directly and helpfully in plain text only; no tools, no JSON): ${activeGoal}`,
+          content: `User request (chat mode — answer directly and helpfully without tools or action JSON envelopes; you may include fenced output suggestions, output form, or output ui blocks when clickable choices or structured UI help): ${activeGoal}`,
         });
         const reply = await llm.completeStream(
           messages,

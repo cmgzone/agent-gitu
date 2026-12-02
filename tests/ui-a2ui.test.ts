@@ -497,4 +497,267 @@ describe('A2UI output blocks, Coding/Cowork parity, Option B actions, and prompt
     expect(surface?.componentsModel.get('root')).toBeDefined();
     processor.dispose();
   });
+
+  it('renders non-blocking output suggestions / choices strips and caps/escapes safely', () => {
+    const outputs = loadOutputs();
+
+    const listHtml = outputs.outRenderBlocks(
+      'Here are a few next steps.\n\n```output suggestions\n["Run tests","Inspect logs","Explain diff"]\n```',
+    ) as string;
+    expect(listHtml).toContain('class="out-suggestions"');
+    expect(listHtml).toContain('data-out-suggestions="1"');
+    expect(listHtml).not.toContain('data-out-card="1"');
+    expect(listHtml).toContain('data-out-suggest="Run tests"');
+    expect(listHtml).toContain('data-out-suggest-mode="send"');
+
+    const objHtml = outputs.outRenderBlock('choices', {
+      title: 'Quick picks <script>alert(1)</script>',
+      items: [
+        {
+          label: 'Deploy to staging',
+          prompt: 'Deploy the latest build to staging and verify health.',
+          detail: 'safe preview',
+          recommended: true,
+        },
+        { label: 'Draft changelog', mode: 'draft' },
+        { label: 'Ignore me', prompt: '' },
+        'Opt 3',
+        'Opt 4',
+        'Opt 5',
+        'Opt 6',
+        'Opt 7 (over cap)',
+      ],
+    }) as string;
+    expect(objHtml).toContain('Quick picks &lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(objHtml).not.toContain('<script>');
+    expect(objHtml).toContain('class="out-suggestion-chip is-recommended"');
+    expect(objHtml).toContain('data-out-suggest="Deploy the latest build to staging and verify health."');
+    expect(objHtml).toContain('safe preview');
+    expect(objHtml).toContain('data-out-suggest-mode="draft"');
+    expect(objHtml).not.toContain('Opt 7 (over cap)');
+
+    expect(outputs.outRenderBlock('suggestions', [])).toBeNull();
+    expect(outputs.outRenderBlock('suggestions', { items: [{ label: '', prompt: '' }] })).toBeNull();
+  });
+
+  it('dispatches suggestion chips directly on click, debounces repeats, and stages draft chips into composer', () => {
+    const sendChatAction = vi.fn(() => true);
+    const toast = vi.fn();
+    const ctx = createContext({
+      document: {
+        createElement: vi.fn(() => stubElement()),
+        createTextNode: vi.fn((v: string) => ({ textContent: v })),
+        querySelector: vi.fn(() => null),
+        querySelectorAll: vi.fn(() => []),
+        addEventListener: vi.fn(),
+        body: stubElement(),
+        documentElement: stubElement(),
+        getElementById: vi.fn(() => null),
+      },
+      window: {
+        addEventListener: vi.fn(),
+        location: { href: 'http://localhost/' },
+        __gituHost: { sendChatAction },
+      },
+      navigator: { clipboard: { writeText: vi.fn() } },
+      URL,
+      Event: class MockEvent {
+        type: string;
+        constructor(type: string) {
+          this.type = type;
+        }
+      },
+      toast,
+      console,
+      setTimeout: vi.fn(),
+    }) as unknown as Record<string, AnyFn>;
+    new Script(OUTPUT_JS).runInContext(ctx);
+
+    const groupEl = stubElement({ classList: { add: vi.fn() } });
+    const sendBtn = stubElement({
+      dataset: {},
+      classList: { add: vi.fn() },
+      setAttribute: vi.fn(),
+      getAttribute: (name: string) =>
+        name === 'data-out-suggest'
+          ? 'Run full checks'
+          : name === 'data-out-suggest-mode'
+            ? 'send'
+            : null,
+      closest: (sel: string) => (sel === '.out-suggestions' ? groupEl : null),
+    });
+
+    expect((ctx.outRunSuggestion as AnyFn)(sendBtn)).toBe(true);
+    expect(sendChatAction).toHaveBeenCalledTimes(1);
+    expect(sendChatAction).toHaveBeenCalledWith('Run full checks', sendBtn);
+    expect((sendBtn.classList as { add: ReturnType<typeof vi.fn> }).add).toHaveBeenCalledWith('is-picked');
+    expect(sendBtn.setAttribute).toHaveBeenCalledWith('aria-pressed', 'true');
+    expect((groupEl.classList as { add: ReturnType<typeof vi.fn> }).add).toHaveBeenCalledWith('is-used');
+
+    // Immediate second click is debounced while sending === '1'
+    expect((ctx.outRunSuggestion as AnyFn)(sendBtn)).toBe(false);
+    expect(sendChatAction).toHaveBeenCalledTimes(1);
+
+    // Draft chip stages into owning composer preserving existing input
+    const input = {
+      value: 'Note:',
+      disabled: false,
+      readOnly: false,
+      dispatchEvent: vi.fn(),
+      focus: vi.fn(),
+    };
+    const root = { id: 'cw', querySelector: vi.fn(() => input) };
+    const draftBtn = stubElement({
+      isConnected: true,
+      dataset: {},
+      getAttribute: (name: string) =>
+        name === 'data-out-suggest'
+          ? 'Draft release notes for v2'
+          : name === 'data-out-suggest-mode'
+            ? 'draft'
+            : null,
+      closest: (sel: string) => (sel === '#cw' ? root : null),
+    });
+    expect((ctx.outRunSuggestion as AnyFn)(draftBtn)).toBe(true);
+    expect(input.value).toBe('Note:\n\nDraft release notes for v2');
+    expect(input.focus).toHaveBeenCalledOnce();
+    expect(toast).toHaveBeenCalledWith('Request added to your message. Review and send.');
+  });
+
+  it('compiles output form / picker / interactive shorthands to valid A2UI v1.0 surfaces with zero schema errors', () => {
+    const outputs = loadOutputs();
+
+    const fullFormSpec = {
+      title: 'Deploy & Verify Settings',
+      description: 'Pick all parameters to run.',
+      action: 'deploy_verify',
+      submitLabel: 'Run Deploy',
+      cancelLabel: 'Cancel',
+      fields: [
+        { id: 'env', type: 'select', label: 'Target', style: 'chips', options: ['Staging', 'Production'], default: 'Staging' },
+        { id: 'checks', type: 'multiselect', label: 'Checks', style: 'chips', options: ['Typecheck', 'Tests', 'Build'], default: ['Typecheck', 'Tests'] },
+        { id: 'tags', type: 'chips', label: 'Tags', options: ['api', 'ui'] },
+        { id: 'service', type: 'text', label: 'Service name', placeholder: 'api-server', default: 'web' },
+        { id: 'notes', type: 'textarea', label: 'Release notes' },
+        { id: 'replicas', type: 'number', label: 'Replicas', default: 2 },
+        { id: 'dryRun', type: 'checkbox', label: 'Dry run', default: true },
+        { id: 'workers', type: 'slider', label: 'Workers', min: 1, max: 8, step: 1, default: 4 },
+        { id: 'shipDate', type: 'date', label: 'Ship date', default: '2026-12-03' },
+        { id: 'shipTime', type: 'time', label: 'Window time', default: '09:30' },
+        { id: 'shipAt', type: 'datetime', label: 'Scheduled timestamp', default: '2026-12-03T09:30' },
+      ],
+    };
+
+    for (const kind of ['form', 'picker', 'interactive', 'a2ui']) {
+      const rendered = outputs.outRenderBlock(kind, fullFormSpec) as string;
+      expect(rendered).toContain('data-out-kind="a2ui"');
+      expect(rendered).toContain('Deploy &amp; Verify Settings');
+      expect(rendered).toContain('data-a2ui-surface="1"');
+    }
+
+    const compiled = JSON.parse(
+      JSON.stringify(outputs.outCompileA2uiShorthand(fullFormSpec)),
+    ) as { title: string; messages: unknown[] };
+    expect(compiled.title).toBe('Deploy & Verify Settings');
+
+    const processor = new MessageProcessor([v1BasicCatalog], undefined, {
+      reportErrorsOnly: true,
+    });
+    expect(processor.processMessagesWithErrors(compiled.messages)).toEqual([]);
+    const surface = processor.getSurface('deploy_verify');
+    expect(surface).toBeDefined();
+    expect(surface?.componentsModel.get('root')).toBeDefined();
+    expect(surface?.componentsModel.get('actions_row')).toBeDefined();
+    processor.dispose();
+
+    // Quick-picker shorthand without fields[]
+    const quickPicker = {
+      title: 'Pick sections to update',
+      multiple: true,
+      options: ['Pricing', 'Hero', 'FAQ'],
+      submitLabel: 'Apply picks',
+    };
+    const quickCompiled = JSON.parse(
+      JSON.stringify(outputs.outCompileA2uiShorthand(quickPicker)),
+    ) as { title: string; messages: unknown[] };
+    const quickProc = new MessageProcessor([v1BasicCatalog], undefined, {
+      reportErrorsOnly: true,
+    });
+    expect(quickProc.processMessagesWithErrors(quickCompiled.messages)).toEqual([]);
+    quickProc.dispose();
+
+    // Disallowed credential fields & unknown field types fail closed
+    expect(
+      outputs.outRenderBlock('form', {
+        title: 'Secret',
+        fields: [{ id: 'pw', type: 'password', label: 'Password' }],
+      }),
+    ).toBeNull();
+    expect(
+      outputs.outRenderBlock('form', {
+        title: 'Secret2',
+        fields: [{ id: 'tok', type: 'obscured', label: 'Token' }],
+      }),
+    ).toBeNull();
+    expect(
+      outputs.outRenderBlock('form', {
+        title: 'Bad',
+        fields: [{ id: 'x', type: 'unknown_widget', label: 'X' }],
+      }),
+    ).toBeNull();
+  });
+
+  it('routes output suggestions and output form through shared outRenderBlocks on both Coding and Cowork', () => {
+    const SPY =
+      'var __outCalls = [];\nfunction outRenderBlocks(t) { __outCalls.push(String(t)); return "<<SHARED_UI>>"; }\n';
+    const replyText = [
+      'Done.',
+      '',
+      '```output suggestions',
+      '["Run tests","Push branch"]',
+      '```',
+      '',
+      '```output form',
+      JSON.stringify({ title: 'Pick options', options: ['A', 'B'] }),
+      '```',
+    ].join('\n');
+
+    const coding = baseUiContext();
+    new Script(SPY + UI_RESPONSE_JS).runInContext(coding);
+    const codingOut = (coding.renderResponseText as AnyFn)(replyText) as string;
+
+    const cowork = baseUiContext({
+      S: {
+        active: 'cowork',
+        cw: {
+          active: 'conv',
+          threadId: null,
+          msgs: [],
+          lastSeq: 0,
+          agents: [{ id: 'chief', name: 'Chief' }],
+          convs: [{ id: 'conv', kind: 'group', memberIds: ['chief'] }],
+        },
+      },
+    });
+    new Script(SPY + COWORK_JS).runInContext(cowork);
+    for (const fn of [
+      'cwRenderMsgs',
+      'cwRenderProgress',
+      'cwRenderTyping',
+      'cwRenderRail',
+      'cwRenderInfo',
+      'cwRenderChat',
+      'cwPoll',
+      'cwStartStream',
+    ]) {
+      cowork[fn] = vi.fn();
+    }
+    (cowork.cwEnsure as AnyFn)();
+    const coworkOut = (cowork.cwBody as AnyFn)(replyText, []) as string;
+
+    expect(coding.__outCalls).toHaveLength(2);
+    expect(cowork.__outCalls).toEqual(coding.__outCalls);
+    expect(codingOut).toContain('<<SHARED_UI>>');
+    expect(coworkOut).toContain('<<SHARED_UI>>');
+  });
 });

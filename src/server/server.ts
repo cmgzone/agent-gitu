@@ -9189,7 +9189,7 @@ export class GituServer {
         this.publishCowork(target.conversationId!);
         return { text: run ? 'I’m stopping the current task.' : 'There is no active task to stop.' };
       }
-      const result = this.dispatchCoworkMessage(target.conversationId!, text, 'web', undefined, undefined, target.threadId, { id: 'voice-' + crypto.randomUUID(), mentionedAgentIds: [target.agentId!], delivery: decision.kind === 'queue' || decision.kind === 'task' && context.busy ? 'queue' : 'steer' });
+      const result = this.dispatchCoworkMessage(target.conversationId!, text, 'web', undefined, undefined, target.threadId, { id: 'voice-' + crypto.randomUUID(), mentionedAgentIds: [target.agentId!], delivery: decision.kind === 'steer' && context.busy ? 'steer' : 'queue' });
       if (!result.ok) throw new Error(result.error);
       return { text: result.queued ? 'Got it—I’ve queued that up to run next while the current work finishes.' : result.steered ? 'Got it, I’ll adjust what I’m working on at the next safe step.' : 'On it—I’ve kicked that off in the background, and we can keep talking here.' };
     }
@@ -9199,7 +9199,7 @@ export class GituServer {
     const route = decision.kind === 'stop' ? target.runId ? `/api/runs/${target.runId}/stop` : undefined : target.runId ? `/api/runs/${target.runId}/message` : '/api/runs';
     if (!route) return { text: 'Nothing is running in the background right now.' };
     const headers: Record<string, string> = { 'content-type': 'application/json' };
-    for (const name of ['cookie', 'authorization']) if (typeof req.headers[name] === 'string') headers[name] = req.headers[name]!;
+    for (const name of ['cookie', 'authorization', 'x-pikpam-token']) if (typeof req.headers[name] === 'string') headers[name] = req.headers[name]!;
     const response = await fetch(`http://127.0.0.1:${address.port}` + route, { method: 'POST', headers, body: JSON.stringify(target.runId ? { text, delivery: decision.kind === 'queue' || decision.kind === 'task' && context.busy ? 'queue' : 'steer' } : { goal: text, provider: target.provider, model: target.model, projectPath: target.projectPath, mode: 'agent', autoApprove: false }), signal: AbortSignal.timeout(30_000) });
     const result = await response.json() as Record<string, unknown>;
     if (!response.ok) throw new Error(typeof result.error === 'string' ? result.error : 'The task could not be started.');

@@ -60,7 +60,7 @@ export const HOME_CSS = String.raw`
   .home-sidebar-brand-title { font-size:14.5px; font-weight:650; letter-spacing:-.02em; color:var(--text); line-height:1.2; }
   .home-sidebar-brand-sub { font-size:11px; font-weight:500; color:var(--muted); line-height:1.2; }
   .home-sidebar-section-label { font-size:11px; font-weight:600; letter-spacing:.05em; text-transform:uppercase; color:var(--faint); padding:6px 10px 4px; margin:0; }
-  .home-sidebar-body { display:flex; flex-direction:column; flex:1; min-height:0; padding:0 10px; overflow:hidden; }
+  .home-sidebar-body { display:flex; flex-direction:column; flex:1; min-height:0; padding:0 10px 12px; overflow-y:auto; overflow-x:hidden; }
   .home-sidebar #homeCollapse { width:28px; min-height:28px; padding:4px; margin-left:auto; justify-content:center; flex:none; border-radius:var(--radius-full, 9999px); }
   .home-sidebar button { display:flex; align-items:center; gap:10px; width:100%; min-height:36px; padding:7px 12px; color:var(--muted); text-align:left; border-radius:var(--radius-full, 9999px); font-size:13px; font-weight:500; transition:background-color .14s ease,color .14s ease; }
   .home-sidebar button svg { width:16px; height:16px; flex:none; color:var(--faint); transition:color .14s ease; }
@@ -129,7 +129,7 @@ export const HOME_CSS = String.raw`
   #view .home-sky .composer .send.stop { background:var(--err-dim)!important; color:var(--err)!important; border:1px solid var(--err-border)!important; }
   #view .home-sky .composer .send:disabled { background:var(--selected)!important; color:var(--faint)!important; }
   .home-sky .home-plus-menu { box-shadow:var(--shadow-float); }
-  .home-sidebar-scroll { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; margin-top:12px; }
+  .home-sidebar-scroll { flex:none; overflow:visible; margin-top:10px; }
   .home-projects { width:100%; }
   .home-project-heading { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:0 2px; margin-bottom:4px; }
   .home-project-heading h2 { margin:0; min-width:0; }
@@ -183,6 +183,7 @@ export const HOME_CSS = String.raw`
   .home-project-empty { padding:12px 8px; color:var(--muted); line-height:1.5; }
   .home-project-empty strong { display:block; color:var(--text); margin-bottom:6px; font-size:12px; }
   .home-project-empty p { margin:0; font-size:12px; }
+  .home-sidebar .home-project-empty [data-home-new-project] { width:auto; min-height:32px; margin-top:10px; padding:6px 12px; justify-content:center; color:var(--accent); font-weight:600; }
   @media(min-width:721px) and (max-height:800px) {
     .home-main { gap:20px; }
     .home-sky .composer textarea { min-height:52px; }
@@ -447,7 +448,7 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
       var pref=project.preference,expanded=pref.expanded===undefined?project.current:!!pref.expanded,current=project.current,groupId='homeProjectChats-'+index;
       var chatRows=expanded?project.sessions.slice(0,pref.moreChats?project.sessions.length:6).map(function(run,runIndex){var status=homeRunStatus(run);return '<button type="button" class="home-project-chat'+(S.active===run.runId?' is-active':'')+'" data-home-chat="'+index+':'+runIndex+'" data-home-focus="chat:'+esc(run.runId)+'" aria-current="'+(S.active===run.runId)+'" title="'+esc(run.goal||'Untitled chat')+' · '+esc(status.label)+'"><span class="home-chat-dot '+status.kind+'" aria-hidden="true"></span><span>'+esc(sessionTitle(run.goal)||'Untitled chat')+'</span><small>'+esc(status.label)+'</small></button>';}).join(''):'';
       return '<article class="home-project-group"><div class="home-project'+(current?' is-current':'')+'"><button type="button" class="home-project-expand" data-home-expand="'+index+'" data-home-focus="expand:'+esc(project.path)+'" aria-label="'+(expanded?'Collapse':'Expand')+' chats for '+esc(project.name)+'" aria-expanded="'+expanded+'" aria-controls="'+groupId+'">'+icon(expanded?'chevDown':'chevRight')+'</button><button type="button" class="home-project-open" data-home-project="'+index+'" data-home-focus="select:'+esc(project.path)+'" aria-current="'+current+'" title="'+esc(project.path)+'" aria-label="Select project '+esc(project.name)+'"><span class="home-project-copy"><span class="home-project-title"><strong>'+esc(project.name)+'</strong>'+(pref.pinned?'<span class="home-project-pin" title="Pinned" aria-label="Pinned">'+icon('pin')+'</span>':'')+(current?'<span class="home-project-current" aria-label="Selected"></span>':'')+'</span><span class="home-project-path">'+esc(project.path)+'</span><span class="home-project-badges">'+project.status.map(homeProjectBadge).join('')+'</span></span></button><button type="button" class="home-project-options" data-home-options="'+index+'" data-home-focus="options:'+esc(project.path)+'" aria-label="Actions for '+esc(project.name)+'" title="Project actions">'+icon('more')+'</button></div><div class="home-project-chats" id="'+groupId+'"'+(expanded?'':' hidden')+'>'+chatRows+(expanded&&!project.sessions.length?'<p>No chats yet.</p>':'')+(expanded&&project.sessions.length>6?'<button type="button" class="home-project-more" data-home-more="'+index+'" data-home-focus="more:'+esc(project.path)+'">'+(pref.moreChats?'Show fewer chats':'Show all '+project.sessions.length+' chats')+'</button>':'')+'</div></article>';
-    }).join('')+'</div>':'<div class="home-project-empty"><strong>'+(archived?'No archived or hidden projects':'A space for your next idea')+'</strong><p>'+(archived?'Archived projects can be restored here.':'Create a project or open a folder to keep your work and conversations together.')+'</p></div>';
+    }).join('')+'</div>':'<div class="home-project-empty"><strong>'+(archived?'No archived or hidden projects':'A space for your next idea')+'</strong><p>'+(archived?'Archived projects can be restored here.':'Create a project or open a folder to keep your work and conversations together.')+'</p>'+(!archived?'<button type="button" data-home-new-project>'+cwIcon('plus')+'<span>New project</span></button>':'')+'</div>';
     var coworkTasks=sessions.filter(function(run){return !!run.coworkTask&&(!selAgentId||run.coworkTask.agentId===selAgentId);}).sort(function(a,b){return homeSessionStamp(b).localeCompare(homeSessionStamp(a));});
     if(coworkTasks.length&&!archived){
       function codingRow(run){var status=homeRunStatus(run);return '<button type="button" class="home-project-chat'+(S.active===run.runId?' is-active':'')+'" data-main-coding-task="'+esc(run.runId)+'" title="'+esc(run.goal)+'"><span class="home-chat-dot '+status.kind+'" aria-hidden="true"></span><span>'+esc(sessionTitle(run.goal))+'<small>'+esc(run.coworkTask.agentName)+'</small></span><small>'+esc(status.label)+'</small></button>';}
@@ -457,6 +458,9 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
     if(target._markup===html)return;target._markup=html;target.innerHTML=html;
     function project(button,key){return target._projects[Number(button.dataset[key])];}
     function refresh(){homeRenderProjects(target,target._managed,target._sessions);}
+    target.querySelectorAll('[data-home-new-project]').forEach(function(button){button.onclick=function(){
+      homeCloseNavigation();if(typeof newProject==='function')newProject();
+    };});
     target.querySelectorAll('[data-home-project]').forEach(function(button){button.onclick=function(){
       homeCloseNavigation();homeSelectProject(project(button,'homeProject'));if(S.active!=='home'){openHome();return;}refresh();var input=$('goal');if(input)input.focus({preventScroll:true});
     };});
@@ -495,6 +499,7 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
           '<p class="home-sidebar-section-label">Workspace</p>' +
           '<nav aria-label="Code workspace">' +
             (inRun?'<button type="button" id="homeNewChat">'+icon('pencil')+'<span>New task</span></button>':'') +
+            '<button type="button" id="homeNewProjectNav" aria-label="New project" title="Create a new project">'+cwIcon('plus')+'<span>New project</span></button>' +
             '<details class="home-session-dd" id="homeSessionsDropdown" open><summary id="cwSessionsBtn" aria-label="Sessions" title="Sessions">'+cwIcon('chat')+'<span>Sessions</span><span class="home-session-count" id="homeSessionCount"></span></summary><div class="home-session-toolbar"><button type="button" id="homeNewSessionBtn">'+cwIcon('plus')+'<span>New session</span></button><button type="button" id="homeSessionsScopeBtn">Show all</button></div><div class="home-session-list" id="homeSessionList"><p class="home-session-empty">Loading sessions…</p></div></details>' +
             '<button type="button" id="homeAgentsBtn" aria-label="Agents" title="Switch agents (Grid)">'+cwIcon('users')+'<span>Agents</span><span class="home-agent-pill" id="homeSelectedAgentChip">'+(agent?esc(agent.name):'')+'</span></button>' +
             '<button type="button" id="homeGroupsBtn" aria-label="Groups" title="Connected groups">'+cwIcon('users')+'<span>Groups</span></button>' +
@@ -507,8 +512,8 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
             '<button type="button" id="homeScheduledBtn" aria-label="Scheduled" title="Scheduled tasks and reminders">'+icon('clock')+'<span>Scheduled</span></button>' +
           '</nav>' +
           '<div class="home-sidebar-scroll">' +
-            '<section class="home-groups" id="homeAgentGroupsSection" aria-labelledby="homeGroupsTitle"><div class="home-groups-heading"><h2 id="homeGroupsTitle"><button type="button" id="homeGroupsNav" aria-label="Groups" title="Connected groups">'+cwIcon('users')+'<span>Groups</span></button></h2><button type="button" id="homeNewGroup" aria-label="New group" title="New group">'+cwIcon('plus')+'</button></div><div class="home-group-list" id="homeAgentGroups"><p class="home-group-empty">Loading groups…</p></div></section>' +
             '<section class="home-projects" aria-labelledby="homeProjectsTitle"><div class="home-project-heading"><h2 id="homeProjectsTitle"><button type="button" id="homeProjectsNav" aria-label="Projects" title="Projects">'+cwIcon('folder')+'<span>Projects</span></button></h2><button type="button" id="homeNewProject" aria-label="New project" title="New project">'+cwIcon('plus')+'</button></div><div id="homeProjectCards"><p class="home-project-summary" role="status">Loading projects…</p></div><div class="home-projects-footer"><button type="button" id="homeViewProjects">View all projects</button><button type="button" id="homeArchivedProjects" aria-pressed="false">Archived &amp; hidden</button></div></section>' +
+            '<section class="home-groups" id="homeAgentGroupsSection" aria-labelledby="homeGroupsTitle"><div class="home-groups-heading"><h2 id="homeGroupsTitle"><button type="button" id="homeGroupsNav" aria-label="Groups" title="Connected groups">'+cwIcon('users')+'<span>Groups</span></button></h2><button type="button" id="homeNewGroup" aria-label="New group" title="New group">'+cwIcon('plus')+'</button></div><div class="home-group-list" id="homeAgentGroups"><p class="home-group-empty">Loading groups…</p></div></section>' +
           '</div>' +
         '</div>' +
         '<div class="home-sidebar-foot"><button type="button" id="cwInfoBtn" aria-label="Profile" title="Profile">'+cwIcon('user')+'<span>Profile</span></button><button type="button" id="homeSettings" aria-label="Settings" title="Settings">'+icon('gear')+'<span>Settings</span></button></div>' +
@@ -612,6 +617,7 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
     if($('homeSessionsScopeBtn'))$('homeSessionsScopeBtn').onclick=function(){S.homeShowAllSessions=!S.homeShowAllSessions;var target=$('homeSessionList');if(target)target._markup=null;homeRefreshSidebarProjects();};
     $('homeViewProjects').onclick=toggleAllProjects;
     $('homeNewProject').onclick=function(){close();newProject();};
+    if($('homeNewProjectNav'))$('homeNewProjectNav').onclick=function(){close();newProject();};
     $('homeArchivedProjects').setAttribute('aria-pressed',String(!!S.codeArchiveView));
     $('homeArchivedProjects').textContent=S.codeArchiveView?'Back to projects':'Archived & hidden';
     $('homeArchivedProjects').onclick=function(){S.codeArchiveView=!S.codeArchiveView;this.setAttribute('aria-pressed',String(!!S.codeArchiveView));this.textContent=S.codeArchiveView?'Back to projects':'Archived & hidden';var target=$('homeProjectCards');if(target)homeRenderProjects(target,target._managed||[],target._sessions||[]);};

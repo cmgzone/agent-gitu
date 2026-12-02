@@ -40,7 +40,7 @@ describe('Button icon decoration', () => {
     f.context.decorateActionButton(backdrop);
     expect(backdrop.insertAdjacentHTML).not.toHaveBeenCalled();
 
-    for (const cls of ['.setup-agent-mode', '.setup-agent-card', '.setup-char-pick']) {
+    for (const cls of ['.setup-agent-mode', '.setup-agent-card', '.setup-char-pick', '.out-suggestion-chip']) {
       const card = f.button('Create Custom Agent');
       card.matches = (...selectors: string[]) => selectors[0]?.split(',').includes(cls) ?? false;
       f.context.decorateActionButton(card);
@@ -48,10 +48,11 @@ describe('Button icon decoration', () => {
     }
   });
 
-  it('preserves styled buttons inside the Computer UI, Desktop dialog, and Browser expand control', () => {
+  it('preserves styled buttons inside the Computer UI, Desktop dialog, Browser expand control, and suggestion chips', () => {
     expect(UI_BUTTON_CSS).toContain('.cw-desktop-dialog *');
     expect(UI_BUTTON_CSS).toContain('.cw-computer-dock *');
     expect(UI_BUTTON_CSS).toContain('#toolPanel .tool-panel-expand');
+    expect(UI_BUTTON_CSS).toContain(':not(.out-suggestion-chip)');
 
     const f = controls();
     const controlBtn = f.button('Return to agent');

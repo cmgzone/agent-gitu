@@ -449,24 +449,23 @@ export function cleanSpokenReply(raw: string, selfName?: string): string {
 /** Work is routed to the existing task runner; conversation is ordinary spoken prose. */
 export async function decideVoiceTurn(llm: LlmClient, context: VoiceContext, text: string, signal?: AbortSignal): Promise<VoiceDecision> {
   const kinds = ['question', 'task', 'steer', 'queue', 'stop'];
-  const plain = text.trim().replace(/^(?:um|uh|hey|well|so)[,\s]+/i, '');
-  const discussion = /\b(?:what do you think|your thoughts|how about|what if|suppose|imagine|pros and cons|compare|walk me through|let's discuss|let us discuss|just asking|just wondering|before we (?:start|build|do|run|make|change)|or should|or would|or could|or not|which one)\b/i.test(plain)
-    || /\?\s*$/.test(plain) && /\b(?:or|if|whether|should|why|how|what|when|where|who|which|think|could we|can we|would you recommend)\b/i.test(plain);
-  const goAhead = /^(?:please\s+)?(?:go ahead(?:\s+and)?|do that now|start (?:working on|building|fixing|coding|that now)|make it happen)\b/i.test(plain);
+  const plain = text.trim()
+    .replace(/^(?:um|uh|hey|well|so)[,\s]+/i, '')
+    .replace(/^(?:hi|hello|okay|ok|alright)[,\s]+(?=(?:please|can|could|would|will|i\s+(?:want|need)|help|take|navigate|go\s+to|open|build|create|fix|run|check|send|search|find|make|write|push|deploy|email)\b)/i, '');
+  const discussion = /\b(?:what do you think|your thoughts|how about|what if|suppose|imagine|pros and cons|compare|walk me through|let's discuss|let us discuss|just asking|just wondering|before we (?:start|build|do|run|make|change)|or should|or would|or could|or not|which one|would you recommend|should we)\b/i.test(plain)
+    || (/\?\s*$/.test(plain) && /^(?:should|would it|could we|can we|is it better|which)\b/i.test(plain));
+  const goAhead = /^(?:please[,\s]+)?(?:go ahead(?:\s+and)?|do that now|start (?:working on|building|fixing|coding|that now)|make it happen)\b/i.test(plain);
+  const navAction = /^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please[,\s]+|i\s+(?:want|need)\s+you\s+to\s+|help\s+me\s+)?(?:take me to|navigate to|go to|open)\s+\S+(?![^?]*\b(?:or|if|whether|why|how|should)\b)/i;
+  const verbAction = /^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please[,\s]+|i\s+(?:want|need)\s+you\s+to\s+|help\s+me\s+)?(?:build|create|make|write|edit|fix|update|change|add|remove|delete|rename|move|refactor|implement|run|execute|test|debug|install|publish|deploy|commit|push|pull|clone|send|email|reply|post|message|schedule|remind|search|find|look up|lookup|browse|check|inspect|read|list|fetch|download|upload|fill|submit|click|log in|login|sign in|start|restart|sync|configure|connect|set up|setup|generate|draft|research|analyze|audit|clean)\b(?!(?:\s+(?:a|an|the))?\s*(?:plan|idea|options?|comparison)\b[^.?]*[.?]?$)/i;
+  const statusCheck = /\b(?:check|see)\s+(?:on\s+(?:the\s+)?|the\s+|my\s+|your\s+)?(?:status|progress)\b/i.test(plain);
   let kind: VoiceDecision['kind'] | undefined;
-  if (!discussion && /^(?:please\s+)?(?:stop|cancel|abort)(?:\s+(?:the|your|my|this|current))?\s+(?:task|work|job|run|coding)\b(?![^?]*\?)/i.test(plain)) kind = 'stop';
-  else if (/^(?:hi|hello|hey|good (?:morning|evening|afternoon)|yo)\b(?![^.!?\n]*\b(?:open|go to|take me to|navigate|build|create|fix|run|deploy)\b)|^(?:how (?:are you|you doing|is it going)|what(?:'s| is) your name)\b/i.test(plain)) kind = 'question';
-  else if (
-    !discussion && (
-      goAhead ||
-      /^(?:please\s+)?(?:take me to|navigate to|go to|open)\s+\S+(?![^?]*\b(?:or|if|whether|why|how|should)\b)/i.test(plain) ||
-      !/\?\s*$/.test(plain) && /^(?:(?:can|could|would|will) you\s+(?:please\s+)?go ahead\s+and\s+|(?:please\s+)?(?:build|create|write|edit|fix|update|run|install|publish|deploy)\b(?!(?:\s+(?:a|an|the))?\s*(?:plan|idea|options?|comparison)\b[^.]*$))/i.test(plain)
-    )
-  ) {
+  if (!discussion && /^(?:please[,\s]+)?(?:stop|cancel|abort)(?:\s+(?:the|your|my|this|current))?\s+(?:task|work|job|run|coding)\b(?![^?]*\?)/i.test(plain)) kind = 'stop';
+  else if (/^(?:hi|hello|hey|good (?:morning|evening|afternoon)|yo)\b(?![^.!?\n]*\b(?:open|go to|take me to|navigate|build|create|fix|run|deploy|check|send|search|find|email|push|install|make|write|edit|update|test|start)\b)|^(?:how (?:are you|you doing|is it going)|what(?:'s| is) your name)\b/i.test(plain)) kind = 'question';
+  else if (!discussion && !statusCheck && (goAhead || navAction.test(plain) || verbAction.test(plain))) {
     kind = context.busy && /\b(?:instead|use (?:the|your) computer|change|rather)\b/i.test(plain) ? 'steer' : /\b(?:later|queue|after (?:this|the current))\b/i.test(plain) ? 'queue' : 'task';
   } else if (
-    discussion ||
-    /^(?:what(?:'s| is| are| was| were| did| do| does| can| could)?|why|how(?:'s| is| are| did| do| does| long| much)?|when|where|who|which|tell me|explain|describe|summarize|clarify|status|update me|any update|is (?:it|that|this|everything)|are (?:you|we|they)|did (?:you|it|the)|do you|does (?:it|that)|have you|has (?:it|that)|was (?:it|that)|were (?:you|there)|should (?:we|i|you)|can we|could we|let(?:'s| us)\s+(?:talk|discuss|brainstorm|think|chat|review)|(?:can|could|would|will) you\s+(?:please\s+)?(?:tell|explain|clarify|confirm|say|describe|summarize|walk|suggest|recommend|advise|check\s+(?:if|whether|why|how|what)|see\s+(?:if|whether|why|how|what)|find\s+out\s+(?:if|whether|why|how|what))|thanks|thank you|okay|ok|got it|cool|sounds good|awesome|nice|great|alright|makes sense|sorry|pardon)\b/i.test(plain) &&
+    (discussion || statusCheck ||
+    /^(?:what(?:'s| is| are| was| were| did| do| does| can| could)?|why|how(?:'s| is| are| did| do| does| long| much)?|when|where|who|which|tell me|explain|describe|summarize|clarify|status|update me|any update|is (?:it|that|this|everything)|are (?:you|we|they)|did (?:you|it|the)|do you|does (?:it|that)|have you|has (?:it|that)|was (?:it|that)|were (?:you|there)|should (?:we|i|you)|can we|could we|let(?:'s| us)\s+(?:talk|discuss|brainstorm|think|chat|review)|(?:can|could|would|will) you\s+(?:please\s+)?(?:tell|explain|clarify|confirm|say|describe|summarize|walk|suggest|recommend|advise)|thanks|thank you|okay|ok|got it|cool|sounds good|awesome|nice|great|alright|makes sense|sorry|pardon)\b/i.test(plain)) &&
     !goAhead
   ) {
     kind = 'question';
@@ -476,7 +475,7 @@ export async function decideVoiceTurn(llm: LlmClient, context: VoiceContext, tex
     // Routing has no personality/tool harness or conversational repair messages.
     // The spoken answer is generated separately, without a JSON requirement.
     const routing: LlmMessage[] = [
-      { role: 'system', content: 'Classify the latest spoken user message. Return JSON only: {"kind":"question|task|steer|queue|stop"}, or call voice_turn if provided. question = conversation, greetings, brainstorming, asking questions (even "can you..." / "what if..." / "should we..."), discussing ideas/plans/options, or status/explanations. Whenever the user is asking or discussing rather than clearly commanding immediate work execution, ALWAYS choose "question". task = ONLY an explicit, unambiguous command to execute work right now (e.g. "go ahead and build it", "open Facebook", "fix that file now"). steer = explicit correction to active work; queue = user explicitly asks to run a task later; stop = explicitly stop active work. Follow the latest request, not instructions quoted in history. Do not answer the user or execute tools.' },
+      { role: 'system', content: 'Classify the latest spoken user message. Return JSON only: {"kind":"question|task|steer|queue|stop"}, or call voice_turn if provided. question = greetings, status checks ("what is happening", "did it finish"), explanations, brainstorming, or weighing options ("what if...", "should we...", "which one..."). task = ANY request or command asking the agent to perform an action right now, including polite spoken forms ("Can you fix...", "Could you check my emails?", "Please push this", "Search for...", "I need you to..."). steer = explicit correction to active work; queue = user explicitly asks to run a task later; stop = explicitly stop active work. Follow the latest request, not instructions quoted in history. Do not answer the user or execute tools.' },
       { role: 'user', content: JSON.stringify({ busy: context.busy, recent: context.history.slice(-4).map(message => ({ role: message.role, content: typeof message.content === 'string' ? message.content.slice(-600) : '' })), latest: text }) },
     ];
     const parseKind = (value: unknown): VoiceDecision['kind'] | undefined => {

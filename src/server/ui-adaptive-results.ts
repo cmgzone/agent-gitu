@@ -85,9 +85,9 @@ function outActionHtml(actions){
   }).join('');
   return html?'<div class="out-actions">'+html+(staged?'<p class="out-actions-note">Review the prepared message before sending.</p>':'')+'</div>':'';
 }
-function outStagePrompt(button){
-  var prompt=button.getAttribute('data-out-prompt');if(!prompt||prompt.length>4000)return false;
-  var source=button,overlay=button.closest('.out-ov');
+function outStagePromptText(button,prompt){
+  if(!prompt||prompt.length>4000)return false;
+  var source=button,overlay=button.closest&&button.closest('.out-ov');
   if(overlay)source=overlay._outCard;
   if(!source||!source.isConnected){if(typeof toast==='function')toast('Open the original chat to use this action.',true);return false;}
   var root=source.closest('#cw')||source.closest('.run-chat'),input=null;
@@ -98,6 +98,9 @@ function outStagePrompt(button){
   input.dispatchEvent(new Event('input',{bubbles:true}));input.focus();
   if(typeof toast==='function')toast('Request added to your message. Review and send.');
   return true;
+}
+function outStagePrompt(button){
+  return outStagePromptText(button,button&&button.getAttribute&&button.getAttribute('data-out-prompt'));
 }
 function outAdaptiveBlocks(blocks,depth,budget){
   if(!Array.isArray(blocks)||depth>4||!blocks.length||blocks.length>30)return null;

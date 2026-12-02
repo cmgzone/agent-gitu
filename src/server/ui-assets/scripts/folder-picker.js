@@ -4,6 +4,13 @@
     S.browseInspect=mode==='inspect';
     $('browseUse').hidden=S.browseInspect;
     S.browseTagRun = mode === 'tag' && S.active !== 'home' ? S.active : null;
+    if ($('browseNewProject')) {
+      $('browseNewProject').hidden = Boolean(S.browseInspect || S.browseTagRun);
+      $('browseNewProject').onclick = function () {
+        $('browseModal').hidden = true;
+        if (typeof newProject === 'function') newProject();
+      };
+    }
     if ($('browseClear')) {
       $('browseClear').hidden = Boolean(S.browseInspect || S.browseTagRun);
       $('browseClear').onclick = function () {

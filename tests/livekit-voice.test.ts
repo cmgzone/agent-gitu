@@ -328,4 +328,73 @@ describe('LiveKit voice bridge', () => {
       }
     }
   });
+
+  it('routes natural polite spoken action requests to task execution and dispatches idle Cowork tasks', async () => {
+    const mockLlm: LlmClient = { name: 'unused', complete: vi.fn() };
+    const ctx = { name: 'Mae', instructions: 'Helper', state: 'Idle', history: [], busy: false };
+
+    for (const spoken of [
+      'Can you fix the login bug?',
+      'Could you check my emails?',
+      'Please send an email to John.',
+      'Can you push this to GitHub?',
+      'Search for the latest Vite release.',
+      'I need you to create a landing page.',
+    ]) {
+      const decision = await decideVoiceTurn(mockLlm, ctx, spoken);
+      expect(decision.kind, spoken).toBe('task');
+    }
+    expect(mockLlm.complete).not.toHaveBeenCalled();
+
+    for (const chat of [
+      'How is it going?',
+      'What if we change the layout first?',
+      'Can you check why the sidebar shows Thinking or should we fix CSS?',
+      'Can you check on the status?',
+    ]) {
+      const decision = await decideVoiceTurn({ name: 'test', complete: async () => 'It is ready.' }, ctx, chat);
+      expect(decision.kind, chat).toBe('question');
+    }
+
+    vi.spyOn(RoomServiceClient.prototype, 'createRoom').mockResolvedValue({} as never);
+    vi.spyOn(RoomServiceClient.prototype, 'deleteRoom').mockResolvedValue(undefined);
+    vi.spyOn(AgentDispatchClient.prototype, 'createDispatch').mockResolvedValue({} as never);
+    secrets.keys.GITU_LIVEKIT_CONFIG = JSON.stringify(config);
+    const home = mkdtempSync(path.join(tmpdir(), 'gitu-voice-action-'));
+    const oldHome = process.env.AGENT_GITU_HOME; process.env.AGENT_GITU_HOME = home;
+    let coworkerRan = false;
+    const server = new GituServer({
+      cwd: home,
+      port: 0,
+      passwordRequired: false,
+      coworkCompletionProtocol: 'legacy',
+      llm: {
+        name: 'cowork-action-test',
+        complete: async () => {
+          coworkerRan = true;
+          return 'Checked your inbox: 2 unread emails.';
+        },
+      },
+    });
+    try {
+      const base = 'http://127.0.0.1:' + await server.start();
+      const post = async (route: string, body?: unknown) => {
+        const res = await fetch(base + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+        return { status: res.status, data: await res.json() };
+      };
+      const agent = (await post('/api/cowork/agents', { name: 'Mae', systemPrompt: 'Helpful assistant' })).data.agent;
+      const conv = (await post('/api/cowork/conversations', { kind: 'dm', memberIds: [agent.id] })).data.conversation;
+      const call = (await post('/api/voice/calls', { kind: 'cowork', conversationId: conv.id, agentId: agent.id })).data;
+
+      const reply = await post('/api/voice/calls/' + call.callId + '/reply', { id: 'req-1', text: 'Can you check my emails?' });
+      expect(reply.status).toBe(200);
+      expect(reply.data.text).toContain('kicked that off');
+      for (let i = 0; i < 100 && !coworkerRan; i++) await new Promise(resolve => setTimeout(resolve, 20));
+      expect(coworkerRan).toBe(true);
+    } finally {
+      await server.stop();
+      if (oldHome === undefined) delete process.env.AGENT_GITU_HOME; else process.env.AGENT_GITU_HOME = oldHome;
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  }, 20_000);
 });

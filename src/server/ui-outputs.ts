@@ -119,6 +119,20 @@ ${ADAPTIVE_RESULT_CSS}
 .out-ov-head{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--border2, #2a2f3a)}
 .out-ov-body{overflow:auto;padding:12px}
 .out-a2ui-host{min-width:0;width:100%}
+/* inline non-blocking suggestion chips */
+.out-suggestions{margin:10px 0 2px;display:flex;flex-direction:column;gap:7px;min-width:0}
+.out-suggestions-title{font-size:11px;font-weight:600;color:var(--muted,#8a93a3);letter-spacing:.01em}
+.out-suggestions-list{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+.out-suggestion-chip{display:inline-flex;align-items:center;gap:6px;min-height:34px;max-width:100%;padding:6px 13px;border-radius:999px;border:1px solid color-mix(in srgb,var(--border2,#2a2f3a) 88%,transparent);background:color-mix(in srgb,var(--card2,#171a21) 86%,transparent);color:var(--text,#e6e9ef);font:inherit;font-size:12.5px;line-height:1.35;text-align:left;cursor:pointer;overflow-wrap:anywhere;transition:border-color .15s ease,background-color .15s ease,color .15s ease,opacity .15s ease}
+.out-suggestion-chip:hover{border-color:color-mix(in srgb,var(--accent,#6a8cff) 65%,transparent);background:color-mix(in srgb,var(--accent,#6a8cff) 12%,var(--card2,#171a21))}
+.out-suggestion-chip:focus-visible{outline:2px solid var(--accent,#6a8cff);outline-offset:2px}
+.out-suggestion-chip.is-recommended{border-color:color-mix(in srgb,var(--accent,#6a8cff) 55%,transparent);background:color-mix(in srgb,var(--accent,#6a8cff) 10%,var(--card2,#171a21))}
+.out-suggestion-chip.is-picked{border-color:var(--accent,#6a8cff);background:color-mix(in srgb,var(--accent,#6a8cff) 18%,var(--card2,#171a21));color:var(--text,#e6e9ef)}
+.out-suggestions.is-used .out-suggestion-chip:not(.is-picked){opacity:.68}
+.out-suggestions.is-used .out-suggestion-chip:not(.is-picked):hover{opacity:1}
+.out-suggestion-chip-detail{font-size:11px;color:var(--muted,#8a93a3);margin-left:2px}
+@media (pointer:coarse){.out-suggestion-chip{min-height:40px;padding:8px 14px}}
+@media (prefers-reduced-motion:reduce){.out-suggestion-chip{transition:none}}
 @media (max-width:640px){.out-docs{grid-template-columns:1fr}.out-ov{padding:0}.out-ov-panel{border-radius:0}}
 `;
 
@@ -535,6 +549,250 @@ function outMapHtml(spec){
   return source ? outLinksHtml([{ url: source, title: title, description: spec.caption || 'Open this map at its source.' }]) : null;
 }
 
+/* Compile a declarative Generative UI shorthand ({fields} or {options}) into valid A2UI v1.0 messages. */
+function outA2uiSlug(value, fallback){
+  var clean = String(value == null ? '' : value).trim().toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48);
+  return clean || fallback;
+}
+function outA2uiOptions(list){
+  if(!Array.isArray(list) || !list.length) return null;
+  var out = [], seen = {};
+  for(var i = 0; i < list.length && out.length < 24; i++){
+    var raw = list[i], lbl = '', val = '';
+    if(typeof raw === 'string' || typeof raw === 'number'){
+      lbl = String(raw).trim();
+      val = lbl;
+    } else if(raw && typeof raw === 'object' && !Array.isArray(raw)){
+      lbl = String(raw.label != null ? raw.label : (raw.text != null ? raw.text : (raw.name != null ? raw.name : (raw.value != null ? raw.value : '')))).trim();
+      val = String(raw.value != null ? raw.value : lbl).trim();
+    }
+    if(!lbl || !val) continue;
+    if(seen[val]) continue;
+    seen[val] = 1;
+    out.push({ label: lbl.slice(0, 120), value: val.slice(0, 120) });
+  }
+  return out.length ? out : null;
+}
+function outCompileA2uiShorthand(spec){
+  if(!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
+  var rawFields = null;
+  if(Array.isArray(spec.fields) && spec.fields.length){
+    rawFields = spec.fields.slice(0, 20);
+  } else if((Array.isArray(spec.options) && spec.options.length) || (Array.isArray(spec.choices) && spec.choices.length)){
+    rawFields = [{
+      id: 'choice',
+      type: spec.multiple ? 'multiselect' : 'select',
+      label: typeof spec.label === 'string' ? spec.label : (typeof spec.question === 'string' ? spec.question : ''),
+      options: spec.options || spec.choices,
+      style: spec.style || 'chips',
+      filterable: spec.filterable,
+      'default': spec['default']
+    }];
+  }
+  if(!rawFields || !rawFields.length) return null;
+
+  var rawTitle = typeof spec.title === 'string' && spec.title.trim()
+    ? spec.title.trim()
+    : (typeof spec.name === 'string' && spec.name.trim() ? spec.name.trim() : 'Interactive options');
+  var title = rawTitle.slice(0, 120);
+  var surfaceId = outA2uiSlug(spec.surfaceId || spec.action || title, 'form');
+  var actionName = outA2uiSlug(spec.action || title, 'submit_form');
+  var dataModel = {}, contextMap = {}, components = [], rootChildren = [], usedKeys = {};
+
+  if(typeof spec.description === 'string' && spec.description.trim()){
+    components.push({ id: 'desc', component: 'Text', text: spec.description.trim(), variant: 'caption' });
+    rootChildren.push('desc');
+  }
+
+  for(var i = 0; i < rawFields.length; i++){
+    var field = rawFields[i];
+    if(!field || typeof field !== 'object' || Array.isArray(field)) return null;
+    var baseKey = outA2uiSlug(field.id || field.name || ('field_' + i), 'field_' + i);
+    var key = baseKey, suffix = 2;
+    while(Object.prototype.hasOwnProperty.call(usedKeys, key)){ key = baseKey + '_' + (suffix++); }
+    usedKeys[key] = 1;
+
+    var compId = 'f_' + i;
+    var dataPath = '/' + key;
+    var type = String(field.type || (Array.isArray(field.options) || Array.isArray(field.choices) ? 'select' : 'text')).trim().toLowerCase();
+    var label = String(field.label != null ? field.label : (field.title != null ? field.title : key)).trim();
+
+    if(type === 'password' || type === 'obscured') return null;
+
+    if(type === 'select' || type === 'radio' || type === 'choice' || type === 'dropdown'){
+      var opts = outA2uiOptions(field.options || field.choices);
+      if(!opts) return null;
+      var cp = {
+        id: compId,
+        component: 'ChoicePicker',
+        label: label || 'Choose an option',
+        variant: 'mutuallyExclusive',
+        options: opts,
+        value: { path: dataPath }
+      };
+      if(field.style === 'chips' || field.style === 'checkbox') cp.displayStyle = field.style;
+      if(field.filterable === true) cp.filterable = true;
+      components.push(cp);
+      if(typeof field['default'] === 'string' && field['default']){
+        dataModel[key] = [field['default']];
+      } else if(Array.isArray(field['default']) && typeof field['default'][0] === 'string' && field['default'][0]){
+        dataModel[key] = [field['default'][0]];
+      } else {
+        dataModel[key] = [];
+      }
+    } else if(type === 'multiselect' || type === 'multi' || type === 'checkboxes' || type === 'chips'){
+      var mOpts = outA2uiOptions(field.options || field.choices);
+      if(!mOpts) return null;
+      var mStyle = field.style === 'checkbox' ? 'checkbox' : (field.style === 'chips' || type === 'chips' ? 'chips' : 'checkbox');
+      var mcp = {
+        id: compId,
+        component: 'ChoicePicker',
+        label: label || 'Select options',
+        variant: 'multipleSelection',
+        displayStyle: mStyle,
+        options: mOpts,
+        value: { path: dataPath }
+      };
+      if(field.filterable === true) mcp.filterable = true;
+      components.push(mcp);
+      if(Array.isArray(field['default'])){
+        var defs = [];
+        for(var d = 0; d < field['default'].length; d++){
+          if(typeof field['default'][d] === 'string' && field['default'][d]) defs.push(field['default'][d]);
+        }
+        dataModel[key] = defs;
+      } else if(typeof field['default'] === 'string' && field['default']){
+        dataModel[key] = [field['default']];
+      } else {
+        dataModel[key] = [];
+      }
+    } else if(type === 'text' || type === 'shorttext' || type === 'textarea' || type === 'longtext' || type === 'number'){
+      var tfVariant = (type === 'textarea' || type === 'longtext') ? 'longText' : (type === 'number' ? 'number' : 'shortText');
+      var tf = {
+        id: compId,
+        component: 'TextField',
+        label: label || 'Input',
+        variant: tfVariant,
+        value: { path: dataPath }
+      };
+      if(typeof field.placeholder === 'string' && field.placeholder.trim()){
+        tf.placeholder = field.placeholder.trim();
+      }
+      components.push(tf);
+      dataModel[key] = field['default'] != null ? String(field['default']) : '';
+    } else if(type === 'checkbox' || type === 'boolean' || type === 'toggle'){
+      components.push({
+        id: compId,
+        component: 'CheckBox',
+        label: label || 'Enable',
+        value: { path: dataPath }
+      });
+      dataModel[key] = Boolean(field['default']);
+    } else if(type === 'slider' || type === 'range'){
+      var minVal = typeof field.min === 'number' && isFinite(field.min) ? field.min : 0;
+      var maxVal = typeof field.max === 'number' && isFinite(field.max) && field.max > minVal ? field.max : minVal + 100;
+      var defNum = typeof field['default'] === 'number' && isFinite(field['default'])
+        ? Math.min(maxVal, Math.max(minVal, field['default']))
+        : minVal;
+      var sl = {
+        id: compId,
+        component: 'Slider',
+        label: label || 'Value',
+        min: minVal,
+        max: maxVal,
+        value: { path: dataPath }
+      };
+      if(typeof field.steps === 'number' && isFinite(field.steps) && field.steps > 0){
+        sl.steps = field.steps;
+      } else if(typeof field.step === 'number' && isFinite(field.step) && field.step > 0){
+        sl.steps = Math.max(1, Math.round((maxVal - minVal) / field.step));
+      }
+      components.push(sl);
+      dataModel[key] = defNum;
+    } else if(type === 'date' || type === 'time' || type === 'datetime'){
+      var dt = {
+        id: compId,
+        component: 'DateTimeInput',
+        label: label || (type === 'time' ? 'Time' : (type === 'datetime' ? 'Date & Time' : 'Date')),
+        enableDate: type !== 'time',
+        enableTime: type !== 'date',
+        value: { path: dataPath }
+      };
+      if(typeof field.min === 'string' && field.min.trim()) dt.min = field.min.trim();
+      if(typeof field.max === 'string' && field.max.trim()) dt.max = field.max.trim();
+      components.push(dt);
+      dataModel[key] = typeof field['default'] === 'string' ? field['default'] : '';
+    } else {
+      return null;
+    }
+
+    rootChildren.push(compId);
+    contextMap[key] = { path: dataPath };
+  }
+
+  var hasContextKey = false;
+  for(var ck in contextMap){ if(Object.prototype.hasOwnProperty.call(contextMap, ck)){ hasContextKey = true; break; } }
+  if(!hasContextKey) return null;
+
+  var submitText = typeof spec.submitLabel === 'string' && spec.submitLabel.trim()
+    ? spec.submitLabel.trim()
+    : 'Continue';
+  components.push({ id: 'submit_lbl', component: 'Text', text: submitText });
+  components.push({
+    id: 'submit',
+    component: 'Button',
+    variant: 'primary',
+    child: 'submit_lbl',
+    action: { event: { name: actionName, context: contextMap } }
+  });
+
+  if(typeof spec.cancelLabel === 'string' && spec.cancelLabel.trim()){
+    components.push({ id: 'cancel_lbl', component: 'Text', text: spec.cancelLabel.trim() });
+    components.push({
+      id: 'cancel',
+      component: 'Button',
+      variant: 'borderless',
+      child: 'cancel_lbl',
+      action: { event: { name: actionName + '_cancel', context: { cancelled: true } } }
+    });
+    components.push({ id: 'actions_row', component: 'Row', children: ['submit', 'cancel'] });
+    rootChildren.push('actions_row');
+  } else {
+    rootChildren.push('submit');
+  }
+
+  components.unshift({ id: 'root', component: 'Column', children: rootChildren });
+
+  return {
+    title: title,
+    messages: [
+      {
+        version: '1.0',
+        createSurface: {
+          surfaceId: surfaceId,
+          catalogId: 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json'
+        }
+      },
+      {
+        version: '1.0',
+        updateDataModel: {
+          surfaceId: surfaceId,
+          path: '/',
+          value: dataModel
+        }
+      },
+      {
+        version: '1.0',
+        updateComponents: {
+          surfaceId: surfaceId,
+          components: components
+        }
+      }
+    ]
+  };
+}
+
 /* Parse and validate A2UI v0.9/v1.0 message payloads before mounting via Portal. */
 function outParseA2ui(text){
   var raw = String(text == null ? '' : text).trim();
@@ -546,8 +804,10 @@ function outParseA2ui(text){
     if(Array.isArray(parsed.messages)){
       msgs = parsed.messages;
       if(typeof parsed.title === 'string' && parsed.title.trim()) wrapperTitle = parsed.title.trim();
-    } else {
+    } else if(parsed.createSurface || parsed.updateComponents || parsed.updateDataModel || parsed.deleteSurface){
       msgs = [parsed];
+    } else {
+      return outCompileA2uiShorthand(parsed);
     }
   } else {
     var lines = raw.split(/\r?\n/), list = [];
@@ -602,6 +862,76 @@ function outA2uiHtml(text){
     + outEsc(JSON.stringify(parsed.messages))
     + '"><p class="out-note">Loading interactive view...</p></div>';
   return { html: html, title: parsed.title };
+}
+
+/* Compact, non-blocking 1-click suggestion chips rendered directly in chat. */
+function outSuggestionsHtml(data){
+  var items = null, title = '', rootMode = 'send';
+  if(Array.isArray(data)){
+    items = data;
+  } else if(data && typeof data === 'object'){
+    items = Array.isArray(data.items) ? data.items : (Array.isArray(data.choices) ? data.choices : (Array.isArray(data.options) ? data.options : null));
+    if(typeof data.title === 'string' && data.title.trim()) title = data.title.trim().slice(0, 120);
+    else if(typeof data.label === 'string' && data.label.trim()) title = data.label.trim().slice(0, 120);
+    if(data.mode === 'draft' || data.stage === true) rootMode = 'draft';
+  }
+  if(!Array.isArray(items) || !items.length) return null;
+
+  var buttons = [];
+  for(var i = 0; i < items.length && buttons.length < 6; i++){
+    var raw = items[i], label = '', prompt = '', detail = '', recommended = false, itemMode = rootMode;
+    if(typeof raw === 'string' || typeof raw === 'number'){
+      label = String(raw).trim();
+      prompt = label;
+    } else if(raw && typeof raw === 'object' && !Array.isArray(raw)){
+      label = String(raw.label != null ? raw.label : (raw.text != null ? raw.text : (raw.prompt != null ? raw.prompt : ''))).trim();
+      prompt = String(raw.prompt != null ? raw.prompt : (raw.text != null ? raw.text : (raw.label != null ? raw.label : ''))).trim();
+      if(typeof raw.detail === 'string' && raw.detail.trim()) detail = raw.detail.trim().slice(0, 100);
+      recommended = Boolean(raw.recommended);
+      if(raw.mode === 'draft' || raw.stage === true) itemMode = 'draft';
+      else if(raw.mode === 'send') itemMode = 'send';
+    }
+    if(!label || !prompt || prompt.length > 4000) continue;
+    var shortLabel = label.slice(0, 80);
+    buttons.push(
+      '<button type="button" class="out-suggestion-chip' + (recommended ? ' is-recommended' : '') + '"'
+      + ' data-out-suggest="' + outEsc(prompt) + '"'
+      + ' data-out-suggest-mode="' + outEsc(itemMode) + '"'
+      + ' aria-pressed="false"'
+      + ' title="' + outEsc(prompt !== shortLabel ? prompt.slice(0, 200) : (itemMode === 'draft' ? 'Prepare in message box' : 'Send reply')) + '">'
+      + '<span>' + outEsc(shortLabel) + '</span>'
+      + (detail ? '<span class="out-suggestion-chip-detail">&middot; ' + outEsc(detail) + '</span>' : '')
+      + '</button>'
+    );
+  }
+  if(!buttons.length) return null;
+  var aria = title || 'Suggested replies';
+  return '<div class="out-suggestions" data-out-suggestions="1" role="group" aria-label="' + outEsc(aria) + '">'
+    + (title ? '<div class="out-suggestions-title">' + outEsc(title) + '</div>' : '')
+    + '<div class="out-suggestions-list">' + buttons.join('') + '</div></div>';
+}
+
+function outRunSuggestion(button){
+  if(!button || !button.getAttribute) return false;
+  var prompt = button.getAttribute('data-out-suggest');
+  var mode = button.getAttribute('data-out-suggest-mode') || 'send';
+  if(!prompt || prompt.length > 4000) return false;
+  if(button.dataset && button.dataset.sending === '1') return false;
+
+  var host = typeof window !== 'undefined' ? window.__gituHost : null;
+  if(mode !== 'draft' && host && typeof host.sendChatAction === 'function'){
+    if(button.dataset) button.dataset.sending = '1';
+    setTimeout(function(){ if(button.dataset) delete button.dataset.sending; }, 450);
+    var sent = host.sendChatAction(prompt, button);
+    if(sent){
+      if(button.classList) button.classList.add('is-picked');
+      if(button.setAttribute) button.setAttribute('aria-pressed', 'true');
+      var group = button.closest && button.closest('.out-suggestions');
+      if(group && group.classList) group.classList.add('is-used');
+    }
+    return Boolean(sent);
+  }
+  return outStagePromptText(button, prompt);
 }
 
 /* Soft panel shared by every viewer. */
@@ -685,7 +1015,10 @@ function outBlockHtml(kind, payload){
     if(!j) return null;
     return outCard('json', null, '<pre class="out-pre">' + outEsc(JSON.stringify(j, null, 2)) + '</pre>');
   }
-  if(kind === 'a2ui'){
+  if(kind === 'suggestions' || kind === 'choices' || kind === 'quick_replies' || kind === 'quick-replies'){
+    return outSuggestionsHtml(data);
+  }
+  if(kind === 'a2ui' || kind === 'form' || kind === 'picker' || kind === 'interactive' || kind === 'controls' || kind === 'select'){
     var a2 = outA2uiHtml(text);
     if(!a2) return null;
     var a2Pres = { width: 'wide' };
@@ -791,6 +1124,8 @@ document.addEventListener('click', function(ev){
   var t = ev.target;
   if(!t) return;
   if(t.closest){
+    var suggestBtn = t.closest('[data-out-suggest]');
+    if(suggestBtn){ ev.preventDefault(); outRunSuggestion(suggestBtn); return; }
     var sortBtn = t.closest('.out-sort');
     if(sortBtn){ outSortTable(sortBtn); return; }
     var openBtn = t.closest('[data-out-open]');

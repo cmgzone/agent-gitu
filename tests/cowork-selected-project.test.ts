@@ -549,13 +549,22 @@ describe('Cowork selected project awareness', () => {
     S.active = 'run-1';
     context.openFolderBrowser('tag', 'run-1');
     expect(getEl('browseClear').hidden).toBe(true);
+    expect(getEl('browseNewProject').hidden).toBe(true);
     context.openFolderBrowser('inspect', 'run-1');
     expect(getEl('browseClear').hidden).toBe(true);
+    expect(getEl('browseNewProject').hidden).toBe(true);
 
     // Visible in project selection mode and clears active project on click
     S.active = 'home';
+    const newProject = vi.fn();
+    context.newProject = newProject;
     context.openFolderBrowser();
     expect(getEl('browseClear').hidden).toBe(false);
+    expect(getEl('browseNewProject').hidden).toBe(false);
+    getEl('browseNewProject').onclick();
+    expect(getEl('browseModal').hidden).toBe(true);
+    expect(newProject).toHaveBeenCalledOnce();
+    context.openFolderBrowser();
     expect(typeof getEl('browseClear').onclick).toBe('function');
 
     await getEl('browseClear').onclick();

@@ -2652,7 +2652,11 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     }
     html += button('reference', 'Reference', !!m.localOnly) + button('delete', 'Delete', active);
     html += '</div>';
-    if (m.role === 'user' && m.status) html += '<span role="status" class="cw-message-status ' + esc(m.status) + '">' + esc(m.localOnly && m.status === 'failed' ? 'Delivery unconfirmed' : m.status) + '</span>';
+    if (m.role === 'user' && m.status === 'failed') {
+      html += '<span role="status" class="cw-message-status failed">' + esc(m.localOnly ? 'Delivery unconfirmed' : 'Failed') + '</span>';
+    } else if (m.role === 'user' && m.localOnly && m.status === 'sending') {
+      html += '<span role="status" class="cw-message-status sending">Sending…</span>';
+    }
     if (m.revision) html += '<span class="cw-message-status">Edited</span>';
     return html + '</div>';
   }
@@ -4561,7 +4565,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       if (typeof d.messageChangeSeq === 'number') cw.lastChange = Math.max(cw.lastChange, d.messageChangeSeq);
     }
     if (added) cwRenderReferences();
-    var wasBusy = cw.busy;
+    var wasBusy = Boolean(cw.busy);
     cw.busy = Boolean(d.busy);
     cw.working = d.working || null;
     cw.progress = d.progress || null;
@@ -4604,7 +4608,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     if (codingChanged && typeof cwSyncCodingWorkbenchStatus === 'function') cwSyncCodingWorkbenchStatus(cw.codingTasks);
     if (rosterChanged || threadsChanged) cwRenderMembers();
     if (cw.galleryOpen && typeof cwRenderGallery === 'function') cwRenderGallery();
-    else if (added || rosterChanged || artifactsChanged || requestsChanged || historyChanged || workerLayoutChanged) cwRenderMsgs(); else cwRenderProgress();
+    else if (added || rosterChanged || artifactsChanged || requestsChanged || historyChanged || workerLayoutChanged || wasBusy !== cw.busy) cwRenderMsgs(); else cwRenderProgress();
     cwRenderCodingActivity();
     if (workChanged || rosterChanged) cwRenderWork();
     if (foldersChanged) cwRenderFolders();

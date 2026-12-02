@@ -2125,6 +2125,7 @@ export class GituServer {
   }
 
   private coworkView(conversationId: string, after = 0, rosterRevision = -1, threadId: string | null = null, sinceChange = 0) {
+    this.reconcileOrphanedCoworkMessages(conversationId);
     const store = this.cowork();
     const run = this.coworkRuns.get(conversationId);
     const viewingActiveWork = Boolean(run?.busy && (run.threadId ?? null) === threadId);
@@ -6119,7 +6120,7 @@ export class GituServer {
     const active = this.coworkRuns.get(conversationId);
     if (delivery === 'steer' && active?.busy && !active.abort.signal.aborted && (active.threadId ?? null) === (threadId ?? null) && !active.missionId) {
       active.live ??= new CoworkLiveMailbox();
-      if (!active.live.add(trigger)) { store.setMessageStatus(conversationId, trigger.id, 'failed'); return { ok: false, error: 'Too many pending steering messages.', message: trigger }; }
+      if (!active.live.add(trigger)) { store.setMessageStatus(conversationId, trigger.id, 'failed'); this.publishCowork(conversationId); return { ok: false, error: 'Too many pending steering messages.', message: trigger }; }
       this.publishCowork(conversationId);
       return { ok: true, steered: true, message: trigger };
     }
@@ -6131,7 +6132,7 @@ export class GituServer {
     const store = this.cowork();
     const members = conversation.memberIds.map(id => store.getAgent(id)).filter((agent): agent is CoworkAgent => Boolean(agent));
     const agent = members.find(member => trigger.mentionedAgentIds?.includes(member.id)) ?? members.find(member => member.id === conversation.chiefId) ?? members[0];
-    if (!agent) { store.setMessageStatus(conversation.id, trigger.id, 'failed'); return; }
+    if (!agent) { store.setMessageStatus(conversation.id, trigger.id, 'failed'); this.publishCowork(conversation.id); return; }
     const key = conversation.id + '/' + trigger.id;
     if (this.coworkQuestions.has(key)) return;
     const answer = async () => {
@@ -6181,6 +6182,25 @@ export class GituServer {
     }
   }
 
+  private reconcileOrphanedCoworkMessages(conversationId: string): boolean {
+    if (this.coworkRuns.get(conversationId)?.busy) return false;
+    const store = this.cowork();
+    if (!store.getConversation(conversationId)) return false;
+    const all = store.messages(conversationId);
+    let changed = false;
+    for (const m of all) {
+      if (m.role !== 'user' || (m.status !== 'sending' && m.status !== 'retrying')) continue;
+      if (this.coworkQuestions.has(conversationId + '/' + m.id)) continue;
+      const hasAgentReply = all.some((other) =>
+        other.role === 'agent' && other.status !== 'failed' && other.seq > m.seq &&
+        (other.threadId ?? null) === (m.threadId ?? null),
+      );
+      store.setMessageStatus(conversationId, m.id, hasAgentReply ? 'sent' : 'failed');
+      changed = true;
+    }
+    return changed;
+  }
+
   private beginCoworkTurn(conversationId: string, trigger: CoworkMessage): { ok: boolean; queued?: boolean; error?: string } {
     const store = this.cowork();
     if (this.hasPikRouterCredits() || trigger.status === 'retrying') {
@@ -6214,12 +6234,8 @@ export class GituServer {
       .finally(() => {
         const current = this.coworkRuns.get(conversationId);
         if (current?.abort === abort) {
-          for (const message of store.messages(conversationId)) {
-            if (message.role === 'user' && (message.status === 'sending' || message.status === 'retrying')) {
-              store.setMessageStatus(conversationId, message.id, 'failed');
-            }
-          }
           this.coworkRuns.delete(conversationId);
+          this.reconcileOrphanedCoworkMessages(conversationId);
           this.publishCowork(conversationId);
         }
       });
@@ -6235,6 +6251,7 @@ export class GituServer {
     messageId: string,
     patch: { text?: string; referencedMessageIds?: string[]; mentionedAgentIds?: string[] },
   ): { ok: boolean; queued?: boolean; error?: string; message?: CoworkMessage } {
+    if (this.reconcileOrphanedCoworkMessages(conversationId)) this.publishCowork(conversationId);
     const store = this.cowork();
     const existing = store.getMessage(conversationId, messageId);
     if (!existing) return { ok: false, error: 'message not found' };
@@ -6256,6 +6273,7 @@ export class GituServer {
 
   /** Retry/resend: same id, attempt + 1, same citations. Never a second row. */
   private retryCoworkMessage(conversationId: string, messageId: string): { ok: boolean; queued?: boolean; error?: string; message?: CoworkMessage } {
+    if (this.reconcileOrphanedCoworkMessages(conversationId)) this.publishCowork(conversationId);
     const store = this.cowork();
     const existing = store.getMessage(conversationId, messageId);
     if (!existing) return { ok: false, error: 'message not found' };
@@ -6438,7 +6456,10 @@ export class GituServer {
       // Delivery state of the logical message, never its identity.
       if (trigger.via === 'schedule' && turn.error) throw new Error('Scheduled work failed: ' + String(turn.error), { cause: turn.error });
       if (!turn.error) this.clearStaleCoworkErrorMessages(conversationId, threadId ?? null);
-      if (trigger.role === 'user') store.setMessageStatus(conversationId, trigger.id, turn.error ? 'failed' : 'sent');
+      if (trigger.role === 'user') {
+        store.setMessageStatus(conversationId, trigger.id, turn.error ? 'failed' : 'sent');
+        this.publishCowork(conversationId);
+      }
       await this.surfaceCoworkRequests(conv);
       } catch (err) {
         if (trigger.role === 'user') store.setMessageStatus(conversationId, trigger.id, 'failed');
@@ -8098,6 +8119,7 @@ export class GituServer {
         return true;
       }
       if (method === 'DELETE' && !messageMatch[3]) {
+        if (this.reconcileOrphanedCoworkMessages(convId)) this.publishCowork(convId);
         const current = store.getMessage(convId, messageId);
         if (current?.status === 'sending' || current?.status === 'retrying') {
           this.sendJson(res, 409, { error: 'Wait for delivery before deleting' }); return true;
@@ -8511,6 +8533,7 @@ export class GituServer {
         this.publishCowork(stopMatch[1]!);
         this.sendJson(res, 200, { ok: true });
       } else {
+        if (this.reconcileOrphanedCoworkMessages(stopMatch[1]!)) this.publishCowork(stopMatch[1]!);
         this.sendJson(res, 200, { ok: true, alreadyStopped: true });
       }
       return true;

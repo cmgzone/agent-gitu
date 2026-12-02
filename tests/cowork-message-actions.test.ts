@@ -624,4 +624,24 @@ describe('Cowork message actions', () => {
     expect(u.cw.msgs[0].id).toBe(id);
   });
 
+  it('keeps server-confirmed sending/retrying/sent status tags hidden while still showing Sending… for unsent local messages and Failed on failure', () => {
+    const u = fixture();
+    for (const status of ['sent', 'sending', 'retrying']) {
+      const html = u.context.cwMessageActionsHtml(message({ status }));
+      expect(html).not.toContain('class="cw-message-status ' + status + '"');
+    }
+    const unsent = u.context.cwMessageActionsHtml(message({ status: 'sending', localOnly: true }));
+    expect(unsent).toContain('class="cw-message-status sending">Sending…</span>');
+    const localFailed = u.context.cwMessageActionsHtml(message({ status: 'failed', localOnly: true }));
+    expect(localFailed).toContain('class="cw-message-status failed">Delivery unconfirmed</span>');
+    const storedFailed = u.context.cwMessageActionsHtml(message({ status: 'failed' }));
+    expect(storedFailed).toContain('class="cw-message-status failed">Failed</span>');
+  });
+
+  it('re-renders messages when busy transitions from true to false without new messages', () => {
+    const u = fixture();
+    u.cw.busy = true;
+    u.context.cwApplySnapshot({ messages: [], busy: false, requests: [], todos: [], artifacts: [], workHistory: [], messageChangeSeq: 0 });
+    expect(u.context.cwRenderMsgs).toHaveBeenCalledOnce();
+  });
 });

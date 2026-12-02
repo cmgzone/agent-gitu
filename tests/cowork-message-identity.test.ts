@@ -496,4 +496,39 @@ describe('restart and retention recovery', () => {
     expect(restarted.messages(conversation.id)).toHaveLength(2001);
     expect(restarted.messageChangeCursor(conversation.id)).toBe(next.changeSeq);
   });
+
+  it('reconciles orphaned sending/retrying messages when no turn is active and unblocks Delete', async () => {
+    const home = tempDir('reconcile-orphans');
+    const previousHome = process.env['AGENT_GITU_HOME'];
+    process.env['AGENT_GITU_HOME'] = home;
+    const client: LlmClient = { name: 'idle-stub', complete: async () => 'Ok', completeStream: async () => 'Ok' };
+    const server = new GituServer({ passwordRequired: false, cwd: home, port: 0, llm: client });
+    try {
+      const base = `http://127.0.0.1:${await server.start()}`;
+      const call = async (route: string, method = 'GET', body?: unknown) => {
+        const res = await fetch(base + route, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+        return { status: res.status, data: await res.json() };
+      };
+      const agent = (await call('/api/cowork/agents', 'POST', { name: 'Healer', systemPrompt: 'Help.' })).data.agent;
+      const conv = (await call('/api/cowork/conversations', 'POST', { kind: 'dm', memberIds: [agent.id] })).data.conversation;
+      const store = (server as unknown as { cowork: () => CoworkStore }).cowork();
+      const repliedUser = store.appendMessage(conv.id, { role: 'user', via: 'web', text: 'Answered before disconnect' });
+      store.appendMessage(conv.id, { role: 'agent', agentId: agent.id, agentName: agent.name, via: 'web', text: 'Here is the answer.' });
+      const orphanedRetry = store.appendMessage(conv.id, { role: 'user', via: 'web', text: 'Never completed retry' });
+      store.retryMessage(conv.id, orphanedRetry.id);
+
+      const snapshot = (await call(`/api/cowork/conversations/${conv.id}/messages`)).data;
+      const byId = new Map((snapshot.messages as Array<{ id: string; status: string }>).map((m) => [m.id, m.status]));
+      expect(byId.get(repliedUser.id)).toBe('sent');
+      expect(byId.get(orphanedRetry.id)).toBe('failed');
+
+      // Direct DELETE on an unreconciled retrying message also heals first instead of returning 409.
+      const stuck = store.appendMessage(conv.id, { role: 'user', via: 'web', text: 'Stuck sending' });
+      const del = await call(`/api/cowork/conversations/${conv.id}/messages/${stuck.id}`, 'DELETE');
+      expect(del.status).toBe(200);
+    } finally {
+      await server.stop();
+      if (previousHome === undefined) delete process.env['AGENT_GITU_HOME']; else process.env['AGENT_GITU_HOME'] = previousHome;
+    }
+  });
 });

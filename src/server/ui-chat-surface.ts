@@ -6,6 +6,13 @@ export const CHAT_SURFACE_CSS = String.raw`
        ~165px of dead margin on each side of a wide pane; the min() padding in
        .stream/.bottom-composer still keeps 24px on narrow screens. */
     --code-measure:1120px;
+    /* One type scale for the whole Code-mode transcript. Smaller than the
+       Cowork chat on purpose: an IDE log trades a point of size for rows of
+       extra context that stay on screen. */
+    --code-text:12.5px;
+    --code-text-tight:11.5px;
+    --code-text-small:10px;
+    --code-line:1.55;
     --chat-assistant-surface:transparent;
     --chat-user-surface:var(--selected);
     --chat-user-shadow:none;
@@ -56,22 +63,41 @@ export const CHAT_SURFACE_CSS = String.raw`
   .run-chat #mainChatDetails { right:12px; }
   .run-chat .stream { padding:calc(88px + env(safe-area-inset-top, 0px)) max(24px,calc((100% - var(--code-measure))/2)) calc(var(--main-composer-height,200px) + 24px + env(safe-area-inset-bottom, 0px)); scroll-padding:calc(88px + env(safe-area-inset-top, 0px)) 0 calc(var(--main-composer-height,200px) + 24px + env(safe-area-inset-bottom, 0px)); }
   .run-chat .stream::before { display:none; }
-  .run-chat .stream > * { margin-block:0 16px; }
-  .run-chat :is(.abubble,.tl-note-row) { max-width:none; padding:12px 16px; border:1px solid var(--border); border-radius:18px; border-top-left-radius:6px; background:var(--card2); box-shadow:var(--shadow); font-size:14px; line-height:1.55; }
-  .run-chat .agent-report { max-width:none; padding:14px 18px; border:1px solid var(--border); border-radius:18px; background:var(--card2); box-shadow:var(--shadow); font-size:14px; line-height:1.58; }
+  /* ── Code workspace transcript ───────────────────────────────────────────
+     Coding is a workspace, not a chat window. The stream is one flat,
+     left-aligned log: prose, notes, tool groups, reports and the user's own
+     prompts share the same rhythm, with no bubble surface, no card background
+     and no floating shadow anywhere. That is what lets a pane show many more
+     lines of the run at a smaller type size. */
+  .run-chat .stream { font-size:var(--code-text); line-height:var(--code-line); }
+  .run-chat .stream > * { margin-block:0 8px; }
+  .run-chat :is(.abubble,.tl-note-row) { max-width:none; margin:0; padding:2px 2px 4px; border:0; border-radius:0; background:transparent; box-shadow:none; font-size:var(--code-text); line-height:var(--code-line); }
+  .run-chat .agent-report { max-width:none; margin:0; padding:2px 2px 8px; border:0; border-radius:0; background:transparent; box-shadow:none; font-size:var(--code-text); line-height:var(--code-line); }
+  .run-chat .agent-report-body { font-size:inherit; line-height:inherit; }
+  .run-chat .response-prose { line-height:var(--code-line); }
   .run-chat .tl-note-row { gap:0; }
   .run-chat .tl-note-row :is(.tl-dot,.tl-time) { display:none; }
-  .run-chat .tl-note-row .tl-body { padding:0; min-width:0; }
-  .run-chat .tl-stream-row[data-stream-state=live] { padding:12px 16px; border:1px solid var(--border); background:var(--card2); color:var(--text); transition:background-color .25s ease,color .25s ease; }
-  .run-chat :is(.abubble .who,.stream-live) { color:var(--muted); font-size:11px; font-weight:500; margin-bottom:6px; }
-  .run-chat .usermsg .ub { max-width:82%; padding:10px 15px; border:1px solid var(--border); border-radius:var(--radius-bubble,20px); border-bottom-right-radius:6px; background:var(--chat-user-surface); box-shadow:var(--chat-user-shadow); font-size:14px; line-height:1.5; }
-  .run-chat .usermsg .umeta { display:none; }
-  .run-chat .working { width:fit-content; max-width:100%; padding:10px 16px; border:1px solid var(--border); border-radius:16px; color:var(--muted); background:var(--card2); box-shadow:var(--shadow); font-size:13px; }
+  .run-chat .tl-note-row .tl-body { padding:0; min-width:0; font-size:var(--code-text); line-height:var(--code-line); }
+  .run-chat .tl-stream-row[data-stream-state=live] { padding:0; border:0; background:transparent; color:var(--text); }
+  .run-chat :is(.abubble .who,.stream-live) { color:var(--muted); font-size:var(--code-text-small); font-weight:600; letter-spacing:.05em; text-transform:uppercase; margin-bottom:2px; }
+  /* Tool rows and code stay a compact monospace step so a long run reads as
+     one dense log instead of stacked cards. */
+  .run-chat .stream :is(.tl-row,.tl-tool-group,.tool-call,.session-file,.intake-line) { font-size:var(--code-text-tight); line-height:1.5; }
+  .run-chat .stream :is(pre,code,kbd,samp) { font-size:var(--code-text-tight); }
+  .run-chat .stream pre { margin:4px 0 6px; padding:6px 9px; line-height:1.5; }
+  /* The prompt is quoted into the log instead of being sent as a bubble. */
+  .run-chat .usermsg { display:block; margin:0; }
+  .run-chat .usermsg .ub { max-width:none; padding:0 0 0 10px; border:0; border-left:2px solid var(--border2); border-radius:0; background:transparent; box-shadow:none; font-size:var(--code-text); line-height:1.5; }
+  .run-chat .usermsg .ub:hover { border-color:var(--border2); }
+  .run-chat .usermsg .umeta { justify-content:flex-start; min-height:0; margin-bottom:2px; font-size:var(--code-text-small); letter-spacing:.05em; text-transform:uppercase; color:var(--faint); }
+  .run-chat .usermsg .umeta .nm { font-weight:600; color:var(--muted); }
+  .run-chat .usermsg .ubtns { justify-content:flex-start; margin-top:3px; }
+  .run-chat .working { width:auto; max-width:100%; padding:0 2px; border:0; border-radius:0; color:var(--muted); background:transparent; box-shadow:none; font-size:var(--code-text-tight); }
   .run-chat .working :is(.spinner,.thinking-waves) { display:none; }
   .run-chat .tl-tool-group > .tl-dot { display:none; }
   .run-chat .tl-tool-group > .tl-body { width:100%; }
-  .run-chat .tool-group-details { padding:8px 14px; border:1px solid var(--border); border-radius:16px; background:var(--card2); box-shadow:var(--shadow); }
-  .run-chat .tool-group-details[open] { background:var(--card2); border-color:var(--border2); }
+  .run-chat .tool-group-details { padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; }
+  .run-chat .tool-group-details[open] { background:transparent; border-color:transparent; }
   .run-chat .bottom-composer { position:absolute; inset:auto 0 0; z-index:3; padding:12px max(24px,calc((100% - var(--code-measure))/2)) calc(16px + env(safe-area-inset-bottom, 0px)); max-height:60%; overflow:visible; background:transparent; pointer-events:none; }
   .run-chat .bottom-composer > * { pointer-events:auto; }
   .run-chat .composer { width:100%; padding:10px 12px; border-radius:var(--radius-chat,28px); border:1.5px solid var(--border2); background:var(--card2); box-shadow:var(--shadow-float); }
@@ -107,9 +133,9 @@ export const CHAT_SURFACE_CSS = String.raw`
     .run-chat #mainChatHistory { left:8px; }
     .run-chat #mainChatDetails { right:12px; }
     .run-chat .stream { padding:calc(72px + env(safe-area-inset-top, 0px)) 16px calc(var(--main-composer-height,216px) + 18px + env(safe-area-inset-bottom, 0px)); scroll-padding:calc(72px + env(safe-area-inset-top, 0px)) 0 calc(var(--main-composer-height,216px) + 18px + env(safe-area-inset-bottom, 0px)); }
-    .run-chat .stream > * { margin-bottom:20px; }
+    .run-chat .stream > * { margin-bottom:8px; }
     .run-chat .bottom-composer { padding:8px 12px calc(12px + env(safe-area-inset-bottom, 0px)); }
-    .run-chat .usermsg .ub { max-width:92%; }
+    .run-chat .usermsg .ub { max-width:none; }
     .run-chat .composer-bar { gap:4px; }
     .run-chat .composer-bar .model-pick { padding:4px 6px; }
   }

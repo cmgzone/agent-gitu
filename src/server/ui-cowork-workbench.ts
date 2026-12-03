@@ -191,43 +191,44 @@ export const COWORK_WORKBENCH_CSS = String.raw`
     max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .cw-workbench-body.is-coding { padding: 12px 14px; gap: 10px; background: var(--bg); }
-  .cw-wb-feed { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; }
+  .cw-wb-feed { display: flex; flex-direction: column; gap: 7px; flex: 1; min-height: 0; }
+  /* The workbench feed is a coding log, not a chat: no bubble surface, no
+     rounded card and no shadow. The user's steering prompt is quoted with a
+     left rule so it still reads as "mine" without a bubble. */
   .cw-wb-msg {
-    display: flex; flex-direction: column; gap: 5px; padding: 10px 12px; border-radius: 14px;
-    border: 1px solid var(--border); background: var(--card); font-size: 12.5px; line-height: 1.55;
-    box-shadow: 0 1px 2px rgba(0,0,0,.04); overflow-wrap: anywhere;
+    display: flex; flex-direction: column; gap: 2px; padding: 2px 0 3px 10px;
+    border: 0; border-left: 2px solid var(--border2); border-radius: 0;
+    background: transparent; box-shadow: none; font-size: 12.5px; line-height: 1.55;
+    overflow-wrap: anywhere;
   }
-  .cw-wb-msg.is-user {
-    align-self: flex-end; max-width: 90%; background: var(--accent-soft);
-    border-color: var(--border-strong); border-bottom-right-radius: 4px;
-  }
-  .cw-wb-msg.is-agent { border-bottom-left-radius: 4px; }
-  .cw-wb-msg.is-streaming { border-color: rgba(22,163,74,.38); box-shadow: 0 0 0 2px rgba(22,163,74,.08); }
-  .cw-wb-msg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; font-weight: 700; color: var(--muted); }
+  .cw-wb-msg.is-user { align-self: stretch; max-width: none; background: transparent; border-color: var(--border2); }
+  .cw-wb-msg.is-agent { border-left: 0; padding-left: 0; }
+  .cw-wb-msg.is-streaming { border-color: transparent; box-shadow: none; }
+  .cw-wb-msg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
   .cw-wb-msg-body code { font-family: var(--mono); font-size: 11.5px; padding: 1px 5px; border-radius: 5px; background: var(--card2); border: 1px solid var(--border); }
   .cw-wb-msg-body pre { margin: 6px 0 2px; padding: 8px 10px; border-radius: 9px; background: var(--bg); border: 1px solid var(--border); font: 11.5px/1.5 var(--mono); overflow-x: auto; white-space: pre-wrap; }
   .cw-wb-caret { display: inline-block; width: 7px; height: 13px; margin-left: 3px; vertical-align: text-bottom; border-radius: 2px; background: var(--accent); animation: cwWbBlink 1s steps(2, start) infinite; }
   .cw-wb-think {
-    border: 1px dashed var(--border2); border-radius: 12px; background: var(--card);
-    padding: 7px 10px; font-size: 12px; color: var(--muted);
+    border: 1px dashed var(--border2); border-radius: 8px; background: transparent;
+    padding: 5px 8px; font-size: 11.5px; line-height: 1.5; color: var(--muted);
   }
-  .cw-wb-think summary { cursor: pointer; font-weight: 600; color: var(--text); font-size: 11.5px; }
-  .cw-wb-think pre { margin: 6px 0 0; font: 11.5px/1.5 var(--mono); white-space: pre-wrap; max-height: 180px; overflow-y: auto; }
+  .cw-wb-think summary { cursor: pointer; font-weight: 600; color: var(--text); font-size: 11px; }
+  .cw-wb-think pre { margin: 5px 0 0; font: 11px/1.45 var(--mono); white-space: pre-wrap; max-height: 180px; overflow-y: auto; }
   .cw-wb-step {
-    border: 1px solid var(--border); border-radius: 12px; background: var(--card);
-    padding: 8px 10px; font-size: 12px; display: flex; flex-direction: column; gap: 5px;
+    border: 1px solid var(--border); border-radius: 8px; background: transparent;
+    padding: 5px 8px; font-size: 11.5px; line-height: 1.5; display: flex; flex-direction: column; gap: 3px;
   }
   .cw-wb-step.is-running { border-color: rgba(22,163,74,.35); }
   .cw-wb-step.is-error { border-color: rgba(220,38,38,.35); }
-  .cw-wb-step-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .cw-wb-step-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .cw-wb-step-ico {
-    width: 20px; height: 20px; border-radius: 6px; flex: 0 0 auto;
+    width: 18px; height: 18px; border-radius: 5px; flex: 0 0 auto;
     display: inline-flex; align-items: center; justify-content: center;
-    background: var(--card2); border: 1px solid var(--border); font: 600 11px/1 var(--mono); color: var(--text);
+    background: var(--card2); border: 1px solid var(--border); font: 600 10px/1 var(--mono); color: var(--text);
   }
   .cw-wb-step-title { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .cw-wb-step-why { font-size: 11.5px; color: var(--muted); padding-left: 27px; overflow-wrap: anywhere; }
-  .cw-wb-step-state { font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--card2); color: var(--muted); flex: 0 0 auto; }
+  .cw-wb-step-why { font-size: 11px; color: var(--muted); padding-left: 24px; overflow-wrap: anywhere; }
+  .cw-wb-step-state { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--card2); color: var(--muted); flex: 0 0 auto; }
   .cw-wb-step.is-running .cw-wb-step-state { background: rgba(22,163,74,.14); color: #15803d; }
   .cw-wb-step.is-done .cw-wb-step-state { color: #15803d; }
   .cw-wb-step.is-error .cw-wb-step-state { background: rgba(220,38,38,.12); color: #b91c1c; }

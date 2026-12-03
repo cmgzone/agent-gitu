@@ -99,6 +99,35 @@ describe('Shared main-agent chat and Home motion', () => {
     for (const rule of [...streamRules, ...composerRules]) expect(rule).not.toContain('760px');
   });
 
+  it('renders the Code-mode transcript as one flat, compact log instead of chat bubbles', () => {
+    // Coding is a workspace, not a chat window. The transcript must not
+    // reintroduce a bubble/card surface, and it must stay a step below the
+    // Cowork type scale so a pane holds much more of the run. A regression
+    // here is invisible in review but obvious on screen, so pin the shape.
+    expect(CHAT_SURFACE_CSS).toContain('--code-text:12.5px');
+    const ruleFor = (selector: string) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const match = CHAT_SURFACE_CSS.match(new RegExp(`${escaped} \\{[^}]*\\}`));
+      expect(match?.[0], `missing rule: ${selector}`).toBeTruthy();
+      return match?.[0] ?? '';
+    };
+    const rows = ruleFor('.run-chat :is(.abubble,.tl-note-row)');
+    expect(rows).toContain('background:transparent');
+    expect(rows).toContain('border-radius:0');
+    expect(rows).toContain('box-shadow:none');
+    expect(rows).toContain('font-size:var(--code-text)');
+    const report = ruleFor('.run-chat .agent-report');
+    expect(report).toContain('background:transparent');
+    expect(report).toContain('box-shadow:none');
+    // The user's own prompt is quoted into the log, never sent as a bubble.
+    const prompt = ruleFor('.run-chat .usermsg .ub');
+    expect(prompt).toContain('background:transparent');
+    expect(prompt).toContain('border-radius:0');
+    expect(prompt).toContain('box-shadow:none');
+    expect(prompt).toContain('border-left:2px solid var(--border2)');
+    expect(prompt).not.toContain('max-width:min(');
+  });
+
   it('raises only the content wrapper above the Code-mode card', () => {
     // .run.run-chat.code-workspace reserves 256px for .home-sidebar, which is
     // position:fixed. A rule that set position:relative on EVERY direct child

@@ -21,7 +21,7 @@ export const COWORK_DASHBOARD_CSS = String.raw`
   .cw-identity { display:grid; grid-template-columns:220px 1fr auto; gap:30px; align-items:center; margin:0 8px 22px; }
   .cw-identity-avatar { width:208px; height:208px; padding:10px; border:2px solid var(--border); border-radius:50%; background:var(--selected); box-shadow:inset 0 0 0 7px var(--accent); cursor:pointer; }
   .cw-identity-avatar .cw-ava { width:100%; height:100%; background:var(--card2)!important; border-radius:50%; overflow:hidden; }
-  .cw-identity-avatar .cw-ava img { width:100%; height:100%; object-fit:contain; }
+  .cw-identity-avatar .cw-ava .cw-char { width:100%; height:100%; }
   .cw-identity-avatar[data-active=true] { animation:cw-profile-breathe 4s ease-in-out infinite; }
   .cw-identity > div { min-width:0; }
   .cw-role-badges span { max-width:100%; overflow-wrap:anywhere; }
@@ -197,7 +197,7 @@ export const COWORK_DASHBOARD_JS = String.raw`
   }
   function cwPageNavHtml(active,agent) {
     var inCowork=Boolean(document.body&&document.body.classList&&document.body.classList.contains('cowork'));
-    return '<div class="cw-page-nav"><nav class="cw-top-nav" aria-label="App modes"><button type="button" id="cwCurrentChat" aria-pressed="'+inCowork+'"><span class="cw-chat-face" aria-hidden="true">'+(agent?cwAva(agent):'<span class="cw-ava"><img src="/characters/blue.png?v=opendots1" alt="" draggable="false"></span>')+'</span><span>Cowork</span></button><button type="button" id="cwHomeBtn" aria-pressed="'+(!inCowork)+'">'+cwIcon('home')+'<span>Code</span></button><button type="button" id="cwInboxBtn" aria-pressed="false">'+cwIcon('users')+'<span>Inbox</span></button></nav></div>';
+    return '<div class="cw-page-nav"><nav class="cw-top-nav" aria-label="App modes"><button type="button" id="cwCurrentChat" aria-pressed="'+inCowork+'"><span class="cw-chat-face" aria-hidden="true">'+(agent?cwAva(agent):'<span class="cw-ava"><agent-avatar class="cw-char" shape="blob" expression="idle" accent="#60a5fa" aria-hidden="true"></agent-avatar></span>')+'</span><span>Cowork</span></button><button type="button" id="cwHomeBtn" aria-pressed="'+(!inCowork)+'">'+cwIcon('home')+'<span>Code</span></button><button type="button" id="cwInboxBtn" aria-pressed="false">'+cwIcon('users')+'<span>Inbox</span></button></nav></div>';
   }
   function cwProfileAgent() { var cw=cwEnsure(),conv=cwActiveConv();return cwAgentById((cw.profileOpen?cw.profileAgentId:cw.connectionsOpen?cw.connectionsAgentId:cw.selectedAgentId)||(conv&&(conv.chiefId||conv.memberIds[0]))); }
   function cwOpenProfile(agentId,section) {

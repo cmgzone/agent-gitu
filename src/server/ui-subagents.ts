@@ -179,8 +179,8 @@ export const SUBAGENT_JS = String.raw`
         var button = document.createElement('button'); button.type = 'button'; button.className = 'subagent-orb';
         button.dataset.jobId = data.id; button.setAttribute('aria-expanded', 'false'); button.setAttribute('aria-haspopup', 'dialog');
         var seed = Array.from(data.id).reduce(function (sum, c) { return sum + c.charCodeAt(0); }, 0);
-        var color = ['blue', 'purple', 'orange', 'mint'][seed % 4];
-        var face = typeof plushCharacterHtml === 'function' ? plushCharacterHtml(color, data.id, '', 'subagent-face') : '<img class="subagent-face" src="/characters/' + color + '.png?v=opendots1" alt="" draggable="false">';
+        var faceStyle = [['squircle', '#4c7df0'], ['triangle', '#9c6df2'], ['blob', '#f39b52'], ['cloud', '#3fd68f']][seed % 4];
+        var face = '<agent-avatar class="cw-char subagent-face" shape="' + faceStyle[0] + '" expression="idle" accent="' + faceStyle[1] + '" aria-hidden="true"></agent-avatar>';
         button.innerHTML = '<span class="subagent-ring" aria-hidden="true"></span>' + face;
         button.querySelector('.subagent-ring').style.setProperty('--ring-offset', -(seed % 7) + 's');
         button.querySelector('.subagent-ring').style.setProperty('--working-speed', (6 + seed % 30 / 10) + 's');
@@ -194,7 +194,17 @@ export const SUBAGENT_JS = String.raw`
       }
       ['name', 'task', 'current', 'startedAt', 'finishedAt', 'contextTokens'].forEach(function (key) { if (data[key] !== undefined) job[key] = data[key]; });
       var phase = subagentPhase(data.phase || data.status || job.phase);
-      if (phase !== job.phase || !job.button.dataset.phase) { job.phase = phase; job.button.dataset.phase = phase; }
+      if (phase !== job.phase || !job.button.dataset.phase) {
+        job.phase = phase;
+        job.button.dataset.phase = phase;
+        var faceEl = job.button.querySelector && job.button.querySelector('.subagent-face');
+        if (faceEl && typeof faceEl.setAttribute === 'function') {
+          var expr = (phase === 'working' || phase === 'tool' || phase === 'reasoning') ? 'thinking'
+            : (phase === 'waiting' || phase === 'blocked') ? 'surprised'
+            : phase === 'complete' ? 'happy' : 'idle';
+          if (!faceEl.getAttribute || faceEl.getAttribute('expression') !== expr) faceEl.setAttribute('expression', expr);
+        }
+      }
       job.button.dataset.restored = restored && (phase === 'complete' || phase === 'failed') ? 'true' : 'false';
       job.button.setAttribute('aria-label', job.name + ' · ' + SUBAGENT_LABELS[phase]);
       if (data.activity) job.activity.push({ at: data.at, text: String(data.activity) });

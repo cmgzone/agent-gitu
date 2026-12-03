@@ -1,5 +1,6 @@
 import { createContext, Script } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { characterHtml } from '../src/server/ui-characters.js';
 import { HOME_CSS, HOME_WORKSPACE_JS } from '../src/server/ui-home.js';
 
 function fixture() {
@@ -18,7 +19,7 @@ function fixture() {
     esc: (value: unknown) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'),
     sessionTitle: (goal: string) => goal, icon: () => '<svg></svg>', cwIcon: () => '<svg></svg>',
     persist: vi.fn(), rememberModelSelection: vi.fn(), updateProjChip: vi.fn(), renderSidebar: vi.fn(), openRun: vi.fn(),
-    cwEnsure: () => cowork, cwProfileAgent: () => cowork.agents?.find((agent: any) => agent.id === cowork.selectedAgentId), cwAva: (agent: any) => `<img data-agent="${agent.id}">`,
+    characterHtml, cwEnsure: () => cowork, cwProfileAgent: () => cowork.agents?.find((agent: any) => agent.id === cowork.selectedAgentId), cwAva: (agent: any) => `<img data-agent="${agent.id}">`,
   });
   new Script(HOME_WORKSPACE_JS).runInContext(context);
   return { context, target, buttons, elements, state, label, cowork };
@@ -189,6 +190,9 @@ describe('Home projects', () => {
 
     const f = fixture();
     const html = f.context.homeNavigationHtml(null);
+    expect(html).toContain('id="homeRail"');
+    expect(html).toContain('id="homeRailToggle"');
+    expect(html).toContain('id="homeRailNew"');
     expect(html).toContain('id="homeNewProjectNav"');
     expect(html).toContain('id="homeNewProject"');
     expect(html.indexOf('class="home-projects"')).toBeLessThan(html.indexOf('class="home-groups"'));

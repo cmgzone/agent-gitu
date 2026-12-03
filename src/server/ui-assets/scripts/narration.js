@@ -303,6 +303,11 @@
   function setWorking(text, detailSummary) {
     var w = $('working');
     if (!w) return;
+    // The clay agent character bounces through the live working line. One
+    // shared helper picks the move from the phase text, so Code and Cowork
+    // choreography stays identical.
+    var avatar = typeof driveAgentAvatar === 'function' && w.querySelector ? w.querySelector('agent-avatar') : null;
+    if (avatar) driveAgentAvatar(avatar, text, !!text);
     var ico = $('workingToolIcon');
     if (!text) {
       w.style.display = 'none';

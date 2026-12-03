@@ -40,6 +40,8 @@ describe('Cowork subagent presence', () => {
     expect(u.wrap.querySelectorAll('.subagent-orb')).toHaveLength(1);
     expect(u.wrap.children.at(-1)!.hidden).toBe(true);
     expect(u.jobs()[0].button.dataset.phase).toBe('reasoning');
+    expect(u.wrap.querySelector('.subagent-orb .subagent-face')!.getAttribute('expression')).toBe('thinking');
+    expect(['squircle', 'triangle', 'blob', 'cloud']).toContain(u.wrap.querySelector('.subagent-orb .subagent-face')!.getAttribute('shape'));
     expect(u.wrap.querySelector('.subagent-caption')!.textContent).toContain('Atlas · Subagents');
     u.context.cwDisposeSubagentOrbs();
   });
@@ -54,10 +56,12 @@ describe('Cowork subagent presence', () => {
     u.render(); u.render();
     expect(u.jobs()[0].button).toBe(button); expect(button.querySelector('.subagent-ring')).toBe(ring);
     expect(button.dataset.phase).toBe('tool'); expect(job.activity).toHaveLength(2);
+    expect(button.querySelector('.subagent-face')!.getAttribute('expression')).toBe('thinking');
     expect(u.body.querySelector('dialog')!.textContent).toContain('Checking competitor pages');
     expect(u.body.querySelector('dialog')!.querySelectorAll('li')).toHaveLength(2);
     node.status = 'completed'; Object.assign(node, { finishedAt: '2026-10-07T10:00:45Z' }); u.render();
     expect(button.dataset.phase).toBe('complete'); expect(button.dataset.restored).toBe('false');
+    expect(button.querySelector('.subagent-face')!.getAttribute('expression')).toBe('happy');
     expect(u.body.querySelector('dialog')!.textContent).toContain('42s');
     u.context.cwDisposeSubagentOrbs(); expect(u.body.querySelector('dialog')).toBeNull(); expect(u.timers.size).toBe(0);
   });

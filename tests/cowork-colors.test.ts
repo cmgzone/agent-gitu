@@ -10,13 +10,13 @@ function fixture(){
   new Script(COWORK_JS).runInContext(context);return {context,cw,nodes,body,node};
 }
 describe('Cowork character colors',()=>{
-  it('recolors any of the new characters while retaining bundled assets and safe attributes',()=>{
+  it('recolors any of the new characters while keeping safe attributes',()=>{
     const u=fixture(),original=u.context.cwAvaImg({shape:'dot-block',color:'#4c7df0'}),rose=u.context.cwAvaImg({shape:'dot-block',color:'#e66ca9'});
-    expect(original).toContain('/characters/block.png');expect(original).not.toContain('hue-rotate');
-    expect(rose).toContain('/characters/block.png');expect(rose).toContain('hue-rotate(');
-    for (const shape of ['dot-orb','dot-block','dot-tip','dot-hexa','dot-nova','dot-dia','dot-penta','dot-luna','dot-plus','dot-pill']) { expect(u.context.cwAvaImg({shape,color:'#e66ca9'})).toContain('hue-rotate('); }
+    expect(original).toContain('<agent-avatar');expect(original).toContain('accent="#4c7df0"');
+    expect(rose).toContain('accent="#e66ca9"');expect(rose).toContain('shape="squircle"');
+    for (const shape of ['dot-orb','dot-block','dot-tip','dot-hexa','dot-nova','dot-dia','dot-penta','dot-luna','dot-plus','dot-pill']) { expect(u.context.cwAvaImg({shape,color:'#e66ca9'})).toContain('accent="#e66ca9"'); }
     expect(u.context.cwEffectiveAvatar({id:'atlas',name:'Atlas',avatar:{shape:'dot-block',color:'#e66ca9'}})).toEqual({shape:'dot-block',color:'#e66ca9'});
-    expect(u.context.cwAvaImg({shape:'dot-block',color:'#000000'})).toContain('saturate(0.00) brightness(0.25)');
+    expect(u.context.cwAvaImg({shape:'dot-block',color:'#000000'})).toContain('accent="#000000"');
     const unsafe=u.context.cwAvaImg({shape:'dot-block',color:'" onerror="alert(1)'});expect(unsafe).not.toContain('onerror');expect(unsafe).not.toContain('alert');
   });
   it('follows the selected teammate in DMs, team chats and profiles',()=>{

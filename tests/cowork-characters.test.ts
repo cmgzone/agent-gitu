@@ -62,18 +62,20 @@ describe('animated teammate characters and web activity', () => {
     expect(Array.from(context.CW_SHAPES)).toEqual(['dot-orb', 'dot-block', 'dot-tip', 'dot-hexa', 'dot-nova', 'dot-dia', 'dot-penta', 'dot-luna', 'dot-plus', 'dot-pill']);
     expect(Object.values(context.CW_CHARACTER_NAMES)).toEqual(['Orb', 'Block', 'Tip', 'Hexa', 'Nova', 'Dia', 'Penta', 'Luna', 'Plus', 'Pill']);
     for (const shape of ['home-blob', 'orb', 'cube', 'cat', 'diamond', 'pyramid']) {
-      expect(context.cwAvaImg({ shape, color: '#3fd68f' })).toContain('/characters/hexa.png');
+      expect(context.cwAvaImg({ shape, color: '#3fd68f' })).toContain('data-character="hexa"');
     }
-    expect(context.cwAvaImg({ shape: 'dot-blue', color: '#5ba8ff' })).toContain('/characters/block.png');
-    expect(context.cwAvaImg({ shape: 'dot-mint', color: '#3fd68f' })).toContain('/characters/hexa.png');
-    expect(context.cwAvaImg({ shape: 'cat', color: '<script>bad</script>' })).toContain('/characters/nova.png');
-    expect(context.cwAvaImg({ shape: 'dot-../../secret', color: '#4c7df0' })).toContain('/characters/block.png');
+    expect(context.cwAvaImg({ shape: 'dot-blue', color: '#5ba8ff' })).toContain('data-character="block"');
+    expect(context.cwAvaImg({ shape: 'dot-mint', color: '#3fd68f' })).toContain('data-character="hexa"');
+    expect(context.cwAvaImg({ shape: 'cat', color: '<script>bad</script>' })).toContain('data-character="nova"');
+    expect(context.cwAvaImg({ shape: 'cat', color: '<script>bad</script>' })).not.toContain('<script');
+    expect(context.cwAvaImg({ shape: 'dot-../../secret', color: '#4c7df0' })).toContain('data-character="block"');
   });
 
   it('ships the original transparent PNGs and their license locally', () => {
     const { context } = ui();
     for (const color of ['orb', 'block', 'tip', 'hexa', 'nova', 'dia', 'penta', 'luna', 'plus', 'pill']) {
-      expect(context.cwAvaImg({ shape: 'dot-' + color })).toContain('/characters/' + color + '.png');
+      expect(context.cwAvaImg({ shape: 'dot-' + color })).toContain('<agent-avatar');
+      expect(context.cwAvaImg({ shape: 'dot-' + color })).toContain('data-character="' + color + '"');
       const png = readFileSync(new URL('../assets/cowork-dots/' + color + '.png', import.meta.url));
       expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
       expect(png[25]).toBe(6); // RGBA preserves the transparent background.
@@ -88,14 +90,16 @@ describe('animated teammate characters and web activity', () => {
     expect(COWORK_CSS).toContain('.cw-chat-head .cw-ava { width: 76px; height: 76px; }');
     expect(COWORK_JS).toContain('cwAva(a, 112)');
     expect(COWORK_JS).toContain('cwAva(m, 40)');
-    expect(COWORK_CSS).toContain('.cw-plush > svg.cw-blink-overlay');
+    expect(COWORK_CSS).toContain('.cw-char { display:inline-flex; width:100%; height:100%;');
   });
 
-  it('renders plush images immediately even when WebGL is unavailable', () => {
+  it('renders clay avatars immediately even when WebGL is unavailable', () => {
     const { context } = ui();
     context.window.__coworkAvatar = { render: () => { throw new Error('WebGL unavailable'); } };
     for (const shape of ['dot-orb', 'dot-block', 'dot-hexa', 'dot-nova', 'home-blob', 'cube']) {
-      expect(context.cwAvaImg({ shape, color: '#8f80ff' })).toContain('<img src="/characters/');
+      const html = context.cwAvaImg({ shape, color: '#8f80ff' });
+      expect(html).toContain('<agent-avatar');
+      expect(html).toContain('accent="#8f80ff"');
     }
   });
 

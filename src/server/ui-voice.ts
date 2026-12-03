@@ -252,7 +252,7 @@ export const VOICE_CSS = String.raw`
     box-shadow:0 8px 18px -10px rgba(0,0,0,.35);
     transform:scale(calc(1 + var(--voice-amp) * 0.08)); transition:transform .08s ease-out;
   }
-  .voice-stage-plush { width:38px; height:38px; }
+  .voice-stage-character { width:38px; height:38px; }
   .voice-stage-caption {
     width:100%; min-height:44px; max-height:110px; overflow-y:auto; padding:10px 14px; border-radius:14px;
     background:var(--bg); border:1px solid var(--border); font-size:13px; line-height:1.5; color:var(--text);
@@ -301,7 +301,7 @@ export const VOICE_JS = String.raw`
       var a=cwAgentById(target.agentId);
       if(a)return cwAvaImg(a.avatar,a.id);
     }
-    if(typeof plushCharacterHtml==='function')return plushCharacterHtml('orb','gitu-voice','','voice-stage-plush');
+    if(typeof characterHtml==='function')return characterHtml('orb','#60a5fa','voice-stage-character');
     return VOICE_PHONE;
   }
   function voiceSyncStageVisibility() {

@@ -136,8 +136,8 @@ describe('Live call lifecycle', () => {
     const u = voiceUi();
     u.context.S = { active: 'home', cw: { active: 'atlas' } };
     u.context.cwAgentById = () => ({ id: 'atlas', name: 'Atlas', avatar: { shape: 'dot-block', color: '#257ad8' } });
-    u.context.cwAvaImg = (_av: unknown, id: string) => `<span class="cw-plush" data-agent="${id}"></span>`;
-    u.context.plushCharacterHtml = () => '<span class="cw-plush"></span>';
+    u.context.cwAvaImg = (_av: unknown, id: string) => `<span class="cw-char" data-agent="${id}"></span>`;
+    u.context.characterHtml = () => '<span class="cw-char"></span>';
     u.context.openRun = vi.fn();
     u.context.renderSidebar = vi.fn();
 

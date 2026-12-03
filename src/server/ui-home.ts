@@ -1,5 +1,5 @@
 import { PROJECT_PREFERENCES_JS } from './ui-project-preferences.js';
-import { plushCharacterHtml } from './ui-characters.js';
+import { characterHtml } from './ui-characters.js';
 // Compact home navigation with the same locally bundled Cowork companion.
 export const HOME_CSS = String.raw`
   body:has(.home-sky) .sb,body:has(.home-sky) .topbar,body:has(.home-sky) .vresize,body:has(.home-sky) .side-fab,body:has(.home-sky) #mascotWrap,body:has(.home-sky) .mobile-nav-btn { display:none!important; }
@@ -30,9 +30,7 @@ export const HOME_CSS = String.raw`
   .home-sky .cw-top-nav button > svg { width:16px; height:16px; flex:none; }
   :is(.home-sky,.run-chat) .cw-top-nav .cw-chat-face { display:inline-flex!important; align-items:center; justify-content:center; flex:none; width:26px; height:26px; }
   :is(.home-sky,.run-chat) .cw-top-nav .cw-chat-face .cw-ava { position:relative; width:26px!important; height:26px!important; border-radius:8px!important; overflow:visible!important; display:inline-flex; align-items:center; justify-content:center; background:transparent!important; box-shadow:none!important; }
-  :is(.home-sky,.run-chat) .cw-top-nav .cw-chat-face .cw-ava .cw-plush { width:100%; height:100%; display:flex; align-items:center; justify-content:center; transform:none; }
-  :is(.home-sky,.run-chat) .cw-top-nav .cw-chat-face .cw-ava img { position:relative!important; width:100%!important; height:100%!important; max-width:100%!important; left:0!important; top:0!important; object-fit:contain!important; transform:none!important; }
-  :is(.home-sky,.run-chat) .cw-top-nav .cw-chat-face .cw-ava svg.cw-blink-overlay { position:absolute!important; inset:0!important; width:100%!important; height:100%!important; }
+  :is(.home-sky,.run-chat) .cw-top-nav .cw-chat-face .cw-ava .cw-char { width:100%; height:100%; transform:none; }
   /* Top-left Sessions/Projects drawer trigger & top-right Tools popover matching Cowork pixel-for-pixel */
   .home-menu-trigger { position:fixed; top:calc(22px + env(safe-area-inset-top, 0px)); left:22px; z-index:14; display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; padding:0; border:1px solid var(--border); border-radius:50%; background:var(--card); color:var(--muted); cursor:pointer; box-shadow:var(--shadow); transition:background .18s ease,color .18s ease,border-color .18s ease,transform .14s cubic-bezier(.16,1,.3,1); }
   .home-menu-trigger:hover { color:var(--text); border-color:var(--border2); background:var(--hover); }
@@ -46,30 +44,32 @@ export const HOME_CSS = String.raw`
   .code-tools-toggle svg { width:17px; height:17px; }
   .home-sky .home-brand { width:min(680px,100%); margin:0; padding:0; text-align:center; }
   .home-sky .home-brand-lockup { flex-direction:column; justify-content:center; align-items:center; gap:12px; }
-  .home-sky .home-character,.home-sky .cw-plush.home-character { width:64px; height:64px; animation:none; flex:none; }
+  .home-sky .home-character,.home-sky .cw-char.home-character { width:64px; height:64px; animation:none; flex:none; }
   .home-sky .home-brand h1 { font-size:28px; line-height:1.2; letter-spacing:-.035em; justify-content:center; text-align:center; color:var(--text); font-weight:600; }
   .home-sky .home-brand-copy { color:var(--muted); margin:6px 0 0; font-size:13.5px; text-align:center; }
-  /* Slide-over navigation drawer. Opens by default on desktop home; closed by default on mobile and in runs. */
-  .home-sidebar { display:none; position:fixed; inset:10px auto 10px 10px; z-index:50; width:min(296px, 86vw); flex-direction:column; padding:0; border:1px solid var(--border); border-radius:20px; background:var(--sidebar); box-shadow:var(--shadow-float); overflow:hidden; }
+  /* Slim docked shortcut rail (Runway style) + clean expandable sidebar on desktop;
+     slide-over drawer on narrow viewports. */
+  .home-rail { display:none; }
+  .home-sidebar { display:none; position:fixed; inset:10px auto 10px 10px; z-index:50; width:min(284px, 86vw); flex-direction:column; padding:0; border:1px solid var(--border); border-radius:20px; background:var(--sidebar); box-shadow:var(--shadow-float); overflow:hidden; }
   .home-nav-backdrop { display:none; }
   .home-sky[data-nav-open=true] .home-sidebar { display:flex; }
   .home-sky[data-nav-open=true] .home-nav-backdrop { display:block; position:fixed; inset:0; background:var(--overlay); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); z-index:49; }
-  .home-sidebar-brand { display:flex; align-items:center; gap:10px; padding:14px 14px 13px; border-bottom:1px solid var(--border); margin-bottom:10px; }
-  .home-sidebar-brand img { width:28px; height:28px; padding:4px; border-radius:var(--radius-inner, 8px); background:var(--dark); object-fit:contain; flex:none; }
+  .home-sidebar-brand { display:flex; align-items:center; gap:10px; padding:14px 12px 10px; border-bottom:0; margin-bottom:2px; }
+  .home-sidebar-brand img { width:26px; height:26px; padding:3px; border-radius:var(--radius-inner, 8px); background:var(--card2); border:1px solid var(--border); object-fit:contain; flex:none; }
   .home-sidebar-brand-copy { display:grid; gap:1px; min-width:0; }
-  .home-sidebar-brand-title { font-size:14.5px; font-weight:650; letter-spacing:-.02em; color:var(--text); line-height:1.2; }
-  .home-sidebar-brand-sub { font-size:11px; font-weight:500; color:var(--muted); line-height:1.2; }
-  .home-sidebar-section-label { font-size:11px; font-weight:600; letter-spacing:.05em; text-transform:uppercase; color:var(--faint); padding:6px 10px 4px; margin:0; }
+  .home-sidebar-brand-title { font-size:13.5px; font-weight:600; letter-spacing:-.015em; color:var(--text); line-height:1.2; }
+  .home-sidebar-brand-sub { font-size:11px; font-weight:450; color:var(--muted); line-height:1.2; }
+  .home-sidebar-section-label { font-size:10.5px; font-weight:600; letter-spacing:.05em; text-transform:uppercase; color:var(--faint); padding:8px 10px 4px; margin:0; }
   .home-sidebar-body { display:flex; flex-direction:column; flex:1; min-height:0; padding:0 10px 12px; overflow-y:auto; overflow-x:hidden; }
-  .home-sidebar #homeCollapse { width:28px; min-height:28px; padding:4px; margin-left:auto; justify-content:center; flex:none; border-radius:var(--radius-full, 9999px); }
-  .home-sidebar button { display:flex; align-items:center; gap:10px; width:100%; min-height:36px; padding:7px 12px; color:var(--muted); text-align:left; border-radius:var(--radius-full, 9999px); font-size:13px; font-weight:500; transition:background-color .14s ease,color .14s ease; }
+  .home-sidebar #homeCollapse { width:30px; min-height:30px; padding:5px; margin-left:auto; justify-content:center; flex:none; border-radius:9px; }
+  .home-sidebar button { display:flex; align-items:center; gap:10px; width:100%; min-height:34px; padding:6px 10px; color:var(--muted); text-align:left; border-radius:9px; font-size:13px; font-weight:500; transition:background-color .14s ease,color .14s ease; }
   .home-sidebar button svg { width:16px; height:16px; flex:none; color:var(--faint); transition:color .14s ease; }
   .home-sidebar button:hover { background:var(--hover); color:var(--text); }
   .home-sidebar button:hover svg { color:var(--text); }
-  .home-sidebar-search { display:flex; align-items:center; gap:8px; background:var(--card)!important; border:1px solid var(--border2)!important; border-radius:var(--radius-full, 9999px)!important; color:var(--muted); min-height:36px; padding:0 12px; margin:0 0 10px; font-size:12.5px; box-shadow:var(--shadow); }
-  .home-sidebar-search:focus-within { border-color:var(--accent)!important; color:var(--text); }
-  .home-sidebar-search svg { width:15px; height:15px; flex:none; color:var(--faint); }
-  .home-sidebar-search input[type="search"] { flex:1; min-width:0; border:0!important; background:transparent!important; color:var(--text); font:inherit; font-size:12.5px; padding:6px 0!important; min-height:28px!important; outline:none; box-shadow:none!important; }
+  .home-sidebar-search { display:flex; align-items:center; gap:8px; background:var(--card)!important; border:1px solid var(--border)!important; border-radius:10px!important; color:var(--muted); min-height:34px; padding:0 10px; margin:0 0 8px; font-size:12.5px; box-shadow:none; }
+  .home-sidebar-search:focus-within { border-color:var(--border2)!important; color:var(--text); }
+  .home-sidebar-search svg { width:14px; height:14px; flex:none; color:var(--faint); }
+  .home-sidebar-search input[type="search"] { flex:1; min-width:0; border:0!important; background:transparent!important; color:var(--text); font:inherit; font-size:12.5px; padding:5px 0!important; min-height:26px!important; outline:none; box-shadow:none!important; }
   .home-sidebar-hits { display:grid; gap:2px; margin:0 0 10px; padding:4px; border:1px solid var(--border); border-radius:14px; background:var(--card); max-height:180px; overflow:auto; }
   .home-sidebar-hits[hidden] { display:none!important; }
   .home-sidebar-hit { display:grid; gap:2px; padding:6px 10px!important; min-height:0!important; border-radius:10px!important; font-size:11.5px!important; }
@@ -184,11 +184,37 @@ export const HOME_CSS = String.raw`
   .home-project-empty strong { display:block; color:var(--text); margin-bottom:6px; font-size:12px; }
   .home-project-empty p { margin:0; font-size:12px; }
   .home-sidebar .home-project-empty [data-home-new-project] { width:auto; min-height:32px; margin-top:10px; padding:6px 12px; justify-content:center; color:var(--accent); font-weight:600; }
+  @media(min-width:721px) {
+    .home-menu-trigger { display:none; }
+    .home-rail { position:fixed; inset:0 auto 0 0; z-index:15; width:54px; display:flex; flex-direction:column; align-items:center; padding:14px 6px 12px; gap:4px; background:var(--bg); }
+    .home-sky[data-nav-open=true] .home-rail { display:none; }
+    .home-rail button { display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; padding:0; border:0; border-radius:10px; background:transparent; color:var(--muted); cursor:pointer; transition:background-color .14s ease,color .14s ease,transform .14s ease; }
+    .home-rail button:hover { background:var(--hover); color:var(--text); }
+    .home-rail button:active { transform:scale(.95); }
+    .home-rail button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+    .home-rail button svg { width:17px; height:17px; flex:none; }
+    .home-rail #homeRailNew { background:var(--accent)!important; color:var(--on-accent)!important; margin:4px 0 8px; }
+    .home-rail #homeRailNew:hover { opacity:.9; background:var(--accent)!important; color:var(--on-accent)!important; }
+    .home-rail-spacer { flex:1; }
+    .home-rail #homeRailProfile { width:30px; height:30px; margin-top:4px; border-radius:50%!important; background:var(--card2)!important; border:1px solid var(--border)!important; font-size:11px; font-weight:600; color:var(--text)!important; }
+    .home-rail #homeRailProfile:hover { background:var(--hover)!important; }
+    .home.home-sky { padding-left:calc(56px + 32px); }
+    .home.home-sky::before { inset:10px 10px 10px 56px; }
+    .run.run-chat.code-workspace { padding:10px 10px 10px 56px; }
+    .home-sky .cw-page-nav, .run.code-workspace .cw-page-nav { left:calc(50% + 28px); }
+    .home-sky[data-nav-open=true] { padding-left:calc(274px + 32px); }
+    .home-sky[data-nav-open=true].home.home-sky::before { inset:10px 10px 10px 274px; }
+    .home-sky[data-nav-open=true].run.run-chat.code-workspace { padding:10px 10px 10px 274px; }
+    .home-sky[data-nav-open=true] .cw-page-nav { left:calc(50% + 137px); }
+    .home-sky[data-nav-open=true] .home-nav-backdrop { display:none; }
+    .home-sky[data-nav-open=true] .home-sidebar { inset:0 auto 0 0; width:272px; border:0; border-radius:0; background:var(--bg); box-shadow:none; padding-top:4px; }
+  }
   @media(min-width:721px) and (max-height:800px) {
     .home-main { gap:20px; }
     .home-sky .composer textarea { min-height:52px; }
   }
   @media(max-width:720px) {
+    .home-rail { display:none!important; }
     .home.home-sky::before { inset:0; border-radius:0; border:0; box-shadow:none; }
     .run.run-chat.code-workspace { padding:0; }
     .run.run-chat.code-workspace > .run-main { border:0; border-radius:0; box-shadow:none; }
@@ -204,7 +230,7 @@ export const HOME_CSS = String.raw`
     .home.home-sky { padding:84px 14px 24px; gap:20px; }
     .home-sky .home-brand h1 { font-size:24px; }
     .home-sky .home-brand-copy { font-size:12.5px; }
-    .home-sky .home-character,.home-sky .cw-plush.home-character { width:48px; height:48px; }
+    .home-sky .home-character,.home-sky .cw-char.home-character { width:48px; height:48px; }
     .home-sky .cw-top-nav { max-width:calc(100vw - 96px); gap:2px; padding:3px; }
     .home-sky .cw-top-nav button { padding:0 10px; min-height:32px; font-size:11.5px; gap:5px; }
     .home-sky .cw-top-nav button > span:not(.cw-chat-face) { display:inline!important; }
@@ -225,7 +251,7 @@ export const HOME_CSS = String.raw`
   .home-cta-btn .cta-arrow { font-size: 17px; color: var(--muted); }
   .home-brand-lockup { display: flex; flex-direction:column; justify-content: center; align-items: center; gap: 10px; }
   .home-character { width:96px; height:96px; object-fit:contain; animation:homeCharacterFloat 5s ease-in-out infinite; }
-  .cw-plush.home-character { width:96px; height:96px; animation:homeCharacterFloat 5s ease-in-out infinite; }
+  .cw-char.home-character { width:96px; height:96px; animation:homeCharacterFloat 5s ease-in-out infinite; }
   @keyframes homeCharacterFloat { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-5px); } }
   .home .home-brand-lockup h1 { width: auto; }
   .home-composer-wrap { width:min(760px,100%); min-width:0; }
@@ -489,10 +515,26 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
   }
   function homeNavigationHtml(agent) {
     var inRun=S.active!=='home'&&S.active!=='cowork';
-    return '<button type="button" class="home-menu-trigger" id="homeMenu" aria-label="Projects and sessions" title="Projects and sessions" aria-expanded="false" aria-controls="homeSidebar">'+cwIcon('chat')+'</button>' +
+    return '<aside class="home-rail" id="homeRail" aria-label="Workspace shortcuts">' +
+        '<button type="button" id="homeRailToggle" aria-label="Expand sidebar" title="Expand sidebar">'+cwIcon('panel')+'</button>' +
+        '<button type="button" id="homeRailNew" aria-label="'+(inRun?'New task':'New project')+'" title="'+(inRun?'New task':'New project')+'">'+cwIcon('plus')+'</button>' +
+        '<button type="button" id="homeRailSessions" aria-label="Sessions" title="Sessions">'+cwIcon('chat')+'</button>' +
+        '<button type="button" id="homeRailProjects" aria-label="Projects" title="Projects">'+cwIcon('folder')+'</button>' +
+        '<button type="button" id="homeRailAgents" aria-label="Agents" title="Agents">'+cwIcon('users')+'</button>' +
+        '<button type="button" id="homeRailBrowser" aria-label="Browser" title="Browser">'+icon('globe')+'</button>' +
+        '<button type="button" id="homeRailGit" aria-label="Git" title="Git">'+icon('branch')+'</button>' +
+        (inRun?'<button type="button" id="homeRailDetails" aria-label="Task details" title="Task details">'+icon('layers')+'</button><button type="button" id="homeRailFiles" aria-label="Files and details" title="Files &amp; details">'+icon('file')+'</button>':'') +
+        '<button type="button" id="homeRailConnections" aria-label="Connections" title="Connections">'+cwIcon('link')+'</button>' +
+        '<button type="button" id="homeRailSkills" aria-label="Skills" title="Skills">'+icon('bolt')+'</button>' +
+        '<button type="button" id="homeRailScheduled" aria-label="Scheduled" title="Scheduled">'+icon('clock')+'</button>' +
+        '<span class="home-rail-spacer" aria-hidden="true"></span>' +
+        '<button type="button" id="homeRailSettings" aria-label="Settings" title="Settings">'+icon('gear')+'</button>' +
+        '<button type="button" id="homeRailProfile" aria-label="Profile" title="Profile">'+cwIcon('user')+'</button>' +
+      '</aside>' +
+      '<button type="button" class="home-menu-trigger" id="homeMenu" aria-label="Projects and sessions" title="Projects and sessions" aria-expanded="false" aria-controls="homeSidebar">'+cwIcon('chat')+'</button>' +
       '<div class="home-nav-backdrop" id="homeNavBackdrop" aria-hidden="true"></div>' +
       '<aside class="home-sidebar" id="homeSidebar" aria-label="Code navigation">' +
-        '<div class="home-sidebar-brand"><img src="/brand/agent-gitu-mark.svg" alt=""><div class="home-sidebar-brand-copy"><span class="home-sidebar-brand-title">Agent Gitu</span><span class="home-sidebar-brand-sub">Code workspace</span></div><button type="button" id="homeCollapse" aria-label="Close drawer" title="Close drawer">'+cwIcon('close')+'</button></div>' +
+        '<div class="home-sidebar-brand"><img src="/brand/agent-gitu-mark.svg" alt=""><div class="home-sidebar-brand-copy"><span class="home-sidebar-brand-title">Agent Gitu</span><span class="home-sidebar-brand-sub">Code workspace</span></div><button type="button" id="homeCollapse" aria-label="Collapse sidebar" title="Collapse sidebar">'+cwIcon('panel')+'</button></div>' +
         '<div class="home-sidebar-body">' +
           '<label class="home-sidebar-search" for="homeSidebarSearch">'+cwIcon('search')+'<input type="search" id="homeSidebarSearch" autocomplete="off" placeholder="Filter chats, groups, projects…" aria-label="Filter sidebar"></label>' +
           '<div class="home-sidebar-hits" id="homeSidebarHits" hidden></div>' +
@@ -519,7 +561,7 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
         '<div class="home-sidebar-foot"><button type="button" id="cwInfoBtn" aria-label="Profile" title="Profile">'+cwIcon('user')+'<span>Profile</span></button><button type="button" id="homeSettings" aria-label="Settings" title="Settings">'+icon('gear')+'<span>Settings</span></button></div>' +
       '</aside>' +
       '<div class="cw-page-nav"><nav class="cw-top-nav" aria-label="App modes">' +
-        '<button type="button" id="cwCurrentChat" aria-label="Cowork mode" title="Cowork mode" aria-pressed="false"><span class="cw-chat-face" aria-hidden="true">'+(agent?cwAva(agent):'<span class="cw-ava"><img src="/characters/orb.png?v=opendots1" alt="" draggable="false"></span>')+'</span><span>Cowork</span></button>' +
+        '<button type="button" id="cwCurrentChat" aria-label="Cowork mode" title="Cowork mode" aria-pressed="false"><span class="cw-chat-face" aria-hidden="true">'+(agent?cwAva(agent):'<span class="cw-ava">' + characterHtml('orb', '#60a5fa') + '</span>')+'</span><span>Cowork</span></button>' +
         '<button type="button" id="cwHomeBtn" aria-label="Code mode" title="Code mode" aria-pressed="true">'+cwIcon('home')+'<span>Code</span></button>' +
         '<button type="button" id="cwInboxBtn" aria-label="Inbox mode" title="Collaborative Inbox" aria-pressed="false">'+cwIcon('users')+'<span>Inbox</span></button>' +
       '</nav></div>' +
@@ -542,13 +584,14 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
     var stored=homeWorkspaceState().navOpen;
     if(stored==='open')return true;
     if(stored==='closed')return false;
-    return typeof window.matchMedia==='function'&&window.matchMedia('(min-width: 721px)').matches;
+    return false;
   }
   function homeSetNavigation(open,remember) {
-    var menu=$('homeMenu'),root=menu?menu.closest('.home-sky'):null;
+    var menu=$('homeMenu'),railToggle=$('homeRailToggle'),root=(menu&&menu.closest('.home-sky'))||(railToggle&&railToggle.closest('.home-sky'));
     if(!root)return;
     root.dataset.navOpen=String(open);
     if(menu){menu.setAttribute('aria-expanded',String(open));menu.setAttribute('aria-label',open?'Close drawer':'Projects and sessions');}
+    if(railToggle){railToggle.setAttribute('aria-expanded',String(open));railToggle.setAttribute('aria-label',open?'Collapse sidebar':'Expand sidebar');}
     if(remember){homeWorkspaceState().navOpen=open?'open':'closed';persist();}
   }
   function homeCloseNavigation() { homeSetNavigation(false,false); }
@@ -557,8 +600,23 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
     var collapse=$('homeCollapse'),isHomeCanvas=Boolean(root&&root.classList.contains('home'));
     function close(){homeCloseNavigation();}
     homeSetNavigation(isHomeCanvas?homeNavigationPreference():false,false);
-    if(collapse)collapse.onclick=function(){homeSetNavigation(false,isHomeCanvas);if(menu&&menu.focus)menu.focus();};
-    menu.onclick=function(){var open=root.dataset.navOpen!=='true';homeSetNavigation(open,isHomeCanvas);if(open&&$('homeSidebarSearch'))$('homeSidebarSearch').focus();};
+    if(collapse)collapse.onclick=function(){homeSetNavigation(false,true);if($('homeRailToggle')&&$('homeRailToggle').offsetParent)$('homeRailToggle').focus();else if(menu&&menu.focus)menu.focus();};
+    function toggleNav(){var open=root.dataset.navOpen!=='true';homeSetNavigation(open,true);if(open&&$('homeSidebarSearch'))$('homeSidebarSearch').focus();}
+    if(menu)menu.onclick=toggleNav;
+    if($('homeRailToggle'))$('homeRailToggle').onclick=toggleNav;
+    if($('homeRailNew'))$('homeRailNew').onclick=function(){if($('homeNewChat'))$('homeNewChat').click();else if($('homeNewProjectNav'))$('homeNewProjectNav').click();};
+    if($('homeRailSessions'))$('homeRailSessions').onclick=function(){homeSetNavigation(true,true);if($('homeSessionsDropdown'))$('homeSessionsDropdown').open=true;if($('homeSidebarSearch'))$('homeSidebarSearch').focus();};
+    if($('homeRailProjects'))$('homeRailProjects').onclick=function(){homeSetNavigation(true,true);var p=$('homeProjectCards');if(p&&p.scrollIntoView)p.scrollIntoView({behavior:'smooth',block:'nearest'});};
+    if($('homeRailAgents'))$('homeRailAgents').onclick=function(){if($('homeAgentsBtn'))$('homeAgentsBtn').click();};
+    if($('homeRailBrowser'))$('homeRailBrowser').onclick=function(){if($('homeBrowserBtn'))$('homeBrowserBtn').click();};
+    if($('homeRailGit'))$('homeRailGit').onclick=function(){if($('homeGitBtn'))$('homeGitBtn').click();};
+    if($('homeRailDetails'))$('homeRailDetails').onclick=function(){if($('homeTaskDetailsBtn'))$('homeTaskDetailsBtn').click();};
+    if($('homeRailFiles'))$('homeRailFiles').onclick=function(){if($('homeFilesBtn'))$('homeFilesBtn').click();};
+    if($('homeRailConnections'))$('homeRailConnections').onclick=function(){if($('homeConnections'))$('homeConnections').click();};
+    if($('homeRailSkills'))$('homeRailSkills').onclick=function(){if($('homeSkillsBtn'))$('homeSkillsBtn').click();};
+    if($('homeRailScheduled'))$('homeRailScheduled').onclick=function(){if($('homeScheduledBtn'))$('homeScheduledBtn').click();};
+    if($('homeRailSettings'))$('homeRailSettings').onclick=function(){if($('homeSettings'))$('homeSettings').click();};
+    if($('homeRailProfile'))$('homeRailProfile').onclick=function(){if($('cwInfoBtn'))$('cwInfoBtn').click();};
     $('homeNavBackdrop').onclick=function(){homeSetNavigation(false,isHomeCanvas);};
     root.addEventListener('keydown',function(event){if(root.dataset.navOpen==='true'&&event.key==='Escape'){event.preventDefault();homeSetNavigation(false,isHomeCanvas);menu.focus();}});
     var codeToolsBtn=$('codeToolsBtn'),codeToolsMenu=$('codeToolsMenu');
@@ -696,7 +754,7 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
     }catch(e){/* Profile access can retry when opened; it does not block projects. */}
   }
 `;
-export const HOME_CHARACTER_HTML = plushCharacterHtml('orb', 'home', '', 'home-character');
+export const HOME_CHARACTER_HTML = characterHtml('orb', '#60a5fa', 'home-character');
 
 export const HOME_BLOB_HTML = '<svg class="home-blob" viewBox="0 0 120 120" aria-hidden="true" focusable="false">' +
   '<defs><radialGradient id="homeBlobFill" cx="30%" cy="20%" r="85%"><stop stop-color="#cbbdff"/><stop offset=".5" stop-color="#9580ff"/><stop offset="1" stop-color="#6550cf"/></radialGradient></defs>' +

@@ -3,7 +3,7 @@ import { WORKSPACE_SETTINGS_CATALOG } from '../shared/workspace-settings.js';
 /** Full-page discovery keeps the live conversation mounted beneath it. */
 export const WORKSPACE_SEARCH_CSS = String.raw`
   :root { --brand-blue:#0064e0; --brand-on-blue:#fff; }
-  :is(#view,#settings,#workspaceSearch,.cw-modal,.cw-desktop-dialog) :is(button.on,button.cur,button.active,button.sel,button[aria-selected=true],button[aria-pressed=true]):not(.toggle):not([role=switch]):not(.cw-colors button):not(.cw-shapes button):not(.cw-item):not([data-connection-category]):not(.setnav .item):not(.navitem):not(#cwServicesAvailable):not(#cwServicesConnected):not([data-profile-section]):not([data-cwmemfilter]):not(#cwServicesHeartbeat),
+  :is(#view,#settings,#workspaceSearch,.cw-modal,.cw-desktop-dialog) :is(button.on,button.cur,button.active,button.sel,button[aria-selected=true],button[aria-pressed=true]):not(.toggle):not([role=switch]):not(.cw-colors button):not(.cw-shapes button):not(.cw-item):not(.cw-rail-project-btn):not(.cw-rail-coding-btn):not([data-connection-category]):not(.setnav .item):not(.navitem):not(#cwServicesAvailable):not(#cwServicesConnected):not([data-profile-section]):not([data-cwmemfilter]):not(#cwServicesHeartbeat),
   :is(#cw,.home-sky,.run-chat) .cw-top-nav button[aria-pressed=true] {
     background:var(--dark)!important; color:var(--bg)!important;
   }
@@ -11,7 +11,7 @@ export const WORKSPACE_SEARCH_CSS = String.raw`
   :is(#view,#settings,.cw-modal:not(.cw-agent-editor):not(.cw-agent-switcher-modal),.cw-desktop-dialog) .btn.dark { background:var(--dark)!important; color:var(--bg)!important; }
   .cw-chat-face { display:inline-flex; align-items:center; justify-content:center; flex:none; width:22px; height:22px; }
   .cw-chat-face .cw-ava { position:relative; width:22px!important; height:22px!important; border-radius:50%!important; overflow:hidden!important; display:inline-flex; align-items:center; justify-content:center; background:color-mix(in srgb,var(--accent) 15%,transparent)!important; box-shadow:0 0 0 1px rgba(255,255,255,.25); }
-  .cw-chat-face .cw-ava .cw-plush { width:100%; height:100%; display:flex; align-items:center; justify-content:center; transform:scale(1.25); transform-origin:50% 50%; }
+  .cw-chat-face .cw-ava .cw-char { width:100%; height:100%; transform:scale(1.25); transform-origin:50% 50%; }
   .cw-chat-face .cw-ava img { position:relative!important; width:100%!important; height:100%!important; max-width:100%!important; left:0!important; top:0!important; object-fit:contain!important; transform:none!important; }
   .workspace-search-trigger,.home-settings-trigger { position:absolute; top:calc(12px + env(safe-area-inset-top, 0px)); left:16px; z-index:11; display:grid; place-items:center; width:36px; height:36px; padding:0; border-radius:50%; color:var(--muted); }
   .workspace-search-trigger svg,.home-settings-trigger svg { width:18px; height:18px; }

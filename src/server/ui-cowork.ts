@@ -764,6 +764,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     home: CW_SVG_OPEN + '<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 21v-8h6v8"/></svg>',
     users: CW_SVG_OPEN + '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
     plus: CW_SVG_OPEN + '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+    grid: CW_SVG_OPEN + '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
     chat: CW_SVG_OPEN + '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
     panel: CW_SVG_OPEN + '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M15 3v18"/></svg>',
     crown: CW_SVG_OPEN + '<path d="M2 18h20"/><path d="M3 18l1.5-9L9 13l3-7 3 7 4.5-4L21 18"/></svg>',
@@ -1167,8 +1168,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       return '<img class="cw-custom-avatar" src="' + esc(customImg) + '" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block">';
     }
     var shape = cwAvatarShape(avatar && avatar.shape, avatar && avatar.color);
-    var filter=cwCharacterFilter(avatar,shape);
-    return plushCharacterHtml(shape.slice(4), identity || '', filter);
+    return characterHtml(shape.slice(4), cwCharacterColor(avatar));
   }
   function cwAva(agent, size) {
     var style = size ? ' style="width:' + size + 'px;height:' + size + 'px;border-radius:' + Math.round(size * 0.32) + 'px"' : '';
@@ -1177,7 +1177,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var avatar = cwEffectiveAvatar(agent);
     return '<span class="cw-ava' + (busy ? ' working' : '') + '" data-cw-avatar="' + esc(agent && agent.id || '') + '"' + style + '>' + cwAvaImg(avatar, agent && agent.id) + '</span>';
   }
-  function cwAgentById(id) { var cw = cwEnsure(); for (var i = 0; i < cw.agents.length; i++) if (cw.agents[i].id === id) return cw.agents[i]; return null; }
+  function cwAgentById(id) { var cw = cwEnsure(), agents = cw.agents || []; for (var i = 0; i < agents.length; i++) if (agents[i].id === id) return agents[i]; return null; }
   function cwCharacterActivity(agentId) {
     var cw = cwEnsure();
     // Questions can stay open across turns. Show this agent's live work first,
@@ -1232,6 +1232,130 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
   function cwActiveConv() { var cw = cwEnsure(); for (var i = 0; i < cw.convs.length; i++) if (cw.convs[i].id === cw.active) return cw.convs[i]; return null; }
   function cwConvMembers(conv) { var out = []; for (var i = 0; i < conv.memberIds.length; i++) { var a = cwAgentById(conv.memberIds[i]); if (a) out.push(a); } return out; }
 
+  function cwSidebarPreference() {
+    try {
+      var saved = localStorage.getItem('hermes.cowork.sidebar');
+      if (saved === 'open' || saved === 'collapsed') return saved;
+    } catch (e) {}
+    return null;
+  }
+  function cwSaveSidebarPreference(open) {
+    try { localStorage.setItem('hermes.cowork.sidebar', open ? 'open' : 'collapsed'); } catch (e) {}
+  }
+  function cwProfileInitials() {
+    var cw = cwEnsure();
+    var active = cwActiveConv();
+    var agentId = cw.selectedAgentId || (active && (active.kind === 'dm' ? active.memberIds[0] : active.chiefId || active.memberIds[0]));
+    var agent = cwAgentById(agentId) || (cw.agents && cw.agents[0]);
+    var name = String((agent && agent.name) || 'G').trim();
+    var parts = name.split(/[\s._-]+/).filter(Boolean);
+    var initials = parts.length >= 2 ? (parts[0][0] + parts[1][0]) : name.slice(0, 2);
+    return { label: (initials || 'G').toUpperCase(), name: (agent && agent.name) || 'Profile', accent: (agent && agent.avatar && agent.avatar.color) || '' };
+  }
+  function cwSyncProfileBadges() {
+    var info = cwProfileInitials();
+    ['cwSlimProfile', 'cwSidebarProfile'].forEach(function (id) {
+      var btn = $(id);
+      if (!btn) return;
+      btn.textContent = info.label;
+      btn.title = info.name + ' · Profile';
+      btn.setAttribute('aria-label', info.name + ' profile');
+    });
+  }
+  function cwSidebarHtml() {
+    var info = cwProfileInitials();
+    return '' +
+      '<nav class="cw-slim-rail" id="cwSlimRail" aria-label="Cowork shortcuts">' +
+        '<button type="button" id="cwSlimToggle" title="Open sidebar" aria-label="Open sidebar" aria-controls="cwSidebar" aria-expanded="false">' + cwIcon('panel') + '</button>' +
+        '<button type="button" id="cwSlimNew" title="New session" aria-label="New session">' + cwIcon('plus') + '</button>' +
+        '<button type="button" id="cwSlimAgents" title="Agents &amp; teammates" aria-label="Agents switcher">' + cwIcon('grid') + '</button>' +
+        '<button type="button" id="cwSlimSessions" title="Sessions &amp; chats" aria-label="Sessions and chats">' + cwIcon('chat') + '</button>' +
+        '<button type="button" id="cwSlimGroups" title="Team groups" aria-label="Team groups">' + cwIcon('users') + '</button>' +
+        '<button type="button" id="cwSlimInbox" title="Inbox" aria-label="Inbox">' + cwIcon('mail') + '</button>' +
+        '<button type="button" id="cwSlimCode" title="Code workspace" aria-label="Switch to Code workspace">' + cwIcon('terminal') + '</button>' +
+        '<button type="button" id="cwSlimScheduled" title="Scheduled tasks" aria-label="Scheduled tasks">' + cwIcon('clock') + '</button>' +
+        '<button type="button" id="cwSlimConn" title="Connections" aria-label="Connections">' + cwIcon('link') + '</button>' +
+        '<span class="cw-slim-gap" aria-hidden="true"></span>' +
+        '<button type="button" id="cwSlimSettings" title="Settings" aria-label="Settings">' + cwIcon('sliders') + '</button>' +
+        '<button type="button" id="cwSlimProfile" title="' + esc(info.name) + ' · Profile" aria-label="' + esc(info.name) + ' profile">' + esc(info.label) + '</button>' +
+      '</nav>' +
+      '<div class="cw-rail cw-sidebar" id="cwSidebar" role="navigation" aria-label="Cowork sidebar">' +
+        '<div class="cw-rail-head">' +
+          '<span class="cw-rail-brand">' + cwIcon('users') + '<span>Cowork</span></span>' +
+          '<button type="button" class="iconbtn" id="cwSidebarNewSession" title="New session" aria-label="New session">' + cwIcon('plus') + '</button>' +
+          '<button type="button" class="iconbtn cw-rail-collapse" id="cwCollapseRail" title="Collapse sidebar" aria-label="Collapse sidebar">' + cwIcon('panel') + '</button>' +
+          '<button type="button" class="iconbtn cw-panel-close" id="cwRailClose" title="Close sidebar" aria-label="Close sidebar">' + cwIcon('close') + '</button>' +
+        '</div>' +
+        '<div class="cw-rail-search"><input type="search" id="cwSearch" placeholder="Search agents &amp; sessions…" autocomplete="off" aria-label="Search agents and sessions"></div>' +
+        '<div class="cw-rail-scroll" id="cwRail"></div>' +
+        '<div class="cw-rail-foot">' +
+          '<button type="button" id="cwSidebarHome" title="Switch to Code workspace" aria-label="Switch to Code workspace">' + cwIcon('terminal') + '<span>Code</span></button>' +
+          '<button type="button" class="cw-rail-foot-icon" id="cwSidebarConn" title="Connections" aria-label="Connections">' + cwIcon('link') + '</button>' +
+          '<button type="button" class="cw-rail-foot-icon" id="cwSidebarSettings" title="Settings" aria-label="Settings">' + cwIcon('sliders') + '</button>' +
+          '<button type="button" id="cwSidebarProfile" title="' + esc(info.name) + ' · Profile" aria-label="' + esc(info.name) + ' profile">' + esc(info.label) + '</button>' +
+        '</div>' +
+      '</div>';
+  }
+  function cwBindSidebar() {
+    var cw = cwEnsure();
+    var expand = function () {
+      cw.railCollapsed = false;
+      cwSavePanelPreferences();
+      cwSaveSidebarPreference(true);
+      cwSyncPanels();
+      var search = $('cwSearch');
+      if (search && search.focus) search.focus();
+    };
+    var openNew = function () {
+      if ((cw.agents || []).length && typeof cwNewSessionModal === 'function') cwNewSessionModal();
+      else cwAgentModal(null);
+    };
+    var openInbox = function () {
+      if (window.__gituAstryx && typeof window.__gituAstryx.openInbox === 'function') window.__gituAstryx.openInbox();
+      else window.location.assign('/inbox');
+    };
+    if ($('cwSlimToggle')) $('cwSlimToggle').onclick = expand;
+    if ($('cwSlimNew')) $('cwSlimNew').onclick = openNew;
+    if ($('cwSidebarNewSession')) $('cwSidebarNewSession').onclick = openNew;
+    if ($('cwSlimAgents')) $('cwSlimAgents').onclick = function () { if (typeof cwOpenAgentSwitcherModal === 'function') cwOpenAgentSwitcherModal(); else expand(); };
+    if ($('cwSlimSessions')) $('cwSlimSessions').onclick = function () { if (typeof cwSessionsModal === 'function') cwSessionsModal('sessions'); else expand(); };
+    if ($('cwSlimGroups')) $('cwSlimGroups').onclick = function () { if (typeof cwSessionsModal === 'function') cwSessionsModal('groups'); else cwGroupModal(); };
+    if ($('cwSlimInbox')) $('cwSlimInbox').onclick = openInbox;
+    if ($('cwSlimCode')) $('cwSlimCode').onclick = cwExit;
+    if ($('cwSidebarHome')) $('cwSidebarHome').onclick = cwExit;
+    if ($('cwSlimScheduled')) $('cwSlimScheduled').onclick = function () { if (typeof openSettings === 'function') openSettings('cron'); };
+    if ($('cwSlimConn')) $('cwSlimConn').onclick = function () { cwOpenConnections(); };
+    if ($('cwSidebarConn')) $('cwSidebarConn').onclick = function () { cwOpenConnections(); };
+    if ($('cwSlimSettings')) $('cwSlimSettings').onclick = function () { if (typeof openSettings === 'function') openSettings('overview'); };
+    if ($('cwSidebarSettings')) $('cwSidebarSettings').onclick = function () { if (typeof openSettings === 'function') openSettings('overview'); };
+    if ($('cwSlimProfile')) $('cwSlimProfile').onclick = function () { cwOpenProfile(); };
+    if ($('cwSidebarProfile')) $('cwSidebarProfile').onclick = function () { cwOpenProfile(); };
+    if ($('cwRailClose')) $('cwRailClose').onclick = cwClosePanels;
+    var search = $('cwSearch');
+    if (search) {
+      search.value = cw.searchQuery || '';
+      var timer = null, seq = 0;
+      search.oninput = function () {
+        var q = String(search.value || '').trim();
+        cw.searchQuery = q;
+        clearTimeout(timer);
+        if (!q) { cw.searchHits = []; cwRenderRail(); return; }
+        var mySeq = ++seq;
+        timer = setTimeout(function () {
+          api('/api/cowork/search?q=' + encodeURIComponent(q) + '&limit=12').then(function (data) {
+            if (mySeq !== seq) return;
+            cw.searchHits = (data && data.hits) || [];
+            cwRenderRail();
+          }).catch(function () {
+            if (mySeq !== seq) return;
+            cw.searchHits = [];
+            cwRenderRail();
+          });
+        }, 200);
+      };
+    }
+  }
+
   function openCowork() {
     cwEnsure().profileOpen = false;
     cwEnsure().profileRevision = (cwEnsure().profileRevision || 0) + 1;
@@ -1250,12 +1374,16 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     $('view').innerHTML =
       '<div class="cw" id="cw">' +
         '<button class="cw-panel-backdrop" id="cwPanelBackdrop" aria-label="Close panel" hidden></button>' +
+        cwSidebarHtml() +
         cwWidgetsShellHtml(false) +
         '<section class="cw-chat" id="cwChat"></section>' +
         '<aside class="cw-workbench" id="cwWorkbench" aria-label="Live Workbench" hidden></aside>' +
       '</div>';
     $('cwPanelBackdrop').onclick = cwClosePanels;
     cwBindPanelControls();
+    var sbPref = cwSidebarPreference();
+    cw.railCollapsed = sbPref ? sbPref === 'collapsed' : window.innerWidth > 720;
+    cwBindSidebar();
     cwLearnLoad();
     // Paint the known teammate immediately when returning from the workspace.
     // The roster refresh must not leave the newly mounted chat blank.
@@ -1288,7 +1416,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var scroll = messages && cwCaptureScroll(messages);
     var cw = cwEnsure();
     cw.infoOpen = false; cw.infoNarrowOpen = false;
-    if(!cwActiveConv())cw.railCollapsed=false;
+    var isEmpty = !cwActiveConv() && (!cw.agents || !cw.agents.length);
     cw.panelWidth = window.innerWidth;
     var railOpen = window.innerWidth <= 720 && root.classList.contains('rail-open');
     var pageOpen = !!(cw.profileOpen || cw.connectionsOpen);
@@ -1299,13 +1427,21 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     if (panel) { panel.style.display = 'none'; panel.inert = true; }
     root.classList.toggle('overlay-open', overlayOpen);
     root.classList.toggle('info-open', !!infoOpen);
-    root.classList.toggle('rail-collapsed', window.innerWidth > 720 && !!cw.railCollapsed);
+    root.classList.toggle('rail-collapsed', window.innerWidth > 720 && !!cw.railCollapsed && !isEmpty);
     cwApplyPanelWidths();
     $('cwPanelBackdrop').hidden = !overlayOpen;
     $('cwChat').inert = overlayOpen || (window.innerWidth <= 720 && infoOpen);
     var rail = root.querySelector('.cw-rail');
-    if(rail)rail.inert = window.innerWidth <= 720 ? !railOpen : !!cw.railCollapsed;
+    if(rail)rail.inert = window.innerWidth <= 720 ? !railOpen : (!!cw.railCollapsed || isEmpty);
     else {root.classList.remove('rail-open','rail-collapsed','overlay-open');$('cwPanelBackdrop').hidden=true;$('cwChat').inert=false;}
+    var slim = $('cwSlimRail');
+    if (slim) {
+      var showSlim = window.innerWidth > 720 && !!cw.railCollapsed && !pageOpen && !isEmpty && !(root.classList && root.classList.contains('cw-empty'));
+      slim.hidden = !showSlim;
+      slim.inert = !showSlim;
+      var slimToggle = $('cwSlimToggle');
+      if (slimToggle) slimToggle.setAttribute('aria-expanded', String(!cw.railCollapsed));
+    }
     var button = $('cwInfoBtn');
     if (button) { button.hidden = false; button.setAttribute('aria-expanded', String(infoOpen)); button.setAttribute('aria-pressed', String(!!cw.profileOpen)); }
     var currentChat = $('cwCurrentChat');
@@ -1472,6 +1608,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var el = $('cwRail');
     var cwRoot = $('cw');
     if (cwRoot) cwRoot.classList.toggle('cw-empty', cw.agents.length === 0);
+    if (typeof cwSyncProfileBadges === 'function') cwSyncProfileBadges();
     if (!el) return;
     // Active search: show cross-session recall results instead of the roster.
     if (cw.searchQuery) {
@@ -1486,17 +1623,17 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       html += '<button class="cw-item" id="cwSearchClear">← Back to the team</button>';
       el.innerHTML = html;
       el.querySelectorAll('[data-conv]').forEach(function (b) {
-        b.onclick = function () { cw.searchQuery = ''; cw.searchHits = []; cwOpenConv(b.getAttribute('data-conv')); };
+        b.onclick = function () { cw.searchQuery = ''; cw.searchHits = []; if ($('cwSearch')) $('cwSearch').value = ''; cwOpenConv(b.getAttribute('data-conv')); };
       });
       var clearBtn = $('cwSearchClear');
-      if (clearBtn) clearBtn.onclick = function () { cw.searchQuery = ''; cw.searchHits = []; cwRenderRail(); };
+      if (clearBtn) clearBtn.onclick = function () { cw.searchQuery = ''; cw.searchHits = []; if ($('cwSearch')) $('cwSearch').value = ''; cwRenderRail(); };
       return;
     }
     var active = cwActiveConv();
     var selectedAgentId = cw.selectedAgentId || (active && (active.kind === 'dm' ? active.memberIds[0] : active.chiefId || active.memberIds[0]));
     var html = '<div class="cw-rail-sec-row"><div class="cw-sec" style="padding:0;">AGENTS</div><div class="cw-rail-sec-actions">' +
       (cw.agents.length > 0 ? '<button type="button" class="cw-rail-del-all" id="cwRailDeleteAllAgents" title="Delete all agents (click twice to confirm)" aria-label="Delete all agents">' + cwIcon('trash') + '</button>' : '') +
-      '<button type="button" class="cw-rail-add" id="cwRailNewAgent" title="Create new teammate" aria-label="Create new teammate">+</button></div></div>';
+      '<button type="button" class="cw-rail-add" id="cwRailNewAgent" title="Create new teammate" aria-label="Create new teammate">' + cwIcon('plus') + '</button></div></div>';
     html += '<button type="button" class="cw-item cw-rail-agents-btn" id="cwRailAgentsBtn" title="Open agent switcher grid"><span class="cw-chat-glyph">' + cwIcon('users') + '</span><span class="cw-item-main"><span class="cw-item-name">Agents</span><span class="cw-item-sub">' + cw.agents.length + ' ' + (cw.agents.length === 1 ? 'teammate' : 'teammates') + ' · Switcher &amp; grid</span></span></button>';
     if (cw.agents.length === 0) html += '<div class="cw-empty-note">No teammates yet. Create the first profile — pick a name, a character and instructions.</div>';
     cw.agents.forEach(function (a) {
@@ -1531,7 +1668,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
           '<span class="cw-item-main"><span class="cw-item-name">' + esc(room.title) + '</span></span></button>';
       });
     }
-    html += '<div class="cw-rail-sec-row"><div class="cw-sec" style="padding:0;">PROJECTS</div><button type="button" class="cw-rail-add" id="cwRailNewProject" title="Create new project" aria-label="Create new project">+</button></div>';
+    html += '<div class="cw-rail-sec-row"><div class="cw-sec" style="padding:0;">PROJECTS</div><button type="button" class="cw-rail-add" id="cwRailNewProject" title="Create new project" aria-label="Create new project">' + cwIcon('plus') + '</button></div>';
     html += '<div id="cwRailProjects"></div>';
     html += '<div class="cw-sec">CODING</div>';
     html += '<div id="cwRailCoding"></div>';
@@ -3319,7 +3456,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       if (draft) draft.values[key] = input.value;
       if (input === document.activeElement) reviewFocus = { id: id, key: key, start: input.selectionStart, end: input.selectionEnd, scroll: input.scrollTop };
     });
-    cwReplaceTranscript(wrap, cwTranscriptHtml() + '<section id="cwCodingActivity" class="cw-coding-activity" aria-label="Coding tasks" hidden></section><div class="cw-row cw-working-row" id="cwWorkingBubble" hidden><div class="cw-work-card"><div class="cw-working-head"><div class="cw-work-lead" id="cwWorkingLead" hidden></div><div class="cw-working-bubble" role="status" aria-live="polite" aria-atomic="true"><span class="cw-work-icon" id="cwWorkingIcon" aria-hidden="true" hidden></span><span id="cwWorkingLabel"></span><span class="cw-work-elapsed" id="cwWorkingElapsed" hidden></span></div></div><div class="cw-work-stage" id="cwWorkingStage" hidden></div></div></div><div id="cwLive" hidden></div><div class="cw-row cw-receipt-row" id="cwWorkReceipt" hidden></div>');
+    cwReplaceTranscript(wrap, cwTranscriptHtml() + '<section id="cwCodingActivity" class="cw-coding-activity" aria-label="Coding tasks" hidden></section><div class="cw-row cw-working-row" id="cwWorkingBubble" hidden><div class="cw-work-card"><div class="cw-working-head"><agent-avatar class="cw-work-avatar" id="cwWorkingAvatar" shape="blob" expression="thinking" accent="#60a5fa" size="30" track-cursor="false" aria-hidden="true" hidden></agent-avatar><img class="cw-work-avatar cw-work-avatar-img" id="cwWorkingAvatarImg" alt="" aria-hidden="true" hidden><div class="cw-work-lead" id="cwWorkingLead" hidden></div><div class="cw-working-bubble" role="status" aria-live="polite" aria-atomic="true"><span class="cw-work-icon" id="cwWorkingIcon" aria-hidden="true" hidden></span><span id="cwWorkingLabel"></span><span class="cw-work-elapsed" id="cwWorkingElapsed" hidden></span></div></div><div class="cw-work-stage" id="cwWorkingStage" hidden></div></div></div><div id="cwLive" hidden></div><div class="cw-row cw-receipt-row" id="cwWorkReceipt" hidden></div>');
     wrap.querySelectorAll('details[data-card-details]').forEach(function(details){details.open=!!expandedCards[details.getAttribute('data-card-details')];});
     wrap.querySelectorAll('details[data-cwworkhistory]').forEach(function (details) {
       var saved = workHistoryState[details.getAttribute('data-cwworkhistory')];
@@ -3615,10 +3752,13 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     live.hidden = ps.length === 0;
     if (!ps.length) { live.innerHTML = ''; live._progressKey = null; cwRestoreScroll(wrap, scroll); return; }
     // Keep the avatar nodes alive across deltas so their animation never restarts.
-    var key = JSON.stringify(ps.map(function (p) { var a = cwAgentById(p.agentId); return [p.agentId, p.agentName, a && a.avatar]; }));
+    function resolveLiveAgent(p) {
+      return cwAgentById(p.agentId) || (p.agentName ? ((cw.agents || []).find(function (m) { return m && m.name === p.agentName; }) || { id: p.agentId || '', name: p.agentName }) : null);
+    }
+    var key = JSON.stringify(ps.map(function (p) { var a = resolveLiveAgent(p); return [p.agentId, p.agentName, a && a.avatar]; }));
     if (live._progressKey !== key) {
       live.innerHTML = ps.map(function (p) {
-        return '<div class="cw-row cw-live-row" hidden>' + cwAva(cwAgentById(p.agentId)) + '<div class="cw-bubble cw-live-bubble"><div class="cw-meta"><span class="nm">' + esc(p.agentName) + '</span><span class="cw-progress-activity activity-indicator"><span class="cw-phase-dot"></span>${ACTIVITY_MARK_HTML}<span class="cw-tool-ico"></span><span class="wtext"></span></span></div><div class="reasoning-stream" aria-label="Model reasoning" hidden></div><div class="cw-progress-text"></div></div></div>';
+        return '<div class="cw-row cw-live-row" hidden>' + cwAva(resolveLiveAgent(p)) + '<div class="cw-bubble cw-live-bubble"><div class="cw-meta"><span class="nm">' + esc(p.agentName) + '</span><span class="cw-progress-activity activity-indicator"><span class="cw-phase-dot"></span>${ACTIVITY_MARK_HTML}<span class="cw-tool-ico"></span><span class="wtext"></span></span></div><div class="reasoning-stream" aria-label="Model reasoning" hidden></div><div class="cw-progress-text"></div></div></div>';
       }).join('');
       live._progressKey = key;
     }

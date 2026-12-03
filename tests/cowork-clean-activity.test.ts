@@ -407,4 +407,91 @@ describe('Cowork clean activity', () => {
     expect(elements.cwWorkReceipt.innerHTML).toContain('gmail.com.ico');
     expect(elements.cwWorkReceipt.innerHTML).toContain('Using Gmail (Fetch emails)…');
   });
+
+  it('matches #cwWorkingAvatar shape, color, and custom photo to the active working teammate', () => {
+    const esc = (v: unknown) => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+    const makeEl = (attrs: Record<string, string> = {}) => ({
+      hidden: true,
+      attributes: { ...attrs },
+      getAttribute(k: string) { return this.attributes[k] ?? null; },
+      setAttribute(k: string, v: string) { this.attributes[k] = String(v); },
+      playMove: vi.fn(),
+      stopMove: vi.fn(),
+    });
+    const state: any = {
+      active: 'g1',
+      activeThreadId: 'main',
+      busy: true,
+      agents: [
+        { id: 'forge', name: 'Forge', avatar: { shape: 'dot-hexa', color: '#3fd68f' } },
+        { id: 'nova', name: 'Nova', avatar: { shape: 'dot-nova', color: '#9c6df2' } },
+        { id: 'custom', name: 'Custom', avatar: { shape: 'dot-orb', color: '#ff6b57', imageUrl: '/api/cowork/agents/custom/avatar?v=2' } },
+      ],
+      progresses: [],
+      requests: [],
+      workHistory: [],
+      subAgents: {
+        nodes: [{ id: 'worker-1', rootAgentId: 'nova', parentAgentId: 'nova', role: 'Helper', status: 'running' }],
+      },
+    };
+    const workingAvatar = makeEl({ shape: 'blob', accent: '#60a5fa', expression: 'thinking' });
+    const workingAvatarImg = makeEl({ src: '' });
+    const elements: Record<string, any> = {
+      cwCleanActivity: { hidden: true },
+      cwCleanStatus: { hidden: true },
+      cwCleanIcon: { hidden: true, innerHTML: '' },
+      cwCleanLabel: { textContent: '' },
+      cwCleanDetails: { hidden: true, textContent: '', onclick: null },
+      cwWorkingBubble: { hidden: true },
+      cwWorkingAvatar: workingAvatar,
+      cwWorkingAvatarImg: workingAvatarImg,
+      cwWorkingIcon: { hidden: true, innerHTML: '' },
+      cwWorkingLabel: { textContent: '' },
+      cwWorkingLead: { hidden: true, innerHTML: '', _cwSig: '' },
+      cwWorkingStage: { hidden: true, innerHTML: '', _cwSig: '' },
+      cwWorkingElapsed: { hidden: true, textContent: '' },
+      cwTeamStrip: { hidden: true, innerHTML: '', _cwSig: '', onclick: null },
+      cwWorkReceipt: { hidden: true, innerHTML: '', _cwSig: '', onclick: null },
+      cwMsgs: { scrollHeight: 100, scrollTop: 100, clientHeight: 100 },
+    };
+    const context = createContext({
+      window: { addEventListener() {} },
+      document: { addEventListener() {}, querySelectorAll: () => [] },
+      S: { cw: state },
+      esc,
+      URL,
+      $: (id: string) => elements[id] || null,
+    });
+    new Script(COWORK_JS).runInContext(context);
+    new Script(COWORK_CLEAN_ACTIVITY_JS).runInContext(context);
+
+    state.progresses = [{ agentId: 'forge', agentName: 'Forge', tool: 'read_file', detail: 'read src/index.ts' }];
+    context.cwRenderCleanActivity();
+    expect(workingAvatar.hidden).toBe(false);
+    expect(workingAvatarImg.hidden).toBe(true);
+    expect(workingAvatar.getAttribute('shape')).toBe('cloud');
+    expect(workingAvatar.getAttribute('accent')).toBe('#3fd68f');
+    expect(workingAvatar.getAttribute('data-character')).toBe('hexa');
+
+    // When only a subagent worker progress is active, resolve its parent teammate character rather than defaulting to blue blob.
+    state.progresses = [{ agentId: 'worker-1', agentName: 'Helper', phase: 'thinking' }];
+    context.cwRenderCleanActivity();
+    expect(workingAvatar.getAttribute('shape')).toBe('triangle');
+    expect(workingAvatar.getAttribute('accent')).toBe('#9c6df2');
+    expect(workingAvatar.getAttribute('data-character')).toBe('nova');
+
+    // Custom uploaded image hides <agent-avatar> and shows #cwWorkingAvatarImg with the custom photo.
+    state.progresses = [{ agentId: 'custom', agentName: 'Custom', phase: 'thinking' }];
+    context.cwRenderCleanActivity();
+    expect(workingAvatar.hidden).toBe(true);
+    expect(workingAvatarImg.hidden).toBe(false);
+    expect(workingAvatarImg.getAttribute('src')).toBe('/api/cowork/agents/custom/avatar?v=2');
+
+    // Clearing busy hides both elements cleanly.
+    state.busy = false;
+    state.progresses = [];
+    context.cwRenderCleanActivity();
+    expect(workingAvatar.hidden).toBe(true);
+    expect(workingAvatarImg.hidden).toBe(true);
+  });
 });

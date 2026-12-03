@@ -5,6 +5,9 @@ export const COWORK_CLEAN_ACTIVITY_CSS = String.raw`
   .cw-work-card { display:flex; flex-direction:column; gap:5px; min-width:0; max-width:100%; padding:8px 12px; border:1px solid color-mix(in srgb,var(--border) 65%,transparent); border-radius:12px; background:color-mix(in srgb,var(--card) 72%,transparent); box-shadow:none; }
   .cw-working-head { display:flex; align-items:center; gap:10px; min-width:0; }
   .cw-work-lead, .cw-working-dot, .cw-team-strip { display:none; }
+  .cw-working-head agent-avatar { flex:none; }
+  .cw-working-head .cw-work-avatar-img { width:30px; height:30px; border-radius:10px; object-fit:cover; flex:none; }
+  .cw-working-head .cw-work-avatar-img[hidden] { display:none; }
   .cw-working-bubble { display:flex; align-items:center; justify-content:space-between; gap:8px; min-width:0; flex:1; padding:0; border:0; border-radius:0; background:transparent; color:var(--text); font-size:13px; font-weight:600; line-height:1.45; overflow-wrap:anywhere; }
   .cw-work-icon, .cw-clean-icon, .cw-step-ico { display:inline-flex; align-items:center; justify-content:center; width:14px; height:14px; flex:none; }
   .cw-work-icon[hidden], .cw-clean-icon[hidden] { display:none; }
@@ -309,6 +312,77 @@ export const COWORK_CLEAN_ACTIVITY_JS = String.raw`
     var teammates=new Set(progresses.map(function(p){return p.agentId||p.agentName;}).filter(Boolean)).size;
     return label+(teammates>1?' · '+teammates+' teammates':'');
   }
+  var CW_ACT_SILHOUETTES={orb:'blob',blob:'blob',block:'squircle',squircle:'squircle',cube:'squircle',tip:'drop',drop:'drop',hexa:'cloud',cloud:'cloud',luna:'cloud',nova:'triangle',triangle:'triangle',dia:'pill',pill:'pill',penta:'blob',plus:'squircle'};
+  function cwActWorkingOwner(cw, progresses) {
+    var workerParents={};
+    if(cw&&cw.subAgents&&Array.isArray(cw.subAgents.nodes)){
+      cw.subAgents.nodes.forEach(function(n){if(n&&n.id)workerParents[String(n.id)]=n.rootAgentId||n.parentAgentId||'';});
+    }
+    var primary=null;
+    for(var i=0;i<progresses.length;i++){
+      var p=progresses[i];
+      if(p&&(!p.agentId||!Object.prototype.hasOwnProperty.call(workerParents,String(p.agentId)))){primary=p;break;}
+    }
+    if(!primary)primary=progresses[0]||null;
+    if(primary&&primary.agentId&&workerParents[String(primary.agentId)]&&typeof cwAgentById==='function'){
+      var parent=cwAgentById(workerParents[String(primary.agentId)]);
+      if(parent)return parent;
+    }
+    var resolved=cwActResolveAgent(primary,cw);
+    if(resolved&&!resolved.avatar&&cw){
+      if(cw.working&&Array.isArray(cw.agents)){
+        var byWorking=cw.agents.find(function(a){return a&&a.name===cw.working;});
+        if(byWorking)return byWorking;
+      }
+      if(typeof cwActiveConv==='function'&&typeof cwConvMembers==='function'){
+        var conv=cwActiveConv(),mems=conv?cwConvMembers(conv):[];
+        if(conv&&conv.kind==='dm'&&mems[0])return mems[0];
+      }
+    }
+    return resolved;
+  }
+  function cwActSyncWorkingAvatar(cw, progresses, inChat, text) {
+    var workingAvatar=$('cwWorkingAvatar'),workingAvatarImg=$('cwWorkingAvatarImg');
+    if(!workingAvatar&&!workingAvatarImg)return;
+    if(!inChat){
+      if(workingAvatarImg)workingAvatarImg.hidden=true;
+      if(workingAvatar){
+        if(typeof driveAgentAvatar==='function')driveAgentAvatar(workingAvatar,'',false);
+        else workingAvatar.hidden=true;
+      }
+      return;
+    }
+    var owner=cwActWorkingOwner(cw,progresses);
+    var eff=typeof cwEffectiveAvatar==='function'?cwEffectiveAvatar(owner):(owner&&owner.avatar?owner.avatar:null);
+    var customImg=typeof cwAvatarImageUrlFromAvatar==='function'&&eff?cwAvatarImageUrlFromAvatar(eff):'';
+    if(!customImg&&eff&&typeof eff.imageUrl==='string'){
+      var imgCandidate=eff.imageUrl.trim();
+      if(/^\/api\/(?:cowork|inbox)\/agents\/[\w-]+\/avatar(?:\?v=\d+)?$/.test(imgCandidate)||/^data:image\/(?:png|jpeg|webp);base64,/i.test(imgCandidate))customImg=imgCandidate;
+    }
+    if(customImg&&workingAvatarImg){
+      if(!workingAvatarImg.getAttribute||workingAvatarImg.getAttribute('src')!==customImg)workingAvatarImg.setAttribute('src',customImg);
+      if(owner&&owner.name&&(!workingAvatarImg.getAttribute||workingAvatarImg.getAttribute('alt')!==owner.name))workingAvatarImg.setAttribute('alt',owner.name);
+      workingAvatarImg.hidden=false;
+      if(workingAvatar){
+        if(typeof driveAgentAvatar==='function')driveAgentAvatar(workingAvatar,'',false);
+        else workingAvatar.hidden=true;
+      }
+      return;
+    }
+    if(workingAvatarImg)workingAvatarImg.hidden=true;
+    if(!workingAvatar)return;
+    if(eff){
+      var rawShape=typeof cwAvatarShape==='function'?cwAvatarShape(eff.shape,eff.color):String(eff.shape||'');
+      var charName=rawShape.indexOf('dot-')===0?rawShape.slice(4):rawShape;
+      var silhouette=CW_ACT_SILHOUETTES[charName]||'';
+      var accent=typeof cwCharacterColor==='function'?cwCharacterColor(eff):(eff.color&&/^#[0-9a-f]{6}$/i.test(eff.color)?eff.color.toLowerCase():'');
+      if(silhouette&&(!workingAvatar.getAttribute||workingAvatar.getAttribute('shape')!==silhouette))workingAvatar.setAttribute('shape',silhouette);
+      if(accent&&(!workingAvatar.getAttribute||workingAvatar.getAttribute('accent')!==accent))workingAvatar.setAttribute('accent',accent);
+      if(charName&&(!workingAvatar.getAttribute||workingAvatar.getAttribute('data-character')!==charName))workingAvatar.setAttribute('data-character',charName);
+    }
+    if(typeof driveAgentAvatar==='function')driveAgentAvatar(workingAvatar,text,true);
+    else workingAvatar.hidden=false;
+  }
   function cwRenderCleanActivity() {
     var line=$('cwCleanActivity');if(!line)return;
     var cw=cwEnsure(),progresses=(cw.progresses&&cw.progresses.length)?cw.progresses:(cw.progress?[cw.progress]:[]);
@@ -331,6 +405,7 @@ export const COWORK_CLEAN_ACTIVITY_JS = String.raw`
     if(working){
       var messages=$('cwMsgs'),atBottom=messages&&messages.scrollHeight-messages.scrollTop-messages.clientHeight<120;
       working.hidden=!inChat;
+      cwActSyncWorkingAvatar(cw,progresses,inChat,inChat?text:'');
       cwActSetIcon(workingIcon,inChat?iconHtml:'');
       if(workingLabel&&workingLabel.textContent!==(inChat?text:''))workingLabel.textContent=inChat?text:'';
       if(atBottom)messages.scrollTop=messages.scrollHeight;

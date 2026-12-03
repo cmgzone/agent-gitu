@@ -407,13 +407,6 @@ body:has(.gitu-astryx-dashboard-host) #mascotWrap {
   box-sizing: border-box;
 }
 
-.gitu-inbox-cowork-face {
-  width: 22px;
-  height: 22px;
-  object-fit: contain;
-  display: block;
-}
-
 @media (max-width: 720px) {
   .gitu-desktop-agent-bar {
     display: none;

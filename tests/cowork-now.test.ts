@@ -112,6 +112,16 @@ describe('Cowork Now overview', () => {
   it('keeps the full composed browser script syntactically valid', () => {
     expect(() => new Script(COWORK_JS)).not.toThrow();
   });
+
+  it('includes the Runway slim desktop rail and docked expandable Cowork sidebar styles', () => {
+    expect(COWORK_JS).toContain('id="cwSlimRail"');
+    expect(COWORK_JS).toContain('id="cwSlimToggle"');
+    expect(COWORK_JS).toContain('id="cwSlimNew"');
+    expect(COWORK_JS).toContain('id="cwSidebar"');
+    expect(COWORK_JS).toContain('id="cwSearch"');
+    expect(COWORK_JS).toContain('cwSidebarPreference');
+    expect(COWORK_WORKBENCH_CSS).toBeDefined();
+  });
 });
 
 function coworkProjectWorkbench() {

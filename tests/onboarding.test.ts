@@ -225,8 +225,9 @@ describe('setup wizard flow', () => {
     expect(renderedHtml).toContain('Choose Full Team');
     expect(renderedHtml).toContain('Create Custom Agent');
     for (let i = 0; i < 10; i++) expect(elements['setupAgent' + i]).toBeDefined();
-    expect(renderedHtml).toContain('/characters/orb.png');
-    expect(renderedHtml).toContain('/characters/luna.png');
+    expect(renderedHtml).toContain('data-character="orb"');
+    expect(renderedHtml).toContain('data-character="luna"');
+    expect(renderedHtml).toContain('<agent-avatar');
     expect(renderedHtml).toContain('setup-mode-ico');
     expect(renderedHtml).toContain('setup-agent-role-badge');
 

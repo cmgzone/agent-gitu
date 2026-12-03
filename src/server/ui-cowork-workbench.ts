@@ -190,74 +190,78 @@ export const COWORK_WORKBENCH_CSS = String.raw`
     background: var(--card2); border: 1px solid var(--border); color: var(--muted); font-size: 11px;
     max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .cw-workbench-body.is-coding { padding: 12px 14px; gap: 10px; background: var(--bg); }
-  .cw-wb-feed { display: flex; flex-direction: column; gap: 7px; flex: 1; min-height: 0; }
-  /* The workbench feed is a coding log, not a chat: no bubble surface, no
-     rounded card and no shadow. The user's steering prompt is quoted with a
-     left rule so it still reads as "mine" without a bubble. */
+  .cw-workbench-body.is-coding { padding: 14px 16px; gap: 12px; background: var(--card, var(--bg)); }
+  .cw-wb-feed { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
+  /* Clean borderless editorial prose with right-aligned neutral user pills and
+     quiet inline tool status rows, matching the full Code workspace. */
   .cw-wb-msg {
-    display: flex; flex-direction: column; gap: 2px; padding: 2px 0 3px 10px;
-    border: 0; border-left: 2px solid var(--border2); border-radius: 0;
-    background: transparent; box-shadow: none; font-size: 12.5px; line-height: 1.55;
-    overflow-wrap: anywhere;
+    display: flex; flex-direction: column; gap: 4px; padding: 0;
+    border: 0; border-radius: 0;
+    background: transparent; box-shadow: none; font-size: 14px; line-height: 1.65;
+    color: var(--text); overflow-wrap: anywhere;
   }
-  .cw-wb-msg.is-user { align-self: stretch; max-width: none; background: transparent; border-color: var(--border2); }
-  .cw-wb-msg.is-agent { border-left: 0; padding-left: 0; }
+  .cw-wb-msg.is-user {
+    align-self: flex-end; max-width: min(82%, 540px); padding: 9px 14px;
+    border: 0; border-radius: 14px; background: var(--code-user-surface, var(--hover));
+    font-size: 14px; line-height: 1.5;
+  }
+  .cw-wb-msg.is-agent { padding: 0; border: 0; }
   .cw-wb-msg.is-streaming { border-color: transparent; box-shadow: none; }
-  .cw-wb-msg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
-  .cw-wb-msg-body code { font-family: var(--mono); font-size: 11.5px; padding: 1px 5px; border-radius: 5px; background: var(--card2); border: 1px solid var(--border); }
-  .cw-wb-msg-body pre { margin: 6px 0 2px; padding: 8px 10px; border-radius: 9px; background: var(--bg); border: 1px solid var(--border); font: 11.5px/1.5 var(--mono); overflow-x: auto; white-space: pre-wrap; }
+  .cw-wb-msg-head { display: none; }
+  .cw-wb-report .cw-wb-msg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; font-weight: 600; color: var(--muted); }
+  .cw-wb-msg-body code { font-family: var(--mono); font-size: 12.5px; padding: 2px 6px; border-radius: 5px; background: var(--code-user-surface, var(--card2)); border: 0; }
+  .cw-wb-msg-body pre { margin: 8px 0 4px; padding: 10px 12px; border-radius: 10px; background: var(--card2); border: 1px solid var(--border); font: 12.5px/1.55 var(--mono); overflow-x: auto; white-space: pre-wrap; }
   .cw-wb-caret { display: inline-block; width: 7px; height: 13px; margin-left: 3px; vertical-align: text-bottom; border-radius: 2px; background: var(--accent); animation: cwWbBlink 1s steps(2, start) infinite; }
   .cw-wb-think {
     border: 1px dashed var(--border2); border-radius: 8px; background: transparent;
-    padding: 5px 8px; font-size: 11.5px; line-height: 1.5; color: var(--muted);
+    padding: 5px 8px; font-size: 12px; line-height: 1.5; color: var(--muted);
   }
-  .cw-wb-think summary { cursor: pointer; font-weight: 600; color: var(--text); font-size: 11px; }
-  .cw-wb-think pre { margin: 5px 0 0; font: 11px/1.45 var(--mono); white-space: pre-wrap; max-height: 180px; overflow-y: auto; }
+  .cw-wb-think summary { cursor: pointer; font-weight: 600; color: var(--text); font-size: 11.5px; }
+  .cw-wb-think pre { margin: 5px 0 0; font: 11.5px/1.45 var(--mono); white-space: pre-wrap; max-height: 180px; overflow-y: auto; }
   .cw-wb-step {
-    border: 1px solid var(--border); border-radius: 8px; background: transparent;
-    padding: 5px 8px; font-size: 11.5px; line-height: 1.5; display: flex; flex-direction: column; gap: 3px;
+    border: 0; border-radius: 0; background: transparent;
+    padding: 2px 0; font-size: 13.5px; line-height: 1.5; color: var(--muted); display: flex; flex-direction: column; gap: 3px;
   }
-  .cw-wb-step.is-running { border-color: rgba(22,163,74,.35); }
-  .cw-wb-step.is-error { border-color: rgba(220,38,38,.35); }
-  .cw-wb-step-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .cw-wb-step.is-running { color: var(--text); }
+  .cw-wb-step.is-error { color: var(--err); }
+  .cw-wb-step-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .cw-wb-step-ico {
-    width: 18px; height: 18px; border-radius: 5px; flex: 0 0 auto;
+    width: 16px; height: 16px; border-radius: 50%; flex: 0 0 auto;
     display: inline-flex; align-items: center; justify-content: center;
-    background: var(--card2); border: 1px solid var(--border); font: 600 10px/1 var(--mono); color: var(--text);
+    background: transparent; border: 1.25px solid currentColor; font: 600 9px/1 var(--sans); color: var(--muted); opacity: .85;
   }
-  .cw-wb-step-title { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .cw-wb-step-why { font-size: 11px; color: var(--muted); padding-left: 24px; overflow-wrap: anywhere; }
-  .cw-wb-step-state { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--card2); color: var(--muted); flex: 0 0 auto; }
+  .cw-wb-step-title { flex: 1; min-width: 0; font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cw-wb-step-why { font-size: 12px; color: var(--faint); padding-left: 24px; overflow-wrap: anywhere; }
+  .cw-wb-step-state { font-size: 11px; font-weight: 500; padding: 1px 6px; border-radius: 999px; background: transparent; color: var(--faint); flex: 0 0 auto; }
+  .cw-wb-step.is-done .cw-wb-step-state { display: none; }
   .cw-wb-step.is-running .cw-wb-step-state { background: rgba(22,163,74,.14); color: #15803d; }
-  .cw-wb-step.is-done .cw-wb-step-state { color: #15803d; }
   .cw-wb-step.is-error .cw-wb-step-state { background: rgba(220,38,38,.12); color: #b91c1c; }
   .cw-wb-diffstat { display: inline-flex; gap: 4px; font: 600 11px/1 var(--mono); flex: 0 0 auto; }
   .cw-wb-diffstat .add { color: #16a34a; }
   .cw-wb-diffstat .del { color: #dc2626; }
-  .cw-wb-step-details { padding-left: 27px; font-size: 11.5px; }
-  .cw-wb-step-details summary { cursor: pointer; color: var(--muted); font-size: 11px; }
-  .cw-wb-step-pre { margin: 5px 0 0; padding: 7px 9px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); font: 11px/1.45 var(--mono); white-space: pre-wrap; max-height: 170px; overflow: auto; }
-  .cw-wb-diffbox { margin-top: 5px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); overflow: auto; max-height: 190px; font: 11px/1.45 var(--mono); }
+  .cw-wb-step-details { padding-left: 24px; font-size: 12px; }
+  .cw-wb-step-details summary { cursor: pointer; color: var(--muted); font-size: 11.5px; }
+  .cw-wb-step-pre { margin: 5px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--card2); border: 1px solid var(--border); font: 11.5px/1.45 var(--mono); white-space: pre-wrap; max-height: 170px; overflow: auto; }
+  .cw-wb-diffbox { margin-top: 5px; border-radius: 8px; border: 1px solid var(--border); background: var(--card2); overflow: auto; max-height: 190px; font: 11.5px/1.45 var(--mono); }
   .cw-wb-dline { display: flex; gap: 6px; padding: 1px 8px; white-space: pre; }
   .cw-wb-dline.add { background: rgba(22,163,74,.12); color: #15803d; }
   .cw-wb-dline.remove { background: rgba(220,38,38,.11); color: #b91c1c; }
   .cw-wb-dline .ln { min-width: 26px; color: var(--muted); user-select: none; text-align: right; }
   .cw-wb-note {
-    display: flex; align-items: flex-start; gap: 8px; padding: 7px 10px; border-radius: 10px;
-    background: var(--card2); border: 1px solid var(--border); font-size: 12px; color: var(--text);
+    display: flex; align-items: flex-start; gap: 8px; padding: 2px 0; border-radius: 0;
+    background: transparent; border: 0; font-size: 13.5px; color: var(--muted);
   }
-  .cw-wb-note.is-pass { border-color: rgba(22,163,74,.32); background: rgba(22,163,74,.08); }
-  .cw-wb-note.is-fail { border-color: rgba(220,38,38,.32); background: rgba(220,38,38,.08); }
-  .cw-wb-note.is-warn { border-color: rgba(217,119,6,.32); background: rgba(217,119,6,.08); }
+  .cw-wb-note.is-pass { color: var(--muted); }
+  .cw-wb-note.is-fail { padding: 8px 11px; border-radius: 10px; border: 1px solid rgba(220,38,38,.32); background: rgba(220,38,38,.08); color: var(--text); }
+  .cw-wb-note.is-warn { padding: 8px 11px; border-radius: 10px; border: 1px solid rgba(217,119,6,.32); background: rgba(217,119,6,.08); color: var(--text); }
   .cw-wb-gate {
     display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 12px;
-    border: 1px solid rgba(217,119,6,.45); background: rgba(217,119,6,.09); font-size: 12px;
+    border: 1px solid rgba(217,119,6,.45); background: rgba(217,119,6,.09); font-size: 13px;
   }
   .cw-wb-gate-actions { display: flex; flex-wrap: wrap; gap: 6px; }
   .cw-wb-report {
-    display: flex; flex-direction: column; gap: 8px; padding: 11px 12px; border-radius: 14px;
-    border: 1px solid var(--border); background: var(--card); font-size: 12px;
+    display: flex; flex-direction: column; gap: 8px; padding: 4px 0; border-radius: 0;
+    border: 0; background: transparent; font-size: 14px; line-height: 1.65;
   }
   .cw-wb-filechips { display: flex; flex-wrap: wrap; gap: 5px; }
   .cw-wb-filechip {
@@ -2203,7 +2207,8 @@ export const COWORK_WORKBENCH_JS = String.raw`
       var isAct = activePath && p.path === activePath;
       var label = p.name || cwBasename(p.path);
       return '<button type="button" class="cw-rail-project-btn' + (isAct ? ' active' : '') + '" data-cwrailproj-idx="' + idx + '" title="' + eFn(p.path) + '">' +
-        '<span>' + eFn(label) + '</span>' +
+        (typeof cwIcon === 'function' ? '<span class="cw-chat-glyph">' + cwIcon('folder') + '</span>' : '') +
+        '<span class="cw-rail-project-name">' + eFn(label) + '</span>' +
         (isAct ? '<span class="cw-project-item-path">Active</span>' : '') +
       '</button>';
     }).join('');

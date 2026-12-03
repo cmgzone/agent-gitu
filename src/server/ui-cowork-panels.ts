@@ -59,7 +59,7 @@ export const COWORK_PANELS_JS = String.raw`
   function cwBindPanelControls() {
     var root=$('cw'),cw=cwEnsure();if(!root)return;
     if(!cw.panelPreferencesLoaded){Object.assign(cw,cwPanelPreferences());cw.panelPreferencesLoaded=true;}
-    var collapse=$('cwCollapseRail');if(collapse)collapse.onclick=function(){cw.railCollapsed=true;cwSavePanelPreferences();cwSyncPanels();var back=$('cwBack');if(back)back.focus();};
+    var collapse=$('cwCollapseRail');if(collapse)collapse.onclick=function(){cw.railCollapsed=true;cwSavePanelPreferences();if(typeof cwSaveSidebarPreference==='function')cwSaveSidebarPreference(false);cwSyncPanels();var slim=$('cwSlimRail'),toggle=$('cwSlimToggle'),back=$('cwBack');if(slim&&!slim.hidden&&toggle&&toggle.focus)toggle.focus();else if(back)back.focus();};
     ['rail'].forEach(function(side){
       var handle=$(side==='rail'?'cwRailResize':'cwInfoResize'),key=side==='rail'?'railWidth':'infoWidth',min=side==='rail'?208:260,max=side==='rail'?400:460,start=null;
       if(!handle)return;

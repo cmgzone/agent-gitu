@@ -1,23 +1,43 @@
 import {Center} from '@astryxdesign/core/Center';
-import type {CSSProperties} from 'react';
+import {createElement, type CSSProperties, type ElementType} from 'react';
 import {getHostBridge, type CoworkAvatar} from '../bridge';
 
-const FALLBACK_SHAPE_IMAGES: Record<string, string> = {
-  'dot-orb': '/characters/orb.png?v=opendots1',
-  'dot-block': '/characters/block.png?v=opendots1',
-  'dot-blue': '/characters/block.png?v=opendots1',
-  'dot-tip': '/characters/tip.png?v=opendots1',
-  'dot-hexa': '/characters/hexa.png?v=opendots1',
-  'dot-mint': '/characters/hexa.png?v=opendots1',
-  'dot-nova': '/characters/nova.png?v=opendots1',
-  'dot-purple': '/characters/nova.png?v=opendots1',
-  'dot-dia': '/characters/dia.png?v=opendots1',
-  'dot-penta': '/characters/penta.png?v=opendots1',
-  'dot-orange': '/characters/penta.png?v=opendots1',
-  'dot-luna': '/characters/luna.png?v=opendots1',
-  'dot-plus': '/characters/plus.png?v=opendots1',
-  'dot-pill': '/characters/pill.png?v=opendots1',
+/** Legacy character names → clay silhouettes drawn by <agent-avatar>. */
+const SHAPE_SILHOUETTES: Record<string, string> = {
+  blob: 'blob',
+  orb: 'blob',
+  'home-blob': 'blob',
+  'dot-orb': 'blob',
+  'dot-penta': 'blob',
+  penta: 'blob',
+  'dot-orange': 'blob',
+  squircle: 'squircle',
+  block: 'squircle',
+  cube: 'squircle',
+  'dot-block': 'squircle',
+  'dot-blue': 'squircle',
+  'dot-plus': 'squircle',
+  plus: 'squircle',
+  drop: 'drop',
+  tip: 'drop',
+  'dot-tip': 'drop',
+  cloud: 'cloud',
+  hexa: 'cloud',
+  'dot-hexa': 'cloud',
+  'dot-mint': 'cloud',
+  luna: 'cloud',
+  'dot-luna': 'cloud',
+  triangle: 'triangle',
+  nova: 'triangle',
+  'dot-nova': 'triangle',
+  'dot-purple': 'triangle',
+  pill: 'pill',
+  dia: 'pill',
+  'dot-dia': 'pill',
+  'dot-pill': 'pill',
 };
+
+const AgentAvatarTag = 'agent-avatar' as unknown as ElementType;
 
 function isSafeCustomAvatarUrl(url?: string): boolean {
   if (!url) return false;
@@ -38,42 +58,46 @@ export function PlushPortrait({
 }) {
   const host = getHostBridge();
   const hasCustom = isSafeCustomAvatarUrl(avatar?.imageUrl);
-  const src = hasCustom
-    ? avatar!.imageUrl!
-    : host
-      ? host.getAvatarImageUrl(avatar?.shape)
-      : (avatar?.shape && FALLBACK_SHAPE_IMAGES[avatar.shape]) ||
-        '/characters/orb.png?v=opendots1';
-  const filter = !hasCustom && host?.getCharacterFilter
-    ? host.getCharacterFilter(avatar)
-    : undefined;
-  const boxStyle: CSSProperties = {
-    borderRadius: 'var(--radius-container)',
-    backgroundColor: 'var(--color-background-muted)',
-    flexShrink: 0,
-    overflow: 'hidden',
-    padding: hasCustom ? 0 : 'var(--spacing-1)',
-    border: avatar?.color ? `2px solid ${avatar.color}` : undefined,
-  };
-  const imgStyle: CSSProperties = hasCustom
-    ? {
-        width: '100%',
-        height: '100%',
-        objectFit: 'cover',
-        display: 'block',
-      }
-    : filter
-      ? {filter}
-      : {};
 
-  return (
-    <Center width={size} height={size} style={boxStyle}>
-      <img
-        className="gitu-astryx-plush"
-        src={src}
-        alt={name}
-        style={imgStyle}
-      />
-    </Center>
-  );
+  if (hasCustom) {
+    return (
+      <Center
+        width={size}
+        height={size}
+        style={{
+          borderRadius: 'var(--radius-container)',
+          backgroundColor: 'var(--color-background-muted)',
+          flexShrink: 0,
+          overflow: 'hidden',
+          padding: 0,
+          border: avatar?.color ? `2px solid ${avatar.color}` : undefined,
+        }}>
+        <img
+          className="gitu-astryx-plush"
+          src={avatar!.imageUrl!}
+          alt={name}
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            display: 'block',
+          }}
+        />
+      </Center>
+    );
+  }
+
+  const accent = host?.getCharacterColor?.(avatar) || avatar?.color || '';
+  return createElement(AgentAvatarTag, {
+    shape: SHAPE_SILHOUETTES[avatar?.shape || ''] || 'blob',
+    ...(/^#[0-9a-f]{6}$/i.test(accent) ? {accent} : {}),
+    role: 'img',
+    'aria-label': name,
+    style: {
+      width: size,
+      height: size,
+      display: 'block',
+      flexShrink: 0,
+    } as CSSProperties,
+  });
 }

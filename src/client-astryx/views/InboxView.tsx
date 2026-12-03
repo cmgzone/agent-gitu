@@ -350,15 +350,13 @@ export function InboxView({
     [selectedRoom, agentById],
   );
 
-  const coworkAvatarSrc = useMemo(() => {
+  const coworkAvatar = useMemo(() => {
     const cw = host?.ensureCowork?.();
     const sel =
       cw?.agents?.find((a) => a.id === cw.selectedAgentId) ||
       cw?.agents?.[0] ||
       state?.agents?.[0];
-    const av = asCoworkAvatar(sel?.avatar);
-    if (av?.imageUrl) return av.imageUrl;
-    return host?.getAvatarImageUrl?.(av?.shape) || '/characters/orb.png?v=opendots1';
+    return asCoworkAvatar(sel?.avatar);
   }, [host, state]);
 
   const filteredRooms = useMemo(() => {
@@ -994,14 +992,7 @@ export function InboxView({
                   variant="ghost"
                   size="sm"
                   aria-pressed={false}
-                  icon={
-                    <img
-                      className="gitu-inbox-cowork-face"
-                      src={coworkAvatarSrc}
-                      alt=""
-                      draggable={false}
-                    />
-                  }
+                  icon={<PlushPortrait avatar={coworkAvatar} name="Cowork" size={24} />}
                   onClick={handleSwitchCowork}
                 />
                 <Button

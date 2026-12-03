@@ -86,25 +86,22 @@ describe('Shared main-agent chat and Home motion', () => {
     expect(f.context.api).not.toHaveBeenCalled();
   });
 
-  it('uses one shared wide measure for the Code-mode stream and composer', () => {
+  it('uses one shared centered reading measure for the Code-mode stream and composer', () => {
     // Both surfaces must agree, or the composer drifts out of alignment with
     // the message column. The measure is a token so it cannot diverge again.
-    expect(CHAT_SURFACE_CSS).toContain('--code-measure:1120px');
+    expect(CHAT_SURFACE_CSS).toContain('--code-measure:720px');
     // Match every occurrence; the base rule is the one carrying the measure.
     const streamRules = [...CHAT_SURFACE_CSS.matchAll(/\.run-chat \.stream \{[^}]*\}/g)].map((m) => m[0]);
     const composerRules = [...CHAT_SURFACE_CSS.matchAll(/\.run-chat \.bottom-composer \{[^}]*\}/g)].map((m) => m[0]);
     expect(streamRules.some((rule) => rule.includes('var(--code-measure)'))).toBe(true);
     expect(composerRules.some((rule) => rule.includes('var(--code-measure)'))).toBe(true);
-    // The old narrow cap must not linger on either surface.
-    for (const rule of [...streamRules, ...composerRules]) expect(rule).not.toContain('760px');
+    // Keep the focused editorial column instead of stretching to 1120px.
+    for (const rule of [...streamRules, ...composerRules]) expect(rule).not.toContain('1120px');
   });
 
-  it('renders the Code-mode transcript as one flat, compact log instead of chat bubbles', () => {
-    // Coding is a workspace, not a chat window. The transcript must not
-    // reintroduce a bubble/card surface, and it must stay a step below the
-    // Cowork type scale so a pane holds much more of the run. A regression
-    // here is invisible in review but obvious on screen, so pin the shape.
-    expect(CHAT_SURFACE_CSS).toContain('--code-text:12.5px');
+  it('renders Code-mode assistant prose flat and unboxed with right-aligned neutral user pills', () => {
+    expect(CHAT_SURFACE_CSS).toContain('--code-text:14px');
+    expect(CHAT_SURFACE_CSS).toContain('--code-line:1.65');
     const ruleFor = (selector: string) => {
       const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const match = CHAT_SURFACE_CSS.match(new RegExp(`${escaped} \\{[^}]*\\}`));
@@ -119,13 +116,16 @@ describe('Shared main-agent chat and Home motion', () => {
     const report = ruleFor('.run-chat .agent-report');
     expect(report).toContain('background:transparent');
     expect(report).toContain('box-shadow:none');
-    // The user's own prompt is quoted into the log, never sent as a bubble.
+    const userRow = ruleFor('.run-chat .usermsg');
+    expect(userRow).toContain('display:flex');
+    expect(userRow).toContain('justify-content:flex-end');
     const prompt = ruleFor('.run-chat .usermsg .ub');
-    expect(prompt).toContain('background:transparent');
-    expect(prompt).toContain('border-radius:0');
+    expect(prompt).toContain('background:var(--code-user-surface)');
+    expect(prompt).toContain('border:0');
+    expect(prompt).toContain('border-radius:14px');
     expect(prompt).toContain('box-shadow:none');
-    expect(prompt).toContain('border-left:2px solid var(--border2)');
-    expect(prompt).not.toContain('max-width:min(');
+    expect(ruleFor('.run-chat :is(.abubble .who,.stream-live)')).toContain('display:none');
+    expect(ruleFor('.run-chat .usermsg .umeta')).toContain('display:none');
   });
 
   it('raises only the content wrapper above the Code-mode card', () => {

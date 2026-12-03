@@ -83,7 +83,7 @@ export const UI_BUTTON_JS = String.raw`
     return paths[name] ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + paths[name] + '</svg>' : icon(name);
   }
   function decorateActionButton(button) {
-    if ((typeof button.closest === 'function' && button.closest('#gituAstryxRoot,dialog,.cw-desktop-dialog,.cw-computer-dock') && !button.closest('.gitu-astryx-legacy-host')) || button.matches('.mobile-backdrop,.cw-panel-backdrop,.cw-widget-backdrop,.toggle,[role="switch"],.cw-colors button,.cw-learn,.ws-kpi-card,.cw-kpi-card,.cw-sw-card,.cw-sw-btn,.chat-question-choice,.out-suggestion-chip,.qcard .opt,.home-project-open,.home-project-chat,[data-ws-filter],.ws-sc-title-btn,.ws-sc-toggle,.setup-agent-mode,.setup-agent-card,.setup-char-pick,.stage-rail-dot,.tool-panel-expand')) return;
+    if ((typeof button.closest === 'function' && button.closest('#gituAstryxRoot,dialog,.cw-desktop-dialog,.cw-computer-dock') && !button.closest('.gitu-astryx-legacy-host')) || button.matches('.mobile-backdrop,.cw-panel-backdrop,.cw-widget-backdrop,.toggle,[role="switch"],.cw-colors button,.cw-learn,.ws-kpi-card,.cw-kpi-card,.cw-sw-card,.cw-sw-btn,.chat-question-choice,.out-suggestion-chip,.qcard .opt,.home-project-open,.home-project-chat,[data-ws-filter],.ws-sc-title-btn,.ws-sc-toggle,.setup-agent-mode,.setup-agent-card,.setup-char-pick,.stage-rail-dot,.tool-panel-expand,#cwSlimProfile,#cwSidebarProfile,.cw-rail-add')) return;
     var existing = button.querySelector('svg,img,input');
     if (existing) {
       if (existing.tagName.toLowerCase() === 'svg') { existing.setAttribute('aria-hidden', 'true'); existing.setAttribute('focusable', 'false'); }

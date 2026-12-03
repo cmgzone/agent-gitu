@@ -85,7 +85,7 @@ export const ONBOARDING_CSS = String.raw`
   .setup-agent-card:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .setup-agent-card.is-selected { border-color:var(--dark)!important; box-shadow:inset 0 0 0 1px var(--dark),var(--shadow)!important; }
   .setup-agent-ava-wrap { position:relative; width:48px; height:48px; flex:none; display:inline-flex; align-items:center; justify-content:center; padding:3px; box-sizing:border-box; border-radius:14px; background:color-mix(in srgb,var(--card2) 90%,transparent); border:1px solid color-mix(in srgb,var(--border2) 70%,transparent); box-shadow:0 4px 12px -4px rgba(0,0,0,.28); }
-  .setup-agent-ava-wrap img { width:40px; height:40px; object-fit:contain; display:block; }
+  .setup-agent-ava-wrap .setup-agent-avatar { width:40px; height:40px; flex:none; }
   .setup-agent-role-badge { position:absolute; right:-5px; bottom:-5px; width:20px; height:20px; display:inline-flex; align-items:center; justify-content:center; border-radius:50%; background:var(--card); border:1px solid var(--border2); color:var(--muted); box-shadow:var(--shadow); }
   .setup-agent-role-badge svg { width:11px; height:11px; }
   .setup-agent-card.is-selected .setup-agent-role-badge { background:var(--dark); border-color:var(--dark); color:var(--bg); }
@@ -102,14 +102,14 @@ export const ONBOARDING_CSS = String.raw`
   .setup-team-banner b { display:block; margin-bottom:3px; font-size:13.5px; font-weight:600; }
   .setup-team-banner small { display:block; color:var(--muted); font-size:12px; line-height:1.5; }
   .setup-team-roster-strip { display:flex; align-items:center; flex-wrap:wrap; gap:4px; }
-  .setup-team-roster-strip img { width:30px; height:30px; padding:2px; object-fit:contain; border-radius:10px; background:var(--card); border:1px solid var(--border); }
+  .setup-team-roster-strip .setup-roster-avatar { width:28px; height:28px; flex:none; }
   .setup-custom-box { display:grid; gap:12px; padding:18px; border-radius:20px; border:1px solid var(--border); background:var(--card); box-shadow:var(--shadow); }
   .setup-custom-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
   .setup-char-grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; margin-top:6px; }
   .setup-char-pick { display:flex; flex-direction:column; align-items:center; gap:5px; padding:9px 6px; border-radius:14px; border:1px solid var(--border)!important; background:var(--card2)!important; color:var(--muted)!important; font:inherit; font-size:11px; font-weight:500; cursor:pointer; box-shadow:none!important; transition:background-color .15s ease,border-color .15s ease,color .15s ease; }
   .setup-char-pick:hover { background:var(--hover)!important; border-color:var(--border2)!important; color:var(--text)!important; }
   .setup-char-pick[aria-pressed=true] { background:var(--card)!important; border-color:var(--dark)!important; color:var(--text)!important; font-weight:600; box-shadow:inset 0 0 0 1px var(--dark)!important; }
-  .setup-char-pick img { width:36px; height:36px; object-fit:contain; display:block; }
+  .setup-char-pick .setup-char-avatar { width:36px; height:36px; flex:none; }
   .setup-custom-colors { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:8px; }
   .setup-custom-colors input[type=color] { width:32px; height:32px; padding:2px; border-radius:50%; border:1px solid var(--border2); background:var(--card); cursor:pointer; }
   .setup-color-dot { width:22px; height:22px; padding:0!important; border-radius:50%!important; border:2px solid var(--card)!important; box-shadow:0 0 0 1px var(--border)!important; cursor:pointer; }
@@ -156,6 +156,11 @@ export const ONBOARDING_HTML = String.raw`
 `;
 
 export const ONBOARDING_JS = String.raw`
+  function setupCharacterHtml(name, accent, className) {
+    var shapes = { orb: 'blob', block: 'squircle', tip: 'drop', hexa: 'cloud', nova: 'triangle', dia: 'pill', penta: 'blob', luna: 'cloud', plus: 'squircle', pill: 'pill' };
+    var color = /^#[0-9a-f]{6}$/i.test(accent || '') ? String(accent).toLowerCase() : '';
+    return '<agent-avatar class="cw-char ' + className + '" shape="' + (shapes[name] || 'blob') + '" expression="idle"' + (color ? ' accent="' + color + '"' : '') + ' data-character="' + (shapes[name] ? name : 'orb') + '" aria-hidden="true"></agent-avatar>';
+  }
   var SETUP_ICONS = {
     pick: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 13.5v7M14 17h7"/>',
     team: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3.5"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a3.5 3.5 0 0 1 0 6.75"/>',
@@ -346,20 +351,6 @@ export const ONBOARDING_JS = String.raw`
     ['dot-pill', 'Pill (Rose)']
   ];
   var SETUP_COLOR_SWATCHES = [['Coral', '#ff6b57'], ['Blue', '#4c7df0'], ['Amber', '#eab308'], ['Mint', '#3fd68f'], ['Violet', '#9c6df2'], ['Teal', '#29b7ad'], ['Orange', '#f39b52'], ['Indigo', '#4f6396'], ['Lime', '#7ccf35'], ['Rose', '#e66ca9']];
-  function setupCharFilter(shape, color) {
-    if (typeof cwCharacterFilter === 'function') return cwCharacterFilter({ shape: shape, color: color }, shape);
-    var base = SETUP_SHAPE_COLORS[shape];
-    if (!base || !/^#[0-9a-f]{6}$/i.test(color || '') || color.toLowerCase() === base) return '';
-    var rgb = function (hex) { return [1, 3, 5].map(function (i) { return parseInt(hex.slice(i, i + 2), 16); }); };
-    var hue = function (c) {
-      var v = rgb(c).map(function (n) { return n / 255; }), hi = Math.max.apply(Math, v), lo = Math.min.apply(Math, v), d = hi - lo;
-      if (!d) return 0;
-      return ((hi === v[0] ? (v[1] - v[2]) / d : hi === v[1] ? (v[2] - v[0]) / d + 2 : (v[0] - v[1]) / d + 4) * 60 + 360) % 360;
-    };
-    var t = rgb(color), s = rgb(base), th = Math.max.apply(Math, t), tl = Math.min.apply(Math, t), sh = Math.max.apply(Math, s), sl = Math.min.apply(Math, s);
-    var sat = th ? (th - tl) / th : 0, ssat = sh ? (sh - sl) / sh : 1;
-    return 'hue-rotate(' + Math.round(hue(color) - hue(base)) + 'deg) saturate(' + Math.min(2, ssat ? sat / ssat : 1).toFixed(2) + ') brightness(' + Math.max(0.25, Math.min(1.8, sh ? th / sh : 1)).toFixed(2) + ')';
-  }
   function buildSetupCustomAgent(draft) {
     var d = draft || {};
     var name = String(d.name || '').trim();
@@ -455,9 +446,9 @@ export const ONBOARDING_JS = String.raw`
                 var shape = opt[0];
                 var charName = shape.replace(/^dot-/, '');
                 var label = String(opt[1]).split(' ')[0];
-                var charFilter = activeShape === shape ? setupCharFilter(shape, activeColor) : '';
+                var charAccent = activeShape === shape ? activeColor : (SETUP_SHAPE_COLORS[shape] || '');
                 return '<button type="button" class="setup-char-pick" data-setup-char="' + shape + '" aria-pressed="' + (activeShape === shape) + '">' +
-                  '<img src="/characters/' + esc(charName) + '.png?v=opendots1" alt="" width="36" height="36" loading="lazy"' + (charFilter ? ' style="filter:' + esc(charFilter) + '"' : '') + '>' +
+                  setupCharacterHtml(charName, charAccent, 'setup-char-avatar') +
                   '<span>' + esc(label) + '</span>' +
                 '</button>';
               }).join('') +
@@ -483,7 +474,7 @@ export const ONBOARDING_JS = String.raw`
     var teamBanner = mode === 'team'
       ? '<div class="setup-team-banner"><div><b>Complete 10-Agent Pikpam Team</b><small>All 10 Pikpam specialists below will be created together with a shared <strong>Pikpam Team</strong> room coordinated by P.A.</small></div><div class="setup-team-roster-strip" aria-hidden="true">' + PIKPAM_READY_AGENTS.map(function (agent) {
           var charName = String(agent.avatar.shape || 'dot-orb').replace(/^dot-/, '');
-          return '<img src="/characters/' + esc(charName) + '.png?v=opendots1" alt="" width="28" height="28" loading="lazy">';
+          return setupCharacterHtml(charName, agent.avatar && agent.avatar.color, 'setup-roster-avatar');
         }).join('') + '</div></div>'
       : '<div class="setup-agents-toolbar"><span class="setup-agents-count">' + setupIconSvg('team') + '<span>' + selected.length + ' of ' + PIKPAM_READY_AGENTS.length + ' Pikpam agents selected</span></span><div><button type="button" class="btn ghost" id="setupSelectAllAgents" style="min-height:30px;padding:4px 12px">Select all 10</button><button type="button" class="btn ghost" id="setupStarterAgents" style="min-height:30px;padding:4px 12px">Starter 3</button></div></div>';
     var gridHtml = '<div class="setup-agent-grid" id="setupAgentGrid">' + PIKPAM_READY_AGENTS.map(function (agent, idx) {
@@ -492,7 +483,7 @@ export const ONBOARDING_JS = String.raw`
       var tint = agent.avatar && agent.avatar.color ? agent.avatar.color : '#5ba8ff';
       return '<button type="button" class="setup-agent-card' + (isPicked ? ' is-selected' : '') + '" id="setupAgent' + idx + '" data-setup-agent-idx="' + idx + '" aria-pressed="' + isPicked + '" style="--agent-tint:' + esc(tint) + '">' +
         '<span class="setup-agent-ava-wrap" aria-hidden="true">' +
-          '<img src="/characters/' + esc(charName) + '.png?v=opendots1" alt="" width="44" height="44" loading="lazy">' +
+          setupCharacterHtml(charName, tint, 'setup-agent-avatar') +
           '<span class="setup-agent-role-badge">' + setupIconSvg(agent.icon || 'crown') + '</span>' +
         '</span>' +
         '<span class="setup-agent-card-body">' +
@@ -624,8 +615,8 @@ export const ONBOARDING_JS = String.raw`
       root.querySelectorAll('[data-setup-char]').forEach(function (other) {
         var pressed = other.getAttribute('data-setup-char') === shape;
         other.setAttribute('aria-pressed', String(pressed));
-        var img = typeof other.querySelector === 'function' ? other.querySelector('img') : null;
-        if (img && img.style) img.style.filter = pressed ? setupCharFilter(shape, color) : '';
+        var avatar = typeof other.querySelector === 'function' ? other.querySelector('agent-avatar') : null;
+        if (avatar && avatar.setAttribute) avatar.setAttribute('accent', pressed ? color : (SETUP_SHAPE_COLORS[other.getAttribute('data-setup-char')] || color));
       });
     }
     root.querySelectorAll('[data-setup-char]').forEach(function (btn) {

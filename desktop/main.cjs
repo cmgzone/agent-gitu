@@ -821,6 +821,7 @@ function createMainWindow() {
   registerPhoneAccess(themedWindow.webContents, appUrl, phoneAccessStatus, () => allowPhoneAccess(true));
   registerCloudAgent(themedWindow.webContents, cloudAgentManager);
   dockManager.registerMainWindowIpc(themedWindow.webContents);
+  dockManager.registerHostHudCompatIpc(themedWindow.webContents);
   themedWindow.webContents.ipc.on('gitu:theme', (event, theme) => {
     if (themedWindow.isDestroyed() || event.senderFrame !== themedWindow.webContents.mainFrame) return;
     if (theme !== 'light' && theme !== 'dark') return;

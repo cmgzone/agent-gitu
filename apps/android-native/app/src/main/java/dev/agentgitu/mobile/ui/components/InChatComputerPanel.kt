@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.agentgitu.mobile.data.model.AgentComputerStatus
+import dev.agentgitu.mobile.data.model.HostDesktopStatus
 import dev.agentgitu.mobile.data.model.Teammate
 import dev.agentgitu.mobile.ui.theme.LocalStitchPalette
 
@@ -229,11 +230,15 @@ fun InChatComputerPanel(
     handoffReason: String,
     computerViewUrl: String,
     serverBrowserViewUrl: String,
+    hostDesktopViewUrl: String = "",
+    hostDesktopStatus: HostDesktopStatus? = null,
+    hostDesktopBusy: Boolean = false,
     authHeaders: Map<String, String>,
     onSyncCookies: (WebView) -> Unit,
     onAction: (action: String) -> Unit,
     onLaunchApp: (app: String) -> Unit,
     onServerBrowserControl: (action: String) -> Unit,
+    onHostDesktopAction: ((action: String) -> Unit)? = null,
     onExpandFullscreen: () -> Unit,
     onClose: (() -> Unit)? = null,
     screenHeight: Dp = 320.dp,
@@ -241,20 +246,31 @@ fun InChatComputerPanel(
 ) {
     val s = LocalStitchPalette.current
     val isHost = computer?.useHostComputer ?: teammate.useHostComputer
+    val hd = computer?.hostDesktop ?: hostDesktopStatus
+    val isNativeLaptop = isHost && (computer?.isNativeLaptop == true || hd?.supported == true) && hostDesktopViewUrl.isNotBlank()
+    val isLaptopEnabled = hd?.enabled != false
+    val isLaptopActive = isNativeLaptop && isLaptopEnabled && (hd?.active == true || computer?.state == "running")
+    val isLaptopPaused = isNativeLaptop && hd?.control == "user"
+    val isLaptopYielding = isNativeLaptop && !isLaptopPaused && hd?.yielding == true
+    val effectiveBusy = busy || hostDesktopBusy
+
     val stateLabel = computer?.state ?: if (isHost) "browser" else "stopped"
     val isRunning = !isHost && stateLabel == "running"
     val isStarting = !isHost && stateLabel == "starting"
     val isSleeping = !isHost && stateLabel == "sleeping"
-    val isUserControl = !isHost && computer?.control == "user"
+    val isUserControl = (!isHost && computer?.control == "user") || isLaptopPaused
     val effectiveHandoff = handoffActive || isUserControl || !computer?.handoff?.reason.isNullOrBlank()
     val effectiveReason = handoffReason.ifBlank {
-        computer?.handoff?.reason.orEmpty()
+        hd?.pausedReason ?: computer?.handoff?.reason.orEmpty()
     }.ifBlank {
-        if (isUserControl) "You have control. Return to ${teammate.name} when you are finished."
-        else "The agent is waiting for you on the computer."
+        when {
+            isLaptopPaused -> "Laptop control is paused. Resume when ready."
+            isUserControl -> "You have control. Return to ${teammate.name} when you are finished."
+            else -> "The agent is waiting for you on the computer."
+        }
     }
 
-    var reloadNonce by remember(teammate.id, isHost, isRunning) { mutableIntStateOf(0) }
+    var reloadNonce by remember(teammate.id, isHost, isNativeLaptop, isLaptopActive, isRunning) { mutableIntStateOf(0) }
     var serverBrowserUserControl by remember(teammate.id) { mutableStateOf(false) }
 
     val agentAccent = remember(teammate) {
@@ -304,7 +320,11 @@ fun InChatComputerPanel(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = if (isHost) "${teammate.name} · Browser" else "${teammate.name} · Computer",
+                            text = when {
+                                isNativeLaptop -> "${teammate.name} · My Laptop"
+                                isHost -> "${teammate.name} · Browser"
+                                else -> "${teammate.name} · Computer"
+                            },
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = s.onSurface,
                             maxLines = 1,
@@ -316,7 +336,10 @@ fun InChatComputerPanel(
                                 .clip(CircleShape)
                                 .background(
                                     when {
-                                        isRunning || isHost -> s.success
+                                        isNativeLaptop && !isLaptopEnabled -> s.outline
+                                        isLaptopPaused -> s.warning
+                                        isLaptopYielding -> s.tertiary
+                                        isLaptopActive || isRunning || isHost -> s.success
                                         isStarting -> s.warning
                                         isSleeping -> s.tertiary
                                         else -> s.outline
@@ -326,6 +349,11 @@ fun InChatComputerPanel(
                     }
                     Text(
                         text = when {
+                            isNativeLaptop && !isLaptopEnabled -> "Turned off in Settings"
+                            isLaptopPaused -> "Paused · Tap Resume when ready"
+                            isLaptopYielding -> "Waiting while mouse moves…"
+                            isLaptopActive -> hd?.lastAction?.summary?.takeIf { it.isNotBlank() } ?: "Live laptop screen · Shared"
+                            isNativeLaptop -> "Standby · Tap Watch laptop to view"
                             isHost -> "Interactive workspace browser"
                             isRunning && isUserControl -> "Live · You have control"
                             isRunning -> "Live · Shared desktop"
@@ -341,7 +369,7 @@ fun InChatComputerPanel(
                     )
                 }
 
-                if (isRunning || isHost) {
+                if (isRunning || isLaptopActive || (isHost && !isNativeLaptop)) {
                     StitchCircleIconButton(
                         icon = Icons.Default.Refresh,
                         contentDescription = "Reload screen",
@@ -370,7 +398,7 @@ fun InChatComputerPanel(
 
             // Handoff Banner ("Your turn")
             AnimatedVisibility(
-                visible = effectiveHandoff && !isHost,
+                visible = effectiveHandoff && (!isHost || isLaptopPaused),
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically(),
             ) {
@@ -407,6 +435,76 @@ fun InChatComputerPanel(
 
             // Live Interactive Viewport OR Lifecycle Placeholder
             when {
+                isNativeLaptop && isLaptopActive -> {
+                    AuthenticatedInteractiveWebView(
+                        url = hostDesktopViewUrl,
+                        authHeaders = authHeaders,
+                        onSyncCookies = onSyncCookies,
+                        reloadNonce = reloadNonce,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(screenHeight),
+                    )
+                }
+                isNativeLaptop && !isLaptopEnabled -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(s.surfaceContainerLow)
+                            .padding(horizontal = 18.dp, vertical = 22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DesktopWindows,
+                            contentDescription = null,
+                            tint = s.onSurfaceVariant,
+                            modifier = Modifier.size(30.dp),
+                        )
+                        Text(
+                            text = "Computer control is turned off in Settings.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = s.onSurfaceVariant,
+                        )
+                    }
+                }
+                isNativeLaptop -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(s.surfaceContainerLow)
+                            .padding(horizontal = 18.dp, vertical = 22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (effectiveBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(28.dp),
+                                strokeWidth = 2.5.dp,
+                                color = agentAccent,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.DesktopWindows,
+                                contentDescription = null,
+                                tint = agentAccent,
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
+                        Text(
+                            text = "View and control your live Windows laptop screen directly from mobile (no Docker required).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = s.onSurfaceVariant,
+                        )
+                        StitchPrimaryButton(
+                            text = if (effectiveBusy) "Connecting…" else "Watch laptop",
+                            icon = Icons.Default.PlayArrow,
+                            busy = effectiveBusy,
+                            enabled = !effectiveBusy,
+                            onClick = { onHostDesktopAction?.invoke("start") },
+                        )
+                    }
+                }
                 isHost -> {
                     AuthenticatedInteractiveWebView(
                         url = serverBrowserViewUrl,
@@ -488,7 +586,60 @@ fun InChatComputerPanel(
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (isHost) {
+                if (isNativeLaptop) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (!isLaptopEnabled) {
+                            ComputerActionChip(
+                                label = "Turned off in Settings",
+                                icon = Icons.Default.Block,
+                                enabled = false,
+                                onClick = {},
+                            )
+                        } else if (isLaptopActive) {
+                            ComputerActionChip(
+                                label = if (isLaptopPaused) "Resume" else "Pause",
+                                icon = if (isLaptopPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                highlighted = isLaptopPaused,
+                                accent = agentAccent,
+                                enabled = !effectiveBusy,
+                                onClick = { onHostDesktopAction?.invoke(if (isLaptopPaused) "resume" else "pause") },
+                            )
+                            ComputerActionChip(
+                                label = "Stop",
+                                icon = Icons.Default.Stop,
+                                danger = true,
+                                enabled = !effectiveBusy,
+                                onClick = { onHostDesktopAction?.invoke("stop") },
+                            )
+                        } else {
+                            ComputerActionChip(
+                                label = "Watch laptop",
+                                icon = Icons.Default.PlayArrow,
+                                highlighted = true,
+                                accent = agentAccent,
+                                enabled = !effectiveBusy,
+                                onClick = { onHostDesktopAction?.invoke("start") },
+                            )
+                        }
+                        ComputerActionChip(
+                            label = "Fullscreen",
+                            icon = Icons.Default.OpenInFull,
+                            onClick = onExpandFullscreen,
+                        )
+                        ComputerActionChip(
+                            label = "Use private desktop",
+                            icon = Icons.Default.DesktopWindows,
+                            enabled = !effectiveBusy,
+                            onClick = { onAction("use-private") },
+                        )
+                    }
+                } else if (isHost) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

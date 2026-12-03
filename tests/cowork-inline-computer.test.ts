@@ -164,4 +164,16 @@ describe('side-docked computer',()=>{
     await f.context.cwOpenBrowser('gitu');
     expect(f.nodes.cwInlineComputer).toBeUndefined();
   });
+  it('shows live host laptop screen preview when GUI desktop tools run in My computer mode',()=>{
+    const f=fixture();
+    f.agent.useHostComputer=true;
+    f.cw.busy=true;
+    f.cw.progresses=[{agentId:'gitu',tool:'desktop_screenshot'}];
+    f.context.cwRenderComputerActivity();
+    const card=f.nodes.cwInlineComputer;
+    expect(card).toBeDefined();
+    expect(card.attrs['data-browser']).toBe('false');
+    expect(f.frames[0].src).toBe('/api/host-desktop/view?preview=1&agentId=gitu');
+    expect(card.querySelector('[data-computer-eyebrow]').textContent).toBe('Agent Gitu · My Laptop');
+  });
 });

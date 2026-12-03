@@ -64,6 +64,9 @@ export const COWORK_COMPUTER_CSS = String.raw`
   .cw-desktop-standby-mark { width:62px; height:62px; border-radius:18px; display:grid; place-items:center; background:linear-gradient(155deg,#142B62,#071127); border:1px solid rgba(58,120,255,.38); box-shadow:0 18px 40px -12px rgba(21,154,245,.48); margin-bottom:4px; }
   .cw-desktop-standby-mark img { width:44px; height:44px; border-radius:11px; display:block; }
   .cw-desktop-standby strong { font-size:15px; font-weight:600; color:#F4F8FF; letter-spacing:-.01em; }
+  .cw-desktop-scope-wrap { display:inline-flex; align-items:center; gap:6px; max-width:280px; }
+  .cw-desktop-scope-select { min-width:140px; max-width:220px; height:32px; padding:0 8px; border:1px solid var(--border2); border-radius:10px; background:var(--card); color:var(--text); font:inherit; font-size:12px; font-weight:500; }
+  .cw-desktop-handoff .btn { margin-left:auto; flex:none; }
   .cw-desktop-dialog .cw-desktop-placeholder { padding:0; margin:0; color:#9db2d4; font-size:13px; line-height:1.6; max-width:440px; }
   .cw-desktop-dialog .cw-desktop-handoff { display:flex; align-items:center; gap:10px; padding:8px 16px; background:linear-gradient(90deg,color-mix(in srgb,#159AF5 16%,var(--card2)),color-mix(in srgb,#315CFF 10%,var(--card2))); border-bottom:1px solid color-mix(in srgb,#159AF5 28%,var(--border)); color:var(--text); font-size:12.5px; }
   .cw-desktop-dialog .cw-desktop-handoff b { color:#159AF5; font-weight:700; margin-right:0; flex:none; }
@@ -136,14 +139,16 @@ export const COWORK_COMPUTER_JS = String.raw`
       var computer=(cw.computers||[]).find(function(item){return item&&item.agentId===agent.id;});
       var request=(cw.requests||[]).find(function(item){return item&&item.agentId===agent.id&&item.conversationId===conv.id&&item.desktopHandoff&&item.status==='open';});
       var handoff=!!request;
-      var action=progress.find(function(item){return item.agentId===agent.id&&!agent.useHostComputer&&/^(desktop_input|desktop_screenshot)$/.test(item.tool||'');});
+      var action=progress.find(function(item){return item.agentId===agent.id&&/^(desktop_input|desktop_screenshot)$/.test(item.tool||'');});
       if(action)seen.agents[agent.id]=true;
-      var pinned=cw.inlineBrowser&&cw.inlineBrowser.agentId===agent.id&&cw.inlineBrowser.conversationId===conv.id;
-      if(agent.useHostComputer&&!pinned&&cw.browserDismissed===conv.id+':'+String(cw.generation||0)+':'+agent.id)return null;
+      var pinned=Boolean(cw.inlineBrowser&&cw.inlineBrowser.agentId===agent.id&&cw.inlineBrowser.conversationId===conv.id);
+      if(agent.useHostComputer&&!pinned&&!handoff&&cw.browserDismissed===conv.id+':'+String(cw.generation||0)+':'+agent.id)return null;
       var dismissKey=cwComputerDismissKey(conv.id,cw.generation,agent.id,request);
-      if(!pinned&&!agent.useHostComputer&&cw.computerDockDismissed===dismissKey)return null;
+      if(!pinned&&cw.computerDockDismissed===dismissKey)return null;
       if(!handoff&&!pinned&&!(cw.busy&&seen.agents[agent.id]))return null;
-      return {agent:agent,computer:computer,handoff:handoff,dismissKey:dismissKey,reason:request&&request.detail||computer&&computer.handoff&&computer.handoff.reason||'',live:!agent.useHostComputer&&computer&&computer.state==='running'};
+      var browserMode=Boolean(agent.useHostComputer&&pinned);
+      var hostScreen=Boolean(agent.useHostComputer&&!browserMode);
+      return {agent:agent,computer:computer,handoff:handoff,browserMode:browserMode,hostScreen:hostScreen,dismissKey:dismissKey,reason:request&&request.detail||computer&&computer.handoff&&computer.handoff.reason||'',live:browserMode||(hostScreen&&(!computer||computer.state!=='unavailable'))||(!agent.useHostComputer&&computer&&computer.state==='running')};
     }).filter(Boolean);
   }
   function cwRenderComputerActivity() {
@@ -157,20 +162,20 @@ export const COWORK_COMPUTER_JS = String.raw`
     if(!host||!activity){if(card)card.remove();return;}
     if(!card){
       card=document.createElement('section');card.id='cwInlineComputer';card.className='cw-computer-dock';card.setAttribute('aria-label','Computer activity');card.setAttribute('data-cwentrance','computer-'+(cw.computerCardRevision=(cw.computerCardRevision||0)+1));
-      card.innerHTML='<header><span class="cw-computer-brand"><img class="cw-computer-brand-mark" src="/brand/agent-gitu-mark.svg" alt="" width="24" height="24"><i class="cw-computer-live-dot" aria-hidden="true"></i></span><div><span class="cw-computer-eyebrow" data-computer-eyebrow>Agent Gitu · Computer</span><strong data-computer-title></strong><p data-computer-description></p></div><button type="button" data-expand-computer>'+cwIcon('panel')+'<span>Expand</span></button><button type="button" data-close-browser>Close</button></header><div class="cw-computer-preview" data-computer-preview hidden></div><footer class="cw-computer-foot" data-computer-foot hidden><span class="cw-computer-foot-status"><i aria-hidden="true"></i><span data-foot-label>Live stream · Read-only preview</span></span><button type="button" data-foot-open>'+cwIcon('monitor')+'<span>Open desktop</span></button></footer>';
+      card.innerHTML='<header><span class="cw-computer-brand"><img class="cw-computer-brand-mark" src="/brand/agent-gitu-mark.svg" alt="" width="24" height="24"><i class="cw-computer-live-dot" aria-hidden="true"></i></span><div><span class="cw-computer-eyebrow" data-computer-eyebrow>Agent Gitu · Computer</span><strong data-computer-title></strong><p data-computer-description></p></div><button type="button" data-expand-computer>'+cwIcon('panel')+'<span>Expand</span></button><button type="button" data-close-browser>Close</button></header><div class="cw-computer-preview" data-computer-preview hidden></div><footer class="cw-computer-foot" data-computer-foot hidden><span class="cw-computer-foot-status"><i aria-hidden="true"></i><span data-foot-label>Live stream · Read-only preview</span></span><span class="cw-desktop-group"><button type="button" data-foot-hud hidden><span>Live Bar</span></button><button type="button" data-foot-open>'+cwIcon('monitor')+'<span>Open desktop</span></button></span></footer>';
       host.appendChild(card);
     }
-    var eyebrow=card.querySelector('[data-computer-eyebrow]'),title=card.querySelector('[data-computer-title]'),description=card.querySelector('[data-computer-description]'),expand=card.querySelector('[data-expand-computer]'),preview=card.querySelector('[data-computer-preview]'),foot=card.querySelector('[data-computer-foot]'),footLabel=card.querySelector('[data-foot-label]'),footOpen=card.querySelector('[data-foot-open]');
+    var eyebrow=card.querySelector('[data-computer-eyebrow]'),title=card.querySelector('[data-computer-title]'),description=card.querySelector('[data-computer-description]'),expand=card.querySelector('[data-expand-computer]'),preview=card.querySelector('[data-computer-preview]'),foot=card.querySelector('[data-computer-foot]'),footLabel=card.querySelector('[data-foot-label]'),footOpen=card.querySelector('[data-foot-open]'),footHud=card.querySelector('[data-foot-hud]');
     if(typeof cwThemeElement==='function')cwThemeElement(card,activity.agent);
-    var browser=!!activity.agent.useHostComputer,modalOpen=Boolean(cw.desktopSession&&cw.desktopSession.agentId===activity.agent.id);
+    var browser=Boolean(activity.browserMode),hostScreen=Boolean(activity.hostScreen),modalOpen=Boolean(cw.desktopSession&&cw.desktopSession.agentId===activity.agent.id);
     card.setAttribute('data-handoff',String(!!activity.handoff));
     card.setAttribute('data-browser',String(browser));
     card.setAttribute('data-live',String(!!(browser||activity.live)));
     card.setAttribute('data-modal-open',String(modalOpen));
     if(!browser&&card.classList)card.classList.remove('cw-browser-expanded');
-    eyebrow.textContent=browser?'Agent Gitu · Browser':'Agent Gitu · Computer';
-    title.textContent=activity.handoff?'Your turn · '+activity.agent.name:activity.agent.name+' is using the computer';
-    description.textContent=activity.handoff?(activity.reason||'The agent is waiting for you. Open the computer to continue.'):(browser?'Working with the browser and workspace on this computer.':'Live desktop preview · Open desktop to take control.');
+    eyebrow.textContent=browser?'Agent Gitu · Browser':hostScreen?'Agent Gitu · My Laptop':'Agent Gitu · Computer';
+    title.textContent=activity.handoff?'Your turn · '+activity.agent.name:hostScreen?activity.agent.name+' · Laptop Screen':activity.agent.name+' is using the computer';
+    description.textContent=activity.handoff?(activity.reason||'The agent is waiting for you. Open the computer to continue.'):(browser?'Working with the browser and workspace on this computer.':hostScreen?'Live screen · Use your mouse anytime — agent waits & continues.':'Live desktop preview · Open desktop to take control.');
     description.title=description.textContent;
     var close=card.querySelector('[data-close-browser]');
     close.hidden=false;
@@ -198,11 +203,20 @@ export const COWORK_COMPUTER_JS = String.raw`
     };
     if(foot){
       foot.hidden=browser;
-      if(footLabel)footLabel.textContent=activity.handoff?'Waiting for your input':(activity.live?'Live stream · Read-only preview':'Desktop activity');
-      if(footOpen)footOpen.onclick=function(){cwOpenDesktop(activity.agent.id);};
+      if(footLabel)footLabel.textContent=activity.handoff?'Paused · Your turn':hostScreen?'Live laptop screen · Auto-yield active':(activity.live?'Live stream · Read-only preview':'Desktop activity');
+      if(footOpen){
+        var footOpenSpan=footOpen.querySelector('span');
+        if(footOpenSpan)footOpenSpan.textContent=hostScreen?'Open screen':'Open desktop';
+        footOpen.onclick=function(){cwOpenDesktop(activity.agent.id);};
+      }
+      if(footHud){
+        var hudBridge=typeof window!=='undefined'&&window.gituDesktop&&window.gituDesktop.hostHud;
+        footHud.hidden=!hostScreen||!hudBridge;
+        footHud.onclick=function(){if(hudBridge)void hudBridge.open({minimizeMain:true,agentId:activity.agent.id,agentName:activity.agent.name,conversationId:conv.id});};
+      }
     }
-    var source=browser?'/api/server-browser/'+encodeURIComponent(activity.agent.id)+'/view':activity.live&&!(cw.desktopSession&&cw.desktopSession.agentId===activity.agent.id)?'/api/cowork/agents/'+encodeURIComponent(activity.agent.id)+'/computer/view?preview=1':null;
-    if(preview._source!==source){preview.replaceChildren();preview._source=source;if(source){var frame=document.createElement('iframe');frame.src=source;frame.title=activity.agent.name+(browser?' browser':' live computer preview');frame.tabIndex=browser?0:-1;preview.appendChild(frame);}}
+    var source=browser?'/api/server-browser/'+encodeURIComponent(activity.agent.id)+'/view':hostScreen&&!(cw.desktopSession&&cw.desktopSession.agentId===activity.agent.id)?'/api/host-desktop/view?preview=1&agentId='+encodeURIComponent(activity.agent.id):activity.live&&!(cw.desktopSession&&cw.desktopSession.agentId===activity.agent.id)?'/api/cowork/agents/'+encodeURIComponent(activity.agent.id)+'/computer/view?preview=1':null;
+    if(preview._source!==source){preview.replaceChildren();preview._source=source;if(source){var frame=document.createElement('iframe');frame.src=source;frame.title=activity.agent.name+(browser?' browser':hostScreen?' live laptop screen':' live computer preview');frame.tabIndex=browser?0:-1;preview.appendChild(frame);}}
     preview.hidden=!source;
   }
 `;

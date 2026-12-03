@@ -24,6 +24,11 @@ contextBridge.exposeInMainWorld('gituDesktop', {
     openChat: (payload) => ipcRenderer.invoke('gitu:dock:open-chat', payload),
     refresh: () => ipcRenderer.invoke('gitu:dock:refresh'),
   },
+  hostHud: {
+    open: (payload) => ipcRenderer.invoke('gitu:host-hud:open', payload),
+    close: () => ipcRenderer.invoke('gitu:host-hud:close'),
+    status: () => ipcRenderer.invoke('gitu:host-hud:status'),
+  },
 });
 
 // The main process validates the sender for both appearance and sign-in.

@@ -326,6 +326,51 @@ fun SettingsScreen(
                 )
                 HorizontalDivider(color = s.outlineVariant)
 
+                // Row 3b: Native Computer Control
+                val hdSet = state.hostDesktopSettings
+                PreferenceRow(
+                    title = "Control my computer",
+                    subtitle = when {
+                        !hdSet.supported -> "Available when paired with a Windows desktop host"
+                        hdSet.enabled -> "Agents can view & operate your laptop automatically"
+                        else -> "Turned off — agents cannot access your screen or cursor"
+                    },
+                    trailing = {
+                        Switch(
+                            checked = hdSet.enabled,
+                            enabled = hdSet.supported && !state.hostDesktopBusy,
+                            onCheckedChange = { vm.updateHostDesktopSettings(enabled = it) },
+                        )
+                    },
+                )
+                if (hdSet.supported && hdSet.enabled) {
+                    HorizontalDivider(color = s.outlineVariant)
+                    PreferenceRow(
+                        title = "Live controls in Agent Dock",
+                        subtitle = "Show Pause, Stop, Voice & Typing controls on the desktop dock",
+                        trailing = {
+                            Switch(
+                                checked = hdSet.autoOpenLiveBar,
+                                enabled = !state.hostDesktopBusy,
+                                onCheckedChange = { vm.updateHostDesktopSettings(autoOpenLiveBar = it) },
+                            )
+                        },
+                    )
+                    HorizontalDivider(color = s.outlineVariant)
+                    PreferenceRow(
+                        title = "Yield while mouse moves",
+                        subtitle = "Pause briefly while you use the cursor and resume automatically",
+                        trailing = {
+                            Switch(
+                                checked = hdSet.mouseYield,
+                                enabled = !state.hostDesktopBusy,
+                                onCheckedChange = { vm.updateHostDesktopSettings(mouseYield = it) },
+                            )
+                        },
+                    )
+                }
+                HorizontalDivider(color = s.outlineVariant)
+
                 // Row 4: Theme Switcher
                 Column(
                     modifier = Modifier.padding(14.dp),

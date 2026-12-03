@@ -193,12 +193,60 @@
     background: var(--item-bg);
     transform: none;
   }
+  .live-controls[hidden] { display: none; }
+  .live-controls {
+    display: grid;
+    grid-template-columns: repeat(2, 22px);
+    gap: 4px;
+    padding: 4px;
+    border-radius: 13px;
+    background: var(--item-bg);
+    border: 1px solid var(--border);
+  }
+  body[data-edge="bottom"] .live-controls {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+  }
+  .live-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    transition: background 0.14s, transform 0.14s, color 0.14s;
+  }
+  .live-btn:hover { background: var(--item-hover); transform: scale(1.06); }
+  .live-btn svg { width: 13px; height: 13px; }
+  .live-btn.resume { background: rgba(34, 197, 94, 0.22); color: #4ade80; border-color: rgba(34, 197, 94, 0.5); }
+  .live-btn.pause { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border-color: rgba(245, 158, 11, 0.45); }
+  .live-btn.stop { color: #f87171; }
+  .live-btn.stop:hover { background: rgba(239, 68, 68, 0.22); }
+  .live-btn.voice { color: #38bdf8; }
   svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 </style>
 </head>
 <body data-edge="right">
   <div id="dock" class="dock" role="toolbar" aria-label="Agent Gitu Dock">
     <div id="slots" class="slots"></div>
+    <div id="liveControls" class="live-controls" hidden>
+      <button id="liveToggleBtn" class="live-btn pause" type="button" title="Pause agent"></button>
+      <button id="liveStopBtn" class="live-btn stop" type="button" title="Stop agent">
+        <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></svg>
+      </button>
+      <button id="liveVoiceBtn" class="live-btn voice" type="button" title="Live Voice in Quick Chat">
+        <svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+      </button>
+      <button id="liveTypeBtn" class="live-btn" type="button" title="Type command to agent">
+        <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      </button>
+    </div>
     <div class="divider"></div>
     <button id="addBtn" class="ctrl" type="button" title="Add or manage agent shortcuts (+)">
       <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
@@ -214,6 +262,11 @@
 (function () {
   const dockEl = document.getElementById('dock');
   const slotsEl = document.getElementById('slots');
+  const liveControlsEl = document.getElementById('liveControls');
+  const liveToggleBtn = document.getElementById('liveToggleBtn');
+  const liveStopBtn = document.getElementById('liveStopBtn');
+  const liveVoiceBtn = document.getElementById('liveVoiceBtn');
+  const liveTypeBtn = document.getElementById('liveTypeBtn');
   const addBtn = document.getElementById('addBtn');
   const appBtn = document.getElementById('appBtn');
   const collapseBtn = document.getElementById('collapseBtn');
@@ -224,8 +277,23 @@
     prefs: { edge: 'right', collapsed: false, includeCodingShortcut: true },
     theme: 'dark',
     target: { mode: 'chat', agentId: '' },
+    hostDesktop: null,
     codingSprite: '',
   };
+
+  function renderLiveControls() {
+    if (!liveControlsEl) return;
+    const hd = state.hostDesktop;
+    const visible = Boolean(hd && (hd.active || hd.control === 'user'));
+    liveControlsEl.hidden = !visible;
+    if (!visible) return;
+    const paused = hd.control === 'user';
+    liveToggleBtn.className = 'live-btn ' + (paused ? 'resume' : 'pause');
+    liveToggleBtn.title = paused ? 'Resume agent' : (hd.yielding ? 'Waiting for mouse (click to Pause)' : 'Pause agent');
+    liveToggleBtn.innerHTML = paused
+      ? '<svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>'
+      : '<svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/></svg>';
+  }
 
   function applyThemeAndEdge() {
     document.documentElement.dataset.theme = state.theme === 'light' ? 'light' : 'dark';
@@ -299,6 +367,7 @@
       };
       slotsEl.appendChild(codeBtn);
     }
+    renderLiveControls();
 
     if (items.length === 0 && state.prefs && state.prefs.includeCodingShortcut === false) {
       const hint = document.createElement('button');
@@ -319,11 +388,37 @@
         if (Array.isArray(snap.pinnedAgents)) state.pinnedAgents = snap.pinnedAgents;
         if (snap.prefs) state.prefs = snap.prefs;
         if (snap.theme) state.theme = snap.theme;
+        if (snap.hostDesktop !== undefined) state.hostDesktop = snap.hostDesktop;
         if (snap.codingSprite) state.codingSprite = snap.codingSprite;
       }
     } catch {}
     render();
   }
+
+  function preferredLiveAgentId() {
+    return (state.hostDesktop && state.hostDesktop.lastAction && state.hostDesktop.lastAction.agentId)
+      || (state.target && state.target.agentId)
+      || (state.pinnedAgents && state.pinnedAgents[0] && state.pinnedAgents[0].id)
+      || (state.agents && state.agents[0] && state.agents[0].id)
+      || '';
+  }
+
+  liveToggleBtn.onclick = () => {
+    const paused = state.hostDesktop && state.hostDesktop.control === 'user';
+    void window.gituDock.hostControl({
+      action: paused ? 'resume' : 'pause',
+      reason: paused ? undefined : 'Paused from Agent Dock.',
+    });
+  };
+  liveStopBtn.onclick = () => {
+    void window.gituDock.hostStop({});
+  };
+  liveVoiceBtn.onclick = () => {
+    void window.gituDock.openChat({ mode: 'chat', agentId: preferredLiveAgentId(), voice: true });
+  };
+  liveTypeBtn.onclick = () => {
+    void window.gituDock.openChat({ mode: 'chat', agentId: preferredLiveAgentId(), focusInput: true });
+  };
 
   addBtn.onclick = () => void window.gituDock.openChat({ mode: 'manage' });
   appBtn.onclick = () => void window.gituDock.openMain({});
@@ -333,6 +428,10 @@
     if (next && next.prefs) state.prefs = next.prefs;
     if (next && next.theme) state.theme = next.theme;
     if (next && next.target) state.target = next.target;
+    if (next && next.hostDesktop !== undefined) {
+      state.hostDesktop = next.hostDesktop;
+      renderLiveControls();
+    }
     void refresh();
   });
 

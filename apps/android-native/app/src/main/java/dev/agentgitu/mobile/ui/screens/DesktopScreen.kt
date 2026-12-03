@@ -73,8 +73,16 @@ fun DesktopScreen(
                     text = selectedAgent?.let {
                         val comp = state.agentComputers[it.id]
                         val isHost = comp?.useHostComputer ?: it.useHostComputer
-                        if (isHost) "${it.name} • Workspace Browser"
-                        else "${it.name} • ${comp?.state?.replaceFirstChar { c -> c.uppercase() } ?: "Ready"}"
+                        val isLaptop = isHost && (comp?.isNativeLaptop == true || state.hostDesktopStatus?.supported == true || state.hostDesktopSettings.supported)
+                        val hd = comp?.hostDesktop ?: state.hostDesktopStatus
+                        when {
+                            isLaptop && hd?.enabled == false -> "${it.name} • Turned off in Settings"
+                            isLaptop && hd?.control == "user" -> "${it.name} • My Laptop (Paused)"
+                            isLaptop && hd?.active == true -> "${it.name} • My Laptop (Live)"
+                            isLaptop -> "${it.name} • My Laptop (Ready)"
+                            isHost -> "${it.name} • Workspace Browser"
+                            else -> "${it.name} • ${comp?.state?.replaceFirstChar { c -> c.uppercase() } ?: "Ready"}"
+                        }
                     } ?: "Private desktops & agent browser",
                     style = MaterialTheme.typography.labelSmall,
                     color = s.onSurfaceVariant,
@@ -168,11 +176,15 @@ fun DesktopScreen(
                             handoffReason = comp?.handoff?.reason.orEmpty(),
                             computerViewUrl = vm.agentComputerViewUrl(selectedAgent.id, preview = false),
                             serverBrowserViewUrl = vm.serverBrowserViewUrl(selectedAgent.id),
+                            hostDesktopViewUrl = vm.hostDesktopViewUrl(selectedAgent.id, preview = false),
+                            hostDesktopStatus = state.hostDesktopStatus,
+                            hostDesktopBusy = state.hostDesktopBusy,
                             authHeaders = vm.mediaAuthHeaders(),
                             onSyncCookies = { wv -> vm.syncCookiesForWebView(wv) },
                             onAction = { action -> vm.performComputerAction(selectedAgent.id, action) },
                             onLaunchApp = { app -> vm.launchComputerApp(selectedAgent.id, app) },
                             onServerBrowserControl = { action -> vm.performServerBrowserControl(selectedAgent.id, action) },
+                            onHostDesktopAction = { action -> vm.performHostDesktopAction(action, agentId = selectedAgent.id) },
                             onExpandFullscreen = { vm.openLiveDesktop(selectedAgent.id, selectedAgent.name) },
                             screenHeight = 360.dp,
                             modifier = Modifier.animateItem(),
@@ -188,8 +200,10 @@ fun DesktopScreen(
                     items(state.teammates, key = { "desktop_${it.id}" }) { ag ->
                         val comp = state.agentComputers[ag.id]
                         val isHost = comp?.useHostComputer ?: ag.useHostComputer
+                        val isLaptop = isHost && (comp?.isNativeLaptop == true || state.hostDesktopStatus?.supported == true || state.hostDesktopSettings.supported)
+                        val hd = comp?.hostDesktop ?: state.hostDesktopStatus
                         val isRunning = comp?.isRunning == true
-                        val isUserCtrl = comp?.isUserControl == true
+                        val isUserCtrl = comp?.isUserControl == true || (isLaptop && hd?.control == "user")
                         StitchCard(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -220,6 +234,11 @@ fun DesktopScreen(
                                     Text(ag.name, style = MaterialTheme.typography.titleSmall, color = s.onSurface)
                                     Text(
                                         text = when {
+                                            isLaptop && hd?.enabled == false -> "My Laptop • Turned off in Settings"
+                                            isLaptop && hd?.control == "user" -> "My Laptop • Paused by you"
+                                            isLaptop && hd?.yielding == true -> "My Laptop • Waiting for mouse"
+                                            isLaptop && hd?.active == true -> "My Laptop • Live screen"
+                                            isLaptop -> "My Laptop • Ready (zero Docker)"
                                             isHost -> "Workspace browser • Host mode"
                                             isUserCtrl -> "Your turn • User has control"
                                             isRunning -> "Running • Live shared desktop"

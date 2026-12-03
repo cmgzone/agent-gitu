@@ -14,6 +14,9 @@ contextBridge.exposeInMainWorld('gituDock', {
   readClipboard: () => ipcRenderer.invoke('gitu:dock:read-clipboard'),
   api: (path, method = 'GET', body) => ipcRenderer.invoke('gitu:dock:api', { path, method, body }),
   createAgent: (payload) => ipcRenderer.invoke('gitu:dock:create-agent', payload),
+  hostControl: (payload) => ipcRenderer.invoke('gitu:dock:host-control', payload),
+  hostTalk: (payload) => ipcRenderer.invoke('gitu:dock:host-talk', payload),
+  hostStop: (payload) => ipcRenderer.invoke('gitu:dock:host-stop', payload),
   onState: (listener) => {
     if (typeof listener !== 'function') return () => {};
     const handler = (_event, data) => listener(data);

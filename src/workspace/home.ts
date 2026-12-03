@@ -167,8 +167,16 @@ export interface WorkspaceSettings {
    *  during a Teacher Mode demonstration. Off by default: a password typed into
    *  the desktop would otherwise be written to disk and sent to the model. */
   coworkLearning?: { mode?: 'reactive' | 'proactive' | 'off'; consolidate?: boolean; review?: boolean; reviewEvery?: string; skillApproval?: boolean; teaching?: { captureKeys?: boolean } };
+  /** Native laptop screen & cursor control preferences. */
+  hostDesktop?: HostDesktopSettings;
   /** Maximum attachment/upload size in bytes, or null for Unlimited. */
   maxFileBytes?: number | null;
+}
+
+export interface HostDesktopSettings {
+  enabled?: boolean;
+  autoOpenLiveBar?: boolean;
+  mouseYield?: boolean;
 }
 
 export interface CustomProviderProfile {
@@ -259,6 +267,24 @@ function sanitizeCoworkLearning(value: unknown): WorkspaceSettings['coworkLearni
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function sanitizeHostDesktop(value: unknown): HostDesktopSettings | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const src = value as Record<string, unknown>;
+  const out: HostDesktopSettings = {};
+  if (typeof src['enabled'] === 'boolean') out.enabled = src['enabled'];
+  if (typeof src['autoOpenLiveBar'] === 'boolean') out.autoOpenLiveBar = src['autoOpenLiveBar'];
+  if (typeof src['mouseYield'] === 'boolean') out.mouseYield = src['mouseYield'];
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function resolveHostDesktopSettings(value?: HostDesktopSettings): Required<HostDesktopSettings> {
+  return {
+    enabled: value?.enabled !== false,
+    autoOpenLiveBar: value?.autoOpenLiveBar !== false,
+    mouseYield: value?.mouseYield !== false,
+  };
+}
+
 export function loadWorkspaceSettings(): WorkspaceSettings {
   const data = readJson<Record<string, unknown>>(settingsFile()) ?? {};
   const projectsPath = typeof data['projectsPath'] === 'string' && data['projectsPath'] ? String(data['projectsPath']) : undefined;
@@ -266,6 +292,7 @@ export function loadWorkspaceSettings(): WorkspaceSettings {
   const customProviders = sanitizeCustomProviders(data['customProviders']);
   const coworkLearning = sanitizeCoworkLearning(data['coworkLearning']);
   const autonomy = sanitizeAutonomy(data['autonomy']);
+  const hostDesktop = sanitizeHostDesktop(data['hostDesktop']);
   const maxFileBytes =
     data['maxFileBytes'] === null
       ? null
@@ -279,6 +306,7 @@ export function loadWorkspaceSettings(): WorkspaceSettings {
     ...(customProviders ? { customProviders } : {}),
     ...(coworkLearning ? { coworkLearning } : {}),
     ...(autonomy ? { autonomy } : {}),
+    ...(hostDesktop ? { hostDesktop } : {}),
     ...(maxFileBytes !== undefined ? { maxFileBytes } : {}),
   };
 }
@@ -309,6 +337,11 @@ export function updateWorkspaceSettings(patch: Partial<WorkspaceSettings>): Work
     const autonomy = sanitizeAutonomy(patch.autonomy);
     if (autonomy) merged.autonomy = autonomy;
     else delete merged.autonomy;
+  }
+  if ('hostDesktop' in patch) {
+    const hostDesktop = sanitizeHostDesktop(patch.hostDesktop);
+    if (hostDesktop) merged.hostDesktop = hostDesktop;
+    else delete merged.hostDesktop;
   }
   if ('maxFileBytes' in patch) {
     if (patch.maxFileBytes === undefined) delete merged.maxFileBytes;

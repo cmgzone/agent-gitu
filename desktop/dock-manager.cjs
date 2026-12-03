@@ -168,6 +168,13 @@ function createDockManager(options = {}) {
   let activeChatTarget = { mode: 'chat', agentId: '' }; // mode: 'chat' | 'manage' | 'coding'
   let cachedAgents = [];
   let shortcutRegistered = false;
+  let hostDesktopStatus = null;
+  let hostDesktopFingerprint = '';
+  let hostPollTimer = null;
+  let liveShortcutRegistered = false;
+  let wasHostActive = false;
+
+  const EMERGENCY_SHORTCUT = 'CommandOrControl+Shift+Escape';
 
   const dockFileUrl = pathToFileURL(path.join(__dirname, 'dock.html')).href;
   const chatFileUrl = pathToFileURL(path.join(__dirname, 'quick-chat.html')).href;
@@ -301,7 +308,8 @@ function createDockManager(options = {}) {
     const pinnedAgents = pinnedIds
       .map((id) => cachedAgents.find((a) => a.id === id))
       .filter(Boolean);
-    resizeDockToFit(pinnedAgents.length + (p.includeCodingShortcut ? 1 : 0));
+    const liveSlots = hostDesktopStatus && (hostDesktopStatus.active || hostDesktopStatus.control === 'user') ? 2 : 0;
+    resizeDockToFit(pinnedAgents.length + (p.includeCodingShortcut ? 1 : 0) + liveSlots);
     return {
       ok: true,
       status: 200,
@@ -312,6 +320,7 @@ function createDockManager(options = {}) {
       prefs: p,
       theme,
       origin: getActiveOrigin(),
+      hostDesktop: hostDesktopStatus,
       codingSprite: resolveSpriteDataUrl(assetsDir, 'hexa', spriteCache),
     };
   }
@@ -325,14 +334,82 @@ function createDockManager(options = {}) {
     } catch {}
   }
 
+  function currentDockSlotCount() {
+    const p = readPrefs();
+    const base = (p.pinnedAgentIds ? p.pinnedAgentIds.length : Math.min(5, cachedAgents.length || 4)) + (p.includeCodingShortcut ? 1 : 0);
+    const liveSlots = hostDesktopStatus && (hostDesktopStatus.active || hostDesktopStatus.control === 'user') ? 2 : 0;
+    return base + liveSlots;
+  }
+
   function broadcastState() {
-    const payload = { prefs: readPrefs(), theme, origin: getActiveOrigin(), target: activeChatTarget };
+    const payload = { prefs: readPrefs(), theme, origin: getActiveOrigin(), target: activeChatTarget, hostDesktop: hostDesktopStatus };
     if (dockWin && !dockWin.isDestroyed()) {
       try { dockWin.webContents.send('gitu:dock:state', payload); } catch {}
     }
     if (chatWin && !chatWin.isDestroyed()) {
       try { chatWin.webContents.send('gitu:dock:state', payload); } catch {}
     }
+  }
+
+  function syncEmergencyShortcut() {
+    if (!globalShortcut || typeof globalShortcut.register !== 'function') return;
+    const shouldRegister = Boolean(hostDesktopStatus && hostDesktopStatus.active && hostDesktopStatus.control === 'shared');
+    if (shouldRegister && !liveShortcutRegistered) {
+      try {
+        liveShortcutRegistered = globalShortcut.register(EMERGENCY_SHORTCUT, () => {
+          void apiRequest('/api/host-desktop/control', {
+            method: 'POST',
+            body: { action: 'pause', reason: 'Paused via emergency shortcut (Ctrl+Shift+Esc).' },
+          }).then(() => pollHostDesktop());
+        });
+      } catch {
+        liveShortcutRegistered = false;
+      }
+    } else if (!shouldRegister && liveShortcutRegistered) {
+      liveShortcutRegistered = false;
+      try { globalShortcut.unregister(EMERGENCY_SHORTCUT); } catch {}
+    }
+  }
+
+  async function pollHostDesktop() {
+    const origin = getActiveOrigin();
+    if (!origin) return hostDesktopStatus;
+    const res = await apiRequest('/api/host-desktop/status');
+    if (!res.ok || !res.data || !res.data.status) return hostDesktopStatus;
+    const next = res.data.status;
+    const fp = JSON.stringify({
+      active: Boolean(next.active),
+      enabled: next.enabled !== false,
+      autoOpenLiveBar: next.autoOpenLiveBar !== false,
+      control: next.control || 'shared',
+      yielding: Boolean(next.yielding),
+      pausedReason: next.pausedReason || '',
+      agentId: next.lastAction?.agentId || '',
+      agentName: next.lastAction?.agentName || '',
+      summary: next.lastAction?.summary || '',
+    });
+    const prevActive = wasHostActive;
+    wasHostActive = Boolean(next.active);
+    hostDesktopStatus = next;
+    syncEmergencyShortcut();
+
+    if (!prevActive && next.active && next.enabled !== false && next.autoOpenLiveBar !== false) {
+      const p = readPrefs();
+      if (p.enabled) {
+        if (p.collapsed) writePrefs({ collapsed: false });
+        const win = ensureDockWindow();
+        if (win && !win.isDestroyed()) {
+          try { win.showInactive ? win.showInactive() : win.show(); } catch {}
+        }
+      }
+    }
+
+    if (fp !== hostDesktopFingerprint) {
+      hostDesktopFingerprint = fp;
+      resizeDockToFit(currentDockSlotCount());
+      broadcastState();
+    }
+    return hostDesktopStatus;
   }
 
   function sameLocalFile(frameUrl, expectedFilePath) {
@@ -363,12 +440,62 @@ function createDockManager(options = {}) {
     };
 
     handle('gitu:dock:snapshot', () => fetchAgentsSnapshot());
-    handle('gitu:dock:get-state', () => ({ ...getStatus(), target: activeChatTarget, origin: getActiveOrigin() }));
+    handle('gitu:dock:get-state', () => ({ ...getStatus(), target: activeChatTarget, origin: getActiveOrigin(), hostDesktop: hostDesktopStatus }));
     handle('gitu:dock:open-chat', (payload) => {
       const mode = payload?.mode === 'manage' ? 'manage' : payload?.mode === 'coding' ? 'coding' : 'chat';
       const agentId = typeof payload?.agentId === 'string' ? payload.agentId : '';
-      openQuickChat({ mode, agentId });
+      openQuickChat({
+        mode,
+        agentId,
+        voice: Boolean(payload?.voice),
+        focusInput: Boolean(payload?.focusInput),
+      });
       return { ok: true };
+    });
+    handle('gitu:dock:host-control', async (payload) => {
+      const action = String(payload?.action || '');
+      if (!action) return { ok: false, error: 'Missing control action.' };
+      const res = await apiRequest('/api/host-desktop/control', {
+        method: 'POST',
+        body: {
+          action,
+          ...(typeof payload?.reason === 'string' ? { reason: payload.reason } : {}),
+        },
+      });
+      await pollHostDesktop();
+      return res.ok ? { ok: true, status: res.data?.status || hostDesktopStatus } : res;
+    });
+    handle('gitu:dock:host-talk', async (payload) => {
+      const res = await apiRequest('/api/host-desktop/talk', {
+        method: 'POST',
+        body: {
+          text: String(payload?.text || ''),
+          ...(payload?.agentId ? { agentId: String(payload.agentId) } : {}),
+          ...(payload?.conversationId ? { conversationId: String(payload.conversationId) } : {}),
+        },
+      });
+      await pollHostDesktop();
+      return res.ok ? { ok: true, ...(res.data || {}) } : res;
+    });
+    handle('gitu:dock:host-stop', async (payload) => {
+      const res = await apiRequest('/api/host-desktop/control', {
+        method: 'POST',
+        body: { action: 'stop' },
+      });
+      if (payload?.conversationId) {
+        await apiRequest(`/api/cowork/conversations/${encodeURIComponent(String(payload.conversationId))}/stop`, {
+          method: 'POST',
+          body: {},
+        });
+      }
+      if (payload?.runId) {
+        await apiRequest(`/api/runs/${encodeURIComponent(String(payload.runId))}/stop`, {
+          method: 'POST',
+          body: {},
+        });
+      }
+      await pollHostDesktop();
+      return { ok: Boolean(res.ok), status: res.data?.status || hostDesktopStatus };
     });
     handle('gitu:dock:close-chat', () => {
       closeQuickChat();
@@ -528,13 +655,19 @@ function createDockManager(options = {}) {
   function openQuickChat(target = {}) {
     const mode = target.mode === 'manage' ? 'manage' : target.mode === 'coding' ? 'coding' : 'chat';
     const agentId = typeof target.agentId === 'string' ? target.agentId : '';
+    const forceShow = Boolean(target.voice || target.focusInput);
     const sameTarget = chatWin && !chatWin.isDestroyed() && chatWin.isVisible() &&
       activeChatTarget.mode === mode && activeChatTarget.agentId === agentId;
-    if (sameTarget) {
+    if (sameTarget && !forceShow) {
       chatWin.hide();
       return;
     }
-    activeChatTarget = { mode, agentId };
+    activeChatTarget = {
+      mode,
+      agentId,
+      ...(target.voice ? { voiceToken: Date.now() } : {}),
+      ...(target.focusInput ? { focusToken: Date.now() } : {}),
+    };
     const p = readPrefs();
     const workArea = getWorkArea();
     const dockBounds = dockWin && !dockWin.isDestroyed()
@@ -649,11 +782,65 @@ function createDockManager(options = {}) {
     return fetchAgentsSnapshot();
   }
 
+  function openLiveControls(payload = {}) {
+    const p = readPrefs();
+    if (!p.enabled) setEnabled(true);
+    else if (p.collapsed) writePrefs({ collapsed: false });
+    const agentId = typeof payload.agentId === 'string' && payload.agentId
+      ? payload.agentId
+      : hostDesktopStatus?.lastAction?.agentId || (p.pinnedAgentIds || [])[0] || cachedAgents[0]?.id || '';
+    openQuickChat({
+      mode: 'chat',
+      agentId,
+      voice: Boolean(payload.voice),
+      focusInput: payload.focusInput !== false,
+    });
+    return {
+      open: true,
+      agentId,
+      status: hostDesktopStatus,
+    };
+  }
+
+  function registerHostHudCompatIpc(webContents) {
+    const isTrusted = (event) => {
+      if (!webContents || webContents.isDestroyed() || event.senderFrame !== webContents.mainFrame) return false;
+      try {
+        return isTrustedMainOrigin(new URL(event.senderFrame.url).origin);
+      } catch {
+        return false;
+      }
+    };
+    webContents.ipc.handle('gitu:host-hud:open', async (event, payload) => {
+      if (!isTrusted(event)) throw new Error('Untrusted origin');
+      await pollHostDesktop();
+      return openLiveControls(payload || {});
+    });
+    webContents.ipc.handle('gitu:host-hud:close', async (event) => {
+      if (!isTrusted(event)) throw new Error('Untrusted origin');
+      closeQuickChat();
+      return { open: false, status: hostDesktopStatus };
+    });
+    webContents.ipc.handle('gitu:host-hud:status', async (event) => {
+      if (!isTrusted(event)) throw new Error('Untrusted origin');
+      const st = await pollHostDesktop();
+      return {
+        open: Boolean(chatWin && !chatWin.isDestroyed() && chatWin.isVisible()),
+        status: st,
+      };
+    });
+  }
+
   function start() {
     const p = readPrefs();
     if (p.enabled) {
       ensureDockWindow();
       void fetchAgentsSnapshot();
+    }
+    if (!hostPollTimer) {
+      void pollHostDesktop();
+      hostPollTimer = setInterval(() => { void pollHostDesktop(); }, 1200);
+      hostPollTimer.unref?.();
     }
     if (!shortcutRegistered && globalShortcut && typeof globalShortcut.register === 'function') {
       try {
@@ -675,6 +862,14 @@ function createDockManager(options = {}) {
   }
 
   function destroy() {
+    if (hostPollTimer) {
+      clearInterval(hostPollTimer);
+      hostPollTimer = null;
+    }
+    if (liveShortcutRegistered && globalShortcut && typeof globalShortcut.unregister === 'function') {
+      try { globalShortcut.unregister(EMERGENCY_SHORTCUT); } catch {}
+      liveShortcutRegistered = false;
+    }
     if (shortcutRegistered && globalShortcut && typeof globalShortcut.unregister === 'function') {
       try { globalShortcut.unregister('CommandOrControl+Shift+G'); } catch {}
       shortcutRegistered = false;
@@ -721,11 +916,13 @@ function createDockManager(options = {}) {
     setEdge,
     setTheme,
     openQuickChat,
+    openLiveControls,
     closeQuickChat,
     refresh,
     start,
     destroy,
     registerMainWindowIpc,
+    registerHostHudCompatIpc,
   };
 }
 

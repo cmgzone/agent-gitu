@@ -2919,7 +2919,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
   // their exact text.
   function cwProseLayout(text) {
     var fenced = false, kept = [];
-    String(text || '').split('\n').forEach(function (line) {
+    String(text || '').replace(/\r\n?/g, '\n').split('\n').forEach(function (line) {
       if (/^ {0,3}(?:\x60{3,}|~{3,})/.test(line)) { fenced = !fenced; kept.push(line); return; }
       if (fenced) { kept.push(line); return; }
       var heading = /^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*$/.exec(line);
@@ -2932,7 +2932,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     return kept.join('\n').replace(/\n{3,}/g, '\n\n');
   }
 
-  function cwBody(text, members, includeRich) {
+  function cwBody(text, members, includeRich, streaming) {
     // Pull pipe tables out of the raw text before escaping; anything left
     // behind is still escaped and line-broken below.
     var tables = [];
@@ -2944,14 +2944,20 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     // the tests, where the shared helper is absent, so the guard keeps the
     // fence as ordinary code in that case.
     var outs = [];
-    var laid = cwProseLayout(text).replace(/(^|\n)\x60{3,}[ \t]*output[ \t]+(\S+)[^\n]*\n([\s\S]*?)\n\x60{3,}/g, function (all, lead, kind, payload) {
+    var laid = cwProseLayout(text).replace(/(^|\n)[ \t]{0,3}(\x60{3,}|~{3,})[ \t]*(?:output(?:[ \t:_-]+([a-z][a-z0-9_-]*))?[^\n]*|((?:suggestions?|choices?|quick[_-]?repl(?:y|ies)|next[_-]?steps?|follow[_-]?ups?|a2ui))(?:[ \t]+(?:json|jsonl))?[ \t]*)\n([\s\S]*?)(?:\n[ \t]*|[ \t]*)\2[ \t]*(?=\n|$)/gi, function (all, lead, _delim, outKind, soloKind, payload) {
       if (typeof outRenderBlocks !== 'function') return all;
+      var kind = outKind || soloKind || 'chart';
       var fence = '\x60\x60\x60output ' + kind + '\n' + payload + '\n\x60\x60\x60';
       var html = outRenderBlocks(fence);
       if (!html || html === fence) return all;
       outs.push(html.trim());
       return lead + '\x00OUT' + (outs.length - 1) + '\x00';
     });
+    if (streaming) {
+      laid = laid.replace(/(?:^|\n)[ \t]{0,3}(\x60{3,}|~{3,})[ \t]*(?:output\b|(?:suggestions?|choices?|quick[_-]?repl(?:y|ies)|next[_-]?steps?|follow[_-]?ups?|a2ui)(?:[ \t]+(?:json|jsonl))?[ \t]*(?:\n|$))[\s\S]*$/i, function (tail, delim) {
+        return new RegExp('\\n[ \\t]*' + delim.charAt(0) + '{' + delim.length + ',}[ \\t]*(?=\\n|$)').test(tail) ? tail : '';
+      });
+    }
     // Markdown images, including map snapshots, share the same image viewer as
     // structured outputs. Code samples stay literal and never load their URLs.
     laid = laid.split(/(\x60{3}[\s\S]*?(?:\x60{3}|$)|~{3}[\s\S]*?(?:~{3}|$)|\x60[^\x60\n]+\x60)/g).map(function(part,index){
@@ -3644,7 +3650,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       var text = streamed;
       if (texts[i]._replyText !== text) {
         texts[i]._replyText = text;
-        texts[i].innerHTML = text ? cwBody(text, [], false) : '';
+        texts[i].innerHTML = text ? cwBody(text, [], false, true) : '';
       }
       texts[i].hidden = !text;
       var row = texts[i].closest && texts[i].closest('.cw-live-row');
@@ -4247,11 +4253,210 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     });
   }
 
+  function cwOpenHostDesktop(agentId) {
+    var cw = cwEnsure(), agent = cwAgentById(agentId);
+    if (!agent) return;
+    cw.computerDockDismissed = null;
+    if (cw.desktopSession && cw.desktopSession.agentId === agentId) { cw.desktopSession.focus(); return; }
+    if (cw.closeDesktop) cw.closeDesktop();
+    var modal = document.createElement('div');
+    modal.className = 'modal cw-desktop-dialog';
+    modal.setAttribute('role', 'dialog'); modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', agent.name + ' laptop screen');
+    var hudBridge = typeof window !== 'undefined' && window.gituDesktop && window.gituDesktop.hostHud;
+    modal.innerHTML = '<div class="box"><div class="bar"><img class="cw-desktop-brand" src="/brand/agent-gitu-mark.svg" alt="" width="26" height="26"><div class="cw-desktop-title-wrap"><b>' + esc(agent.name) + ' · Laptop Screen</b><span class="cw-desktop-badge">My Computer · Zero Docker</span></div>' +
+      '<span class="cw-desktop-scope-wrap"><select class="cw-desktop-scope-select" data-host-scope aria-label="Screen capture scope"><option value="screen">Full Screen</option></select><button class="btn ghost" data-refresh-windows title="Refresh open laptop windows"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button></span>' +
+      '<button class="btn ghost" data-mini-hud title="' + (hudBridge ? 'Open floating Live Cursor & Pikpam Voice Bar on your laptop screen' : 'Floating Live Bar requires the desktop app') + '"' + (hudBridge ? '' : ' disabled') + '>' + cwIcon('panel') + '<span>Live Bar</span></button>' +
+      '<button class="btn ghost" data-open-browser title="Open Playwright Agent Browser">' + cwIcon('globe') + '<span>Browser</span></button>' +
+      '<button class="btn ghost" data-fullscreen>' + cwIcon('external') + '<span>Fullscreen</span></button>' +
+      '<button class="btn ghost" data-close>' + cwIcon('close') + '<span>Close</span></button></div>' +
+      '<div class="cw-desktop-handoff" data-handoff hidden><b>Paused</b><span data-handoff-reason></span><button class="btn" data-banner-resume>Resume agent</button></div>' +
+      '<div class="cw-desktop-screen"><iframe data-desktop hidden title="' + esc(agent.name) + ' live laptop screen" allow="clipboard-read; clipboard-write"></iframe><div class="cw-desktop-standby" data-standby><div class="cw-desktop-standby-mark"><img src="/brand/agent-gitu-mark.svg" alt="" width="44" height="44"></div><strong>Live Laptop Screen · Zero Docker</strong><p class="cw-desktop-placeholder" data-placeholder>See and share your laptop desktop with ' + esc(agent.name) + '. Move your mouse anytime — the agent waits politely and resumes once you finish.</p></div></div>' +
+      '<div class="cw-desktop-toolbar"><div class="cw-desktop-status-wrap"><span class="cw-desktop-status-dot" data-status-dot data-state="idle"></span><span class="cw-desktop-status" role="status" data-status>Ready · Laptop standby</span></div>' +
+      '<span class="cw-desktop-group"><button class="btn" data-mouse-guard data-active="true" title="Automatically wait while you move your physical mouse and resume once idle">' + cwIcon('user') + '<span>Mouse yield: On</span></button><button class="btn" data-control>' + cwIcon('user') + '<span>Pause agent</span></button></span>' +
+      '<span class="cw-desktop-group"><button class="btn" data-start>' + cwIcon('play') + '<span>Start live screen</span></button><button class="btn ghost" data-stop>' + cwIcon('stop') + '<span>Stop</span></button><button class="btn ghost" data-use-private title="Switch this teammate back to an isolated Docker Linux desktop">' + cwIcon('monitor') + '<span>Use Docker desktop</span></button></span></div></div>';
+    var chatTheme = $('cwChat');
+    if (chatTheme && typeof getComputedStyle === 'function') {
+      var computed = getComputedStyle(chatTheme);
+      ['--accent', '--selected', '--cw-sidebar-tint'].forEach(function (property) { modal.style.setProperty(property, computed.getPropertyValue(property)); });
+    }
+    cwThemeElement(modal, agent);
+    document.body.appendChild(modal);
+    var screen = modal.querySelector('[data-desktop]'), standby = modal.querySelector('[data-standby]'), placeholder = modal.querySelector('[data-placeholder]');
+    var statusEl = modal.querySelector('[data-status]'), statusDot = modal.querySelector('[data-status-dot]');
+    var startBtn = modal.querySelector('[data-start]'), stopBtn = modal.querySelector('[data-stop]'), controlBtn = modal.querySelector('[data-control]');
+    var guardBtn = modal.querySelector('[data-mouse-guard]'), scopeSelect = modal.querySelector('[data-host-scope]');
+    var handoffEl = modal.querySelector('[data-handoff]'), handoffReason = modal.querySelector('[data-handoff-reason]');
+    var controller = new AbortController(), timer = null, closed = false, latestStatus = null;
+    var endpoint = '/api/cowork/agents/' + encodeURIComponent(agentId) + '/computer';
+
+    function setBtnLabel(btn, text) {
+      if (!btn) return;
+      var span = btn.querySelector('span');
+      if (span) span.textContent = text;
+      else btn.textContent = text;
+    }
+    function sizeDesktop() {
+      var vw = window.visualViewport?.width || window.innerWidth;
+      var vh = window.visualViewport?.height || window.innerHeight;
+      if (vh > 0) modal.style.setProperty('--desktop-visible-height', Math.round(vh) + 'px');
+      var box = modal.querySelector('.box');
+      if (!box) return;
+      if (document.fullscreenElement === box || vw <= 720) { box.style.width = ''; box.style.height = ''; return; }
+      var bar = modal.querySelector('.bar'), toolbar = modal.querySelector('.cw-desktop-toolbar');
+      function fit() {
+        var availW = Math.max(320, Math.min(1360, vw - 32)), availH = Math.max(280, Math.min(920, vh - 32));
+        var chromeH = (bar ? bar.offsetHeight : 0) + (handoffEl && !handoffEl.hidden ? handoffEl.offsetHeight : 0) + (toolbar ? toolbar.offsetHeight : 0) + 2;
+        var maxScreenH = Math.max(200, availH - chromeH), maxScreenW = Math.max(320, availW - 2);
+        var screenH = Math.min(maxScreenH, maxScreenW / 1.6), screenW = Math.round(screenH * 1.6);
+        box.style.width = (screenW + 2) + 'px';
+        box.style.height = Math.min(availH, Math.round(screenH + chromeH)) + 'px';
+      }
+      fit(); fit();
+    }
+    function close() {
+      if (document.fullscreenElement === modal.querySelector('.box')) document.exitFullscreen().catch(function () {});
+      closed = true; clearTimeout(timer); controller.abort();
+      screen.hidden = true; screen.removeAttribute('src'); modal.remove();
+      document.removeEventListener('keydown', keydown);
+      document.removeEventListener('fullscreenchange', sizeDesktop);
+      window.removeEventListener('message', hostMsg);
+      window.removeEventListener('resize', sizeDesktop);
+      window.visualViewport?.removeEventListener('resize', sizeDesktop);
+      if (cw.closeDesktop === close) cw.closeDesktop = null;
+      if (cw.desktopSession?.agentId === agentId) cw.desktopSession = null;
+      cwRenderComputerActivity();
+    }
+    function keydown(e) { if (e.key === 'Escape' && document.activeElement !== screen) { e.preventDefault(); close(); } }
+    function hostMsg(e) {
+      if (closed || e.origin !== window.location.origin || e.source !== screen.contentWindow || !e.data || e.data.type !== 'gitu-host-desktop') return;
+      if (e.data.status) applyHostStatus(e.data.status);
+    }
+    function applyHostStatus(st) {
+      if (!st || closed) return;
+      latestStatus = st;
+      var paused = st.control === 'user';
+      var live = Boolean(st.active);
+      statusDot.setAttribute('data-state', !st.supported ? 'idle' : paused ? 'handoff' : live ? 'live' : 'idle');
+      var scopeText = st.scopeMode === 'window' && st.targetWindow ? ('Window: ' + st.targetWindow.title) : 'Full Screen';
+      statusEl.textContent = !st.supported ? ('Native screen unavailable on ' + (st.platform || 'this OS')) : paused ? (st.pausedReason || 'Paused — user control') : live ? ('Live · ' + scopeText) : 'Standby · Zero Docker';
+      handoffEl.hidden = !paused;
+      if (paused) handoffReason.textContent = st.pausedReason || 'Agent paused. Click Resume agent when ready.';
+      controlBtn.disabled = !st.supported || !live;
+      controlBtn.setAttribute('data-active', String(paused));
+      setBtnLabel(controlBtn, paused ? 'Resume agent' : 'Pause agent');
+      guardBtn.disabled = !st.supported;
+      guardBtn.setAttribute('data-active', String(st.mouseGuard !== false));
+      setBtnLabel(guardBtn, 'Mouse yield: ' + (st.mouseGuard !== false ? 'On' : 'Off'));
+      startBtn.disabled = !st.supported || live;
+      stopBtn.disabled = !live;
+      if (!st.supported || !live) {
+        if (screen.getAttribute('src')) { screen.hidden = true; screen.removeAttribute('src'); }
+        standby.hidden = false;
+        placeholder.textContent = !st.supported
+          ? ('Native laptop screen viewing currently supports Windows hosts (detected: ' + (st.platform || 'unknown') + '). You can switch this teammate to a Docker desktop anytime.')
+          : (st.error || 'Click Start live screen to watch and co-drive your laptop without Docker.');
+      } else {
+        var viewUrl = '/api/host-desktop/view?agentId=' + encodeURIComponent(agentId);
+        if (screen.getAttribute('src') !== viewUrl) screen.src = viewUrl;
+        screen.hidden = false;
+        standby.hidden = true;
+      }
+      if (scopeSelect) {
+        scopeSelect.value = st.scopeMode === 'window' && st.targetWindow ? ('window:' + st.targetWindow.hwnd) : 'screen';
+      }
+      cwSetAgentComputer(agentId, { agentId: agentId, name: 'My Laptop', state: !st.supported ? 'unavailable' : live ? 'running' : 'stopped', control: st.control, ...(st.pausedReason ? { handoff: { reason: st.pausedReason, requestId: st.handoffRequestId } } : {}), workspace: 'My computer', useHostComputer: true, hostDesktop: st });
+      sizeDesktop();
+      cwRenderComputerActivity();
+    }
+    async function loadWindows() {
+      try {
+        var data = await api('/api/host-desktop/windows', { signal: controller.signal });
+        if (closed || !scopeSelect) return;
+        var prev = scopeSelect.value;
+        scopeSelect.innerHTML = '<option value="screen">Full Screen</option>';
+        (data.windows || []).forEach(function (w) {
+          var opt = document.createElement('option');
+          opt.value = 'window:' + w.hwnd;
+          opt.textContent = (w.processName ? w.processName + ' — ' : '') + (w.title || ('Window ' + w.hwnd)).slice(0, 44);
+          scopeSelect.appendChild(opt);
+        });
+        if (data.status) applyHostStatus(data.status);
+        else if (prev) scopeSelect.value = prev;
+      } catch {}
+    }
+    async function sendHostAction(payload) {
+      if (closed) return;
+      try {
+        var res = await api('/api/host-desktop/control', { method: 'POST', signal: controller.signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+        if (res && res.status) applyHostStatus(res.status);
+      } catch (e) {
+        if (!closed) statusEl.textContent = e.message || 'Action failed';
+      }
+    }
+    async function poll() {
+      if (closed) return;
+      if (document.hidden) { clearTimeout(timer); timer = setTimeout(poll, 2500); return; }
+      try {
+        var data = await api('/api/host-desktop/status', { signal: controller.signal });
+        if (data && data.status) applyHostStatus(data.status);
+      } catch {} finally {
+        if (!closed) timer = setTimeout(poll, 2200);
+      }
+    }
+    startBtn.onclick = function () { void sendHostAction({ action: 'start' }); };
+    stopBtn.onclick = function () { void sendHostAction({ action: 'stop' }); };
+    controlBtn.onclick = function () { void sendHostAction({ action: latestStatus?.control === 'user' ? 'resume' : 'pause' }); };
+    modal.querySelector('[data-banner-resume]').onclick = function () { void sendHostAction({ action: 'resume' }); };
+    guardBtn.onclick = function () { void sendHostAction({ action: 'mouse-guard', enabled: latestStatus?.mouseGuard === false }); };
+    modal.querySelector('[data-refresh-windows]').onclick = function () { void loadWindows(); };
+    scopeSelect.onchange = function () {
+      var val = scopeSelect.value || 'screen';
+      if (val.indexOf('window:') === 0) void sendHostAction({ action: 'scope', scopeMode: 'window', hwnd: Number(val.slice(7)) });
+      else void sendHostAction({ action: 'scope', scopeMode: 'screen' });
+    };
+    modal.querySelector('[data-mini-hud]').onclick = async function () {
+      if (!hudBridge) return;
+      try {
+        await sendHostAction({ action: 'start' });
+        await hudBridge.open({ minimizeMain: true, agentId: agent.id, agentName: agent.name, conversationId: cw.active });
+        close();
+      } catch (e) { statusEl.textContent = e.message || 'Could not open Live Bar'; }
+    };
+    modal.querySelector('[data-open-browser]').onclick = function () { close(); cwOpenBrowser(agentId); };
+    modal.querySelector('[data-use-private]').onclick = async function () {
+      try {
+        await api(endpoint, { method: 'POST', signal: controller.signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'use-private' }) });
+        close();
+        var updated = cwAgentById(agentId);
+        if (updated) updated.useHostComputer = false;
+        cwOpenDesktop(agentId);
+      } catch (e) { statusEl.textContent = e.message || 'Could not switch to Docker desktop'; }
+    };
+    modal.querySelector('[data-close]').onclick = close;
+    modal.querySelector('[data-fullscreen]').onclick = function () {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else modal.querySelector('.box').requestFullscreen?.();
+    };
+    cw.closeDesktop = close;
+    cw.desktopSession = { agentId: agentId, focus: function () { screen.focus(); }, update: function (c) { if (c?.hostDesktop) applyHostStatus(c.hostDesktop); } };
+    cwRenderComputerActivity();
+    document.addEventListener('keydown', keydown);
+    document.addEventListener('fullscreenchange', sizeDesktop);
+    window.addEventListener('message', hostMsg);
+    window.addEventListener('resize', sizeDesktop);
+    window.visualViewport?.addEventListener('resize', sizeDesktop);
+    sizeDesktop();
+    void loadWindows();
+    void poll();
+    modal.querySelector('[data-close]').focus();
+  }
+
   function cwOpenDesktop(agentId) {
     var cw = cwEnsure(), agent = cwAgentById(agentId);
     if (!agent) return;
     cw.computerDockDismissed = null;
-    if (agent.useHostComputer) { cwOpenBrowser(agentId); return; }
+    if (agent.useHostComputer) { cwOpenHostDesktop(agentId); return; }
     if (cw.desktopSession && cw.desktopSession.agentId === agentId) { cw.desktopSession.focus(); return; }
     if (cw.closeDesktop) cw.closeDesktop();
     var modal = document.createElement('div');

@@ -760,4 +760,88 @@ describe('A2UI output blocks, Coding/Cowork parity, Option B actions, and prompt
     expect(codingOut).toContain('<<SHARED_UI>>');
     expect(coworkOut).toContain('<<SHARED_UI>>');
   });
+
+  it('renders suggestions reliably across CRLF, indented/tilde/4-backtick/standalone fences, trailing commas, bullets, and streaming', () => {
+    const outputs = loadOutputs();
+
+    const variants = [
+      'Here you go.\r\n\r\n```output suggestions\r\n["Run tests","Show diff"]\r\n```\r\n',
+      '  ```output suggestions\n["Run tests","Show diff"]\n  ```',
+      '~~~output suggestions\n["Run tests","Show diff"]\n~~~',
+      '````output:suggestions\n["Run tests","Show diff"]\n````',
+      '```OUTPUT-SUGGESTIONS\n["Run tests","Show diff"]\n```',
+      '```suggestions\n["Run tests","Show diff"]\n```',
+      '```choices\n{"suggestions":[{"title":"Run tests"},{"name":"Show diff"}]}\n```',
+      '```output suggestions\n["Run tests", "Show diff",]\n```',
+      '```output suggestions\n{"actions":[{"label":"Run tests"},{"label":"Show diff"}]}\n```',
+      '```output suggestions\n- Run tests\n- Show diff\n```',
+      '```output suggestions\n1. Run tests\n2. Show diff\n```',
+      '```output suggestions\n["Run tests","Show diff"]```',
+    ];
+
+    for (const sample of variants) {
+      const rendered = outputs.outRenderBlocks(sample) as string;
+      expect(rendered).toContain('class="out-suggestions"');
+      expect(rendered).toContain('data-out-suggest="Run tests"');
+      expect(rendered).toContain('data-out-suggest="Show diff"');
+      expect(rendered).not.toContain('```');
+      expect(rendered).not.toContain('~~~');
+    }
+
+    // Truncated/malformed JSON must NOT turn into bogus text-line chips, and normal code blocks stay untouched.
+    const partialJson = '```output suggestions\n{"items":["Run tests"\n```';
+    expect(outputs.outRenderBlocks(partialJson)).toBe(partialJson);
+    const normalJson = '```json\n["Run tests","Show diff"]\n```';
+    expect(outputs.outRenderBlocks(normalJson)).toBe(normalJson);
+
+    // Real OUTPUT_JS + COWORK_JS pipeline: handles CRLF/standalone/indented fences & suppresses unclosed streaming tails.
+    const cowork = baseUiContext({
+      S: {
+        active: 'cowork',
+        cw: {
+          active: 'conv',
+          threadId: null,
+          msgs: [],
+          lastSeq: 0,
+          agents: [{ id: 'chief', name: 'Chief' }],
+          convs: [{ id: 'conv', kind: 'group', memberIds: ['chief'] }],
+        },
+      },
+    });
+    new Script(OUTPUT_JS + '\n' + COWORK_JS).runInContext(cowork);
+    for (const fn of [
+      'cwRenderMsgs',
+      'cwRenderProgress',
+      'cwRenderTyping',
+      'cwRenderRail',
+      'cwRenderInfo',
+      'cwRenderChat',
+      'cwPoll',
+      'cwStartStream',
+    ]) {
+      cowork[fn] = vi.fn();
+    }
+    (cowork.cwEnsure as AnyFn)();
+
+    const crlfStandalone = (cowork.cwBody as AnyFn)(
+      'Done.\r\n\r\n  ```suggestions\r\n["Run tests","Show diff",]\r\n  ```',
+      [],
+      false,
+    ) as string;
+    expect(crlfStandalone).toContain('class="out-suggestions"');
+    expect(crlfStandalone).toContain('data-out-suggest="Run tests"');
+    expect(crlfStandalone).not.toContain('<pre');
+
+    // Mid-stream unclosed suggestion fence is hidden rather than rendered as raw code.
+    const streamingPartial = (cowork.cwBody as AnyFn)(
+      'Done working on the fix.\n\n```output suggestions\n["Run tests", "Open preview"',
+      [],
+      false,
+      true,
+    ) as string;
+    expect(streamingPartial).toContain('Done working on the fix.');
+    expect(streamingPartial).not.toContain('```');
+    expect(streamingPartial).not.toContain('output suggestions');
+    expect(streamingPartial).not.toContain('Run tests');
+  });
 });

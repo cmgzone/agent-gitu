@@ -775,6 +775,62 @@ class GituApiClient(
     fun serverBrowserViewUrl(agentId: String): String =
         "$baseUrl/api/server-browser/${encodeQuery(agentId)}/view"
 
+    suspend fun getHostDesktopStatus(): HostDesktopStatusResponse =
+        request("/api/host-desktop/status")
+
+    suspend fun getHostDesktopSettings(): HostDesktopSettingsResponse =
+        request("/api/host-desktop/settings")
+
+    suspend fun updateHostDesktopSettings(
+        enabled: Boolean? = null,
+        autoOpenLiveBar: Boolean? = null,
+        mouseYield: Boolean? = null,
+    ): HostDesktopSettingsResponse = request(
+        "/api/host-desktop/settings",
+        method = "POST",
+        body = buildJsonObject {
+            if (enabled != null) put("enabled", enabled)
+            if (autoOpenLiveBar != null) put("autoOpenLiveBar", autoOpenLiveBar)
+            if (mouseYield != null) put("mouseYield", mouseYield)
+        },
+    )
+
+    suspend fun controlHostDesktop(
+        action: String,
+        reason: String? = null,
+        enabled: Boolean? = null,
+    ): HostDesktopStatusResponse = request(
+        "/api/host-desktop/control",
+        method = "POST",
+        body = buildJsonObject {
+            put("action", action)
+            if (!reason.isNullOrBlank()) put("reason", reason)
+            if (enabled != null) put("enabled", enabled)
+        },
+    )
+
+    suspend fun talkHostDesktop(
+        text: String,
+        agentId: String? = null,
+        conversationId: String? = null,
+    ): HostDesktopTalkResponse = request(
+        "/api/host-desktop/talk",
+        method = "POST",
+        body = buildJsonObject {
+            put("text", text)
+            if (!agentId.isNullOrBlank()) put("agentId", agentId)
+            if (!conversationId.isNullOrBlank()) put("conversationId", conversationId)
+        },
+    )
+
+    fun hostDesktopViewUrl(agentId: String = "", preview: Boolean = false): String {
+        val qs = buildList {
+            if (agentId.isNotBlank()) add("agentId=${encodeQuery(agentId)}")
+            if (preview) add("preview=1")
+        }.joinToString("&")
+        return if (qs.isEmpty()) "$baseUrl/api/host-desktop/view" else "$baseUrl/api/host-desktop/view?$qs"
+    }
+
     suspend fun addConversationFolder(conversationId: String, path: String, label: String? = null): TeamFolder =
         request<ConversationFolderResponse>(
             "/api/cowork/conversations/${encodeQuery(conversationId)}/folders",

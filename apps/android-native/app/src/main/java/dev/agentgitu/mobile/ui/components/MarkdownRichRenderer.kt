@@ -1,5 +1,6 @@
 package dev.agentgitu.mobile.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,6 +54,177 @@ private val CHART_COLORS = listOf(
     Color(0xFF8B6AE0),
     Color(0xFF4AA3C7),
 )
+
+private val SUGGESTION_BLOCK_KINDS = setOf(
+    "suggestions", "suggestion", "choices", "choice",
+    "quick_replies", "quick-replies", "quick_reply", "quick-reply",
+    "next_steps", "next-steps", "followups", "followup", "follow_ups", "follow-ups", "actions",
+)
+
+private val INTERACTIVE_A2UI_KINDS = setOf(
+    "a2ui", "form", "picker", "interactive", "controls", "select",
+)
+
+data class ParsedSuggestionItem(
+    val label: String,
+    val prompt: String,
+    val detail: String = "",
+    val recommended: Boolean = false,
+)
+
+data class ParsedSuggestions(
+    val title: String = "",
+    val items: List<ParsedSuggestionItem>,
+)
+
+internal fun parseSuggestionsPayload(payload: String): ParsedSuggestions? {
+    val cleaned = payload.trim()
+        .replace('\u201C', '"')
+        .replace('\u201D', '"')
+        .replace('\u2018', '\'')
+        .replace('\u2019', '\'')
+        .replace(Regex(",\\s*([}\\]])"), "$1")
+    if (cleaned.isEmpty()) return null
+
+    var title = ""
+    val rawEl = runCatching { richJson.parseToJsonElement(cleaned) }.getOrNull()
+    val rawArray: JsonArray? = when (rawEl) {
+        is JsonArray -> rawEl
+        is JsonObject -> {
+            title = (rawEl["title"]?.jsonPrimitive?.contentOrNull
+                ?: rawEl["label"]?.jsonPrimitive?.contentOrNull
+                ?: "").trim().take(120)
+            listOf(
+                "items", "suggestions", "choices", "options", "actions", "buttons",
+                "replies", "prompts", "quickReplies", "quick_replies", "nextSteps", "next_steps",
+            ).firstNotNullOfOrNull { key -> rawEl[key] as? JsonArray }
+        }
+        else -> null
+    }
+
+    val items = mutableListOf<ParsedSuggestionItem>()
+    if (rawArray != null) {
+        for (raw in rawArray) {
+            if (items.size >= 6) break
+            when (raw) {
+                is JsonPrimitive -> {
+                    val v = raw.content.trim()
+                    if (v.isNotEmpty() && v.length <= 4000) {
+                        items.add(ParsedSuggestionItem(label = v.take(80), prompt = v))
+                    }
+                }
+                is JsonObject -> {
+                    val lbl = (raw["label"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["text"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["title"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["name"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["prompt"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["value"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["message"]?.jsonPrimitive?.contentOrNull
+                        ?: "").trim()
+                    val prompt = (raw["prompt"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["text"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["message"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["value"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["label"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["title"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["name"]?.jsonPrimitive?.contentOrNull
+                        ?: "").trim()
+                    val detail = (raw["detail"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["description"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["subtitle"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["hint"]?.jsonPrimitive?.contentOrNull
+                        ?: "").trim().take(100)
+                    val rec = raw["recommended"]?.jsonPrimitive?.booleanOrNull == true
+                    if (lbl.isNotEmpty() && prompt.isNotEmpty() && prompt.length <= 4000) {
+                        items.add(ParsedSuggestionItem(label = lbl.take(80), prompt = prompt, detail = detail, recommended = rec))
+                    }
+                }
+                else -> Unit
+            }
+        }
+    } else if (!cleaned.startsWith("{") && !cleaned.startsWith("[")) {
+        // Bullet/line fallback
+        for (line in cleaned.lines()) {
+            if (items.size >= 6) break
+            val candidate = line.trim().replace(Regex("^(?:[-*\u2022+]|\\d+[.)])\\s+"), "").trim()
+            if (candidate.isNotEmpty() && !candidate.startsWith("#") && candidate.length <= 4000) {
+                items.add(ParsedSuggestionItem(label = candidate.take(80), prompt = candidate))
+            }
+        }
+    }
+
+    return if (items.isEmpty()) null else ParsedSuggestions(title = title, items = items)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RichSuggestionsStrip(
+    parsed: ParsedSuggestions,
+    onSendAction: (String) -> Unit,
+) {
+    val s = LocalStitchPalette.current
+    var pickedIndex by remember(parsed) { mutableIntStateOf(-1) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (parsed.title.isNotBlank()) {
+            Text(
+                text = parsed.title,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                color = s.onSurfaceVariant,
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            parsed.items.forEachIndexed { idx, item ->
+                val isPicked = pickedIndex == idx
+                val borderColor = when {
+                    isPicked -> s.primary
+                    item.recommended -> s.primary.copy(alpha = 0.65f)
+                    else -> s.outlineVariant
+                }
+                val bgColor = when {
+                    isPicked -> s.primary.copy(alpha = 0.14f)
+                    item.recommended -> s.primary.copy(alpha = 0.08f)
+                    else -> s.surfaceContainerLow
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = bgColor,
+                    border = BorderStroke(if (isPicked) 1.5.dp else 1.dp, borderColor),
+                    modifier = Modifier.clickable {
+                        pickedIndex = idx
+                        onSendAction(item.prompt)
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                            color = s.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (item.detail.isNotBlank()) {
+                            Text(
+                                text = "· ${item.detail}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                color = s.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 /**
  * Full Web-UI-parity Markdown & Rich Output (`output a2ui`, `output ui`, `output brief`,
@@ -524,7 +696,15 @@ private fun RichOutputBlockCard(
 ) {
     val s = LocalStitchPalette.current
 
-    if (kind == "a2ui") {
+    if (kind in SUGGESTION_BLOCK_KINDS) {
+        val parsedSuggestions = remember(payload) { parseSuggestionsPayload(payload) }
+        if (parsedSuggestions != null) {
+            RichSuggestionsStrip(parsed = parsedSuggestions, onSendAction = onSendAction)
+            return
+        }
+    }
+
+    if (kind in INTERACTIVE_A2UI_KINDS) {
         val parsed = remember(payload) { A2uiProtocol.parse(payload) }
         if (parsed != null) {
             A2uiSurfaceCard(

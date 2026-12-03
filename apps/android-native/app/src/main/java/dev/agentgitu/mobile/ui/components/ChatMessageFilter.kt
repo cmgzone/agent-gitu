@@ -1,5 +1,9 @@
 package dev.agentgitu.mobile.ui.components
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+
 /**
  * Text hygiene & Markdown/Rich-Output block parser matching Agent Gitu's web UI
  * (`cwVisibleReply`, `applyOutputHygiene`, `cwProseLayout`, `outRenderBlocks`).
@@ -68,7 +72,31 @@ object ChatMessageFilter {
     private val QUOTE_LINE = Regex("^ {0,3}>[ \\t]?(.*)$")
     private val IMAGE_LINE = Regex("^ {0,3}!\\[([^\\]]*)]\\(([^\\s)]+)(?:[ \\t]+\"([^\"]*)\")?\\)[ \\t]*$")
     private val TABLE_DIVIDER = Regex("^\\|?[\\s:|-]+\\|?$")
-    private val OUTPUT_INFO = Regex("^output(?:[ \\t]+([a-zA-Z][a-zA-Z0-9_-]*))?.*$", RegexOption.IGNORE_CASE)
+    private val OUTPUT_INFO = Regex(
+        "^(?:output(?:[ \\t:_-]+([a-zA-Z][a-zA-Z0-9_-]*))?|(suggestions?|choices?|quick[_-]?repl(?:y|ies)|next[_-]?steps?|follow[_-]?ups?|a2ui|form|picker))(?:[ \\t]+(?:json|jsonl))?[ \\t]*$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val filterJson = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val SUGGESTION_ARRAY_KEYS = setOf(
+        "suggestions", "choices", "quickReplies", "quick_replies", "nextSteps", "next_steps",
+    )
+    private val SUGGESTION_META_KEYS = setOf("title", "label", "mode", "stage")
+
+    private fun looksLikeSuggestionsJson(body: String): Boolean {
+        val trimmed = body.trim()
+        if (!trimmed.startsWith("{")) return false
+        val obj = runCatching { filterJson.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: return false
+        if (obj.isEmpty() || obj.size > 4) return false
+        var hasList = false
+        for ((k, v) in obj) {
+            when {
+                k in SUGGESTION_ARRAY_KEYS && v is JsonArray && v.isNotEmpty() -> hasList = true
+                k in SUGGESTION_META_KEYS -> Unit
+                else -> return false
+            }
+        }
+        return hasList
+    }
 
     /**
      * Strips internal LLM markup (`<cowork_state>`, `<tool>`, `<|DSML|...>`) and applies
@@ -250,8 +278,10 @@ object ChatMessageFilter {
                 val body = bodyLines.joinToString("\n")
                 val outMatch = OUTPUT_INFO.matchEntire(info)
                 if (closed && outMatch != null) {
-                    val kind = outMatch.groupValues[1].ifBlank { "chart" }.lowercase()
+                    val kind = outMatch.groupValues[1].ifBlank { outMatch.groupValues[2] }.ifBlank { "chart" }.lowercase()
                     blocks.add(ChatBlock.OutputBlock(kind = kind, payload = body))
+                } else if (closed && (info.isBlank() || info.equals("json", ignoreCase = true)) && looksLikeSuggestionsJson(body)) {
+                    blocks.add(ChatBlock.OutputBlock(kind = "suggestions", payload = body))
                 } else {
                     blocks.add(ChatBlock.CodeBlock(language = info, code = body))
                 }

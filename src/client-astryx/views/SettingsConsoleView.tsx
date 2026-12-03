@@ -91,6 +91,20 @@ export function SettingsConsoleView({
     repoRoot?: string;
   }>({});
   const [savingAction, setSavingAction] = useState(false);
+  const [hostDesktop, setHostDesktop] = useState<{
+    supported: boolean;
+    enabled: boolean;
+    autoOpenLiveBar: boolean;
+    mouseYield: boolean;
+    loaded: boolean;
+  }>({
+    supported: true,
+    enabled: true,
+    autoOpenLiveBar: true,
+    mouseYield: true,
+    loaded: false,
+  });
+  const [savingHostDesktop, setSavingHostDesktop] = useState(false);
   const desktopDockBridge = getDesktopDockBridge();
   const [dockStatus, setDockStatus] = useState<DesktopDockStatus | null>(null);
 
@@ -140,7 +154,7 @@ export function SettingsConsoleView({
     );
 
     try {
-      const [homeRes, permRes, learnRes, projRes, onbRes] =
+      const [homeRes, permRes, learnRes, projRes, onbRes, hostDesktopRes] =
         await Promise.allSettled([
           host.api<{
             projectsPath?: string;
@@ -154,6 +168,12 @@ export function SettingsConsoleView({
           }>('/api/cowork/learning'),
           host.api<{name?: string; repoRoot?: string}>('/api/project'),
           host.api<{mode?: string}>('/api/onboarding'),
+          host.api<{
+            supported?: boolean;
+            enabled?: boolean;
+            autoOpenLiveBar?: boolean;
+            mouseYield?: boolean;
+          }>('/api/host-desktop/settings'),
         ]);
 
       if (homeRes.status === 'fulfilled') {
@@ -185,6 +205,15 @@ export function SettingsConsoleView({
       }
       if (onbRes.status === 'fulfilled') {
         setStartMode(onbRes.value.mode === 'coding' ? 'coding' : 'cowork');
+      }
+      if (hostDesktopRes.status === 'fulfilled') {
+        setHostDesktop({
+          supported: hostDesktopRes.value.supported !== false,
+          enabled: hostDesktopRes.value.enabled !== false,
+          autoOpenLiveBar: hostDesktopRes.value.autoOpenLiveBar !== false,
+          mouseYield: hostDesktopRes.value.mouseYield !== false,
+          loaded: true,
+        });
       }
     } catch {
       // Partial settings panels stay usable from host state.
@@ -357,6 +386,121 @@ export function SettingsConsoleView({
       );
     }
   };
+
+  const saveHostDesktop = async (patch: {
+    enabled?: boolean;
+    autoOpenLiveBar?: boolean;
+    mouseYield?: boolean;
+  }) => {
+    if (!host || savingHostDesktop) return;
+    setSavingHostDesktop(true);
+    try {
+      const saved = await host.api<{
+        supported?: boolean;
+        enabled?: boolean;
+        autoOpenLiveBar?: boolean;
+        mouseYield?: boolean;
+      }>('/api/host-desktop/settings', {
+        method: 'POST',
+        headers: {'content-type': 'application/json'},
+        body: JSON.stringify(patch),
+      });
+      setHostDesktop({
+        supported: saved.supported !== false,
+        enabled: saved.enabled !== false,
+        autoOpenLiveBar: saved.autoOpenLiveBar !== false,
+        mouseYield: saved.mouseYield !== false,
+        loaded: true,
+      });
+      host.toast(
+        typeof patch.enabled === 'boolean'
+          ? patch.enabled
+            ? 'Computer control enabled'
+            : 'Computer control turned off'
+          : 'Computer control settings saved',
+      );
+    } catch (err) {
+      host.toast(
+        err instanceof Error
+          ? err.message
+          : 'Could not update computer control settings.',
+        true,
+      );
+    } finally {
+      setSavingHostDesktop(false);
+    }
+  };
+
+  const computerControlCard = (
+    <Card padding={4}>
+      <VStack gap={3}>
+        <Heading level={4}>Computer Control</Heading>
+        <Text color="secondary">
+          Allow agents to view your screen, move the cursor, click, and type on
+          your computer without Docker.
+        </Text>
+        <Switch
+          label="Allow agents to control my computer"
+          description="Agents can operate apps on your laptop automatically when asked"
+          labelPosition="start"
+          labelSpacing="spread"
+          width="100%"
+          value={hostDesktop.enabled}
+          isDisabled={!hostDesktop.supported || savingHostDesktop}
+          disabledMessage={
+            hostDesktop.supported
+              ? undefined
+              : 'Native laptop screen and cursor control is available on Windows desktop.'
+          }
+          onChange={val => void saveHostDesktop({enabled: val})}
+        />
+        <Switch
+          label="Show live controls in Agent Dock"
+          description="Show Pause, Resume, Stop, Voice, and Typing controls in the Floating Agent Dock during laptop tasks"
+          labelPosition="start"
+          labelSpacing="spread"
+          width="100%"
+          value={hostDesktop.autoOpenLiveBar}
+          isDisabled={
+            !hostDesktop.supported || !hostDesktop.enabled || savingHostDesktop
+          }
+          disabledMessage={
+            !hostDesktop.supported
+              ? 'Native laptop screen and cursor control is available on Windows desktop.'
+              : !hostDesktop.enabled
+                ? 'Turn on Computer control above to enable the Live Bar.'
+                : undefined
+          }
+          onChange={val => void saveHostDesktop({autoOpenLiveBar: val})}
+        />
+        <Switch
+          label="Yield while I move the mouse"
+          description="Wait politely while you use the cursor and automatically continue when you finish"
+          labelPosition="start"
+          labelSpacing="spread"
+          width="100%"
+          value={hostDesktop.mouseYield}
+          isDisabled={
+            !hostDesktop.supported || !hostDesktop.enabled || savingHostDesktop
+          }
+          disabledMessage={
+            !hostDesktop.supported
+              ? 'Native laptop screen and cursor control is available on Windows desktop.'
+              : !hostDesktop.enabled
+                ? 'Turn on Computer control above to enable mouse yielding.'
+                : undefined
+          }
+          onChange={val => void saveHostDesktop({mouseYield: val})}
+        />
+        {hostDesktop.loaded && !hostDesktop.supported ? (
+          <Text type="supporting" color="secondary">
+            Native screen and cursor control is currently available on Windows
+            desktop installations.
+          </Text>
+        ) : null}
+      </VStack>
+    </Card>
+  );
 
   const signOutWorkspace = async () => {
     try {
@@ -613,7 +757,8 @@ export function SettingsConsoleView({
 
               {activeSection === 'general' ? (
                 <Grid columns={isMobile ? 1 : 2} gap={4}>
-                  <Card padding={4}>
+                  <VStack gap={4}>
+                    <Card padding={4}>
                     <VStack gap={3}>
                       <Heading level={4}>Appearance &amp; Defaults</Heading>
                       <Switch
@@ -730,6 +875,9 @@ export function SettingsConsoleView({
                       </VStack>
                     </Card>
                   ) : null}
+
+                    {computerControlCard}
+                  </VStack>
 
                   <VStack gap={4}>
                     <Card padding={4}>
@@ -883,6 +1031,8 @@ export function SettingsConsoleView({
                       </VStack>
                     </ClickableCard>
                   </Grid>
+
+                  {computerControlCard}
                 </VStack>
               ) : null}
 

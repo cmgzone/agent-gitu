@@ -336,6 +336,58 @@ data class AgentComputerHandoff(
 )
 
 @Serializable
+data class HostDesktopActionEvent(
+    val agentId: String? = null,
+    val agentName: String? = null,
+    val action: String = "",
+    val summary: String = "",
+    val at: Long = 0L,
+)
+
+@Serializable
+data class HostDesktopStatus(
+    val supported: Boolean = false,
+    val enabled: Boolean = true,
+    val autoOpenLiveBar: Boolean = true,
+    val platform: String = "",
+    val active: Boolean = false,
+    val control: String = "shared",
+    val yielding: Boolean = false,
+    val pausedReason: String? = null,
+    val handoffRequestId: String? = null,
+    val scopeMode: String = "screen",
+    val monitorIndex: Int = 0,
+    val mouseGuard: Boolean = true,
+    val lastAction: HostDesktopActionEvent? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class HostDesktopStatusResponse(
+    val status: HostDesktopStatus = HostDesktopStatus(),
+)
+
+@Serializable
+data class HostDesktopSettingsResponse(
+    val supported: Boolean = false,
+    val platform: String = "",
+    val active: Boolean = false,
+    val enabled: Boolean = true,
+    val autoOpenLiveBar: Boolean = true,
+    val mouseYield: Boolean = true,
+    val status: HostDesktopStatus? = null,
+)
+
+@Serializable
+data class HostDesktopTalkResponse(
+    val ok: Boolean = false,
+    val kind: String = "",
+    val reply: String = "",
+    val error: String? = null,
+    val status: HostDesktopStatus? = null,
+)
+
+@Serializable
 data class AgentComputerStatus(
     val agentId: String = "",
     val name: String = "",
@@ -346,9 +398,16 @@ data class AgentComputerStatus(
     val error: String? = null,
     val reason: String? = null,
     val useHostComputer: Boolean = false,
+    val hostDesktop: HostDesktopStatus? = null,
 ) {
     val isRunning: Boolean
         get() = !useHostComputer && state == "running"
+
+    val isNativeLaptop: Boolean
+        get() = useHostComputer && hostDesktop?.supported == true
+
+    val isNativeLaptopActive: Boolean
+        get() = isNativeLaptop && (hostDesktop?.active == true || state == "running")
 
     val isUserControl: Boolean
         get() = control == "user"

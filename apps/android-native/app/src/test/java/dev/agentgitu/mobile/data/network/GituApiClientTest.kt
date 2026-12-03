@@ -15,6 +15,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -696,5 +697,64 @@ class GituApiClientTest {
         val polBody = polReq.body.readUtf8()
         assertTrue(polBody.contains(""""agentAccessEnabled":false"""))
         assertTrue(polBody.contains(""""enforceSiteMatch":true"""))
+    }
+
+    @Test
+    fun hostDesktopStatusSettingsAndControlMatchServer() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"status":{"supported":true,"enabled":true,"autoOpenLiveBar":true,"platform":"win32","active":true,"control":"shared","yielding":false,"mouseGuard":true,"lastAction":{"agentId":"ag_1","agentName":"P.A","action":"scroll","summary":"scroll down 4"}}}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"supported":true,"platform":"win32","active":true,"enabled":true,"autoOpenLiveBar":true,"mouseYield":true}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"supported":true,"platform":"win32","active":false,"enabled":false,"autoOpenLiveBar":true,"mouseYield":false,"status":{"supported":true,"enabled":false,"autoOpenLiveBar":true,"platform":"win32","active":false,"control":"shared","mouseGuard":false}}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"status":{"supported":true,"enabled":true,"autoOpenLiveBar":true,"platform":"win32","active":true,"control":"user","pausedReason":"Paused from mobile."}}""",
+            ),
+        )
+
+        val base = server.url("").toString().trimEnd('/')
+        val client = GituApiClient(base)
+
+        val st = client.getHostDesktopStatus()
+        assertTrue(st.status.supported)
+        assertTrue(st.status.active)
+        assertEquals("scroll down 4", st.status.lastAction?.summary)
+
+        val settings = client.getHostDesktopSettings()
+        assertTrue(settings.enabled)
+        assertTrue(settings.mouseYield)
+
+        val updated = client.updateHostDesktopSettings(enabled = false, mouseYield = false)
+        assertFalse(updated.enabled)
+        assertFalse(updated.mouseYield)
+
+        val paused = client.controlHostDesktop(action = "pause", reason = "Paused from mobile.")
+        assertEquals("user", paused.status.control)
+        assertEquals("$base/api/host-desktop/view?agentId=ag_1", client.hostDesktopViewUrl("ag_1"))
+
+        val r1 = server.takeRequest()
+        assertEquals("/api/host-desktop/status", r1.path)
+        val r2 = server.takeRequest()
+        assertEquals("/api/host-desktop/settings", r2.path)
+        val r3 = server.takeRequest()
+        assertEquals("POST", r3.method)
+        assertEquals("/api/host-desktop/settings", r3.path)
+        val r3Body = r3.body.readUtf8()
+        assertTrue(r3Body.contains(""""enabled":false"""))
+        assertTrue(r3Body.contains(""""mouseYield":false"""))
+        val r4 = server.takeRequest()
+        assertEquals("POST", r4.method)
+        assertEquals("/api/host-desktop/control", r4.path)
+        assertTrue(r4.body.readUtf8().contains(""""action":"pause""""))
     }
 }

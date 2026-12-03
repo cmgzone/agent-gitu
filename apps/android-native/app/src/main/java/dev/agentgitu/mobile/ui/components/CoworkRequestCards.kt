@@ -1112,9 +1112,10 @@ fun StitchTeamRequestCard(
                             }
                         }
                         else -> {
-                            // Wrapped suggested options with Recommended badge + Custom answer toggle
+                            // Wrapped suggested options with Recommended badge + Other… toggle
                             if (hasChoices) {
-                                val customToggleLabel = if (presentation.kind == "approval") "Add note" else "Custom answer"
+                                val customToggleLabel = if (presentation.kind == "approval") "Add note" else "Other…"
+                                val immediateSubmit = !customOpen && !rememberForChief
                                 @OptIn(ExperimentalLayoutApi::class)
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1139,7 +1140,11 @@ fun StitchTeamRequestCard(
                                                 },
                                             ),
                                             modifier = Modifier.clickable {
-                                                selectedOption = if (isSel) "" else opt
+                                                if (immediateSubmit) {
+                                                    onAction("answer", opt, null, false, null, null)
+                                                } else {
+                                                    selectedOption = if (isSel) "" else opt
+                                                }
                                             },
                                         ) {
                                             Row(
@@ -1276,21 +1281,23 @@ fun StitchTeamRequestCard(
                                 }
                             }
 
-                            StitchPrimaryButton(
-                                text = "Send answer",
-                                enabled = combinedResponse.isNotBlank(),
-                                onClick = {
-                                    onAction(
-                                        "answer",
-                                        combinedResponse,
-                                        null,
-                                        rememberForChief,
-                                        chiefPattern.takeIf { it.isNotBlank() },
-                                        chiefScope,
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            if (!hasChoices || customOpen || rememberForChief) {
+                                StitchPrimaryButton(
+                                    text = "Send answer",
+                                    enabled = combinedResponse.isNotBlank(),
+                                    onClick = {
+                                        onAction(
+                                            "answer",
+                                            combinedResponse,
+                                            null,
+                                            rememberForChief,
+                                            chiefPattern.takeIf { it.isNotBlank() },
+                                            chiefScope,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
                     }
                 }

@@ -56,6 +56,8 @@ export interface ToolContext {
   browser?: BrowserBridge;
   /** Safe runtime identity only; never page contents, cookies or profile access. */
   computerContext?: (conversationId?: string) => string;
+  /** Zero-Docker native laptop screen viewer & input engine when running on the user's computer. */
+  hostDesktop?: import('../cowork/host-desktop.js').HostDesktopManager;
   /** Optional owner-authorized GUI handoff; undefined keeps the assigned desktop. */
   sharedBrowserTool?: (tool: string, params: Record<string, unknown>, signal?: AbortSignal, conversationId?: string) => Promise<ToolResult | undefined>;
   lsp?: LspManager;

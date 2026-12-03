@@ -60,6 +60,10 @@ object A2uiProtocol {
     fun parse(raw: String): A2uiParsedPayload? {
         val text = raw.trim()
         if (text.isEmpty() || text.length > 131_072) return null
+        return parseEnvelopes(text) ?: compileShorthand(text)
+    }
+
+    private fun parseEnvelopes(text: String): A2uiParsedPayload? {
 
         var wrapperTitle: String? = null
         val messages: List<JsonObject> = runCatching {
@@ -164,6 +168,289 @@ object A2uiProtocol {
             components = components,
             initialDataModel = dataModel,
         )
+    }
+
+    private fun cleanRelaxedJson(raw: String): String =
+        raw.replace('\u201C', '"')
+            .replace('\u201D', '"')
+            .replace('\u2018', '\'')
+            .replace('\u2019', '\'')
+            .replace(Regex(",\\s*([}\\]])"), "$1")
+
+    private fun slug(value: String?, fallback: String): String =
+        value.orEmpty()
+            .trim()
+            .lowercase()
+            .replace(Regex("[^a-z0-9_-]+"), "_")
+            .trim('_')
+            .take(48)
+            .ifBlank { fallback }
+
+    private fun normalizeOptionArray(arr: JsonArray?): List<Pair<String, String>>? {
+        if (arr == null || arr.isEmpty()) return null
+        val out = mutableListOf<Pair<String, String>>()
+        val seen = HashSet<String>()
+        for (raw in arr) {
+            if (out.size >= 24) break
+            var lbl = ""
+            var value = ""
+            when (raw) {
+                is JsonPrimitive -> {
+                    lbl = raw.content.trim()
+                    value = lbl
+                }
+                is JsonObject -> {
+                    lbl = (raw["label"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["text"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["name"]?.jsonPrimitive?.contentOrNull
+                        ?: raw["value"]?.jsonPrimitive?.contentOrNull
+                        ?: "").trim()
+                    value = (raw["value"]?.jsonPrimitive?.contentOrNull ?: lbl).trim()
+                }
+                else -> Unit
+            }
+            if (lbl.isBlank() || value.isBlank() || !seen.add(value)) continue
+            out.add(lbl.take(120) to value.take(120))
+        }
+        return out.ifEmpty { null }
+    }
+
+    /**
+     * Compiles declarative Generative UI shorthand (`{fields:[...]}` or `{options:[...]}`)
+     * into an A2UI v1.0 surface matching `src/server/ui-outputs.ts#outCompileA2uiShorthand`.
+     */
+    fun compileShorthand(raw: String): A2uiParsedPayload? {
+        val trimmed = raw.trim()
+        val obj = runCatching {
+            json.parseToJsonElement(cleanRelaxedJson(trimmed)) as? JsonObject
+        }.getOrNull() ?: return null
+
+        val rawFields: List<JsonObject> = when {
+            (obj["fields"] as? JsonArray)?.isNotEmpty() == true ->
+                (obj["fields"] as JsonArray).take(20).mapNotNull { it as? JsonObject }
+            (obj["options"] as? JsonArray)?.isNotEmpty() == true || (obj["choices"] as? JsonArray)?.isNotEmpty() == true -> {
+                val opts = (obj["options"] as? JsonArray) ?: (obj["choices"] as? JsonArray)!!
+                val multiple = obj["multiple"]?.jsonPrimitive?.booleanOrNull == true
+                listOf(
+                    buildJsonObject {
+                        put("id", "choice")
+                        put("type", if (multiple) "multiselect" else "select")
+                        val lbl = obj["label"]?.jsonPrimitive?.contentOrNull
+                            ?: obj["question"]?.jsonPrimitive?.contentOrNull
+                            ?: ""
+                        put("label", lbl)
+                        put("options", opts)
+                        obj["default"]?.let { put("default", it) }
+                    },
+                )
+            }
+            else -> return null
+        }
+        if (rawFields.isEmpty()) return null
+
+        val title = (obj["title"]?.jsonPrimitive?.contentOrNull
+            ?: obj["name"]?.jsonPrimitive?.contentOrNull
+            ?: "Interactive options").trim().ifBlank { "Interactive options" }.take(120)
+        val surfaceId = slug(
+            obj["surfaceId"]?.jsonPrimitive?.contentOrNull
+                ?: obj["action"]?.jsonPrimitive?.contentOrNull
+                ?: title,
+            "form",
+        )
+        val actionName = slug(obj["action"]?.jsonPrimitive?.contentOrNull ?: title, "submit_form")
+
+        val dataModel = LinkedHashMap<String, JsonElement>()
+        val contextObj = buildJsonObject {
+            val components = LinkedHashMap<String, JsonObject>()
+            val rootChildren = mutableListOf<String>()
+            val usedKeys = HashSet<String>()
+            val description = obj["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (description.isNotEmpty()) {
+                components["desc"] = buildJsonObject {
+                    put("id", "desc")
+                    put("component", "Text")
+                    put("text", description)
+                    put("variant", "caption")
+                }
+                rootChildren.add("desc")
+            }
+
+            rawFields.forEachIndexed { idx, field ->
+                val baseKey = slug(
+                    field["id"]?.jsonPrimitive?.contentOrNull
+                        ?: field["name"]?.jsonPrimitive?.contentOrNull
+                        ?: "field_$idx",
+                    "field_$idx",
+                )
+                var key = baseKey
+                var suffix = 2
+                while (!usedKeys.add(key)) {
+                    key = "${baseKey}_${suffix++}"
+                }
+                val compId = "f_$idx"
+                val dataPath = "/$key"
+                val rawType = (field["type"]?.jsonPrimitive?.contentOrNull
+                    ?: if (field["options"] is JsonArray || field["choices"] is JsonArray) "select" else "text")
+                    .trim()
+                    .lowercase()
+                val label = (field["label"]?.jsonPrimitive?.contentOrNull
+                    ?: field["title"]?.jsonPrimitive?.contentOrNull
+                    ?: key).trim()
+
+                if (rawType == "password" || rawType == "obscured") return null
+
+                when (rawType) {
+                    "select", "radio", "choice", "dropdown" -> {
+                        val opts = normalizeOptionArray((field["options"] as? JsonArray) ?: (field["choices"] as? JsonArray))
+                            ?: return null
+                        components[compId] = buildJsonObject {
+                            put("id", compId)
+                            put("component", "ChoicePicker")
+                            put("label", label.ifBlank { "Choose an option" })
+                            put("variant", "mutuallyExclusive")
+                            put(
+                                "options",
+                                buildJsonArray {
+                                    opts.forEach { (lbl, v) ->
+                                        add(buildJsonObject { put("label", lbl); put("value", v) })
+                                    }
+                                },
+                            )
+                            put("value", buildJsonObject { put("path", dataPath) })
+                        }
+                        val defEl = field["default"]
+                        dataModel[key] = when {
+                            defEl is JsonPrimitive && defEl.isString && defEl.content.isNotBlank() ->
+                                buildJsonArray { add(defEl) }
+                            defEl is JsonArray && defEl.firstOrNull() is JsonPrimitive ->
+                                buildJsonArray { add(defEl.first()) }
+                            else -> buildJsonArray {}
+                        }
+                    }
+                    "multiselect", "multi", "checkboxes", "chips" -> {
+                        val opts = normalizeOptionArray((field["options"] as? JsonArray) ?: (field["choices"] as? JsonArray))
+                            ?: return null
+                        components[compId] = buildJsonObject {
+                            put("id", compId)
+                            put("component", "ChoicePicker")
+                            put("label", label.ifBlank { "Select options" })
+                            put("variant", "multipleSelection")
+                            put(
+                                "options",
+                                buildJsonArray {
+                                    opts.forEach { (lbl, v) ->
+                                        add(buildJsonObject { put("label", lbl); put("value", v) })
+                                    }
+                                },
+                            )
+                            put("value", buildJsonObject { put("path", dataPath) })
+                        }
+                        val defArr = (field["default"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                        dataModel[key] = buildJsonArray { defArr.forEach { add(JsonPrimitive(it)) } }
+                    }
+                    "checkbox", "toggle", "boolean", "switch" -> {
+                        components[compId] = buildJsonObject {
+                            put("id", compId)
+                            put("component", "CheckBox")
+                            put("label", label.ifBlank { key })
+                            put("value", buildJsonObject { put("path", dataPath) })
+                        }
+                        val defBool = field["default"]?.jsonPrimitive?.booleanOrNull == true
+                        dataModel[key] = JsonPrimitive(defBool)
+                    }
+                    "slider", "range", "number" -> {
+                        val min = field["min"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+                        val max = (field["max"]?.jsonPrimitive?.doubleOrNull ?: 100.0).coerceAtLeast(min + 1.0)
+                        val defNum = field["default"]?.jsonPrimitive?.doubleOrNull ?: min
+                        components[compId] = buildJsonObject {
+                            put("id", compId)
+                            put("component", "Slider")
+                            put("label", label.ifBlank { key })
+                            put("min", min)
+                            put("max", max)
+                            put("value", buildJsonObject { put("path", dataPath) })
+                        }
+                        dataModel[key] = JsonPrimitive(defNum)
+                    }
+                    "date", "datetime", "time" -> {
+                        components[compId] = buildJsonObject {
+                            put("id", compId)
+                            put("component", "DateTimeInput")
+                            put("label", label.ifBlank { key })
+                            put("value", buildJsonObject { put("path", dataPath) })
+                        }
+                        dataModel[key] = JsonPrimitive(field["default"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                    }
+                    else -> {
+                        val isLong = rawType == "textarea" || rawType == "longtext" || rawType == "multiline"
+                        components[compId] = buildJsonObject {
+                            put("id", compId)
+                            put("component", "TextField")
+                            put("label", label.ifBlank { key })
+                            if (isLong) put("variant", "longText")
+                            field["placeholder"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+                                put("placeholder", it)
+                            }
+                            put("value", buildJsonObject { put("path", dataPath) })
+                        }
+                        dataModel[key] = JsonPrimitive(field["default"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                    }
+                }
+                rootChildren.add(compId)
+                put(key, buildJsonObject { put("path", dataPath) })
+            }
+
+            val submitLabel = (obj["submitLabel"]?.jsonPrimitive?.contentOrNull
+                ?: obj["submit"]?.jsonPrimitive?.contentOrNull
+                ?: "Submit").trim().ifBlank { "Submit" }.take(60)
+            components["submit_label"] = buildJsonObject {
+                put("id", "submit_label")
+                put("component", "Text")
+                put("text", submitLabel)
+            }
+            components["submit"] = buildJsonObject {
+                put("id", "submit")
+                put("component", "Button")
+                put("variant", "primary")
+                put("child", "submit_label")
+                put(
+                    "action",
+                    buildJsonObject {
+                        put(
+                            "event",
+                            buildJsonObject {
+                                put("name", actionName)
+                                put(
+                                    "context",
+                                    buildJsonObject {
+                                        usedKeys.forEach { k -> put(k, buildJsonObject { put("path", "/$k") }) }
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+            }
+            rootChildren.add("submit")
+            components["root"] = buildJsonObject {
+                put("id", "root")
+                put("component", "Column")
+                put(
+                    "children",
+                    buildJsonObject {
+                        put("explicitList", buildJsonArray { rootChildren.forEach { add(JsonPrimitive(it)) } })
+                    },
+                )
+            }
+            return A2uiParsedPayload(
+                title = title,
+                surfaceId = surfaceId,
+                catalogId = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                rootId = "root",
+                components = components,
+                initialDataModel = dataModel,
+            )
+        }
     }
 
     fun normalizePointer(raw: String): String {

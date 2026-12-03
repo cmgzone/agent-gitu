@@ -155,6 +155,20 @@ function outColor(i){ return OUT_COLORS[((i % OUT_COLORS.length) + OUT_COLORS.le
 function outJson(text){
   try { return JSON.parse(String(text == null ? '' : text)); } catch(e){ return null; }
 }
+/* Tolerant JSON parser for minor LLM formatting slips (trailing commas, smart quotes). */
+function outLooseJson(text){
+  var raw = String(text == null ? '' : text).trim();
+  if(!raw) return null;
+  var strict = outJson(raw);
+  if(strict !== null) return strict;
+  var noTrailingCommas = raw.replace(/,\s*([}\]])/g, '$1');
+  var fixed = outJson(noTrailingCommas);
+  if(fixed !== null) return fixed;
+  if(/[\u201c\u201d]/.test(noTrailingCommas)){
+    return outJson(noTrailingCommas.replace(/[\u201c\u201d]/g, '"'));
+  }
+  return null;
+}
 /* A URL is validated before it enters an href, src or poster. Root-relative
    artifact URLs stay on the app origin; executable schemes never enter a card. */
 function outSafeUrl(value, usage){
@@ -797,7 +811,7 @@ function outCompileA2uiShorthand(spec){
 function outParseA2ui(text){
   var raw = String(text == null ? '' : text).trim();
   if(!raw || raw.length > 131072) return null;
-  var parsed = outJson(raw), msgs = null, wrapperTitle = null;
+  var parsed = outLooseJson(raw), msgs = null, wrapperTitle = null;
   if(Array.isArray(parsed)){
     msgs = parsed;
   } else if(parsed && typeof parsed === 'object'){
@@ -865,15 +879,53 @@ function outA2uiHtml(text){
 }
 
 /* Compact, non-blocking 1-click suggestion chips rendered directly in chat. */
-function outSuggestionsHtml(data){
+function outSuggestionsHtml(data, rawText){
+  var resolved = data;
+  if(resolved == null && typeof rawText === 'string'){
+    resolved = outLooseJson(rawText);
+    if(resolved == null){
+      var rawLines = rawText.replace(/\r\n?/g, '\n').split('\n'), parsedLines = [], allJsonLines = true;
+      for(var li = 0; li < rawLines.length; li++){
+        var trimmedLine = rawLines[li].trim();
+        if(!trimmedLine) continue;
+        var parsedLine = outLooseJson(trimmedLine);
+        if(parsedLine == null){ allJsonLines = false; break; }
+        parsedLines.push(parsedLine);
+      }
+      if(allJsonLines && parsedLines.length){
+        resolved = parsedLines;
+      } else if(!/^\s*[\[{]/.test(rawText)){
+        var textItems = [];
+        for(var ti = 0; ti < rawLines.length && textItems.length < 6; ti++){
+          var candidate = rawLines[ti].trim();
+          if(!candidate || /^#{1,6}\s/.test(candidate)) continue;
+          candidate = candidate.replace(/^(?:[-*\u2022+]|\d+[.)])\s+/, '').trim();
+          if(candidate) textItems.push(candidate);
+        }
+        if(textItems.length) resolved = textItems;
+      }
+    }
+  }
+
   var items = null, title = '', rootMode = 'send';
-  if(Array.isArray(data)){
-    items = data;
-  } else if(data && typeof data === 'object'){
-    items = Array.isArray(data.items) ? data.items : (Array.isArray(data.choices) ? data.choices : (Array.isArray(data.options) ? data.options : null));
-    if(typeof data.title === 'string' && data.title.trim()) title = data.title.trim().slice(0, 120);
-    else if(typeof data.label === 'string' && data.label.trim()) title = data.label.trim().slice(0, 120);
-    if(data.mode === 'draft' || data.stage === true) rootMode = 'draft';
+  if(Array.isArray(resolved)){
+    items = resolved;
+  } else if(resolved && typeof resolved === 'object'){
+    items = Array.isArray(resolved.items) ? resolved.items
+      : (Array.isArray(resolved.suggestions) ? resolved.suggestions
+      : (Array.isArray(resolved.choices) ? resolved.choices
+      : (Array.isArray(resolved.options) ? resolved.options
+      : (Array.isArray(resolved.actions) ? resolved.actions
+      : (Array.isArray(resolved.buttons) ? resolved.buttons
+      : (Array.isArray(resolved.replies) ? resolved.replies
+      : (Array.isArray(resolved.prompts) ? resolved.prompts
+      : (Array.isArray(resolved.quickReplies) ? resolved.quickReplies
+      : (Array.isArray(resolved.quick_replies) ? resolved.quick_replies
+      : (Array.isArray(resolved.nextSteps) ? resolved.nextSteps
+      : (Array.isArray(resolved.next_steps) ? resolved.next_steps : null)))))))))));
+    if(typeof resolved.title === 'string' && resolved.title.trim()) title = resolved.title.trim().slice(0, 120);
+    else if(typeof resolved.label === 'string' && resolved.label.trim()) title = resolved.label.trim().slice(0, 120);
+    if(resolved.mode === 'draft' || resolved.stage === true) rootMode = 'draft';
   }
   if(!Array.isArray(items) || !items.length) return null;
 
@@ -884,9 +936,29 @@ function outSuggestionsHtml(data){
       label = String(raw).trim();
       prompt = label;
     } else if(raw && typeof raw === 'object' && !Array.isArray(raw)){
-      label = String(raw.label != null ? raw.label : (raw.text != null ? raw.text : (raw.prompt != null ? raw.prompt : ''))).trim();
-      prompt = String(raw.prompt != null ? raw.prompt : (raw.text != null ? raw.text : (raw.label != null ? raw.label : ''))).trim();
-      if(typeof raw.detail === 'string' && raw.detail.trim()) detail = raw.detail.trim().slice(0, 100);
+      label = String(
+        raw.label != null ? raw.label
+        : (raw.text != null ? raw.text
+        : (raw.title != null ? raw.title
+        : (raw.name != null ? raw.name
+        : (raw.prompt != null ? raw.prompt
+        : (raw.value != null ? raw.value
+        : (raw.message != null ? raw.message : ''))))))
+      ).trim();
+      prompt = String(
+        raw.prompt != null ? raw.prompt
+        : (raw.text != null ? raw.text
+        : (raw.message != null ? raw.message
+        : (raw.value != null ? raw.value
+        : (raw.label != null ? raw.label
+        : (raw.title != null ? raw.title
+        : (raw.name != null ? raw.name : ''))))))
+      ).trim();
+      var rawDetail = typeof raw.detail === 'string' ? raw.detail
+        : (typeof raw.description === 'string' ? raw.description
+        : (typeof raw.subtitle === 'string' ? raw.subtitle
+        : (typeof raw.hint === 'string' ? raw.hint : '')));
+      if(rawDetail.trim()) detail = rawDetail.trim().slice(0, 100);
       recommended = Boolean(raw.recommended);
       if(raw.mode === 'draft' || raw.stage === true) itemMode = 'draft';
       else if(raw.mode === 'send') itemMode = 'send';
@@ -1015,8 +1087,8 @@ function outBlockHtml(kind, payload){
     if(!j) return null;
     return outCard('json', null, '<pre class="out-pre">' + outEsc(JSON.stringify(j, null, 2)) + '</pre>');
   }
-  if(kind === 'suggestions' || kind === 'choices' || kind === 'quick_replies' || kind === 'quick-replies'){
-    return outSuggestionsHtml(data);
+  if(kind === 'suggestions' || kind === 'suggestion' || kind === 'choices' || kind === 'choice' || kind === 'quick_replies' || kind === 'quick-replies' || kind === 'quick_reply' || kind === 'quick-reply' || kind === 'next_steps' || kind === 'next-steps' || kind === 'followups' || kind === 'followup' || kind === 'follow_ups' || kind === 'follow-ups' || kind === 'actions'){
+    return outSuggestionsHtml(data, text);
   }
   if(kind === 'a2ui' || kind === 'form' || kind === 'picker' || kind === 'interactive' || kind === 'controls' || kind === 'select'){
     var a2 = outA2uiHtml(text);
@@ -1039,10 +1111,10 @@ function outRenderBlock(kind, payload){
    byte-for-byte so the normal markdown and code pipeline still owns it. */
 function outRenderBlocks(text){
   var src = String(text == null ? '' : text);
-  if(!/output/i.test(src)) return src;
-  return src.replace(/^([ \t]*)\x60\x60\x60output(?:[ \t]+([a-z][a-z0-9_-]*))?[^\n]*\n([\s\S]*?)^[ \t]*\x60\x60\x60[ \t]*$/gim,
-    function(m, indent, kind, payload){
-      var html = outBlockHtml(String(kind || 'chart').toLowerCase(), payload);
+  if(!/(?:output|suggestions?|choices?|quick[_-]?repl(?:y|ies)|next[_-]?steps?|follow[_-]?ups?|a2ui)/i.test(src)) return src;
+  return src.replace(/^([ \t]{0,3})(\x60{3,}|~{3,})[ \t]*(?:output(?:[ \t:_-]+([a-z][a-z0-9_-]*))?[^\r\n]*|((?:suggestions?|choices?|quick[_-]?repl(?:y|ies)|next[_-]?steps?|follow[_-]?ups?|a2ui))(?:[ \t]+(?:json|jsonl))?[ \t]*)(?:\r?\n([\s\S]*?))?(?:\r?\n[ \t]*|[ \t]*)\2[ \t]*(?=\r?\n|$)/gim,
+    function(m, indent, fence, outKind, soloKind, payload){
+      var html = outBlockHtml(String(outKind || soloKind || 'chart').toLowerCase(), payload == null ? '' : payload);
       return html ? '\n\n' + html + '\n\n' : m;
     });
 }

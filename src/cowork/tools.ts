@@ -227,11 +227,11 @@ export const COWORK_TOOLS: CoworkToolDoc[] = [
   },
   {
     name: 'desktop_screenshot',
-    doc: 'See your assigned Linux desktop, or the existing owner Chrome window explicitly handed to this chat. params: {}. Inspect the screen before choosing coordinates.',
+    doc: 'See your assigned Linux desktop, the user’s real laptop screen in My computer mode (no Docker required), or an owner Chrome window explicitly handed to this chat. params: {} | {"includeUiTree":true,"maxDepth":5}. Inspect the screen (and optional UI elements) before choosing coordinates.',
   },
   {
     name: 'desktop_input',
-    doc: 'Control your assigned Linux desktop, or the existing Chrome window explicitly handed to this chat. params: {"action":"click","x":100,"y":200,"button":1} | {"action":"double_click","x":100,"y":200} | {"action":"drag","x":10,"y":20,"endX":300,"endY":200} | {"action":"type","text":"hello"} | {"action":"key","key":"ctrl+l"} | {"action":"scroll","x":500,"y":400,"delta":3} | {"action":"launch","app":"browser|agent_browser|files|terminal"}. Coordinates use the 1280x800 desktop. Requires shell permission because desktop apps include terminals. During an owner Chrome handoff stay in that browser; browse uses a separate profile. Wait for the owner to handle passwords and verification privately.',
+    doc: 'Control your assigned Linux desktop, the user’s real laptop apps in My computer mode (no Docker required), or an owner Chrome window handed to this chat. params: {"action":"click","x":100,"y":200,"button":1} | {"action":"double_click","x":100,"y":200} | {"action":"right_click","x":100,"y":200} | {"action":"drag","x":10,"y":20,"endX":300,"endY":200} | {"action":"type","text":"hello"} | {"action":"key","key":"ctrl+l"} | {"action":"scroll","x":500,"y":400,"delta":4} (positive delta = scroll down, negative = scroll up; direction:"down"|"up" and optional x/y supported) | {"action":"launch","app":"chrome|msedge|notepad|calc|explorer|settings|..."} | {"action":"list_windows"} | {"action":"focus_window","title":"Excel"} | {"action":"ui_tree","search":"Save","maxDepth":6} | {"action":"click_element","name":"Save","controlType":"Button"}. Requires shell permission. In My computer mode prefer list_windows + focus_window + ui_tree/click_element for native Windows apps alongside desktop_screenshot, and stop immediately if the user moves the mouse or pauses control.',
   },
   { name: 'computer_process', doc: 'Inspect or stop a background process on your computer. params: {"action":"status","id":"..."} | {"action":"stop","id":"..."}' },
   { name: 'create_document', doc: DOCUMENT_TOOL_DOC + ' The generated file is automatically presented in this conversation.' },
@@ -780,15 +780,44 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
       return await toolVaultFill(ctx, params);
     }
     if (scope?.agent.useHostComputer && tool === 'computer_status') {
+      const hostStatus = ctx.hostDesktop?.status();
+      const screenSummary = hostStatus?.supported
+        ? !hostStatus.enabled
+          ? 'Live laptop screen (zero Docker): turned off in Settings.'
+          : `Live laptop screen (zero Docker): ${hostStatus.active ? 'streaming' : 'standby'}, control=${hostStatus.control}, yielding=${hostStatus.yielding}, scope=${hostStatus.scopeMode}${hostStatus.targetWindow ? ` ("${hostStatus.targetWindow.title}")` : ''}, mouseAutoYield=${hostStatus.mouseGuard}.`
+        : `Native laptop screen capture is unavailable on ${process.platform}.`;
       return {
         ok: true,
-        output: `My computer mode (installation host). Workspace: ${ctx.cwd}. Docker is not required. Host agent browser: ${ctx.browser?.available() ? 'connected' : 'not connected'}. This does not establish access to a remote Linux desktop or its signed-in Chrome profile.\n${ctx.computerContext?.(scope.conversationId) ?? ''}`,
+        output: `My computer mode (installation host). Workspace: ${ctx.cwd}. Docker is not required. ${screenSummary} Host agent browser: ${ctx.browser?.available() ? 'connected' : 'not connected'}.\n${ctx.computerContext?.(scope.conversationId) ?? ''}`,
       };
     }
     if (scope?.agent.useHostComputer && tool === 'computer_process')
       return { ok: false, output: 'Background process control requires the private computer. In My computer mode use a bounded run_command instead.' };
-    if (scope?.agent.useHostComputer && ['desktop_screenshot', 'desktop_input'].includes(tool))
-      return { ok: false, output: 'Desktop screen and input require this teammate’s private computer or an explicit Chrome handoff to this chat. The owner’s private Chrome login is not shared with this host browser.\n' + (ctx.computerContext?.(scope.conversationId) ?? '') };
+
+    const hostSupported = Boolean(ctx.hostDesktop?.supported && !scope?.isSubAgent && !scope?.agent.cloudConnectionId);
+    if ((scope?.agent.useHostComputer || params['target'] === 'my_computer') && hostSupported && !ctx.hostDesktop?.enabled && (tool === 'desktop_screenshot' || tool === 'desktop_input')) {
+      return {
+        ok: false,
+        output: 'Laptop computer control is turned off in Settings. Ask the user to enable "Allow agents to control my computer" in Settings.',
+      };
+    }
+    const canUseNativeLaptop = Boolean(hostSupported && ctx.hostDesktop?.enabled);
+    const wantsMyComputer = canUseNativeLaptop && (scope?.agent.useHostComputer || params['target'] === 'my_computer');
+
+    if (wantsMyComputer && tool === 'desktop_screenshot' && ctx.hostDesktop) {
+      ctx.onComputerLocation?.('host');
+      return await ctx.hostDesktop.agentScreenshot(scope!.agent.id, params, scope?.signal, scope!.agent.name);
+    }
+    if (wantsMyComputer && tool === 'desktop_input' && ctx.hostDesktop) {
+      ctx.onComputerLocation?.('host');
+      return await ctx.hostDesktop.agentInput(scope!.agent.id, scope!.agent.name, params, scope?.signal);
+    }
+    if (scope?.agent.useHostComputer && tool === 'desktop_screenshot') {
+      return { ok: false, output: `Native laptop screen capture is not yet available on ${process.platform}. Use browse for the host browser or switch to a private Docker desktop.\n` + (ctx.computerContext?.(scope.conversationId) ?? '') };
+    }
+    if (scope?.agent.useHostComputer && tool === 'desktop_input') {
+      return { ok: false, output: `Native laptop app control is not yet available on ${process.platform}. Use browse or run_command in My computer mode.\n` + (ctx.computerContext?.(scope.conversationId) ?? '') };
+    }
     if (scope?.agent.useHostComputer && COMPUTER_ROUTED_TOOLS.includes(tool) && !COMPUTER_ONLY_TOOLS.includes(tool)) {
       ctx.onComputerLocation?.('host');
       params = toHostPaths(params);
@@ -804,8 +833,25 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
           : scope.store.addArtifact({ id: file.artifactId, conversationId: scope.conversationId, agentId: scope.agent.id, name: file.name, dataBase64: file.dataBase64! });
         (scope.artifactIds ??= []).push(artifact.id);
       });
-      const computerOnly = COMPUTER_ONLY_TOOLS.includes(tool);
       if (result.ok) ctx.onComputerLocation?.('private');
+      if (
+        !result.ok &&
+        !scope.privateWorkingDirectory &&
+        !scope.agent.cloudConnectionId &&
+        computer.status().state === 'unavailable' &&
+        canUseNativeLaptop &&
+        ctx.hostDesktop
+      ) {
+        if (tool === 'desktop_screenshot') {
+          ctx.onComputerLocation?.('host');
+          return await ctx.hostDesktop.agentScreenshot(scope.agent.id, params, scope.signal, scope.agent.name);
+        }
+        if (tool === 'desktop_input') {
+          ctx.onComputerLocation?.('host');
+          return await ctx.hostDesktop.agentInput(scope.agent.id, scope.agent.name, params, scope.signal);
+        }
+      }
+      const computerOnly = COMPUTER_ONLY_TOOLS.includes(tool);
       if (
         result.ok ||
         Boolean(scope.privateWorkingDirectory) ||
@@ -1117,10 +1163,28 @@ async function dispatchHostTool(ctx: ToolContext, tool: string, params: Record<s
       case 'ask_user':
         return coworkAskUser(scope, params);
       case 'computer_handoff': {
-        if (!scope?.conversationId || !scope.computerFor || scope.agent.useHostComputer)
-          return { ok: false, output: 'A desktop handoff requires a private computer and conversation.' };
+        if (!scope?.conversationId)
+          return { ok: false, output: 'A desktop handoff requires a conversation.' };
         const reason = String(params['reason'] ?? '').trim();
         if (!reason) return { ok: false, output: 'Describe the human step without credentials.' };
+        if (scope.agent.useHostComputer || (!scope.isSubAgent && !scope.agent.cloudConnectionId && ctx.hostDesktop?.supported && ctx.hostDesktop.status().active)) {
+          if (!ctx.hostDesktop?.supported) {
+            return { ok: false, output: 'Live laptop screen handoff is not available on this OS.' };
+          }
+          const request = scope.store.addRequest({
+            conversationId: scope.conversationId,
+            agentId: scope.agent.id,
+            kind: 'question',
+            desktopHandoff: true,
+            title: 'Your turn on your laptop',
+            detail: reason + '\nTake over directly or use Return to agent / Done — continue when finished.',
+            options: ['Done — continue', 'Cancel handoff'],
+          });
+          ctx.hostDesktop.pause(reason, request.id);
+          return { ok: true, output: `Laptop control paused for the user. Question ${request.id} posted. Stop working and wait for the user to resume.` };
+        }
+        if (!scope.computerFor)
+          return { ok: false, output: 'A desktop handoff requires a private computer and conversation.' };
         const computer = scope.computerFor(scope.agent.id);
         if (computer.status().state === 'stopped') await computer.refreshStatus();
         if (computer.status().state === 'sleeping') return { ok: false, output: 'The desktop is sleeping. Wait for the user to wake it before requesting a handoff.' };

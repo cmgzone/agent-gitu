@@ -5,11 +5,15 @@ import dev.agentgitu.mobile.data.model.ConnectedServiceItem
 import dev.agentgitu.mobile.data.model.ScheduleItem
 import dev.agentgitu.mobile.data.model.TeamRequest
 import dev.agentgitu.mobile.data.model.Teammate
+import dev.agentgitu.mobile.ui.components.A2uiProtocol
+import dev.agentgitu.mobile.ui.components.ChatBlock
+import dev.agentgitu.mobile.ui.components.ChatMessageFilter
 import dev.agentgitu.mobile.ui.components.cardActionPresentation
 import dev.agentgitu.mobile.ui.components.cardRequestPresentation
 import dev.agentgitu.mobile.ui.components.computeCharacterColorMatrixValues
 import dev.agentgitu.mobile.ui.components.contrastInkFor
 import dev.agentgitu.mobile.ui.components.parseAppApprovalAction
+import dev.agentgitu.mobile.ui.components.parseSuggestionsPayload
 import dev.agentgitu.mobile.ui.components.resolveAppLogoUrl
 import dev.agentgitu.mobile.ui.components.resolveCharacterColorHex
 import dev.agentgitu.mobile.ui.components.resolveOfficialCharacter
@@ -172,5 +176,50 @@ class CharacterAndCardsTest {
         val once = ScheduleItem(id = "s3", source = "followup", recurrence = "once", runAt = "2026-11-29T12:00:00Z")
         assertTrue(scheduleMatchesDate(once, "2026-11-29"))
         assertFalse(scheduleMatchesDate(once, "2026-11-28"))
+    }
+
+    @Test
+    fun chatMessageFilter_normalizesOutputSuggestionsAndShorthandBlocks() {
+        val md = """
+            Here are options:
+            ```output suggestions
+            {"title":"Next","items":[{"label":"Run tests","recommended":true},"Open logs"]}
+            ```
+            ```suggestions
+            ["Retry build","Show diff"]
+            ```
+            ```json
+            {"suggestions":["Approve PR"]}
+            ```
+            ```output form
+            {"title":"Deploy config","fields":[{"id":"env","type":"select","options":["staging","prod"],"default":"staging"},{"id":"dryRun","type":"checkbox","label":"Dry run"}]}
+            ```
+        """.trimIndent()
+        val blocks = ChatMessageFilter.parseBlocks(md)
+        val outputs = blocks.filterIsInstance<ChatBlock.OutputBlock>()
+        assertEquals(4, outputs.size)
+        assertEquals("suggestions", outputs[0].kind)
+        assertEquals("suggestions", outputs[1].kind)
+        assertEquals("suggestions", outputs[2].kind)
+        assertEquals("form", outputs[3].kind)
+        assertTrue(blocks.none { it is ChatBlock.CodeBlock })
+
+        val sug = parseSuggestionsPayload(outputs[0].payload)
+        assertNotNull(sug)
+        assertEquals("Next", sug!!.title)
+        assertEquals(2, sug.items.size)
+        assertTrue(sug.items[0].recommended)
+        assertEquals("Open logs", sug.items[1].prompt)
+
+        val a2ui = A2uiProtocol.parse(outputs[3].payload)
+        assertNotNull(a2ui)
+        assertEquals("Deploy config", a2ui!!.title)
+        assertTrue(a2ui.components.containsKey("f_0"))
+        assertTrue(a2ui.components.containsKey("submit"))
+
+        // Password fields must be rejected
+        assertNull(
+            A2uiProtocol.parse("""{"fields":[{"id":"secret","type":"password","label":"Secret"}]}"""),
+        )
     }
 }

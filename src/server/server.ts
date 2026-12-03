@@ -17,6 +17,9 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { bridgeDesktop, connectDesktopStream, localDesktopAudioStream, localDesktopStream } from '../cowork/desktop-stream.js';
 import { CloudComputerTransport } from '../cowork/cloud-computer.js';
 import { desktopAsset, desktopView } from './desktop-view.js';
+import { hostDesktopView } from './host-desktop-view.js';
+import { hostHudView } from './host-hud-view.js';
+import { HostDesktopManager } from '../cowork/host-desktop.js';
 import { MobileAccess } from './mobile-access.js';
 import { FcmPushSender, MobilePush, formatMessageHint, resolveFcmProjectId, type PushSender } from './mobile-push.js';
 import { AppAuth } from './app-auth.js';
@@ -159,7 +162,7 @@ import { UniversalCapabilityRegistry } from '../connections/runtime/universal-re
 import type { ModelContextAttachment } from '../context/model-context.js';
 import type { CompletionReport, ProjectIdentity, ProjectLock, RiskTier, ToolResult } from '../types.js';
 import { nowIso, sha256, shortId } from '../util.js';
-import { createProject, ensureGituHome, gituHomeRoot, isDriveRoot, listProjects, loadWorkspaceSettings, projectsDir, sanitizeCustomProviders, setWorkspaceFileLimit, updateWorkspaceSettings, workspaceFileLimit } from '../workspace/home.js';
+import { createProject, ensureGituHome, gituHomeRoot, isDriveRoot, listProjects, loadWorkspaceSettings, projectsDir, resolveHostDesktopSettings, sanitizeCustomProviders, setWorkspaceFileLimit, updateWorkspaceSettings, workspaceFileLimit } from '../workspace/home.js';
 import { INBOX_HTML, UI_HTML } from './ui.js';
 import { credentialChatInput } from './credential-chat.js';
 import { coworkActivityView } from './cowork-activity.js';
@@ -612,6 +615,18 @@ export class GituServer {
   private readonly googleSignIn = new GoogleSignIn(undefined, nodePath.join(ensureGituHome().settings, 'google-sign-in.json'));
   private desktopSockets?: WebSocketServer;
   private readonly desktopAgents = new Map<WebSocket, string>();
+  private readonly hostDesktop = (() => {
+    const hd = resolveHostDesktopSettings(loadWorkspaceSettings().hostDesktop);
+    return new HostDesktopManager(undefined, process.pid, {
+      enabled: hd.enabled,
+      autoOpenLiveBar: hd.autoOpenLiveBar,
+      mouseGuard: hd.mouseYield,
+    });
+  })();
+  private readonly hostDesktopClients = new Map<WebSocket, { preview: boolean }>();
+  private hostDesktopTimer?: ReturnType<typeof setTimeout>;
+  private hostDesktopCapturing = false;
+  private hostDesktopUnsub?: () => void;
   private readonly connectedApps: ComposioConnections;
   private readonly mailConnections: MailConnections;
   /** The single surface the cowork tool and assignment routes use. */
@@ -966,6 +981,23 @@ export class GituServer {
     if (config.host && !['127.0.0.1', 'localhost', '::1'].includes(config.host) && !this.mobileAccess.enabled) {
       throw new Error('Remote listening requires AGENT_GITU_ACCESS_KEY (at least 32 characters).');
     }
+    this.hostDesktopUnsub = this.hostDesktop.subscribe((event) => {
+      if (event.type !== 'bubble') this.publishComputers();
+      if (this.hostDesktopClients.size > 0) {
+        const packet = JSON.stringify(
+          event.type === 'action'
+            ? { type: 'action', action: event.action, status: event.status }
+            : event.type === 'bubble'
+              ? { type: 'bubble', bubble: event.bubble, status: event.status }
+              : { type: 'status', status: event.status },
+        );
+        for (const ws of this.hostDesktopClients.keys()) {
+          if (ws.readyState === WebSocket.OPEN) {
+            try { ws.send(packet); } catch {}
+          }
+        }
+      }
+    });
   }
 
   private projectRoot(): string | undefined {
@@ -1569,6 +1601,43 @@ export class GituServer {
           void profile.stream(opening.signal,audio).then(desktop=>{if(client.readyState!==WebSocket.OPEN){desktop.destroy();return;}bridgeDesktop(client,desktop);}).catch(()=>client.close(1011,'Chrome profile unavailable'));
         });return;
       }
+      if (upgradePath === '/api/host-desktop/stream') {
+        if (!this.hostDesktop.supported) { reject(409); return; }
+        let preview = false;
+        try {
+          preview = new URL(req.url ?? '/', 'http://localhost').searchParams.get('preview') === '1';
+        } catch {}
+        desktopSockets.handleUpgrade(req, socket, head, (client) => {
+          this.appAuth.track(req, socket);
+          this.hostDesktopClients.set(client, { preview });
+          client.on('message', (raw, isBinary) => {
+            if (isBinary || preview) return;
+            try {
+              const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+              if (msg['type'] === 'human-input') {
+                void this.hostDesktop.humanInput(msg).then(() => {
+                  this.triggerHostDesktopStreamNow();
+                }).catch(() => {});
+              }
+            } catch {}
+          });
+          const cleanup = () => {
+            this.hostDesktopClients.delete(client);
+            if (this.hostDesktopClients.size === 0) this.stopHostDesktopStream();
+          };
+          client.once('close', cleanup);
+          client.once('error', cleanup);
+          try { client.send(JSON.stringify({ type: 'status', status: this.hostDesktop.status() })); } catch {}
+          void this.hostDesktop.start().then(() => {
+            this.triggerHostDesktopStreamNow();
+          }).catch((err: Error) => {
+            if (client.readyState === WebSocket.OPEN) {
+              try { client.send(JSON.stringify({ type: 'error', message: err.message })); } catch {}
+            }
+          });
+        });
+        return;
+      }
       const match = req.url?.match(/^\/api\/cowork\/agents\/([\w-]+)\/computer\/(vnc|audio)$/);
       if (!match) { reject(404); return; }
       const agent = this.cowork().getAgent(match[1]!);
@@ -1714,6 +1783,12 @@ export class GituServer {
     this.appAuth.close();
     this.googleSignIn.close();
     await (this.chromeProfile??this.config.chromeProfile)?.stop().catch(()=>{});
+    for (const socket of this.hostDesktopClients.keys()) socket.terminate();
+    this.hostDesktopClients.clear();
+    this.stopHostDesktopStream();
+    this.hostDesktopUnsub?.();
+    this.hostDesktopUnsub = undefined;
+    await this.hostDesktop.dispose().catch(() => {});
     for (const socket of this.desktopSockets?.clients ?? []) socket.terminate();
     this.desktopSockets?.close();
     this.stopping = true;
@@ -2286,11 +2361,72 @@ export class GituServer {
   }
 
   /** In-memory status for every teammate visible in the current scope. */
+  private stopHostDesktopStream(): void {
+    if (this.hostDesktopTimer) {
+      clearTimeout(this.hostDesktopTimer);
+      this.hostDesktopTimer = undefined;
+    }
+  }
+
+  private triggerHostDesktopStreamNow(): void {
+    if (this.stopping || this.hostDesktopClients.size === 0) return;
+    this.stopHostDesktopStream();
+    this.hostDesktopTimer = setTimeout(() => { void this.pumpHostDesktopStream(); }, 10);
+    this.hostDesktopTimer.unref?.();
+  }
+
+  private async pumpHostDesktopStream(): Promise<void> {
+    if (this.stopping || this.hostDesktopClients.size === 0 || this.hostDesktopCapturing) return;
+    this.hostDesktopCapturing = true;
+    try {
+      const hasFullViewer = [...this.hostDesktopClients.values()].some((client) => !client.preview);
+      const shot = await this.hostDesktop.captureStreamFrame({
+        maxWidth: hasFullViewer ? 1280 : 720,
+        quality: hasFullViewer ? 72 : 58,
+      });
+      if (this.hostDesktopClients.size === 0) return;
+      const meta = JSON.stringify({
+        type: 'meta',
+        width: shot.width,
+        height: shot.height,
+        captureWidth: shot.captureWidth,
+        captureHeight: shot.captureHeight,
+        scopeMode: this.hostDesktop.status().scopeMode,
+        targetWindow: shot.targetWindow,
+      });
+      const frame = Buffer.from(shot.base64, 'base64');
+      for (const ws of this.hostDesktopClients.keys()) {
+        if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > 2 * 1024 * 1024) continue;
+        try {
+          ws.send(meta);
+          ws.send(frame, { binary: true });
+        } catch {}
+      }
+    } catch (error) {
+      const packet = JSON.stringify({ type: 'error', message: (error as Error).message });
+      for (const ws of this.hostDesktopClients.keys()) {
+        if (ws.readyState === WebSocket.OPEN) {
+          try { ws.send(packet); } catch {}
+        }
+      }
+    } finally {
+      this.hostDesktopCapturing = false;
+      if (!this.stopping && this.hostDesktopClients.size > 0) {
+        const lastAt = this.hostDesktop.status().lastAction?.at ?? 0;
+        const activeRecently = Date.now() - lastAt < 4000;
+        const delayMs = activeRecently ? 150 : 480;
+        this.hostDesktopTimer = setTimeout(() => { void this.pumpHostDesktopStream(); }, delayMs);
+        this.hostDesktopTimer.unref?.();
+      }
+    }
+  }
+
   private computerStatuses(): ReturnType<CoworkComputer['status']>[] {
-    return this.cowork().listAgents().map((agent) => ({
-      ...this.coworkComputer(agent.id).status(),
-      useHostComputer: agent.useHostComputer,
-    }));
+    return this.cowork().listAgents().map((agent) => (
+      agent.useHostComputer
+        ? this.hostDesktop.asComputerStatus(agent.id)
+        : { ...this.coworkComputer(agent.id).status(), useHostComputer: false }
+    ));
   }
 
   private coworkComputerBusy(agentId: string): boolean {
@@ -4752,7 +4888,8 @@ export class GituServer {
       mode: host ? 'installation-host' : agent.cloudConnectionId ? 'remote-linux-desktop' : 'private-linux-desktop',
       platform: host ? process.platform : 'linux',
       cloudConnectionId: host ? undefined : agent.cloudConnectionId,
-      desktopToolsSupported: !host,
+      desktopToolsSupported: host ? this.hostDesktop.supported : true,
+      nativeLaptopScreen: host && this.hostDesktop.supported ? this.hostDesktop.status() : undefined,
       browser: host ? 'host-agent-browser' : 'private-agent-browser',
       regularDesktopBrowser: host ? undefined : 'Use desktop_screenshot/desktop_input on this assigned desktop after the owner returns control; browse uses a separate agent profile.',
       ...(host
@@ -4817,6 +4954,7 @@ export class GituServer {
         connectedApps: this.appHub,
         browser: this.browserImpl(agent.id),
         computerContext: conversationId => this.coworkComputerContext({ ...agent, ...this.cowork().getAgent(agent.id) }, conversationId),
+        hostDesktop: this.hostDesktop,
         sharedBrowserTool: async (tool, params, signal, conversationId) => (this.chromeProfile ?? this.config.chromeProfile)?.agentExecute(agent.id, tool, params, signal, conversationId),
       };
       this.coworkTools.set(key, context);
@@ -5615,6 +5753,7 @@ export class GituServer {
     if (!resolved) return { ok: false, statusCode: 404, error: 'request not found or already answered' };
     const handoffComputer = this.coworkComputer(request.agentId);
     if (handoffComputer?.status().handoff?.requestId === request.id && !/^cancel/i.test(response ?? '')) handoffComputer.setControl('shared');
+    if (this.hostDesktop.status().handoffRequestId === request.id && !/^cancel/i.test(response ?? '')) this.hostDesktop.resume();
     const agent = store.getAgent(request.agentId);
     if (resolved.status === 'approved' && agent && request.permission) {
       const patch = request.permission === 'shell' ? { allowShell: true }
@@ -6429,6 +6568,14 @@ export class GituServer {
             run.progress = progress;
             beginStream(progress.agentId)?.update(telegramAgentMessage(progress.agentName, progress.text || 'Working...'));
             this.publishCowork(conversationId, true);
+            const hd = this.hostDesktop.status();
+            if (hd.active || hd.hudActive || hd.jarvisActive) {
+              const progressAgent = store.getAgent(progress.agentId);
+              if (progressAgent?.useHostComputer || hd.active) {
+                const label = progress.text || (progress.tool ? `Using ${progress.tool}` : '');
+                if (label) this.hostDesktop.setBubble({ role: 'status', agentName: progress.agentName, text: label });
+              }
+            }
           },
           onMessage: async (message) => {
             if (message.agentId && !message.checkpoint) {
@@ -6437,6 +6584,13 @@ export class GituServer {
             }
             syncWorking();
             this.publishCowork(conversationId);
+            const hd = this.hostDesktop.status();
+            if ((hd.active || hd.hudActive || hd.jarvisActive) && message.role === 'agent' && message.agentId) {
+              const msgAgent = store.getAgent(message.agentId);
+              if ((msgAgent?.useHostComputer || hd.active) && message.text) {
+                this.hostDesktop.setBubble({ role: 'agent', agentName: message.agentName || msgAgent?.name, text: message.text, speaking: true });
+              }
+            }
             let stream = message.agentId ? streams.get(message.agentId) : undefined;
             if (!stream && message.agentId) stream = beginStream(message.agentId);
             try {
@@ -7360,7 +7514,9 @@ export class GituServer {
       let targetAgent = store.getAgent(computerMatch[1]!);
       if (!targetAgent) { this.sendJson(res, 404, { error: 'agent not found' }); return true; }
       const computer = this.coworkComputer(computerMatch[1]!);
-      const status = () => ({ ...computer.status(), useHostComputer: targetAgent!.useHostComputer });
+      const status = () => (targetAgent!.useHostComputer
+        ? this.hostDesktop.asComputerStatus(targetAgent!.id)
+        : { ...computer.status(), useHostComputer: false });
       if (method === 'GET') { if (!targetAgent.useHostComputer) await computer.refreshStatus(); this.sendJson(res, 200, { computer: status() }); return true; }
       if (method === 'POST') {
         const body = await this.readBody(req);
@@ -7371,6 +7527,74 @@ export class GituServer {
           this.coworkTools.get(this.coworkRuntimeKey(targetAgent.id))?.mcp?.killAll();
           this.coworkTools.delete(this.coworkRuntimeKey(targetAgent.id));
           void computer.start().catch(() => {});
+          this.sendJson(res, 202, { computer: status(), agent: targetAgent }); return true;
+        }
+        if (targetAgent.useHostComputer) {
+          const act = String(body['action'] ?? '');
+          try {
+            if (act === 'start') {
+              await this.hostDesktop.start();
+              this.triggerHostDesktopStreamNow();
+              this.sendJson(res, 200, { computer: status(), agent: targetAgent });
+              return true;
+            }
+            if (act === 'stop') {
+              this.hostDesktop.stop();
+              this.sendJson(res, 200, { computer: status(), agent: targetAgent });
+              return true;
+            }
+            if (act === 'take-control' || act === 'pause') {
+              this.hostDesktop.pause(typeof body['reason'] === 'string' ? body['reason'] : 'Paused by you. Click Resume agent when ready.');
+              this.sendJson(res, 200, { computer: status(), agent: targetAgent });
+              return true;
+            }
+            if (act === 'return-control' || act === 'resume') {
+              const resumed = this.hostDesktop.resume();
+              if (resumed.resolvedRequestId && store.getRequest(resumed.resolvedRequestId)?.status === 'open') {
+                this.resolveCoworkRequestAction(resumed.resolvedRequestId, 'answer', 'Done — continue');
+              }
+              this.sendJson(res, 200, { computer: status(), agent: targetAgent });
+              return true;
+            }
+            if (act === 'scope') {
+              const scopeMode = body['scopeMode'] === 'window' ? 'window' : 'screen';
+              const hwnd = typeof body['hwnd'] === 'number' ? body['hwnd'] : undefined;
+              const monitorIndex = typeof body['monitorIndex'] === 'number' ? body['monitorIndex'] : undefined;
+              await this.hostDesktop.setScope({ scopeMode, hwnd, monitorIndex });
+              this.triggerHostDesktopStreamNow();
+              this.sendJson(res, 200, { computer: status(), agent: targetAgent });
+              return true;
+            }
+            if (act === 'mouse-guard') {
+              const mouseYield = body['enabled'] !== false;
+              this.hostDesktop.setMouseGuard(mouseYield);
+              updateWorkspaceSettings({
+                hostDesktop: { ...resolveHostDesktopSettings(loadWorkspaceSettings().hostDesktop), mouseYield },
+              });
+              this.sendJson(res, 200, { computer: status(), agent: targetAgent });
+              return true;
+            }
+            if (act === 'input') {
+              if (!body['input'] || typeof body['input'] !== 'object' || Array.isArray(body['input'])) {
+                this.sendJson(res, 400, { error: 'Desktop input is required.' });
+                return true;
+              }
+              await this.hostDesktop.humanInput(body['input'] as Record<string, unknown>);
+              this.triggerHostDesktopStreamNow();
+              this.sendJson(res, 200, { ok: true, computer: status() });
+              return true;
+            }
+            if (act === 'desktop') {
+              const shot = await this.hostDesktop.captureStreamFrame({ maxWidth: 1280, quality: 78 });
+              this.sendJson(res, 200, { computer: status(), imageBase64: shot.base64, mimeType: shot.mimeType, capturedAt: new Date().toISOString() });
+              return true;
+            }
+            this.sendJson(res, 400, { error: 'Unsupported action for My computer.' });
+            return true;
+          } catch (error) {
+            this.sendJson(res, 400, { error: (error as Error).message, computer: status() });
+            return true;
+          }
         }
         else if (body['action'] === 'input') {
           if (targetAgent.useHostComputer || computer.status().state !== 'running') { this.sendJson(res, 409, { error: 'Start this teammate’s private desktop before controlling it.' }); return true; }
@@ -9161,10 +9385,16 @@ export class GituServer {
   private async voiceTurn(call: VoiceCall, text: string, req: http.IncomingMessage, id = ''): Promise<Record<string, unknown>> {
     const context = this.voiceContext(call.target);
     context.history.push(...call.history);
+    const desktopLive = (() => {
+      const st = this.hostDesktop.status();
+      return st.active || st.hudActive || st.jarvisActive;
+    })();
     if (!text) {
       if (!call.greeted && (!id || id === 'greeting')) {
         call.greeted = true;
-        return { text: `Hi, I’m ${context.name}. ${context.busy ? 'I’m still working—what would you like to talk about?' : 'How can I help?'}` };
+        const greeting = `Hi, I’m ${context.name}. ${context.busy ? 'I’m still working—what would you like to talk about?' : 'How can I help?'}`;
+        if (desktopLive) this.hostDesktop.setBubble({ role: 'agent', agentName: context.name, text: greeting, speaking: true });
+        return { text: greeting };
       }
       return { text: '' };
     }
@@ -9172,6 +9402,24 @@ export class GituServer {
     const safe = credentialChatInput(text);
     if (safe.detected) return { text: 'Please enter credentials in the secure Connections form.' };
     text = safe.safeText;
+    if (desktopLive) {
+      this.hostDesktop.setBubble({ role: 'user', text, agentName: context.name });
+      if (/^(?:pause|wait|hold on|freeze)(?:\s+please)?[.!]?$/i.test(text)) {
+        this.hostDesktop.pause('Paused by your voice command.');
+        const reply = 'Paused — you have control.';
+        this.hostDesktop.setBubble({ role: 'agent', agentName: context.name, text: reply, speaking: true });
+        return { text: reply };
+      }
+      if (/^(?:resume|continue|keep going|go ahead)(?:\s+please)?[.!]?$/i.test(text)) {
+        const resumed = this.hostDesktop.resume();
+        if (resumed.resolvedRequestId && this.cowork().getRequest(resumed.resolvedRequestId)?.status === 'open') {
+          this.resolveCoworkRequestAction(resumed.resolvedRequestId, 'answer', 'Done — continue');
+        }
+        const reply = 'Resuming now.';
+        this.hostDesktop.setBubble({ role: 'agent', agentName: context.name, text: reply, speaking: true });
+        return { text: reply };
+      }
+    }
     const target = call.target;
     const llm = target.kind === 'cowork' ? this.coworkLlm(this.cowork().getAgent(target.agentId!)!) : this.config.llm ?? resolveLlm({ provider: this.sessions.get(target.runId ?? '')?.provider ?? target.provider, model: this.sessions.get(target.runId ?? '')?.model ?? target.model, workingDirectory: this.config.cwd }).client;
     const decision = await decideVoiceTurn(llm, context, text, AbortSignal.timeout(25_000));
@@ -9190,18 +9438,25 @@ export class GituServer {
         call.history.push({ role: 'user', content: text }, { role: 'assistant', content: answer });
         call.history = call.history.slice(-24);
       }
+      if (desktopLive) this.hostDesktop.setBubble({ role: 'agent', agentName: context.name, text: answer, speaking: true });
       return { text: answer };
     }
     if (target.kind === 'cowork') {
       if (decision.kind === 'stop') {
+        if (desktopLive) this.hostDesktop.pause('Stopped by your voice command.');
         const run = this.coworkRuns.get(target.conversationId!);
         if (run) { run.queue.length = 0; run.abort.abort(); }
         this.publishCowork(target.conversationId!);
-        return { text: run ? 'I’m stopping the current task.' : 'There is no active task to stop.' };
+        const reply = run ? 'I’m stopping the current task.' : 'There is no active task to stop.';
+        if (desktopLive) this.hostDesktop.setBubble({ role: 'agent', agentName: context.name, text: reply, speaking: true });
+        return { text: reply };
       }
+      if (desktopLive && this.hostDesktop.status().control === 'user') this.hostDesktop.resume();
       const result = this.dispatchCoworkMessage(target.conversationId!, text, 'web', undefined, undefined, target.threadId, { id: 'voice-' + crypto.randomUUID(), mentionedAgentIds: [target.agentId!], delivery: decision.kind === 'steer' && context.busy ? 'steer' : 'queue' });
       if (!result.ok) throw new Error(result.error);
-      return { text: result.queued ? 'Got it—I’ve queued that up to run next while the current work finishes.' : result.steered ? 'Got it, I’ll adjust what I’m working on at the next safe step.' : 'On it—I’ve kicked that off in the background, and we can keep talking here.' };
+      const reply = result.queued ? 'Got it—I’ve queued that up to run next while the current work finishes.' : result.steered ? 'Got it, I’ll adjust what I’m working on at the next safe step.' : 'On it—I’ve kicked that off in the background, and we can keep talking here.';
+      if (desktopLive) this.hostDesktop.setBubble({ role: 'agent', agentName: context.name, text: reply, speaking: true });
+      return { text: reply };
     }
     // Reuse the normal authenticated task APIs, including their permission and gate checks.
     const address = this.server?.address() as AddressInfo | undefined;
@@ -9748,6 +10003,281 @@ export class GituServer {
       res.end(desktopView(agent.id)); return;
     }
 
+    if (path === '/api/host-desktop/view' && method === 'GET') {
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-frame-options': 'SAMEORIGIN',
+        'content-security-policy': "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; base-uri 'none'; frame-ancestors 'self'",
+      });
+      res.end(hostDesktopView({
+        agentId: url.searchParams.get('agentId') ?? '',
+        preview: url.searchParams.get('preview') === '1',
+      }));
+      return;
+    }
+    if (path === '/api/host-desktop/hud' && method === 'GET') {
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'content-security-policy': "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' https: wss: ws:; media-src 'self' blob: mediastream:; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'",
+      });
+      res.end(hostHudView({
+        agentId: url.searchParams.get('agentId') ?? '',
+        agentName: url.searchParams.get('agentName') ?? 'Agent',
+        conversationId: url.searchParams.get('conversationId') ?? '',
+        ...(url.searchParams.get('mode') === 'dock-voice' ? { embed: 'dock-voice' as const } : {}),
+      }));
+      return;
+    }
+    if (path === '/api/host-desktop/status' && method === 'GET') {
+      this.sendJson(res, 200, { status: this.hostDesktop.status() });
+      return;
+    }
+    if (path === '/api/host-desktop/settings') {
+      if (method === 'GET') {
+        const st = this.hostDesktop.status();
+        const hd = resolveHostDesktopSettings(loadWorkspaceSettings().hostDesktop);
+        this.sendJson(res, 200, {
+          supported: st.supported,
+          platform: st.platform,
+          active: st.active,
+          ...hd,
+        });
+        return;
+      }
+      if (method === 'POST') {
+        if (!this.isSameOrigin(req)) { this.sendJson(res, 403, { error: 'cross-origin request rejected' }); return; }
+        const body = await this.readBody(req, 16_384);
+        const current = resolveHostDesktopSettings(loadWorkspaceSettings().hostDesktop);
+        const next = {
+          enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : current.enabled,
+          autoOpenLiveBar: typeof body['autoOpenLiveBar'] === 'boolean' ? body['autoOpenLiveBar'] : current.autoOpenLiveBar,
+          mouseYield: typeof body['mouseYield'] === 'boolean' ? body['mouseYield'] : current.mouseYield,
+        };
+        updateWorkspaceSettings({ hostDesktop: next });
+        this.hostDesktop.setEnabled(next.enabled);
+        this.hostDesktop.setAutoOpenLiveBar(next.autoOpenLiveBar);
+        this.hostDesktop.setMouseGuard(next.mouseYield);
+        const st = this.hostDesktop.status();
+        this.sendJson(res, 200, {
+          supported: st.supported,
+          platform: st.platform,
+          active: st.active,
+          ...next,
+          status: st,
+        });
+        return;
+      }
+      this.sendJson(res, 405, { error: 'Method not allowed.' });
+      return;
+    }
+    if (path === '/api/host-desktop/windows' && method === 'GET') {
+      try {
+        const listed = this.hostDesktop.supported ? await this.hostDesktop.listWindows() : { windows: [], monitors: [] };
+        this.sendJson(res, 200, { windows: listed.windows, monitors: listed.monitors, status: this.hostDesktop.status() });
+      } catch (error) {
+        this.sendJson(res, 200, { windows: [], monitors: [], status: this.hostDesktop.status(), error: (error as Error).message });
+      }
+      return;
+    }
+    if (path === '/api/host-desktop/control' && method === 'POST') {
+      if (!this.isSameOrigin(req)) { this.sendJson(res, 403, { error: 'cross-origin request rejected' }); return; }
+      const body = await this.readBody(req, 16_384);
+      const action = String(body['action'] ?? '');
+      try {
+        if (action === 'start') {
+          await this.hostDesktop.start();
+          this.triggerHostDesktopStreamNow();
+          this.sendJson(res, 200, { status: this.hostDesktop.status() });
+          return;
+        }
+        if (action === 'stop') {
+          this.hostDesktop.stop();
+          this.sendJson(res, 200, { status: this.hostDesktop.status() });
+          return;
+        }
+        if (action === 'pause' || action === 'take-control') {
+          this.hostDesktop.pause(typeof body['reason'] === 'string' ? body['reason'] : 'Paused by you. Click Resume agent when ready.');
+          this.sendJson(res, 200, { status: this.hostDesktop.status() });
+          return;
+        }
+        if (action === 'resume' || action === 'return-control') {
+          const resumed = this.hostDesktop.resume();
+          if (resumed.resolvedRequestId && this.cowork().getRequest(resumed.resolvedRequestId)?.status === 'open') {
+            this.resolveCoworkRequestAction(resumed.resolvedRequestId, 'answer', 'Done — continue');
+          }
+          this.sendJson(res, 200, { status: resumed.status });
+          return;
+        }
+        if (action === 'scope') {
+          const scopeMode = body['scopeMode'] === 'window' ? 'window' : 'screen';
+          const hwnd = typeof body['hwnd'] === 'number' ? body['hwnd'] : undefined;
+          const monitorIndex = typeof body['monitorIndex'] === 'number' ? body['monitorIndex'] : undefined;
+          const status = await this.hostDesktop.setScope({ scopeMode, hwnd, monitorIndex });
+          this.triggerHostDesktopStreamNow();
+          this.sendJson(res, 200, { status });
+          return;
+        }
+        if (action === 'mouse-guard') {
+          const mouseYield = body['enabled'] !== false;
+          const status = this.hostDesktop.setMouseGuard(mouseYield);
+          updateWorkspaceSettings({
+            hostDesktop: { ...resolveHostDesktopSettings(loadWorkspaceSettings().hostDesktop), mouseYield },
+          });
+          this.sendJson(res, 200, { status });
+          return;
+        }
+        if (action === 'hud') {
+          const status = this.hostDesktop.setHudActive(body['active'] === true);
+          this.sendJson(res, 200, { status });
+          return;
+        }
+        if (action === 'jarvis') {
+          const status = this.hostDesktop.setJarvisActive(body['active'] === true);
+          this.sendJson(res, 200, { status });
+          return;
+        }
+        if (action === 'bubble') {
+          const roleRaw = String(body['role'] ?? 'status');
+          const role = roleRaw === 'user' || roleRaw === 'agent' ? roleRaw : 'status';
+          const bubble = this.hostDesktop.setBubble({
+            role,
+            text: String(body['text'] ?? ''),
+            ...(typeof body['agentName'] === 'string' ? { agentName: body['agentName'] } : {}),
+            ...(typeof body['speaking'] === 'boolean' ? { speaking: body['speaking'] } : {}),
+            ...(typeof body['listening'] === 'boolean' ? { listening: body['listening'] } : {}),
+          });
+          this.sendJson(res, 200, { status: this.hostDesktop.status(), bubble });
+          return;
+        }
+        if (action === 'focus-window') {
+          const status = await this.hostDesktop.focusWindow({
+            hwnd: typeof body['hwnd'] === 'number' ? body['hwnd'] : undefined,
+            title: typeof body['title'] === 'string' ? body['title'] : undefined,
+            app: typeof body['app'] === 'string' ? body['app'] : undefined,
+          });
+          this.triggerHostDesktopStreamNow();
+          this.sendJson(res, 200, { status });
+          return;
+        }
+        if (action === 'launch') {
+          await this.hostDesktop.humanInput({ action: 'launch', app: String(body['app'] ?? '') });
+          this.triggerHostDesktopStreamNow();
+          this.sendJson(res, 200, { status: this.hostDesktop.status() });
+          return;
+        }
+        if (action === 'screenshot') {
+          const shot = await this.hostDesktop.captureStreamFrame({ maxWidth: 1280, quality: 78 });
+          this.sendJson(res, 200, { status: this.hostDesktop.status(), imageBase64: shot.base64, mimeType: shot.mimeType });
+          return;
+        }
+        this.sendJson(res, 400, { error: 'Unsupported host desktop action.' });
+      } catch (error) {
+        this.sendJson(res, 400, { error: (error as Error).message, status: this.hostDesktop.status() });
+      }
+      return;
+    }
+
+    if (path === '/api/host-desktop/talk' && method === 'POST') {
+      if (!this.isSameOrigin(req)) { this.sendJson(res, 403, { error: 'cross-origin request rejected' }); return; }
+      const body = await this.readBody(req, 16_384);
+      const rawText = String(body['text'] ?? '').trim();
+      if (!rawText) { this.sendJson(res, 400, { error: 'Speech or message text is required.' }); return; }
+      const safe = credentialChatInput(rawText);
+      if (safe.detected) {
+        this.sendJson(res, 400, { error: 'Please enter credentials in the secure Connections form.' });
+        return;
+      }
+      const text = safe.safeText;
+      const store = this.cowork();
+      const agents = store.listAgents();
+      const requestedAgentId = typeof body['agentId'] === 'string' ? body['agentId'].trim() : '';
+      const requestedConvId = typeof body['conversationId'] === 'string' ? body['conversationId'].trim() : '';
+      let targetAgent = (requestedAgentId ? store.getAgent(requestedAgentId) : undefined)
+        ?? agents.find((a) => a.chiefOfStaff)
+        ?? agents.find((a) => a.useHostComputer)
+        ?? agents[0];
+      if (!targetAgent) { this.sendJson(res, 404, { error: 'No Cowork teammate found.' }); return; }
+      let conv = requestedConvId ? store.getConversation(requestedConvId) : undefined;
+      if (!conv) {
+        conv = store.listConversations().find((c) => c.kind === 'dm' && c.memberIds.includes(targetAgent!.id))
+          ?? store.listConversations().find((c) => c.memberIds.includes(targetAgent!.id))
+          ?? store.saveConversation({ kind: 'dm', memberIds: [targetAgent.id] });
+      } else if (!conv.memberIds.includes(targetAgent.id) && conv.memberIds[0]) {
+        targetAgent = store.getAgent(conv.memberIds[0]) ?? targetAgent;
+      }
+      const agentName = targetAgent.name;
+      this.hostDesktop.setBubble({ role: 'user', text, agentName });
+
+      if (/^(?:pause|wait|hold on|freeze)(?:\s+please)?[.!]?$/i.test(text)) {
+        this.hostDesktop.pause('Paused by your voice command.');
+        const reply = 'Paused — you have control.';
+        this.hostDesktop.setBubble({ role: 'agent', agentName, text: reply, speaking: true });
+        this.sendJson(res, 200, { ok: true, kind: 'pause', reply, agentName, conversationId: conv.id, speak: true, status: this.hostDesktop.status() });
+        return;
+      }
+      if (/^(?:resume|continue|keep going|go ahead)(?:\s+please)?[.!]?$/i.test(text)) {
+        const resumed = this.hostDesktop.resume();
+        if (resumed.resolvedRequestId && store.getRequest(resumed.resolvedRequestId)?.status === 'open') {
+          this.resolveCoworkRequestAction(resumed.resolvedRequestId, 'answer', 'Done — continue');
+        }
+        const reply = 'Resuming now.';
+        this.hostDesktop.setBubble({ role: 'agent', agentName, text: reply, speaking: true });
+        this.sendJson(res, 200, { ok: true, kind: 'resume', reply, agentName, conversationId: conv.id, speak: true, status: this.hostDesktop.status() });
+        return;
+      }
+
+      try {
+        const target: VoiceTarget = { kind: 'cowork', agentId: targetAgent.id, conversationId: conv.id, threadId: 'main' };
+        const context = this.voiceContext(target);
+        const llm = this.coworkLlm(targetAgent);
+        const decision = await decideVoiceTurn(llm, context, text, AbortSignal.timeout(25_000));
+        if (decision.kind === 'question') {
+          const answer = credentialChatInput(decision.reply).safeText;
+          const userMsg = store.appendMessage(conv.id, { role: 'user', text, via: 'web', threadId: 'main', delivery: 'question', status: 'sent' });
+          store.appendMessage(conv.id, { role: 'agent', agentId: targetAgent.id, agentName, text: answer, via: 'web', threadId: 'main', delivery: 'question', referencedMessageIds: [userMsg.id] });
+          this.publishCowork(conv.id);
+          this.hostDesktop.setBubble({ role: 'agent', agentName, text: answer, speaking: true });
+          this.sendJson(res, 200, { ok: true, kind: 'question', reply: answer, agentName, conversationId: conv.id, speak: true, status: this.hostDesktop.status() });
+          return;
+        }
+        if (decision.kind === 'stop') {
+          this.hostDesktop.pause('Stopped by your command.');
+          const activeRun = this.coworkRuns.get(conv.id);
+          if (activeRun) { activeRun.queue.length = 0; activeRun.abort.abort(); }
+          this.publishCowork(conv.id);
+          const reply = 'Stopped — you have control.';
+          this.hostDesktop.setBubble({ role: 'agent', agentName, text: reply, speaking: true });
+          this.sendJson(res, 200, { ok: true, kind: 'stop', reply, agentName, conversationId: conv.id, speak: true, status: this.hostDesktop.status() });
+          return;
+        }
+        if (this.hostDesktop.status().control === 'user') this.hostDesktop.resume();
+        const delivery: CoworkDelivery = decision.kind === 'steer' && context.busy ? 'steer' : 'queue';
+        const dispatched = this.dispatchCoworkMessage(conv.id, text, 'web', undefined, undefined, 'main', {
+          id: 'jarvis-' + crypto.randomUUID(),
+          mentionedAgentIds: [targetAgent.id],
+          delivery,
+        });
+        if (!dispatched.ok) {
+          this.sendJson(res, 409, { ok: false, error: dispatched.error, status: this.hostDesktop.status() });
+          return;
+        }
+        const reply = dispatched.steered
+          ? 'Got it — adjusting what I’m doing right now.'
+          : dispatched.queued
+            ? 'Got it — queued up next.'
+            : 'On it — working on that now.';
+        this.hostDesktop.setBubble({ role: 'agent', agentName, text: reply, speaking: true });
+        this.sendJson(res, 200, { ok: true, kind: decision.kind, reply, agentName, conversationId: conv.id, speak: true, status: this.hostDesktop.status() });
+      } catch (error) {
+        const message = (error as Error).message || 'Could not process live speech.';
+        this.hostDesktop.setBubble({ role: 'status', agentName, text: message });
+        this.sendJson(res, 500, { ok: false, error: message, status: this.hostDesktop.status() });
+      }
+      return;
+    }
+
     if (path.startsWith('/api/connected-apps')) {
       await connectedAppsRoutes(req, res, url, method, {
         isSameOrigin: request => this.isSameOrigin(request), appAuth: this.appAuth,
@@ -9952,6 +10482,7 @@ export class GituServer {
         customProjectsPath: settings.projectsPath ? !isDriveRoot(settings.projectsPath) : false,
         // The policy a new run starts with. A run may override it per request.
         autonomy: resolveAutonomy(settings.autonomy),
+        hostDesktop: resolveHostDesktopSettings(settings.hostDesktop),
       });
       return;
     }

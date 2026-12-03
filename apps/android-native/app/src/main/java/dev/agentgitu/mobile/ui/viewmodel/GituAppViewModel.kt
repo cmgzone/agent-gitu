@@ -164,6 +164,9 @@ data class AppUiState(
     val homeInfo: HomeInfo? = null,
     val codingPermissions: CodingPermissions = CodingPermissions(),
     val chiefSettings: ChiefSettingsResponse = ChiefSettingsResponse(),
+    val hostDesktopSettings: HostDesktopSettingsResponse = HostDesktopSettingsResponse(),
+    val hostDesktopStatus: HostDesktopStatus? = null,
+    val hostDesktopBusy: Boolean = false,
     val cronJobs: List<CronJob> = emptyList(),
     val localLinkStatus: LocalLinkStatusResponse? = null,
     val pushStatus: PushStatus = PushStatus(),
@@ -2444,6 +2447,8 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
             val home = runCatching { client.homeInfo() }.getOrNull()
             val perms = runCatching { client.codingPermissions() }.getOrNull()
             val chief = runCatching { client.chiefSettings() }.getOrNull()
+            val hdSettings = runCatching { client.getHostDesktopSettings() }.getOrNull()
+            val hdStatus = runCatching { client.getHostDesktopStatus().status }.getOrNull()
             val cron = runCatching { client.cronJobs() }.getOrElse { emptyList() }
             val sched = runCatching { client.schedules() }.getOrNull()
             val vault = runCatching { client.listVaultItems() }.getOrNull()
@@ -2462,6 +2467,8 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                     homeInfo = home ?: it.homeInfo,
                     codingPermissions = perms ?: it.codingPermissions,
                     chiefSettings = chief ?: it.chiefSettings,
+                    hostDesktopSettings = hdSettings ?: it.hostDesktopSettings,
+                    hostDesktopStatus = hdStatus ?: hdSettings?.status ?: it.hostDesktopStatus,
                     cronJobs = cron,
                     schedules = sched?.items ?: it.schedules,
                     schedulesTimezone = sched?.timezone ?: it.schedulesTimezone,
@@ -3294,6 +3301,79 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
     fun serverBrowserViewUrl(agentId: String): String =
         api?.serverBrowserViewUrl(agentId).orEmpty()
 
+    fun hostDesktopViewUrl(agentId: String = "", preview: Boolean = false): String =
+        api?.hostDesktopViewUrl(agentId, preview).orEmpty()
+
+    fun updateHostDesktopSettings(
+        enabled: Boolean? = null,
+        autoOpenLiveBar: Boolean? = null,
+        mouseYield: Boolean? = null,
+    ) {
+        val client = api ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(hostDesktopBusy = true) }
+            runCatching { client.updateHostDesktopSettings(enabled = enabled, autoOpenLiveBar = autoOpenLiveBar, mouseYield = mouseYield) }
+                .onSuccess { saved ->
+                    _uiState.update {
+                        it.copy(
+                            hostDesktopSettings = saved,
+                            hostDesktopStatus = saved.status ?: it.hostDesktopStatus,
+                            hostDesktopBusy = false,
+                            bannerMessage = when (enabled) {
+                                true -> "Computer control enabled."
+                                false -> "Computer control turned off."
+                                null -> "Computer control updated."
+                            },
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(hostDesktopBusy = false) }
+                    handleApiError(err)
+                }
+        }
+    }
+
+    fun performHostDesktopAction(
+        action: String,
+        reason: String? = null,
+        enabled: Boolean? = null,
+        agentId: String? = null,
+    ) {
+        val client = api ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(hostDesktopBusy = true) }
+            runCatching { client.controlHostDesktop(action = action, reason = reason, enabled = enabled) }
+                .onSuccess { res ->
+                    _uiState.update { st ->
+                        st.copy(
+                            hostDesktopStatus = res.status,
+                            hostDesktopSettings = st.hostDesktopSettings.copy(
+                                active = res.status.active,
+                                enabled = res.status.enabled,
+                                autoOpenLiveBar = res.status.autoOpenLiveBar,
+                                mouseYield = res.status.mouseGuard,
+                            ),
+                            hostDesktopBusy = false,
+                            bannerMessage = when (action) {
+                                "pause", "take-control" -> "Laptop agent paused."
+                                "resume", "return-control" -> "Resumed laptop agent."
+                                "stop" -> "Stopped laptop screen control."
+                                "start" -> "Connected to live laptop screen."
+                                else -> null
+                            },
+                        )
+                    }
+                    if (!agentId.isNullOrBlank()) refreshAgentComputer(agentId)
+                    if (action == "resume" || action == "return-control") refreshActiveConversationOnce()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(hostDesktopBusy = false) }
+                    handleApiError(err)
+                }
+        }
+    }
+
     fun refreshAgentComputer(agentId: String) {
         val client = api ?: return
         if (agentId.isBlank()) return
@@ -3302,7 +3382,10 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 .onSuccess { res ->
                     val cid = res.computer.agentId.ifBlank { agentId }
                     _uiState.update { st ->
-                        st.copy(agentComputers = st.agentComputers + (cid to res.computer.copy(agentId = cid)))
+                        st.copy(
+                            agentComputers = st.agentComputers + (cid to res.computer.copy(agentId = cid)),
+                            hostDesktopStatus = res.computer.hostDesktop ?: st.hostDesktopStatus,
+                        )
                     }
                 }
         }
@@ -3314,14 +3397,16 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         if (agents.isEmpty()) return
         viewModelScope.launch {
             val updated = LinkedHashMap(_uiState.value.agentComputers)
+            var latestHd = _uiState.value.hostDesktopStatus
             for (ag in agents) {
                 runCatching { client.getAgentComputer(ag.id) }
                     .onSuccess { res ->
                         val cid = res.computer.agentId.ifBlank { ag.id }
                         updated[cid] = res.computer.copy(agentId = cid)
+                        if (res.computer.hostDesktop != null) latestHd = res.computer.hostDesktop
                     }
             }
-            _uiState.update { it.copy(agentComputers = updated) }
+            _uiState.update { it.copy(agentComputers = updated, hostDesktopStatus = latestHd) }
         }
     }
 
@@ -3357,7 +3442,10 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                     .onSuccess { res ->
                         val cid = res.computer.agentId.ifBlank { agentId }
                         _uiState.update { st ->
-                            st.copy(agentComputers = st.agentComputers + (cid to res.computer.copy(agentId = cid)))
+                            st.copy(
+                                agentComputers = st.agentComputers + (cid to res.computer.copy(agentId = cid)),
+                                hostDesktopStatus = res.computer.hostDesktop ?: st.hostDesktopStatus,
+                            )
                         }
                     }
                 val st = _uiState.value.agentComputers[agentId]?.state
@@ -3474,15 +3562,29 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         val teammate = _uiState.value.teammates.firstOrNull { it.id == agentId }
         val comp = _uiState.value.agentComputers[agentId]
         val isHost = comp?.useHostComputer ?: teammate?.useHostComputer ?: false
+        val isNativeLaptop = comp?.isNativeLaptop == true ||
+            (isHost && (_uiState.value.hostDesktopStatus?.supported == true || _uiState.value.hostDesktopSettings.supported))
         startComputerPolling(agentId)
         _uiState.update {
             it.copy(
                 liveSurface = LiveSurfaceRequest(
-                    title = if (isHost) "$agentName · Live Browser" else "$agentName · Live Computer",
-                    subtitle = if (isHost) "Browse, sign in, or take control" else "Touch, drag, type, or handoff control",
-                    url = if (isHost) client.serverBrowserViewUrl(agentId) else client.agentComputerViewUrl(agentId, preview = false),
+                    title = when {
+                        isNativeLaptop -> "$agentName · My Laptop"
+                        isHost -> "$agentName · Live Browser"
+                        else -> "$agentName · Live Computer"
+                    },
+                    subtitle = when {
+                        isNativeLaptop -> "Live laptop screen · Touch, pause, or resume"
+                        isHost -> "Browse, sign in, or take control"
+                        else -> "Touch, drag, type, or handoff control"
+                    },
+                    url = when {
+                        isNativeLaptop -> client.hostDesktopViewUrl(agentId, preview = false)
+                        isHost -> client.serverBrowserViewUrl(agentId)
+                        else -> client.agentComputerViewUrl(agentId, preview = false)
+                    },
                     computerAgentId = agentId,
-                    isServerBrowser = isHost,
+                    isServerBrowser = isHost && !isNativeLaptop,
                 ),
             )
         }

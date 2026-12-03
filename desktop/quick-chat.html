@@ -2,7 +2,7 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; frame-src http://127.0.0.1:* http://localhost:* https:;" />
 <title>Agent Gitu Quick Chat</title>
 <style>
   :root {
@@ -329,6 +329,76 @@
     font-size: 12px;
   }
   :root[data-theme="light"] .err-banner { color: #b91c1c; }
+
+  .live-bar[hidden] { display: none; }
+  .live-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+  .live-state {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  .live-state-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .live-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--ok);
+  }
+  .live-bar[data-state="paused"] .live-dot { background: #f59e0b; }
+  .live-bar[data-state="yielding"] .live-dot { background: #38bdf8; }
+  .live-bar[data-state="voice"] .live-dot { background: #19d8f4; }
+  .live-btns {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .live-pill {
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--ink);
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .live-pill:hover { border-color: var(--accent); }
+  .live-pill.resume { background: rgba(34, 197, 94, 0.22); border-color: rgba(34, 197, 94, 0.5); color: #4ade80; }
+  .live-pill.stop { border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
+  .live-pill.active { background: rgba(21, 154, 245, 0.22); border-color: rgba(21, 154, 245, 0.6); color: #7dd3fc; }
+  :root[data-theme="light"] .live-pill.resume { color: #15803d; }
+  :root[data-theme="light"] .live-pill.stop { color: #b91c1c; }
+  :root[data-theme="light"] .live-pill.active { color: #0369a1; }
+  .voice-wrap[hidden] { display: none; }
+  .voice-wrap {
+    padding: 6px 10px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+  }
+  .voice-frame {
+    width: 100%;
+    height: 46px;
+    border: 0;
+    background: transparent;
+    display: block;
+  }
 </style>
 </head>
 <body>
@@ -339,6 +409,9 @@
         <div id="headTitle" class="head-title">Agent Gitu</div>
         <div id="headSub" class="head-sub">Quick chat overlay</div>
       </div>
+      <button id="voiceHeaderBtn" class="icon-btn" type="button" title="Toggle Pikpam Live Voice">
+        <svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+      </button>
       <button id="manageBtn" class="icon-btn" type="button" title="Add or manage dock shortcuts">
         <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
       </button>
@@ -354,6 +427,18 @@
     </div>
 
     <div id="agentStrip" class="agent-strip"></div>
+    <div id="liveBar" class="live-bar" hidden>
+      <div class="live-state">
+        <span class="live-dot"></span>
+        <span id="liveStateText" class="live-state-text">Live</span>
+      </div>
+      <div class="live-btns">
+        <button id="liveToggleBtn" class="live-pill" type="button">Pause</button>
+        <button id="liveStopBtn" class="live-pill stop" type="button">Stop</button>
+        <button id="liveVoiceBtn" class="live-pill" type="button">Voice</button>
+      </div>
+    </div>
+    <div id="voiceWrap" class="voice-wrap" hidden></div>
     <div id="body" class="body"></div>
 
     <div id="composer" class="composer">
@@ -374,11 +459,18 @@
   const headAvatar = document.getElementById('headAvatar');
   const headTitle = document.getElementById('headTitle');
   const headSub = document.getElementById('headSub');
+  const voiceHeaderBtn = document.getElementById('voiceHeaderBtn');
   const manageBtn = document.getElementById('manageBtn');
   const pinBtn = document.getElementById('pinBtn');
   const expandBtn = document.getElementById('expandBtn');
   const closeBtn = document.getElementById('closeBtn');
   const agentStrip = document.getElementById('agentStrip');
+  const liveBar = document.getElementById('liveBar');
+  const liveStateText = document.getElementById('liveStateText');
+  const liveToggleBtn = document.getElementById('liveToggleBtn');
+  const liveStopBtn = document.getElementById('liveStopBtn');
+  const liveVoiceBtn = document.getElementById('liveVoiceBtn');
+  const voiceWrap = document.getElementById('voiceWrap');
   const bodyEl = document.getElementById('body');
   const composerEl = document.getElementById('composer');
   const clipBtn = document.getElementById('clipBtn');
@@ -399,7 +491,7 @@
     ['pill', 'Pill', '#ec4899'],
   ];
 
-  let snap = { agents: [], pinnedAgentIds: [], pinnedAgents: [], prefs: { edge: 'right', includeCodingShortcut: true, alwaysOnTopChat: true }, theme: 'dark', authRequired: false, codingSprite: '' };
+  let snap = { agents: [], pinnedAgentIds: [], pinnedAgents: [], prefs: { edge: 'right', includeCodingShortcut: true, alwaysOnTopChat: true }, theme: 'dark', authRequired: false, codingSprite: '', origin: '', hostDesktop: null };
   let mode = 'chat'; // 'chat' | 'coding' | 'manage'
   let activeAgentId = '';
   let activeConvId = '';
@@ -410,6 +502,10 @@
   let lastError = '';
   let pollTimer = null;
   let sending = false;
+  let voiceOpen = false;
+  let voiceSrcKey = '';
+  let lastVoiceToken = 0;
+  let lastFocusToken = 0;
 
   function esc(str) {
     return String(str ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -696,9 +792,62 @@
     if (atBottom) bodyEl.scrollTop = bodyEl.scrollHeight;
   }
 
+  function renderLiveBarAndVoice() {
+    const hd = snap.hostDesktop;
+    const hostLive = Boolean(hd && (hd.active || hd.control === 'user'));
+    const showBar = mode === 'chat' && !snap.authRequired && (hostLive || voiceOpen);
+    voiceHeaderBtn.hidden = mode === 'manage' || snap.authRequired;
+    voiceHeaderBtn.classList.toggle('active', voiceOpen);
+
+    liveBar.hidden = !showBar;
+    if (showBar) {
+      const paused = Boolean(hd && hd.control === 'user');
+      const yielding = Boolean(hd && !paused && hd.yielding);
+      liveBar.setAttribute('data-state', paused ? 'paused' : yielding ? 'yielding' : voiceOpen ? 'voice' : 'live');
+      liveStateText.textContent = paused
+        ? 'Paused'
+        : yielding
+          ? 'Waiting for mouse…'
+          : hostLive
+            ? (hd?.lastAction?.summary || 'Controlling laptop')
+            : 'Pikpam Live Voice';
+      liveToggleBtn.hidden = !hostLive;
+      liveToggleBtn.textContent = paused ? 'Resume' : 'Pause';
+      liveToggleBtn.className = 'live-pill' + (paused ? ' resume' : '');
+      liveStopBtn.hidden = !(hostLive || busy);
+      liveVoiceBtn.className = 'live-pill' + (voiceOpen ? ' active' : '');
+      liveVoiceBtn.textContent = voiceOpen ? 'End Voice' : 'Voice';
+    }
+
+    const canVoice = mode === 'chat' && !snap.authRequired && voiceOpen && Boolean(snap.origin);
+    voiceWrap.hidden = !canVoice;
+    if (!canVoice) {
+      if (voiceWrap.innerHTML) {
+        voiceWrap.innerHTML = '';
+        voiceSrcKey = '';
+      }
+      return;
+    }
+
+    const ag = currentAgent();
+    const qs = new URLSearchParams({
+      mode: 'dock-voice',
+      agentId: ag?.id || '',
+      agentName: ag?.name || 'Agent',
+      conversationId: activeConvId || '',
+    });
+    const nextUrl = `${snap.origin}/api/host-desktop/hud?${qs.toString()}`;
+    const key = `${snap.origin}|${ag?.id || ''}`;
+    if (voiceSrcKey !== key || !voiceWrap.firstElementChild) {
+      voiceSrcKey = key;
+      voiceWrap.innerHTML = `<iframe class="voice-frame" allow="microphone; autoplay" src="${esc(nextUrl)}"></iframe>`;
+    }
+  }
+
   function renderAll() {
     renderHeader();
     renderStrip();
+    renderLiveBarAndVoice();
     renderSendButton();
     if (mode === 'manage') renderManageView();
     else renderChatView();
@@ -868,7 +1017,16 @@
           lastError = 'Select an agent first.';
         } else {
           if (!activeConvId) activeConvId = await ensureDmConversation(ag.id);
-          if (activeConvId) {
+          const hd = snap.hostDesktop;
+          const hostLive = Boolean(hd && (hd.active || hd.control === 'user'));
+          if (hostLive) {
+            const r = await window.gituDock.hostTalk({
+              text,
+              agentId: ag.id,
+              conversationId: activeConvId || undefined,
+            });
+            if (!r || !r.ok) lastError = (r && r.error) || 'Could not send live command.';
+          } else if (activeConvId) {
             const msgId = 'dock_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
             const r = await window.gituDock.api(`/api/cowork/conversations/${encodeURIComponent(activeConvId)}/messages`, 'POST', {
               id: msgId,
@@ -884,6 +1042,33 @@
       await pollMessages();
     }
   }
+
+  function toggleVoicePanel(force) {
+    voiceOpen = typeof force === 'boolean' ? force : !voiceOpen;
+    renderLiveBarAndVoice();
+  }
+
+  voiceHeaderBtn.onclick = () => toggleVoicePanel();
+  liveVoiceBtn.onclick = () => toggleVoicePanel();
+  liveToggleBtn.onclick = async () => {
+    const paused = snap.hostDesktop && snap.hostDesktop.control === 'user';
+    const r = await window.gituDock.hostControl({
+      action: paused ? 'resume' : 'pause',
+      reason: paused ? undefined : 'Paused from Quick Chat.',
+    });
+    if (r && r.status) snap.hostDesktop = r.status;
+    renderAll();
+  };
+  liveStopBtn.onclick = async () => {
+    toggleVoicePanel(false);
+    const r = await window.gituDock.hostStop({
+      conversationId: activeConvId || undefined,
+      runId: mode === 'coding' ? activeRunId : undefined,
+    });
+    if (r && r.status) snap.hostDesktop = r.status;
+    renderAll();
+    await pollMessages();
+  };
 
   manageBtn.onclick = () => switchTarget(mode === 'manage' ? 'chat' : 'manage', activeAgentId);
   pinBtn.onclick = async () => {
@@ -921,6 +1106,11 @@
   window.gituDock.onState((next) => {
     if (next && next.prefs) snap.prefs = next.prefs;
     if (next && next.theme) snap.theme = next.theme;
+    if (next && next.origin) snap.origin = next.origin;
+    if (next && next.hostDesktop !== undefined) {
+      snap.hostDesktop = next.hostDesktop;
+      renderLiveBarAndVoice();
+    }
     if (next && next.target) {
       const nextMode = next.target.mode || 'chat';
       const nextAgent = next.target.agentId || '';
@@ -929,15 +1119,33 @@
       } else {
         renderHeader();
       }
+      if (next.target.voiceToken && next.target.voiceToken !== lastVoiceToken) {
+        lastVoiceToken = next.target.voiceToken;
+        toggleVoicePanel(true);
+      }
+      if (next.target.focusToken && next.target.focusToken !== lastFocusToken) {
+        lastFocusToken = next.target.focusToken;
+        setTimeout(() => { inputEl.focus(); }, 40);
+      }
     }
   });
 
   (async function boot() {
     await loadSnapshot();
     const st = await window.gituDock.getState();
+    if (st && st.origin) snap.origin = st.origin;
+    if (st && st.hostDesktop !== undefined) snap.hostDesktop = st.hostDesktop;
     if (st && st.target) {
       mode = st.target.mode || 'chat';
       if (st.target.agentId) activeAgentId = st.target.agentId;
+      if (st.target.voiceToken) {
+        lastVoiceToken = st.target.voiceToken;
+        voiceOpen = true;
+      }
+      if (st.target.focusToken) {
+        lastFocusToken = st.target.focusToken;
+        setTimeout(() => { inputEl.focus(); }, 60);
+      }
     }
     renderAll();
     if (mode !== 'manage') await pollMessages();

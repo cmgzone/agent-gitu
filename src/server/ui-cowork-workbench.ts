@@ -143,7 +143,7 @@ export const COWORK_WORKBENCH_CSS = String.raw`
   @media (min-width: 721px) {
     .cw:not(.page-open) > .cw-workbench:not([hidden]) {
       border: 1px solid var(--border); border-radius: 24px;
-      box-shadow: var(--shadow); margin-left: 10px; overflow: hidden; background: var(--card);
+      box-shadow: var(--shadow); margin-left: 10px; overflow: hidden; background: var(--workspace, var(--card));
     }
   }
   .cw-rail-coding { display: flex; flex-direction: column; gap: 4px; padding: 0 6px 6px; }

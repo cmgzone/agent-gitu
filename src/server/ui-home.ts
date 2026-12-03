@@ -4,12 +4,12 @@ import { characterHtml } from './ui-characters.js';
 export const HOME_CSS = String.raw`
   body:has(.home-sky) .sb,body:has(.home-sky) .topbar,body:has(.home-sky) .vresize,body:has(.home-sky) .side-fab,body:has(.home-sky) #mascotWrap,body:has(.home-sky) .mobile-nav-btn { display:none!important; }
   /* Share Cowork's exact calm framed-sheet design language across Code Home and Code Runs. */
-  .home.home-sky { --home-sidebar-surface:var(--sidebar); position:relative; background:var(--bg); color:var(--text); padding:96px 36px 96px 36px; gap:28px; width:100%; justify-content:safe center; }
-  .home.home-sky::before { content:''; position:fixed; inset:10px; background:var(--card); border:1px solid var(--border); border-radius:24px; box-shadow:var(--shadow); pointer-events:none; z-index:0; }
+  .home.home-sky { --home-sidebar-surface:var(--sidebar); position:relative; background:var(--sidebar-faded, var(--bg)); color:var(--text); padding:96px 36px 96px 36px; gap:28px; width:100%; justify-content:safe center; }
+  .home.home-sky::before { content:''; position:fixed; inset:10px; background:var(--workspace, var(--card)); border:1px solid var(--border); border-radius:24px; box-shadow:var(--shadow); pointer-events:none; z-index:0; }
   .home.home-sky > .home-main { position:relative; z-index:1; margin:0; }
-  .run.run-chat.code-workspace { --home-sidebar-surface:var(--sidebar); position:relative; padding:10px; background:var(--bg); }
+  .run.run-chat.code-workspace { --home-sidebar-surface:var(--sidebar); position:relative; padding:10px; background:var(--sidebar-faded, var(--bg)); }
   .run.run-chat.code-workspace::before { display:none; content:none; }
-  .run.run-chat.code-workspace > .run-main { background:var(--card); border:1px solid var(--border); border-radius:24px; box-shadow:var(--shadow); overflow:hidden; padding-top:0; }
+  .run.run-chat.code-workspace > .run-main { background:var(--workspace, var(--card)); border:1px solid var(--border); border-radius:24px; box-shadow:var(--shadow); overflow:hidden; padding-top:0; }
   .run.run-chat.code-workspace > .run-main > .stream { position:relative; z-index:1; }
   :root[data-theme=light] .run.run-chat.code-workspace { --home-sidebar-surface:var(--sidebar); background:var(--bg); }
   .run.code-workspace .cw-page-nav { position:fixed; inset:calc(22px + env(safe-area-inset-top, 0px)) auto auto 50%; transform:translateX(-50%); display:flex; justify-content:center; pointer-events:none; z-index:14; }
@@ -186,7 +186,7 @@ export const HOME_CSS = String.raw`
   .home-sidebar .home-project-empty [data-home-new-project] { width:auto; min-height:32px; margin-top:10px; padding:6px 12px; justify-content:center; color:var(--accent); font-weight:600; }
   @media(min-width:721px) {
     .home-menu-trigger { display:none; }
-    .home-rail { position:fixed; inset:0 auto 0 0; z-index:15; width:54px; display:flex; flex-direction:column; align-items:center; padding:14px 6px 12px; gap:4px; background:var(--bg); }
+    .home-rail { position:fixed; inset:0 auto 0 0; z-index:15; width:54px; display:flex; flex-direction:column; align-items:center; padding:14px 6px 12px; gap:4px; background:var(--sidebar-faded, var(--bg)); }
     .home-sky[data-nav-open=true] .home-rail { display:none; }
     .home-rail button { display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; padding:0; border:0; border-radius:10px; background:transparent; color:var(--muted); cursor:pointer; transition:background-color .14s ease,color .14s ease,transform .14s ease; }
     .home-rail button:hover { background:var(--hover); color:var(--text); }
@@ -207,7 +207,7 @@ export const HOME_CSS = String.raw`
     .home-sky[data-nav-open=true].run.run-chat.code-workspace { padding:10px 10px 10px 274px; }
     .home-sky[data-nav-open=true] .cw-page-nav { left:calc(50% + 137px); }
     .home-sky[data-nav-open=true] .home-nav-backdrop { display:none; }
-    .home-sky[data-nav-open=true] .home-sidebar { inset:0 auto 0 0; width:272px; border:0; border-radius:0; background:var(--bg); box-shadow:none; padding-top:4px; }
+    .home-sky[data-nav-open=true] .home-sidebar { inset:0 auto 0 0; width:272px; border:0; border-radius:0; background:var(--sidebar-faded, var(--bg)); box-shadow:none; padding-top:4px; }
   }
   @media(min-width:721px) and (max-height:800px) {
     .home-main { gap:20px; }

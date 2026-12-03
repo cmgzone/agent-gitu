@@ -112,7 +112,8 @@ export const COWORK_CSS = String.raw`
   .cw-ava svg { width: 100%; height: 100%; display: block; }
   .cw-row > .cw-ava { width: 46px; height: 46px; }
   .report-flat .cw-row > .cw-ava { width: 64px; height: 64px; }
-  .cw-msgs .cw-row > .cw-ava { display: inline-flex; width: 42px; height: 42px; flex: none; margin-top: 2px; border-radius: 14px; background: color-mix(in srgb, var(--card2) 90%, transparent); border: 1px solid color-mix(in srgb, var(--border2) 70%, transparent); padding: 3px; box-sizing: border-box; box-shadow: 0 4px 12px -4px rgba(0,0,0,.28); overflow: visible; }
+  .cw-msgs .cw-row > .cw-ava { display: inline-flex; width: 40px; height: 40px; flex: none; margin-top: 2px; border-radius: 0; background: transparent; border: 0; padding: 0; box-sizing: border-box; box-shadow: none; overflow: visible; }
+  .cw-msgs .cw-row > .cw-ava:has(img.cw-custom-avatar) { border-radius: 12px; overflow: hidden; }
   .cw-chat-head .cw-ava { width: 76px; height: 76px; }
   .cw-item .cw-flag { flex: none; color: var(--muted); display: inline-flex; }
   .cw-item .cw-flag svg { width: 14px; height: 14px; }

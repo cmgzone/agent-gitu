@@ -32,8 +32,8 @@ export const CHAT_SURFACE_CSS = String.raw`
   #cw .cw-chat::before,#cw .cw-chat::after,
   .run.run-chat > .run-main::before,.run.run-chat > .run-main::after { content:''; position:absolute; left:0; right:0; z-index:2; pointer-events:none; }
   #cw .cw-chat::before,.run.run-chat > .run-main::before { top:0; height:64px; background:linear-gradient(to bottom,var(--card),transparent); }
-  #cw .cw-chat::after { bottom:0; height:calc(var(--cw-composer-height,148px) + 20px); background:linear-gradient(to top,var(--card) 52%,transparent); }
-  .run.run-chat > .run-main::after { bottom:0; height:calc(var(--main-composer-height,168px) + 28px); background:linear-gradient(to top,var(--card) 74%,transparent); }
+  #cw .cw-chat::after { bottom:0; height:calc(var(--cw-composer-height,148px) + 20px); background:linear-gradient(to top,var(--workspace, var(--card)) 52%,transparent); }
+  .run.run-chat > .run-main::after { bottom:0; height:calc(var(--main-composer-height,168px) + 28px); background:linear-gradient(to top,var(--workspace, var(--card)) 74%,transparent); }
   .home.home-sky::before { display:block; width:auto; height:auto; }
   @media(prefers-reduced-motion:reduce) { #cw::before,#cw::after { animation:none; } }
   :is(#cw,.home-sky,.run-chat) .cw-top-nav { background:var(--card2); border:1px solid var(--border); box-shadow:none; }

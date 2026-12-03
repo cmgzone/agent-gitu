@@ -4,11 +4,11 @@ export const UI_THEME_CSS = String.raw`
     color-scheme: dark;
     --cw-chat-surface:var(--bg);
     --chat-cloud-light:transparent; --chat-cloud-shade:transparent;
-    --bg: #000000; --card: #1F1F1F; --card2: #181818; --sidebar: #181818;
+    --bg: #000000; --workspace: #000000; --sidebar-faded: #141417; --card: #1A1A1E; --card2: #121215; --sidebar: #141417;
     --border: oklch(1 0 0 / 10%); --border2: oklch(1 0 0 / 18%); --line: oklch(1 0 0 / 10%);
     --text: #F4F4F5; --muted: #A1A1AA; --faint: #71717A;
     --accent: #3B82F6; --on-accent: #FFFFFF; --dark: #FFFFFF;
-    --hover: #242426; --selected: #27272A; --selection: #132440;
+    --hover: #222227; --selected: #26262C; --selection: #132440;
     --ok: #7cd49c; --err: #f0958d; --run: #60A5FA; --evidence: #e3b963;
     --ok-dim: #1a2921; --err-dim: #311f1e; --run-dim: #132440; --amber-bg: #2b2416;
     --ok-border: #2c4a3a; --err-border: #5a3431; --run-border: #2f4561; --warn-border: #524322;
@@ -22,7 +22,7 @@ export const UI_THEME_CSS = String.raw`
     color-scheme: light;
     --cw-chat-surface:var(--bg);
     --chat-cloud-light:transparent; --chat-cloud-shade:transparent;
-    --bg: #F7F8FA; --card: #FFFFFF; --card2: #EEF1F6; --sidebar: #FFFFFF;
+    --bg: #F7F8FA; --workspace: #FFFFFF; --sidebar-faded: #F7F8FA; --card: #FFFFFF; --card2: #EEF1F6; --sidebar: #FFFFFF;
     --border: oklch(0 0 0 / 8%); --border2: oklch(0 0 0 / 15%); --line: oklch(0 0 0 / 8%);
     --text: #09090B; --muted: #52525B; --faint: #71717A;
     --accent: #0057D8; --on-accent: #FFFFFF; --dark: #09090B;

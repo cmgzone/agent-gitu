@@ -7357,6 +7357,7 @@ export class GituServer {
               useHostComputer,
               cloudConnectionId: cloudConnectionId ?? '',
               chiefOfStaff: body['chiefOfStaff'] === undefined ? existing?.chiefOfStaff : body['chiefOfStaff'] === true,
+              delegateOnly: body['delegateOnly'] === undefined ? existing?.delegateOnly : body['delegateOnly'] === true,
             });
             if (existing && changingName) await this.coworkMemory().renameAgent(existing.name, agent.name);
             if (changingComputer) await this.resetCoworkComputer(agent.id);

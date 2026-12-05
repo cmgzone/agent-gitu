@@ -98,6 +98,7 @@ export function AgentProfileView({
   const [allowWrites, setAllowWrites] = useState(false);
   const [allowShell, setAllowShell] = useState(false);
   const [allowConfig, setAllowConfig] = useState(false);
+  const [delegateOnly, setDelegateOnly] = useState(false);
   const [useHostComputer, setUseHostComputer] = useState(true);
 
   // Roles fields
@@ -141,6 +142,7 @@ export function AgentProfileView({
     setAllowWrites(Boolean(agent.allowWrites));
     setAllowShell(Boolean(agent.allowShell));
     setAllowConfig(Boolean(agent.allowConfig));
+    setDelegateOnly(Boolean(agent.delegateOnly));
     setUseHostComputer(agent.useHostComputer !== false);
     setRoles(agent.roles ? [...agent.roles] : []);
     setPrimaryRoleId(agent.primaryRoleId || agent.roles?.[0]?.id || '');
@@ -259,6 +261,7 @@ export function AgentProfileView({
         allowWrites,
         allowShell,
         allowConfig,
+        delegateOnly,
         useHostComputer,
       },
       'Profile saved',
@@ -642,6 +645,15 @@ export function AgentProfileView({
                         width="100%"
                         value={allowWrites}
                         onChange={setAllowWrites}
+                      />
+                      <Switch
+                        label="Delegate work only"
+                        description="Hand files, commands, documents, and app actions to capable teammates instead of doing them"
+                        labelPosition="start"
+                        labelSpacing="spread"
+                        width="100%"
+                        value={delegateOnly}
+                        onChange={setDelegateOnly}
                       />
                       <Switch
                         label="Run shell commands"

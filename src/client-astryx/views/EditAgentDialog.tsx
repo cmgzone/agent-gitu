@@ -74,6 +74,7 @@ export function EditAgentDialog({
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   const [chiefOfStaff, setChiefOfStaff] = useState(false);
+  const [delegateOnly, setDelegateOnly] = useState(false);
   const [allowShell, setAllowShell] = useState(false);
   const [allowWrites, setAllowWrites] = useState(false);
   const [allowConfig, setAllowConfig] = useState(false);
@@ -111,6 +112,7 @@ export function EditAgentDialog({
     setModel(agent ? agent.model || '' : selParts.slice(1).join('::'));
     setEffort(agent?.effort || '');
     setChiefOfStaff(Boolean(agent?.chiefOfStaff));
+    setDelegateOnly(Boolean(agent?.delegateOnly));
     setAllowShell(Boolean(agent?.allowShell));
     setAllowWrites(Boolean(agent?.allowWrites));
     setAllowConfig(Boolean(agent?.allowConfig));
@@ -168,6 +170,7 @@ export function EditAgentDialog({
     if (typeof tpl.allowWrites === 'boolean') setAllowWrites(tpl.allowWrites);
     if (typeof tpl.allowConfig === 'boolean') setAllowConfig(tpl.allowConfig);
     setChiefOfStaff(Boolean(tpl.chiefOfStaff));
+    setDelegateOnly(Boolean(tpl.delegateOnly));
     if (Array.isArray(tpl.skills)) setSkills([...tpl.skills]);
   };
 
@@ -195,6 +198,7 @@ export function EditAgentDialog({
             systemPrompt: tpl.prompt,
             avatar: {shape: tpl.shape, color: tpl.color},
             chiefOfStaff: Boolean(tpl.chiefOfStaff),
+            delegateOnly: Boolean(tpl.delegateOnly),
             allowShell: Boolean(tpl.allowShell),
             allowWrites: Boolean(tpl.allowWrites),
             allowConfig: Boolean(tpl.allowConfig),
@@ -291,6 +295,7 @@ export function EditAgentDialog({
             useHostComputer: computerMode === 'local',
             cloudConnectionId: computerMode === 'cloud' ? cloudConnectionId : '',
             chiefOfStaff,
+            delegateOnly,
           }),
         },
       );
@@ -650,6 +655,15 @@ export function EditAgentDialog({
                     description="Preselect in new group conversations"
                     value={chiefOfStaff}
                     onChange={setChiefOfStaff}
+                    labelPosition="start"
+                    labelSpacing="spread"
+                    width="100%"
+                  />
+                  <Switch
+                    label="Delegate work only"
+                    description="Route files, commands, documents, and app actions to capable teammates instead of doing them"
+                    value={delegateOnly}
+                    onChange={setDelegateOnly}
                     labelPosition="start"
                     labelSpacing="spread"
                     width="100%"

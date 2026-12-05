@@ -1,6 +1,7 @@
 import type { LlmClient, LlmMessage } from '../llm/llm.js';
 import type { ToolContext } from '../tools/tools.js';
 import { PROVIDERS, providerKey } from '../llm/providers.js';
+import { delegatesWorkOnly } from './store.js';
 import type { CoworkAgent } from './store.js';
 import { coworkToolDocs, executeCoworkTool, parseToolCalls, stripToolMarkers } from './tools.js';
 import { mentionNames } from './runner.js';
@@ -855,6 +856,13 @@ export async function runInboxAgentReply(input: {
     allowWrites: effectiveAgent.allowWrites,
     allowConfig: effectiveAgent.allowConfig,
     chief: false,
+    // A delegating chief in a room hands mutating work to another active agent.
+    delegateOnly: delegatesWorkOnly(
+      effectiveAgent,
+      (input.allAgents ?? [effectiveAgent]).filter(
+        (a) => room.activeAgentIds.includes(a.id) || a.id === effectiveAgent.id,
+      ),
+    ),
     browser: clamped.browser,
   };
 

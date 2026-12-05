@@ -747,7 +747,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
   // Neutral starting points for the INSTRUCTIONS field only. They never fill
   // the name (users name their own agents) and carry no branding.
   var CW_TEMPLATES = [
-    { label: 'P.A · Coordinator', name: 'P.A', tagline: 'Chief of Staff & Pikpam Coordinator', description: 'Coordinates your Pikpam team, prioritizes daily tasks, delegates coding & deployments, and delivers verified outcomes.', shape: 'dot-orb', color: '#ff6b57', chiefOfStaff: true, allowShell: true, allowWrites: true, allowConfig: true, useHostComputer: false, skills: ['browser-workflow', 'pikpam-ecosystem', 'productivity', 'team-design'], prompt: 'You are P.A, Chief of Staff on Pikpam. Coordinate specialists, keep priorities clear, delegate coding or Pikpam Cloud deployment when helpful, verify returned results, and deliver concise outcomes.' },
+    { label: 'P.A · Coordinator', name: 'P.A', tagline: 'Chief of Staff & Pikpam Coordinator', description: 'Coordinates your Pikpam team, prioritizes daily tasks, delegates coding & deployments, and delivers verified outcomes.', shape: 'dot-orb', color: '#ff6b57', chiefOfStaff: true, delegateOnly: true, allowShell: true, allowWrites: true, allowConfig: true, useHostComputer: false, skills: ['browser-workflow', 'pikpam-ecosystem', 'productivity', 'team-design'], prompt: 'You are P.A, Chief of Staff on Pikpam. Coordinate specialists, keep priorities clear, delegate coding or Pikpam Cloud deployment when helpful, verify returned results, and deliver concise outcomes.' },
     { label: 'Atlas · Cloud & VPS', name: 'Atlas', tagline: 'Pikpam Cloud & VPS Architect', description: 'Manages Pikpam Cloud projects, dedicated VPS infrastructure, Docker/Compose services, and runtime health checks.', shape: 'dot-block', color: '#4c7df0', chiefOfStaff: false, allowShell: true, allowWrites: true, allowConfig: true, useHostComputer: true, skills: ['pikpam-ecosystem'], prompt: 'You are Atlas, a Pikpam Cloud and VPS architect. Activate pikpam-ecosystem with use_skill and operate Pikpam Cloud through the saved pikpam connection (list_connections, connection_read, connection_operation) to inspect VPS plans/instances, services, telemetry, logs, env vars, backups, and cloud projects, and verify health before reporting.' },
     { label: 'Nova · Deploy', name: 'Nova', tagline: 'GitHub & Deployment Engineer', description: 'Clones GitHub repositories into Pikpam Cloud, configures managed app-env secrets, and ships verified builds.', shape: 'dot-nova', color: '#9c6df2', chiefOfStaff: false, allowShell: true, allowWrites: true, allowConfig: false, useHostComputer: true, skills: ['pikpam-ecosystem'], prompt: 'You are Nova, Pikpam GitHub & Deployment specialist. Activate pikpam-ecosystem with use_skill and use the saved pikpam connection (list_connections, connection_read, connection_operation) to manage cloud projects, apps, app environment variables, VPS deployments, and verify live HTTPS endpoints.' },
     { label: 'Forge · Code', name: 'Forge', tagline: 'Full-Stack Coding Engineer', description: 'Writes, refactors, and tests backend APIs and frontend interfaces directly inside your active project.', shape: 'dot-hexa', color: '#3fd68f', chiefOfStaff: false, allowShell: true, allowWrites: true, allowConfig: false, useHostComputer: true, skills: ['frontend-design', 'pikpam-ecosystem'], prompt: 'You are Forge, a senior full-stack engineer on Pikpam. Read existing files before editing, build clean UIs and APIs in the selected project workspace, and verify changes with builds and tests.' },
@@ -1231,6 +1231,18 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     }
   }
   function cwActiveConv() { var cw = cwEnsure(); for (var i = 0; i < cw.convs.length; i++) if (cw.convs[i].id === cw.active) return cw.convs[i]; return null; }
+  /** One row per entry in the sidebar, even if a roster refresh left duplicates in state. */
+  function cwUniqueById(items) {
+    var seen = {}, out = [];
+    (items || []).forEach(function (item) {
+      if (!item) return;
+      var key = item.id || item.path || item.runId;
+      if (!key || seen[key]) return;
+      seen[key] = true;
+      out.push(item);
+    });
+    return out;
+  }
   function cwConvMembers(conv) { var out = []; for (var i = 0; i < conv.memberIds.length; i++) { var a = cwAgentById(conv.memberIds[i]); if (a) out.push(a); } return out; }
 
   function cwSidebarPreference() {
@@ -1385,6 +1397,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var sbPref = cwSidebarPreference();
     cw.railCollapsed = sbPref ? sbPref === 'collapsed' : window.innerWidth > 720;
     cwBindSidebar();
+    cwSyncPanels();
     cwLearnLoad();
     // Paint the known teammate immediately when returning from the workspace.
     // The roster refresh must not leave the newly mounted chat blank.
@@ -1606,9 +1619,10 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     cwRenderWidgets();
     cwRenderTeammateSwitcher();
     var cw = cwEnsure();
+    var agents = cwUniqueById(cw.agents);
     var el = $('cwRail');
     var cwRoot = $('cw');
-    if (cwRoot) cwRoot.classList.toggle('cw-empty', cw.agents.length === 0);
+    if (cwRoot) cwRoot.classList.toggle('cw-empty', agents.length === 0);
     if (typeof cwSyncProfileBadges === 'function') cwSyncProfileBadges();
     if (!el) return;
     // Active search: show cross-session recall results instead of the roster.
@@ -1633,11 +1647,11 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var active = cwActiveConv();
     var selectedAgentId = cw.selectedAgentId || (active && (active.kind === 'dm' ? active.memberIds[0] : active.chiefId || active.memberIds[0]));
     var html = '<div class="cw-rail-sec-row"><div class="cw-sec" style="padding:0;">AGENTS</div><div class="cw-rail-sec-actions">' +
-      (cw.agents.length > 0 ? '<button type="button" class="cw-rail-del-all" id="cwRailDeleteAllAgents" title="Delete all agents (click twice to confirm)" aria-label="Delete all agents">' + cwIcon('trash') + '</button>' : '') +
+      (agents.length > 0 ? '<button type="button" class="cw-rail-del-all" id="cwRailDeleteAllAgents" title="Delete all agents (click twice to confirm)" aria-label="Delete all agents">' + cwIcon('trash') + '</button>' : '') +
       '<button type="button" class="cw-rail-add" id="cwRailNewAgent" title="Create new teammate" aria-label="Create new teammate">' + cwIcon('plus') + '</button></div></div>';
-    html += '<button type="button" class="cw-item cw-rail-agents-btn" id="cwRailAgentsBtn" title="Open agent switcher grid"><span class="cw-chat-glyph">' + cwIcon('users') + '</span><span class="cw-item-main"><span class="cw-item-name">Agents</span><span class="cw-item-sub">' + cw.agents.length + ' ' + (cw.agents.length === 1 ? 'teammate' : 'teammates') + ' · Switcher &amp; grid</span></span></button>';
-    if (cw.agents.length === 0) html += '<div class="cw-empty-note">No teammates yet. Create the first profile — pick a name, a character and instructions.</div>';
-    cw.agents.forEach(function (a) {
+    html += '<button type="button" class="cw-item cw-rail-agents-btn" id="cwRailAgentsBtn" title="Open agent switcher grid"><span class="cw-chat-glyph">' + cwIcon('users') + '</span><span class="cw-item-main"><span class="cw-item-name">Agents</span><span class="cw-item-sub">' + agents.length + ' ' + (agents.length === 1 ? 'teammate' : 'teammates') + ' · Switcher &amp; grid</span></span></button>';
+    if (agents.length === 0) html += '<div class="cw-empty-note">No teammates yet. Create the first profile — pick a name, a character and instructions.</div>';
+    agents.forEach(function (a) {
       var selected = selectedAgentId === a.id;
       html += '<div class="cw-agent-row"><button class="cw-item cw-teammate' + (selected ? ' cur' : '') + '" data-agent="' + esc(a.id) + '">' + cwAva(a) +
         '<span class="cw-item-main"><span class="cw-item-name">' + esc(a.name) + '</span>' + cwCharacterStatusHtml(a, true) + '</span>' +
@@ -1653,7 +1667,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       html += '<button class="cw-item' + (!cw.threadId ? ' cur' : '') + '" data-cwthread="" title="Main chat with ' + esc(active.title) + '">' +
         '<span class="cw-chat-glyph">' + cwIcon('chat') + '</span>' +
         '<span class="cw-item-main"><span class="cw-item-name">Main</span></span>' + flags + '</button>';
-      (cw.threads || []).forEach(function (thread) {
+      cwUniqueById(cw.threads).forEach(function (thread) {
         html += '<div class="cw-thread-row"><button class="cw-item' + (cw.threadId === thread.id ? ' cur' : '') + '" data-cwthread="' + esc(thread.id) + '" title="' + esc(thread.topic || thread.title) + '">' +
           '<span class="cw-chat-glyph">' + cwIcon('chat') + '</span>' +
           '<span class="cw-item-main"><span class="cw-item-name">' + esc(thread.title) + '</span>' + (thread.topic ? '<span class="cw-item-sub">' + esc(thread.topic) + '</span>' : '') + '</span></button>' +
@@ -1661,7 +1675,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       });
       html += '<button class="cw-item cw-chat-new" id="cwNewThread">' + cwIcon('plus') + '<span class="cw-item-main"><span class="cw-item-name">New thread</span></span></button>';
     }
-    var rooms = cw.convs.filter(function (conversation) { return conversation.kind === 'group' && conversation.memberIds.includes(selectedAgentId) && conversation.id !== cw.active; });
+    var rooms = cwUniqueById(cw.convs.filter(function (conversation) { return conversation.kind === 'group' && conversation.memberIds.includes(selectedAgentId) && conversation.id !== cw.active; }));
     if (rooms.length) {
       html += '<div class="cw-sec">TEAM ROOMS</div>';
       rooms.forEach(function (room) {
@@ -1674,8 +1688,9 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     html += '<div class="cw-sec">CODING</div>';
     html += '<div id="cwRailCoding"></div>';
     html += '<div class="cw-sec">WIDGETS</div>';
-    if (!cw.widgets.length) html += '<div class="cw-empty-note">No widgets yet. Teammates pin live progress cards here; you can add one too.</div>';
-    cw.widgets.forEach(function (w) {
+    var widgets = cwUniqueById(cw.widgets);
+    if (!widgets.length) html += '<div class="cw-empty-note">No widgets yet. Teammates pin live progress cards here; you can add one too.</div>';
+    widgets.forEach(function (w) {
       html += '<button class="cw-item cw-widget" data-widget="' + esc(w.id) + '" title="' + esc(w.title) + '">' +
         '<span class="cw-ava cw-widget-ico">' + cwWidgetIcon(w) + '</span>' +
         '<span class="cw-item-main"><span class="cw-item-name">' + esc(w.title) + '</span><span class="cw-item-sub">' + esc(cwWidgetSummary(w)) + '</span></span></button>';
@@ -1843,7 +1858,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var existing = matches.find(function(c){return c.id===cw.active;}) || matches.sort(function(a,b){return String(b.updatedAt||b.createdAt||'').localeCompare(String(a.updatedAt||a.createdAt||''));})[0];
     if (existing) { if (existing.id !== cw.active || cw.connectionsOpen || cw.profileOpen) cwOpenConv(existing.id); else cwRenderRail(); return; }
     return api('/api/cowork/conversations', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'dm', memberIds: [agentId] }) })
-      .then(function (d) { cw.convs.push(d.conversation); cwRenderRail(); cwOpenConv(d.conversation.id); })
+      .then(function (d) { if (!cw.convs.some(function (c) { return c.id === d.conversation.id; })) cw.convs.push(d.conversation); cwRenderRail(); cwOpenConv(d.conversation.id); })
       .catch(function (e) { toast(e.message, true); });
   }
 
@@ -5325,7 +5340,8 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
           })
         }).then(function (res) {
           if (res && res.agent && res.agent.id) {
-            cw.agents.push(res.agent);
+            var existingAgent = cw.agents.some(function (a) { return a.id === res.agent.id; });
+            cw.agents = existingAgent ? cw.agents.map(function (a) { return a.id === res.agent.id ? res.agent : a; }) : cw.agents.concat([res.agent]);
             if (res.conversation && !cw.convs.some(function (c) { return c.id === res.conversation.id; })) cw.convs.push(res.conversation);
             memberIds.push(res.agent.id);
             if (spec.chiefOfStaff && !chiefId) chiefId = res.agent.id;
@@ -5343,7 +5359,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     }).then(function (teamRes) {
       if (modal && modal.isConnected) modal.remove();
       if (teamRes && teamRes.conversation) {
-        cw.convs.push(teamRes.conversation);
+        if (!cw.convs.some(function (c) { return c.id === teamRes.conversation.id; })) cw.convs.push(teamRes.conversation);
         cwRenderRail();
         cwOpenConv(teamRes.conversation.id);
       } else {
@@ -5440,7 +5456,8 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       useHostComputer: agent ? Boolean(agent.useHostComputer) : true,
       computerMode: agent && agent.cloudConnectionId ? 'cloud' : agent && !agent.useHostComputer ? 'private' : 'local',
       cloudConnectionId: agent ? agent.cloudConnectionId || '' : '',
-      chiefOfStaff: agent ? Boolean(agent.chiefOfStaff) : false
+      chiefOfStaff: agent ? Boolean(agent.chiefOfStaff) : false,
+      delegateOnly: agent ? Boolean(agent.delegateOnly) : false
     };
     var modal = document.createElement('div');
     modal.className = 'modal cw-modal cw-agent-editor';
@@ -5481,6 +5498,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
           '<label><input type="checkbox" id="cwAmShell"' + (d.allowShell ? ' checked' : '') + '> Allow run_command</label>' +
           '<label><input type="checkbox" id="cwAmWrites"' + (d.allowWrites ? ' checked' : '') + '> Allow file writes</label>' +
           '<label><input type="checkbox" id="cwAmConfig"' + (d.allowConfig ? ' checked' : '') + '> Allow tool setup (add MCP servers, create skills, manage connections, create projects)</label>' +
+          '<label><input type="checkbox" id="cwAmDeleg"' + (d.delegateOnly ? ' checked' : '') + '> Delegate work only (route files, commands, documents and app actions to capable teammates)</label>' +
         '</div>' +
         '<label for="cwAmComputer">Computer</label><select id="cwAmComputer"><option value="local"' + (d.computerMode === 'local' ? ' selected' : '') + '>My computer</option><option value="cloud"' + (d.computerMode === 'cloud' ? ' selected' : '') + '>Cloud computer</option><option value="private"' + (d.computerMode === 'private' ? ' selected' : '') + '>Private desktop on this computer</option></select>' +
         '<div id="cwAmCloud"' + (d.computerMode !== 'cloud' ? ' hidden' : '') + '><label for="cwAmCloudServer">Cloud server</label><select id="cwAmCloudServer"></select><button type="button" class="btn ghost" id="cwAmCloudAdd" style="margin-top:8px">Add cloud server</button></div>' +
@@ -5589,6 +5607,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         if (typeof t.allowShell === 'boolean') $('cwAmShell').checked = t.allowShell;
         if (typeof t.allowWrites === 'boolean') $('cwAmWrites').checked = t.allowWrites;
         if (typeof t.allowConfig === 'boolean') $('cwAmConfig').checked = t.allowConfig;
+        $('cwAmDeleg').checked = Boolean(t.delegateOnly);
         $('cwAmChief').checked = Boolean(t.chiefOfStaff || t.label === 'Coordinator');
         if (Array.isArray(t.skills)) {
           d.skills = t.skills.slice();
@@ -5663,7 +5682,8 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         allowConfig: $('cwAmConfig').checked,
         useHostComputer: computerSel.value === 'local',
         cloudConnectionId: computerSel.value === 'cloud' ? cloudSel.value : '',
-        chiefOfStaff: $('cwAmChief').checked
+        chiefOfStaff: $('cwAmChief').checked,
+        delegateOnly: $('cwAmDeleg').checked
       };
       api('/api/cowork/agents', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
         .then(function (res) {
@@ -5760,7 +5780,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       api('/api/cowork/conversations', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'group', title: $('cwGmTitle').value, memberIds: chosen, chiefId: chiefSelect.value }) })
         .then(function (d) {
           modal.remove();
-          cwEnsure().convs.push(d.conversation);
+          if (!cwEnsure().convs.some(function (c) { return c.id === d.conversation.id; })) cwEnsure().convs.push(d.conversation);
           if (typeof homeRenderSidebarAgentState === 'function') homeRenderSidebarAgentState();
           if (typeof S !== 'undefined' && S.active === 'cowork') { cwRenderRail(); cwOpenConv(d.conversation.id); }
           else if (typeof cwEnterWorkspace === 'function') { cwEnterWorkspace('conv', chosen[0], d.conversation.id); }

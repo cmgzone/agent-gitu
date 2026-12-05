@@ -36,6 +36,7 @@ export interface CoworkAgent {
   useHostComputer?: boolean;
   cloudConnectionId?: string;
   chiefOfStaff?: boolean;
+  delegateOnly?: boolean;
 }
 
 export interface CoworkConversation {
@@ -66,6 +67,7 @@ export interface CoworkTemplate {
   shape?: string;
   color?: string;
   chiefOfStaff?: boolean;
+  delegateOnly?: boolean;
   allowShell?: boolean;
   allowWrites?: boolean;
   allowConfig?: boolean;

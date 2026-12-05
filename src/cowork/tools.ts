@@ -74,6 +74,7 @@ import type { ConnectedAppsProvider } from '../connections/provider.js';
 import { ComposioExecutionUncertainError } from '../connections/composio.js';
 import { isNativeMailRead, isNativeMailTool, MAIL_SERVICE_CARD, requiresMessageReview } from '../connections/provider.js';
 import { coworkToolSchema } from './tool-schemas.js';
+import { delegatedWorkRefusal } from './delegated-work.js';
 import { normalizeQuestionOptions } from './question-cards.js';
 import type { LocalLinkAction, LocalLinkBridge } from '../peer/local-link-protocol.js';
 
@@ -91,6 +92,9 @@ export interface CoworkToolPerms {
   allowConfig: boolean;
   /** Only chiefs may create/delete teammates. */
   chief: boolean;
+  /** Delegating chief: mutating work is refused and routed to a teammate.
+   *  Callers set this only while a capable teammate is actually present. */
+  delegateOnly?: boolean;
   browser: boolean;
 }
 
@@ -565,6 +569,10 @@ export async function executeCoworkTool(ctx: ToolContext, tool: string, params: 
 }
 
 async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, params: Record<string, unknown>, perms: CoworkToolPerms, scope?: CoworkToolScope): Promise<ToolResult> {
+  if (perms.delegateOnly) {
+    const refusal = delegatedWorkRefusal(tool, params);
+    if (refusal) return refusal;
+  }
   const validation = validateToolParams(tool, params);
   if (!validation.valid && validation.error) return { ok: false, output: `${tool}: ${validation.error}${validation.correction ? `\n${validation.correction}` : ''}` };
   const dispatchHost = async (): Promise<ToolResult> => {

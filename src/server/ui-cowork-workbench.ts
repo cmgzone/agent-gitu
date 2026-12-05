@@ -2195,6 +2195,7 @@ export const COWORK_WORKBENCH_JS = String.raw`
     var cwState = cwStateRef();
     var activePath = cwActiveProjectPath();
     var list = (cwState && Array.isArray(cwState.projects)) ? cwState.projects.slice() : [];
+    if (typeof cwUniqueById === 'function') list = cwUniqueById(list);
     var eFn = typeof esc === 'function' ? esc : function (s) { return String(s || ''); };
     if (activePath && !list.some(function (p) { return p && p.path === activePath; })) {
       list.unshift({ path: activePath, name: cwBasename(activePath) });

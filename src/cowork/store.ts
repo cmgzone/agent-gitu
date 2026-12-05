@@ -57,7 +57,31 @@ export interface CoworkAgent extends AgentProfileSettings {
   cloudConnectionId?: string;
   /** Default chief-of-staff suggestion when assembling new groups. */
   chiefOfStaff: boolean;
+  /** Delegating chief: route work to capable teammates instead of doing it.
+   *  Optional so existing profiles and fixtures stay valid; saveAgent always
+   *  persists an explicit boolean. */
+  delegateOnly?: boolean;
   createdAt: string;
+}
+
+/**
+ * Whether a turn must refuse mutating work and route it to a teammate.
+ *
+ * Active while another team member can do that work, or while the chief can
+ * grant the missing write capability itself: `team_manage configure` is capped
+ * at the chief's own grants, so a chief holding writes can equip a read-only
+ * teammate instead of silently taking the work back. With neither route the
+ * role would deadlock, so the gate stays open.
+ */
+export function delegatesWorkOnly(
+  agent: Pick<CoworkAgent, 'id' | 'allowWrites' | 'chiefOfStaff' | 'delegateOnly'>,
+  members: Pick<CoworkAgent, 'id' | 'allowWrites'>[],
+): boolean {
+  if (!agent.delegateOnly) return false;
+  const canGrantWrites = Boolean(agent.chiefOfStaff && agent.allowWrites);
+  return members.some(
+    (member) => member.id !== agent.id && (member.allowWrites || canGrantWrites),
+  );
 }
 
 /** Delivery state of one logical message. */
@@ -861,6 +885,7 @@ export class CoworkStore {
       useHostComputer: input.useHostComputer ?? existing?.useHostComputer ?? true,
       cloudConnectionId: (input.useHostComputer ?? existing?.useHostComputer ?? true) ? undefined : (input.cloudConnectionId !== undefined ? input.cloudConnectionId.trim() || undefined : existing?.cloudConnectionId),
       chiefOfStaff: input.chiefOfStaff ?? existing?.chiefOfStaff ?? false,
+      delegateOnly: input.delegateOnly ?? existing?.delegateOnly ?? false,
       createdAt: existing?.createdAt ?? new Date().toISOString(),
     };
     data.agents = existing ? data.agents.map((a) => (a.id === agent.id ? agent : a)) : [...data.agents, agent];

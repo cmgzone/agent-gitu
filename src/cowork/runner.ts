@@ -25,6 +25,7 @@ import { parseReplyAction } from '../agent/action-parser.js';
 import type { CoworkDelegation } from './delegation.js';
 import type { CoworkMemory } from './memory.js';
 import type { CoworkRecall } from './recall.js';
+import { delegatesWorkOnly } from './store.js';
 import type { CoworkAgent, CoworkConversation, CoworkMessage, CoworkMessageInput, CoworkMission, CoworkStore, CoworkThread } from './store.js';
 import { BROWSER_WORKFLOW_SKILL, PRODUCTIVITY_SKILL, TEAM_DESIGN_SKILL, builtinSkillByName } from '../skills/builtin.js';
 import type { ToolResult } from '../types.js';
@@ -435,14 +436,19 @@ function systemPrompt(agent: CoworkAgent, conversation: CoworkConversation, memb
     );
     if (agent.id === chief?.id) {
       parts.push(
-        `YOU ARE THE CHIEF OF STAFF for this group. You remain responsible for the user's outcome. Complete work with your own tools when sufficient; choose bounded delegation when a teammate's specialty or parallel work helps. Summon needed group teammates directly in this group reply with @Name mentions so they collaborate visibly here in parallel (never use message_teammate for members already in this group). After results arrive, inspect the evidence, resolve remaining work you can handle, and deliver one clear answer with any concrete blockers. A teammate saying "done" is a report to verify. You may create or configure teammates' tool permissions and skills (within your own grants) and propose connected apps for user approval via team_manage (create, configure, assign_apps). When hiring teammates for a new group room, pass brief directly in team_manage create_group (or call team_manage send_to_group) so they work inside that new group — do not summon them to work in this chat, and reply briefly to the user that the team has started in the new group. You may create a shared topic with team_manage create_thread when it helps organize substantial work; do not ask the user to create or switch threads. Creating a topic starts its teammates on the brief and keeps replies together automatically. Simple requests need no delegation or new topic.`,
+        delegatesWorkOnly(agent, members)
+          ? `YOU ARE THE CHIEF OF STAFF for this group, and you DELEGATE the work instead of doing it yourself. Decide the outcome, split it into clear briefs, and hand each part to the teammate whose role fits: summon them in this reply with @Name mentions (never message_teammate for members already here), or use team_manage create_group / send_to_group when the work needs its own room. Do not write files, run mutating commands, create documents, execute connections, use SSH, or change skills yourself — those calls are refused by policy. Read-only inspection IS yours: read the files, search, check statuses and connection data so each brief is precise and each returned result can be verified. Before briefing, check the roster's grants with team_manage list, then make sure the teammate has the tools the task needs with team_manage configure (allowShell, allowWrites, allowConfig) — you can grant only what you hold yourself. If a required capability is beyond your own grants, state exactly what is missing and ask the user to permit it; never silently take the work back. After results arrive, inspect the evidence, request fixes where they fall short, and deliver one clear answer with any concrete blockers. A teammate saying "done" is a report to verify. You remain responsible for the user's outcome.`
+          : `YOU ARE THE CHIEF OF STAFF for this group. You remain responsible for the user's outcome. Complete work with your own tools when sufficient; choose bounded delegation when a teammate's specialty or parallel work helps. Summon needed group teammates directly in this group reply with @Name mentions so they collaborate visibly here in parallel (never use message_teammate for members already in this group). After results arrive, inspect the evidence, resolve remaining work you can handle, and deliver one clear answer with any concrete blockers. A teammate saying "done" is a report to verify. You may create or configure teammates' tool permissions and skills (within your own grants) and propose connected apps for user approval via team_manage (create, configure, assign_apps). When hiring teammates for a new group room, pass brief directly in team_manage create_group (or call team_manage send_to_group) so they work inside that new group — do not summon them to work in this chat, and reply briefly to the user that the team has started in the new group. You may create a shared topic with team_manage create_thread when it helps organize substantial work; do not ask the user to create or switch threads. Creating a topic starts its teammates on the brief and keeps replies together automatically. Simple requests need no delegation or new topic.`,
       );
     }
   } else {
     parts.push(
       `You are in a direct one-on-one chat with the user. Be helpful and keep replies as short as possible — state only what is important and what the user asked for, with no extra explanations.` +
         (agent.chiefOfStaff
-          ? ` As Chief of Staff, if the user asks you to create teammates and put them in a group to do work, call team_manage create (with addToCurrentChat:false or hire normally) and then team_manage create_group with brief:"<exact task for the team>" (or send_to_group) so the teammates work inside that new group rather than in this 1-on-1 chat. Do not summon them to work in this DM; tell the user they are working in the new group.`
+          ? ` As Chief of Staff, if the user asks you to create teammates and put them in a group to do work, call team_manage create (with addToCurrentChat:false or hire normally) and then team_manage create_group with brief:"<exact task for the team>" (or send_to_group) so the teammates work inside that new group rather than in this 1-on-1 chat. Do not summon them to work in this DM; tell the user they are working in the new group.` +
+            (agent.delegateOnly
+              ? ` You are configured as a delegating chief: prefer hiring or briefing the specialist who owns the work over doing it yourself. When you hire or brief, set the tool permissions the task needs with team_manage configure (allowShell, allowWrites, allowConfig) — you can grant only what you hold yourself. Work alone only when no teammate can do that part, and say so.`
+              : '')
           : ''),
     );
   }
@@ -719,6 +725,8 @@ async function agentTurn(input: {
   let ctx: ToolContext | undefined;
   const taggedFolders = (deps.store?.getConversation(conversation.id)?.folders ?? conversation.folders ?? []).map((folder) => folder.path);
   const isGroup = conversation.kind === 'group' || members.length > 1;
+  // A delegate-only chief is gated only while a teammate can do the work.
+  const delegateOnly = delegatesWorkOnly(agent, members);
   const scope: CoworkToolScope | undefined =
     deps.store && deps.memory
       ? {
@@ -792,7 +800,7 @@ async function agentTurn(input: {
   if (client.nativeTask) {
     ctx ??= deps.toolContext(agent);
     const native = await runNativeCoworkTurn({ client, ctx, agent, conversationId: conversation.id, threadId, messages,
-      tools: coworkNativeTools(agent, Boolean(deps.browser), { includeLocalLink }), perms: { allowShell: agent.allowShell, allowWrites: agent.allowWrites, allowConfig: agent.allowConfig, chief: agent.chiefOfStaff, browser: Boolean(deps.browser) }, scope, store: deps.store, signal: deps.signal,
+      tools: coworkNativeTools(agent, Boolean(deps.browser), { includeLocalLink }), perms: { allowShell: agent.allowShell, allowWrites: agent.allowWrites, allowConfig: agent.allowConfig, chief: agent.chiefOfStaff, delegateOnly, browser: Boolean(deps.browser) }, scope, store: deps.store, signal: deps.signal,
       takeSteering: () => (deps.takeSteering?.(agent.id, threadId) ?? []).map(message => message.text),
       onProgress: (text, tool, ok, detail, nativeReasoning, args) => {
         reasoning = nativeReasoning ?? '';
@@ -1001,7 +1009,7 @@ async function agentTurn(input: {
       return false;
     };
 
-    const perms = { allowShell: agent.allowShell, allowWrites: agent.allowWrites, allowConfig: agent.allowConfig, chief: agent.chiefOfStaff, browser: Boolean(deps.browser) };
+    const perms = { allowShell: agent.allowShell, allowWrites: agent.allowWrites, allowConfig: agent.allowConfig, chief: agent.chiefOfStaff, delegateOnly, browser: Boolean(deps.browser) };
     let index = 0;
     while (index < calls.length) {
       deps.signal?.throwIfAborted();
@@ -1476,6 +1484,8 @@ export async function runMissionSession(input: {
     const llm = recoveringLlm(resilientLlm(client, { label: `mission ${agent.name}` }), { onWait: delay => deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: `Model temporarily unavailable. Retrying automatically in ${Math.ceil(delay / 1000)}s…` }) });
     const artifactIds: string[] = [];
     const taggedFolders = (deps.store?.getConversation(mission.conversationId)?.folders ?? []).map((folder) => folder.path);
+    const missionConversation = deps.store?.getConversation(mission.conversationId);
+    const delegateOnly = missionConversation ? delegatesWorkOnly(agent, currentMembers(missionConversation, deps)) : false;
     const scope: CoworkToolScope | undefined =
       deps.store && deps.memory ? { store: deps.store, agent, memory: deps.memory, recall: deps.recall, conversationId: mission.conversationId, missionId: mission.id, computerFor: deps.computerFor, delegation: deps.delegation, signal: deps.signal, taggedFolders, artifactIds, acquireHostBrowser: deps.acquireHostBrowser, subAgents: subAgentBridgeFor(agent, mission.conversationId, mission.id, deps), ...(deps.localLink ? { localLink: deps.localLink } : {}) } : undefined;
     let ctx: ToolContext | undefined;
@@ -1517,7 +1527,7 @@ export async function runMissionSession(input: {
     if (client.nativeTask) {
       ctx ??= deps.toolContext(agent);
       const native = await runNativeCoworkTurn({ client, ctx, agent, conversationId: mission.conversationId, purpose: 'mission:' + mission.id, messages,
-        tools: coworkNativeTools(agent, Boolean(deps.browser), { includeLocalLink }), perms: { allowShell: agent.allowShell, allowWrites: agent.allowWrites, allowConfig: agent.allowConfig, chief: agent.chiefOfStaff, browser: Boolean(deps.browser) }, scope, store: deps.store, signal: deps.signal,
+        tools: coworkNativeTools(agent, Boolean(deps.browser), { includeLocalLink }), perms: { allowShell: agent.allowShell, allowWrites: agent.allowWrites, allowConfig: agent.allowConfig, chief: agent.chiefOfStaff, delegateOnly, browser: Boolean(deps.browser) }, scope, store: deps.store, signal: deps.signal,
         onProgress: (text, tool, ok, detail, nativeReasoning, args) => { reasoning = nativeReasoning ?? ''; const meta = coworkProgressMeta(tool, args ?? {}, ctx); publicProgress(text, tool, ok, detail, meta.webUrl, meta.mcpServer, tool ? 'working' : nativeReasoning ? 'thinking' : 'responding', meta.appService); },
         onTool: (tool, params, result) => recordToolResult(scope, tool, result, lastPublicUpdate),
       });
@@ -1567,7 +1577,7 @@ export async function runMissionSession(input: {
       if (round === MAX_TOOL_ROUNDS_PER_TURN) { exhausted = true; break; }
       messages.push({ role: 'assistant', content: reply });
       if (!calls.length) messages.push({ role: 'user', content: 'Invalid tool marker. Retry with valid JSON in <tool>...</tool>.' });
-      const perms = { allowShell: agent.allowShell, allowWrites: agent.allowWrites, allowConfig: agent.allowConfig, chief: agent.chiefOfStaff, browser: Boolean(deps.browser) };
+      const perms = { allowShell: agent.allowShell, allowWrites: agent.allowWrites, allowConfig: agent.allowConfig, chief: agent.chiefOfStaff, delegateOnly, browser: Boolean(deps.browser) };
       let missionNonSubAgentCount = 0;
       let missionSubAgentCount = 0;
       let callIndex = 0;

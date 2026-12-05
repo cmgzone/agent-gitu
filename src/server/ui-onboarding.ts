@@ -191,6 +191,7 @@ export const ONBOARDING_JS = String.raw`
       description: 'Coordinates your Pikpam team, prioritizes daily tasks, delegates coding & deployments, and delivers verified outcomes.',
       avatar: { shape: 'dot-orb', color: '#ff6b57' },
       chiefOfStaff: true,
+      delegateOnly: true,
       allowShell: true,
       allowWrites: true,
       allowConfig: true,
@@ -779,7 +780,8 @@ export const ONBOARDING_JS = String.raw`
             allowWrites: spec.allowWrites !== false,
             allowConfig: Boolean(spec.allowConfig),
             useHostComputer: Boolean(spec.useHostComputer),
-            chiefOfStaff: Boolean(spec.chiefOfStaff)
+            chiefOfStaff: Boolean(spec.chiefOfStaff),
+            delegateOnly: Boolean(spec.delegateOnly)
           })
         });
         if (created && created.agent && created.agent.id) {

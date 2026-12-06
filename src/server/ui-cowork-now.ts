@@ -112,15 +112,8 @@ export const COWORK_NOW_CSS = String.raw`
   /* Reserve room inside the transcript, so it scrolls beneath the floating
      controls instead of clipping at a separate header-sized viewport. */
   .cw .cw-msgs { margin-top:0; padding:calc(88px + env(safe-area-inset-top, 0px)) max(24px,calc((100% - var(--chat-column-width,620px))/2)) calc(var(--cw-composer-height,148px) + 24px + env(safe-area-inset-bottom, 0px)); gap:12px; scroll-padding:calc(88px + env(safe-area-inset-top, 0px)) 0 calc(var(--cw-composer-height,148px) + 24px + env(safe-area-inset-bottom, 0px)); }
-  .cw .cw-row { align-self:flex-start; max-width:min(100%,520px); width:fit-content; }
+  .cw .cw-row { align-self:flex-start; max-width:min(100%,620px); width:fit-content; }
   .cw .cw-row.me { align-self:flex-end; width:auto; max-width:82%; }
-  .cw .cw-bubble { font-size:14px; line-height:1.5; }
-  .cw .cw-row:not(.me):not(.cw-request-row) > .cw-bubble { width:auto; max-width:100%; box-sizing:border-box; padding:12px 16px; border:1px solid var(--border); border-radius:18px; border-top-left-radius:6px; background:var(--card); box-shadow:var(--shadow); }
-  .cw .cw-row.me .cw-bubble { background:var(--chat-user-surface); border:1px solid var(--border); border-radius:var(--radius-bubble,20px); border-bottom-right-radius:6px; padding:10px 15px; box-shadow:none; }
-  .cw .cw-bubble .cw-meta { min-height:18px; font-size:10px; font-weight:400; margin-bottom:4px; }
-  .cw .cw-row.me .cw-meta .nm { display:none; }
-  .cw .cw-row.me .cw-meta { display:none; }
-  .cw .cw-bubble .cw-meta .nm { font-weight:500; }
   .cw .cw-message-more { opacity:0; }
   .cw .cw-row:hover .cw-message-more, .cw .cw-row:focus-within .cw-message-more { opacity:1; }
   .cw .cw-composer-wrap { position:absolute; inset:auto 0 0; z-index:3; padding:12px max(24px,calc((100% - var(--chat-column-width,620px))/2)) calc(16px + env(safe-area-inset-bottom, 0px)); background:transparent; border:0; box-shadow:none; pointer-events:none; }

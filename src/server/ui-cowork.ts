@@ -204,19 +204,29 @@ export const COWORK_CSS = String.raw`
   .cw-row:has(> .cw-bubble) > .cw-bubble { grid-column: 1; grid-row: 1; max-width: 100%; }
   .cw-row:has(> .cw-ava):has(> .cw-bubble) > .cw-bubble { grid-column: 2; }
   .cw-row.me { align-self: flex-end; flex-direction: row-reverse; justify-items: end; max-width: min(74%, 680px); }
-  /* Milky bubbles: frosted, semi-translucent cards built from the theme tokens,
-     so they read creamy in light mode and softly glazed in dark mode. */
-  .cw-bubble { position: relative; min-width: 0; overflow-wrap: anywhere; font-size: 15px; line-height: 1.58;
-    background: color-mix(in srgb, var(--card) 76%, transparent);
-    border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
-    border-radius: 20px; border-top-left-radius: 7px; padding: 10px 14px;
-    backdrop-filter: blur(12px) saturate(1.35); -webkit-backdrop-filter: blur(12px) saturate(1.35);
-    box-shadow: var(--shadow), inset 0 1px 0 color-mix(in srgb, var(--card) 60%, transparent);
-    transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease; }
-  .cw-bubble:hover { transform: translateY(-1px); border-color: color-mix(in srgb, var(--border2) 70%, transparent); box-shadow: var(--shadow-float), inset 0 1px 0 color-mix(in srgb, var(--card) 60%, transparent); }
-  .cw-row.me .cw-bubble { background: color-mix(in srgb, var(--run-dim) 84%, transparent);
-    border-color: color-mix(in srgb, var(--run-border) 45%, transparent);
-    border-radius: 20px; border-top-left-radius: 20px; border-bottom-right-radius: 7px; padding: 10px 16px; }
+  /* Chat bubbles: one solid surface from the theme, a tight corner on the
+     speaker side, and a readable prose rhythm inside. */
+  .cw-bubble { position: relative; min-width: 0; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.62; text-wrap: pretty;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 18px; border-top-left-radius: 6px; padding: 12px 16px;
+    box-shadow: var(--shadow);
+    transition: border-color .18s ease; }
+  .cw-bubble:hover { border-color: color-mix(in srgb, var(--border2) 70%, transparent); }
+  .cw-row.me .cw-bubble { background: var(--chat-user-surface);
+    border-color: var(--border); box-shadow: none;
+    border-radius: 18px; border-top-left-radius: 18px; border-bottom-right-radius: 6px; padding: 11px 15px; }
+  /* Rich reply content: one rhythm for headings, lists, quotes and code so a
+     long agent answer reads like prose instead of a wall of text. */
+  .cw-bubble .cw-h { margin: 12px 0 6px; }
+  .cw-bubble .cw-h:first-child { margin-top: 0; }
+  .cw-bubble p { margin: 0 0 8px; }
+  .cw-bubble p:last-child { margin-bottom: 0; }
+  .cw-bubble ul, .cw-bubble ol { margin: 6px 0 8px; padding-left: 20px; }
+  .cw-bubble li { margin: 2px 0; }
+  .cw-bubble li::marker { color: var(--muted); }
+  .cw-bubble blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid var(--border2); color: var(--muted); }
+  .cw-bubble b, .cw-bubble strong { font-weight: 600; }
   .cw-row > .cw-message-actions { grid-column: 1; grid-row: 2; justify-self: start; flex: none; display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 0 2px; }
   .cw-row:has(> .cw-ava):has(> .cw-bubble) > .cw-message-actions { grid-column: 2; }
   .cw-row.me > .cw-message-actions { flex-direction: row-reverse; justify-self: end; align-items: center; margin: 0 2px 0 0; }
@@ -224,10 +234,10 @@ export const COWORK_CSS = String.raw`
   .cw-row > .cw-message-actions .cw-message-status { max-width: none; line-height: 1.25; }
   .cw-row.me > .cw-message-actions .cw-message-status { text-align: right; }
   .cw-bubble > .cw-message-refs { margin-top: 6px; }
-  .cw-bubble .cw-meta { display: flex; align-items: center; gap: 7px; min-height: 24px; font-size: 11px; color: var(--muted); margin-bottom: 5px; }
+  .cw-bubble .cw-meta { display: flex; align-items: center; gap: 8px; min-height: 20px; font-size: 11px; color: var(--muted); margin-bottom: 6px; }
   .cw-row.me .cw-meta { justify-content: flex-end; }
-  .cw-bubble .cw-meta .nm { font-weight: 700; color: var(--text); }
-  .cw-bubble .cw-meta .tg { color: var(--faint); }
+  .cw-bubble .cw-meta .nm { font-weight: 600; color: var(--text); }
+  .cw-bubble .cw-meta .tg { color: var(--faint); font-size: 10.5px; }
   .cw-sys { align-self: center; text-align: left; font-size: 12px; line-height: 1.6; color: var(--muted); background: transparent; border: 0; padding: 4px 12px; max-width: 90%; overflow-wrap: anywhere; }
   .cw-sys summary { cursor: pointer; font-weight: 600; }
   .cw-sys .cw-sys-detail { white-space: pre-wrap; margin-top: 8px; max-height: 280px; overflow: auto; }
@@ -303,11 +313,11 @@ export const COWORK_CSS = String.raw`
   .cw-table th, .cw-table td { border: 1px solid var(--border2); padding: 5px 10px; text-align: left; vertical-align: top; }
   .cw-table th { background: var(--card2); font-weight: 600; }
   .cw-table tbody tr:nth-child(even) { background: var(--card2); }
-  .cw-h { margin: 8px 0 4px; font-weight: 700; line-height: 1.4; }
-  .cw-h1 { font-size: 16px; }
-  .cw-h2 { font-size: 14.5px; }
-  .cw-h3 { font-size: 13.5px; }
-  .cw-h4, .cw-h5, .cw-h6 { font-size: 13px; color: var(--muted); }
+  .cw-h { margin: 8px 0 4px; font-weight: 700; line-height: 1.35; letter-spacing: -.01em; }
+  .cw-h1 { font-size: 17px; }
+  .cw-h2 { font-size: 15.5px; }
+  .cw-h3 { font-size: 14.5px; }
+  .cw-h4, .cw-h5, .cw-h6 { font-size: 14px; color: var(--muted); }
   .cw-embed { margin: 8px 0 4px; }
   .cw-embed iframe { display: block; width: 100%; max-width: 520px; aspect-ratio: 16 / 9; height: auto; border: 1px solid var(--border2); border-radius: 10px; background: #000; }
   .cw-progress-activity { margin-left: auto; }

@@ -2023,7 +2023,6 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         (conv.schedule && conv.schedule.enabled ? '<span class="chip" title="Scheduled messages on">' + cwIcon('clock') + esc(conv.schedule.every) + '</span>' : '') + '</div>' +
         '<button type="button" class="cw-tools-toggle" id="cwToolsBtn" aria-label="Tools and activities" title="Tools and activities" popovertarget="cwToolsMenu">' + cwIcon('dots') + '<span class="cw-tools-badge" id="cwToolsBadge" hidden></span></button>' +
         '<div class="cw-message-menu cw-tools-menu" id="cwToolsMenu" popover="auto" aria-label="Tools and activities">' +
-          '<button type="button" class="cw-tool-item" id="cwAgentsMenuBtn" aria-label="Agents" title="Agent switcher grid">' + cwIcon('users') + '<span>Agents</span></button>' +
           '<button type="button" class="cw-tool-item" id="cwGroupsMenuBtn" aria-label="Groups" title="Connected groups">' + cwIcon('users') + '<span>Groups</span></button>' +
           '<button type="button" class="cw-tool-item" id="cwInfoBtn" aria-label="Agent profile" title="Agent profile" aria-controls="cwChat" aria-pressed="false">' + cwIcon('user') + '<span>Profile</span></button>' +
           '<button type="button" class="cw-tool-item" id="cwConnectionsMenuBtn" aria-label="Connections" title="Connections">' + cwIcon('link') + '<span>Connections</span></button>' +
@@ -2094,7 +2093,6 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         }
       });
     }
-    var agentsMenuBtn = $('cwAgentsMenuBtn'); if (agentsMenuBtn) agentsMenuBtn.onclick = function () { var tm = $('cwToolsMenu'); if (tm && typeof tm.hidePopover === 'function') try { tm.hidePopover(); } catch (e) {} if (typeof cwOpenAgentSwitcherModal === 'function') cwOpenAgentSwitcherModal(); };
     var groupsMenuBtn = $('cwGroupsMenuBtn'); if (groupsMenuBtn) groupsMenuBtn.onclick = function () { if (typeof cwSessionsModal === 'function') cwSessionsModal('groups'); else if (typeof cwGroupModal === 'function') cwGroupModal(); };
     var infoBtn = $('cwInfoBtn'); if (infoBtn) infoBtn.onclick = function () { cwOpenProfile(); };
     var connMenuBtn = $('cwConnectionsMenuBtn'); if (connMenuBtn) connMenuBtn.onclick = function () { cwOpenConnections(); };

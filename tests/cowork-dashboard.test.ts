@@ -131,7 +131,7 @@ describe('Full-page Cowork profile', () => {
   });
 
   it('wires sidebar/menu agent entries, hides the in-chat dock, and renders a minimal switcher grid', () => {
-    expect(UI_HTML).toContain('id="homeAgentsBtn"');
+    expect(UI_HTML).not.toContain('id="homeAgentsBtn"');
     expect(UI_HTML).toContain('id="sbAgents"');
     expect(UI_HTML).toContain('id="cwAgentsMenuBtn"');
     expect(UI_HTML).toContain('.cw-teammate-switcher { display:none!important; }');

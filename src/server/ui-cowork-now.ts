@@ -66,7 +66,7 @@ export const COWORK_NOW_CSS = String.raw`
   .cw .cw-rail-foot { padding:8px 6px 6px; border-top:1px solid var(--border); display:flex; align-items:center; gap:4px; flex:none; }
   #view #cw .cw-rail-foot button { display:inline-flex; align-items:center; justify-content:center; gap:6px; height:32px; padding:0 9px; border-radius:8px !important; font-size:12px; font-weight:500; color:var(--muted) !important; background:transparent !important; border:0 !important; cursor:pointer; }
   #view #cw .cw-rail-foot button:hover { background:var(--hover) !important; color:var(--text) !important; }
-  #view #cw .cw-rail-foot #cwSidebarHome { margin-right:auto; }
+  #view #cw .cw-rail-foot #cwSidebarConn { margin-left:auto; }
   #view #cw .cw-rail-foot button svg { width:15px; height:15px; flex:none; }
   #view #cw .cw-rail-foot .cw-rail-foot-icon { width:32px; padding:0; flex:none; }
   #view #cw .cw-rail-foot #cwSidebarProfile { width:28px; height:28px; padding:0; border-radius:999px !important; background:var(--card2) !important; border:1px solid var(--border) !important; color:var(--text) !important; font-size:11px; font-weight:600; flex:none; }
@@ -173,7 +173,6 @@ export const COWORK_NOW_JS = String.raw`
     if(home)home.onclick=cwExit;
     if(inbox)inbox.onclick=function(){if(typeof cwSaveDraft==='function')cwSaveDraft();if(typeof window!=='undefined'&&window.__gituAstryx&&typeof window.__gituAstryx.openInbox==='function')window.__gituAstryx.openInbox();else if(typeof window!=='undefined')window.location.assign('/inbox');};
     var sessions=$('cwSessionsBtn');if(sessions)sessions.onclick=function(){if(typeof cwSessionsModal==='function')cwSessionsModal('sessions');};
-    var createSession=$('cwNewSessionBtn');if(createSession)createSession.onclick=cwNewSessionModal;
     var profile=$('cwInfoBtn');if(profile)profile.onclick=function(){cwOpenProfile();};
     if(chat)chat.onclick=function(){
       var cw=cwEnsure();if(cw.profileOpen||cw.connectionsOpen){cwReturnToChat();return;}cw.infoOpen=false;cw.infoNarrowOpen=false;

@@ -95,12 +95,11 @@ describe('Cowork session controls', () => {
     expect(f.context.cwStopPoll).not.toHaveBeenCalled();
   });
 
-  it('connects the visible session controls to creation and session management', () => {
-    const f = fixture(), elements: Record<string, any> = { cwSessionsBtn: {}, cwNewSessionBtn: {} };
+  it('connects the visible session controls to session management', () => {
+    const f = fixture(), elements: Record<string, any> = { cwSessionsBtn: {} };
     f.context.$ = (id: string) => elements[id]; f.context.cwSessionsModal = vi.fn();
     new Script(COWORK_NOW_JS).runInContext(f.context); f.context.cwBindTopNav();
     elements.cwSessionsBtn.onclick(); expect(f.context.cwSessionsModal).toHaveBeenCalledWith('sessions');
-    elements.cwNewSessionBtn.onclick(); expect(f.modal.innerHTML).toContain('Create session');
-    expect(f.context.cwSessionNavHtml()).toContain('aria-label="New session"');
+    expect(f.context.cwSessionNavHtml()).not.toContain('aria-label="New session"');
   });
 });

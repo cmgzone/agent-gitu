@@ -88,7 +88,6 @@ describe('Full-page workspace search', () => {
     f.elements.homeSidebarSearch = { focus: vi.fn() };
     f.elements.homeSessionsDropdown = { open: false };
     f.elements.homeViewProjects = { click: vi.fn() };
-    f.elements.homeGroupsBtn = { click: vi.fn() };
 
     f.context.wsOpen('main');
     expect(f.context.cwSaveDraft).toHaveBeenCalledOnce();
@@ -112,7 +111,7 @@ describe('Full-page workspace search', () => {
     expect(f.elements.homeViewProjects.click).toHaveBeenCalledOnce();
 
     f.context.wsOpen('main', 'Groups');
-    expect(f.elements.homeGroupsBtn.click).toHaveBeenCalledOnce();
+    expect(f.context.cwSessionsModal).toHaveBeenCalledWith('groups');
 
     f.context.wsOpen('cowork', 'Sessions');
     expect(f.context.cwSessionsModal).toHaveBeenCalledWith('sessions');
@@ -325,7 +324,7 @@ describe('Full-page workspace search', () => {
     expect(allItems.filter((item: any) => item.category === 'Groups').map((item: any) => item.id)).toEqual(['grp-shared', 'grp-nova']);
   });
 
-  it('scopes Cowork Sessions and Groups to the active/selected agent and exposes Groups navigation in sidebar and menu', () => {
+  it('scopes Cowork Sessions and Groups to the active/selected agent and keeps them out of the Code sidebar', () => {
     const f = fixture();
     const agents = [{ id: 'writer', name: 'Atlas' }, { id: 'coder', name: 'Nova' }];
     const conversations = [
@@ -343,9 +342,9 @@ describe('Full-page workspace search', () => {
     expect(items.filter((item: any) => item.category === 'Sessions').map((item: any) => item.id)).toEqual(['dm-writer']);
     expect(items.filter((item: any) => item.category === 'Groups').map((item: any) => item.id)).toEqual(['grp-atlas']);
 
-    expect(HOME_WORKSPACE_JS).toContain('id="homeGroupsBtn"');
-    expect(HOME_WORKSPACE_JS).toContain('id="homeAgentGroups"');
-    expect(HOME_WORKSPACE_JS).toContain('id="homeSelectedAgentChip"');
+    expect(HOME_WORKSPACE_JS).not.toContain('id="homeGroupsBtn"');
+    expect(HOME_WORKSPACE_JS).not.toContain('id="homeAgentGroups"');
+    expect(HOME_WORKSPACE_JS).not.toContain('id="homeSelectedAgentChip"');
     expect(COWORK_JS).toContain('id="cwGroupsMenuBtn"');
   });
 });

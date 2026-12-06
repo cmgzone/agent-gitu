@@ -208,7 +208,7 @@ describe('UI — responsive task shell and trustworthy controls', () => {
   });
 
   it('exposes Connections in sidebars and menu with Astryx Connections and Profile layout surfaces', () => {
-    expect(UI_HTML).toContain('id="homeConnections"');
+    expect(UI_HTML).toContain('id="codeConnectionsMenuBtn"');
     expect(UI_HTML).toContain('data-set="connections"');
     expect(UI_HTML).toContain('id="cwConnectionsMenuBtn"');
     expect(UI_HTML).toContain('.connection-page-head');

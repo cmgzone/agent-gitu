@@ -53,7 +53,9 @@ try{
    assert.equal((await api('/api/model-selection')).model,'gpt-5.6-luna');
  }
  assert.match(await page.locator('#runProject').innerText(),/private computer/);
- await page.locator('#homeMenu').tap();await page.locator('#homeSidebar [aria-label="Cowork coding tasks"]').waitFor({state:'visible'});await page.locator('#homeSidebar [data-main-coding-task]').tap();await page.locator('#coworkCodingSource').waitFor();
+ await page.locator('#homeMenu').tap();
+ const codingTaskRow=page.locator('#homeSidebar [data-home-session]').filter({hasText:'Implement the project update'});
+ await codingTaskRow.waitFor({state:'visible'});await codingTaskRow.tap();await page.locator('#coworkCodingSource').waitFor();
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  mkdirSync('.qa/main-coding-ui',{recursive:true});await page.screenshot({path:'.qa/main-coding-ui/mobile-task.png'});
  writeFileSync(path.join(checkpointProject,'task.ts'),'fixture code');

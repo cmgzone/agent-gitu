@@ -8,7 +8,8 @@ function fixture() {
   const target = { isConnected: true, innerHTML: '', querySelectorAll: (selector: string) => buttons[selector] || [], insertAdjacentHTML: vi.fn() };
   const label = { textContent: '' };
   const picker = { querySelector: () => label, setAttribute: vi.fn() };
-  const elements: Record<string, any> = { homeProjectCards: target, homeProj: picker, goal: { value: 'Keep this draft', style:{height:''}, focus: vi.fn() }, homeRetryProjects: {} };
+  const sessionList = { innerHTML: '', querySelectorAll: () => [], _markup: null as string | null };
+  const elements: Record<string, any> = { homeProjectCards: target, homeProj: picker, goal: { value: 'Keep this draft', style:{height:''}, focus: vi.fn() }, homeRetryProjects: {}, homeSessionList: sessionList, homeSessionCount: { textContent: '' } };
   const state: any = { active:'home', settings: { projectPath: 'C:\\work\\alpha' }, lastProjectPath: '', draft: 'Keep this draft' };
   const cowork: any = { selectedAgentId: 'chosen' };
   const context = createContext({
@@ -145,46 +146,30 @@ describe('Home projects', () => {
     expect(f.state.draft).toBe('Keep this draft');
   });
 
-  it('shows only connected groups and Cowork coding tasks for the selected agent in the sidebar', () => {
+  it('lists coding sessions in the Code sidebar without Cowork chats or agent groups', () => {
     const f = fixture();
-    const groupButtons: any[] = [{ getAttribute: () => 'grp-atlas' }];
-    f.elements.homeSelectedAgentChip = { textContent: '' };
-    f.elements.homeAgentGroups = { innerHTML: '', querySelectorAll: () => groupButtons };
-    f.context.openCowork = vi.fn();
-    f.context.document = { querySelector: () => ({ dataset: {}, classList: { remove: vi.fn() } }) };
-    f.context.homeCloseNavigation = vi.fn();
-    f.cowork.agents = [{ id: 'writer', name: 'Atlas' }, { id: 'coder', name: 'Nova' }, { id: 'ops', name: 'Luna' }];
     f.cowork.convs = [
       { id: 'dm-writer', kind: 'dm', title: 'Atlas Direct', memberIds: ['writer'] },
       { id: 'grp-atlas', kind: 'group', title: 'Docs Council', memberIds: ['writer', 'coder'] },
-      { id: 'grp-other', kind: 'group', title: 'CI Bench', memberIds: ['coder', 'ops'] },
     ];
-    f.cowork.selectedAgentId = 'writer';
 
-    f.context.homeRenderSidebarAgentState();
-    expect(f.elements.homeSelectedAgentChip.textContent).toBe('Atlas');
-    expect(f.elements.homeAgentGroups.innerHTML).toContain('Docs Council');
-    expect(f.elements.homeAgentGroups.innerHTML).not.toContain('CI Bench');
-    groupButtons[0].onclick();
-    expect(f.cowork.homeAction).toEqual({ kind: 'conv', agentId: 'writer', convId: 'grp-atlas', threadId: null });
-    expect(f.context.openCowork).toHaveBeenCalledOnce();
-
-    f.context.homeRenderProjects(f.target, [{ path: 'C:\\work\\alpha', name: 'alpha' }], [
+    f.context.homeRenderSidebarSessions([
       { runId: 'r-atlas', goal: 'Draft API notes', projectPath: 'C:\\work\\alpha', startedAt: '2026-11-10', coworkTask: { agentId: 'writer', agentName: 'Atlas' } },
-      { runId: 'r-nova', goal: 'Refactor CI', projectPath: 'C:\\work\\alpha', startedAt: '2026-11-11', coworkTask: { agentId: 'coder', agentName: 'Nova' } },
+      { runId: 'r-nova', goal: 'Refactor CI', projectPath: 'C:\\work\\alpha', startedAt: '2026-11-11' },
     ]);
-    expect(f.target.innerHTML).toContain('Cowork coding · Atlas');
-    expect(f.target.innerHTML).toContain('Draft API notes');
-    expect(f.target.innerHTML).not.toContain('Refactor CI');
+    expect(f.elements.homeSessionList.innerHTML).toContain('Draft API notes');
+    expect(f.elements.homeSessionList.innerHTML).toContain('Refactor CI');
+    expect(f.elements.homeSessionList.innerHTML).not.toContain('Atlas Direct');
+    expect(f.elements.homeSessionList.innerHTML).not.toContain('Docs Council');
+    expect(f.elements.homeSessionCount.textContent).toBe('2');
 
-    f.cowork.selectedAgentId = 'ops';
-    f.context.homeRenderSidebarAgentState();
-    expect(f.elements.homeSelectedAgentChip.textContent).toBe('Luna');
-    expect(f.elements.homeAgentGroups.innerHTML).not.toContain('Docs Council');
-    expect(f.elements.homeAgentGroups.innerHTML).toContain('CI Bench');
+    const html = f.context.homeNavigationHtml(null);
+    for (const id of ['homeAgentsBtn', 'homeGroupsBtn', 'homeInboxBtn', 'homeAgentGroups', 'homeSelectedAgentChip']) {
+      expect(html).not.toContain('id="' + id + '"');
+    }
   });
 
-  it('keeps the Code sidebar body scrollable so Projects stay accessible, and renders New project triggers', () => {
+  it('keeps coding tools in the Code sidebar and renders New project triggers', () => {
     expect(HOME_CSS).toContain('.home-sidebar-body { display:flex; flex-direction:column; flex:1; min-height:0; padding:0 10px 12px; overflow-y:auto; overflow-x:hidden; }');
     expect(HOME_CSS).toContain('.home-sidebar-scroll { flex:none; overflow:visible; margin-top:10px; }');
 
@@ -193,9 +178,26 @@ describe('Home projects', () => {
     expect(html).toContain('id="homeRail"');
     expect(html).toContain('id="homeRailToggle"');
     expect(html).toContain('id="homeRailNew"');
-    expect(html).toContain('id="homeNewProjectNav"');
+    expect(html).toContain('id="homeSessionsDropdown"');
+    expect(html).toContain('id="homeScheduledBtn"');
     expect(html).toContain('id="homeNewProject"');
-    expect(html.indexOf('class="home-projects"')).toBeLessThan(html.indexOf('class="home-groups"'));
+    expect(html).toContain('id="homeSettings"');
+    expect(html).toContain('id="homeBrowserBtn"');
+    expect(html).toContain('id="homeGitBtn"');
+    expect(html).toContain('id="homeSkillsBtn"');
+    expect(html).toContain('id="homeRailBrowser"');
+    expect(html).toContain('id="homeRailGit"');
+    expect(html).toContain('id="homeRailSkills"');
+    expect(html).not.toContain('id="homeTaskDetailsBtn"');
+    expect(html).not.toContain('id="homeRailDetails"');
+    expect(html).not.toContain('id="homeNewProjectNav"');
+    expect(html).not.toContain('class="home-groups"');
+
+    f.state.active = 'run-1';
+    const runHtml = f.context.homeNavigationHtml(null);
+    expect(runHtml).toContain('id="homeTaskDetailsBtn"');
+    expect(runHtml).toContain('id="homeRailDetails"');
+    f.state.active = 'home';
 
     f.state.settings.projectPath = '';
     const emptyBtn: any = { onclick: null };

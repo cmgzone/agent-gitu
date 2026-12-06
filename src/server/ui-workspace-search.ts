@@ -864,9 +864,7 @@ export const WORKSPACE_SEARCH_JS = String.raw`
     if(category==='Agents'){if(typeof cwOpenAgentSwitcherModal==='function')cwOpenAgentSwitcherModal();else if(typeof openSettings==='function')openSettings('cowork');return;}
     if(category==='Projects'){var skyP=typeof document!=='undefined'&&document.querySelector&&document.querySelector('.home-sky');if(skyP&&skyP.dataset)skyP.dataset.navOpen='true';var viewAll=$('homeViewProjects');if(viewAll&&typeof viewAll.click==='function')viewAll.click();return;}
     if(category==='Groups'){
-      if(targetMode==='cowork'&&typeof cwSessionsModal==='function'){cwSessionsModal('groups');return;}
-      var skyG=typeof document!=='undefined'&&document.querySelector&&document.querySelector('.home-sky');if(skyG&&skyG.dataset)skyG.dataset.navOpen='true';
-      var gBtn=$('homeGroupsBtn');if(gBtn&&typeof gBtn.click==='function'){gBtn.click();return;}
+      if(typeof cwSessionsModal==='function'){cwSessionsModal('groups');return;}
     }
     if(targetMode==='cowork'&&typeof cwSessionsModal==='function'){cwSessionsModal(category==='Groups'?'groups':'sessions');return;}
     var sky=typeof document!=='undefined'&&document.querySelector&&document.querySelector('.home-sky');if(sky&&sky.dataset)sky.dataset.navOpen='true';

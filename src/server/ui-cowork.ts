@@ -1284,8 +1284,6 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         '<button type="button" id="cwSlimAgents" title="Agents &amp; teammates" aria-label="Agents switcher">' + cwIcon('grid') + '</button>' +
         '<button type="button" id="cwSlimSessions" title="Sessions &amp; chats" aria-label="Sessions and chats">' + cwIcon('chat') + '</button>' +
         '<button type="button" id="cwSlimGroups" title="Team groups" aria-label="Team groups">' + cwIcon('users') + '</button>' +
-        '<button type="button" id="cwSlimInbox" title="Inbox" aria-label="Inbox">' + cwIcon('mail') + '</button>' +
-        '<button type="button" id="cwSlimCode" title="Code workspace" aria-label="Switch to Code workspace">' + cwIcon('terminal') + '</button>' +
         '<button type="button" id="cwSlimScheduled" title="Scheduled tasks" aria-label="Scheduled tasks">' + cwIcon('clock') + '</button>' +
         '<button type="button" id="cwSlimConn" title="Connections" aria-label="Connections">' + cwIcon('link') + '</button>' +
         '<span class="cw-slim-gap" aria-hidden="true"></span>' +
@@ -1302,7 +1300,6 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         '<div class="cw-rail-search"><input type="search" id="cwSearch" placeholder="Search agents &amp; sessions…" autocomplete="off" aria-label="Search agents and sessions"></div>' +
         '<div class="cw-rail-scroll" id="cwRail"></div>' +
         '<div class="cw-rail-foot">' +
-          '<button type="button" id="cwSidebarHome" title="Switch to Code workspace" aria-label="Switch to Code workspace">' + cwIcon('terminal') + '<span>Code</span></button>' +
           '<button type="button" class="cw-rail-foot-icon" id="cwSidebarConn" title="Connections" aria-label="Connections">' + cwIcon('link') + '</button>' +
           '<button type="button" class="cw-rail-foot-icon" id="cwSidebarSettings" title="Settings" aria-label="Settings">' + cwIcon('sliders') + '</button>' +
           '<button type="button" id="cwSidebarProfile" title="' + esc(info.name) + ' · Profile" aria-label="' + esc(info.name) + ' profile">' + esc(info.label) + '</button>' +
@@ -1323,19 +1320,12 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       if ((cw.agents || []).length && typeof cwNewSessionModal === 'function') cwNewSessionModal();
       else cwAgentModal(null);
     };
-    var openInbox = function () {
-      if (window.__gituAstryx && typeof window.__gituAstryx.openInbox === 'function') window.__gituAstryx.openInbox();
-      else window.location.assign('/inbox');
-    };
     if ($('cwSlimToggle')) $('cwSlimToggle').onclick = expand;
     if ($('cwSlimNew')) $('cwSlimNew').onclick = openNew;
     if ($('cwSidebarNewSession')) $('cwSidebarNewSession').onclick = openNew;
     if ($('cwSlimAgents')) $('cwSlimAgents').onclick = function () { if (typeof cwOpenAgentSwitcherModal === 'function') cwOpenAgentSwitcherModal(); else expand(); };
     if ($('cwSlimSessions')) $('cwSlimSessions').onclick = function () { if (typeof cwSessionsModal === 'function') cwSessionsModal('sessions'); else expand(); };
     if ($('cwSlimGroups')) $('cwSlimGroups').onclick = function () { if (typeof cwSessionsModal === 'function') cwSessionsModal('groups'); else cwGroupModal(); };
-    if ($('cwSlimInbox')) $('cwSlimInbox').onclick = openInbox;
-    if ($('cwSlimCode')) $('cwSlimCode').onclick = cwExit;
-    if ($('cwSidebarHome')) $('cwSidebarHome').onclick = cwExit;
     if ($('cwSlimScheduled')) $('cwSlimScheduled').onclick = function () { if (typeof openSettings === 'function') openSettings('cron'); };
     if ($('cwSlimConn')) $('cwSlimConn').onclick = function () { cwOpenConnections(); };
     if ($('cwSidebarConn')) $('cwSidebarConn').onclick = function () { cwOpenConnections(); };
@@ -1649,7 +1639,6 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var html = '<div class="cw-rail-sec-row"><div class="cw-sec" style="padding:0;">AGENTS</div><div class="cw-rail-sec-actions">' +
       (agents.length > 0 ? '<button type="button" class="cw-rail-del-all" id="cwRailDeleteAllAgents" title="Delete all agents (click twice to confirm)" aria-label="Delete all agents">' + cwIcon('trash') + '</button>' : '') +
       '<button type="button" class="cw-rail-add" id="cwRailNewAgent" title="Create new teammate" aria-label="Create new teammate">' + cwIcon('plus') + '</button></div></div>';
-    html += '<button type="button" class="cw-item cw-rail-agents-btn" id="cwRailAgentsBtn" title="Open agent switcher grid"><span class="cw-chat-glyph">' + cwIcon('users') + '</span><span class="cw-item-main"><span class="cw-item-name">Agents</span><span class="cw-item-sub">' + agents.length + ' ' + (agents.length === 1 ? 'teammate' : 'teammates') + ' · Switcher &amp; grid</span></span></button>';
     if (agents.length === 0) html += '<div class="cw-empty-note">No teammates yet. Create the first profile — pick a name, a character and instructions.</div>';
     agents.forEach(function (a) {
       var selected = selectedAgentId === a.id;
@@ -1750,8 +1739,6 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         });
       };
     }
-    var railAgentsBtn = $('cwRailAgentsBtn');
-    if (railAgentsBtn) railAgentsBtn.onclick = function () { if (typeof cwOpenAgentSwitcherModal === 'function') cwOpenAgentSwitcherModal(); };
     var railNewAgent = $('cwRailNewAgent');
     if (railNewAgent) railNewAgent.onclick = function () { cwAgentModal(null); };
     el.querySelectorAll('[data-conv]').forEach(function (b) {
@@ -2039,7 +2026,6 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
           '<button type="button" class="cw-tool-item" id="cwAgentsMenuBtn" aria-label="Agents" title="Agent switcher grid">' + cwIcon('users') + '<span>Agents</span></button>' +
           '<button type="button" class="cw-tool-item" id="cwGroupsMenuBtn" aria-label="Groups" title="Connected groups">' + cwIcon('users') + '<span>Groups</span></button>' +
           '<button type="button" class="cw-tool-item" id="cwInfoBtn" aria-label="Agent profile" title="Agent profile" aria-controls="cwChat" aria-pressed="false">' + cwIcon('user') + '<span>Profile</span></button>' +
-          '<button type="button" class="cw-tool-item" id="cwInboxMenuBtn" aria-label="Inbox" title="Collaborative Inbox (Humans & Agents)">' + cwIcon('chat') + '<span>Inbox</span></button>' +
           '<button type="button" class="cw-tool-item" id="cwConnectionsMenuBtn" aria-label="Connections" title="Connections">' + cwIcon('link') + '<span>Connections</span></button>' +
           '<button type="button" class="cw-tool-item" id="cwSkillsMenuBtn" aria-label="Skills" title="Reusable agent skills">' + cwIcon('bolt') + '<span>Skills</span></button>' +
           '<button type="button" class="cw-tool-item" id="cwScheduledMenuBtn" aria-label="Scheduled" title="Scheduled tasks and reminders">' + cwIcon('clock') + '<span>Scheduled</span></button>' +
@@ -2111,7 +2097,6 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var agentsMenuBtn = $('cwAgentsMenuBtn'); if (agentsMenuBtn) agentsMenuBtn.onclick = function () { var tm = $('cwToolsMenu'); if (tm && typeof tm.hidePopover === 'function') try { tm.hidePopover(); } catch (e) {} if (typeof cwOpenAgentSwitcherModal === 'function') cwOpenAgentSwitcherModal(); };
     var groupsMenuBtn = $('cwGroupsMenuBtn'); if (groupsMenuBtn) groupsMenuBtn.onclick = function () { if (typeof cwSessionsModal === 'function') cwSessionsModal('groups'); else if (typeof cwGroupModal === 'function') cwGroupModal(); };
     var infoBtn = $('cwInfoBtn'); if (infoBtn) infoBtn.onclick = function () { cwOpenProfile(); };
-    var inboxMenuBtn = $('cwInboxMenuBtn'); if (inboxMenuBtn) inboxMenuBtn.onclick = function () { if (window.__gituAstryx && typeof window.__gituAstryx.openInbox === 'function') window.__gituAstryx.openInbox(); else window.location.assign('/inbox'); };
     var connMenuBtn = $('cwConnectionsMenuBtn'); if (connMenuBtn) connMenuBtn.onclick = function () { cwOpenConnections(); };
     var skillsMenuBtn = $('cwSkillsMenuBtn'); if (skillsMenuBtn) skillsMenuBtn.onclick = function () { if (typeof openSettings === 'function') openSettings('skills'); };
     var schedMenuBtn = $('cwScheduledMenuBtn'); if (schedMenuBtn) schedMenuBtn.onclick = function () { if (typeof openSettings === 'function') openSettings('cron'); };

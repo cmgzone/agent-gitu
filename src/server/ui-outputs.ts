@@ -661,7 +661,7 @@ function outCompileA2uiShorthand(spec){
         label: label || 'Choose an option',
         variant: 'mutuallyExclusive',
         options: opts,
-        value: { path: dataPath }
+        value: { '@path': dataPath }
       };
       if(field.style === 'chips' || field.style === 'checkbox') cp.displayStyle = field.style;
       if(field.filterable === true) cp.filterable = true;
@@ -684,7 +684,7 @@ function outCompileA2uiShorthand(spec){
         variant: 'multipleSelection',
         displayStyle: mStyle,
         options: mOpts,
-        value: { path: dataPath }
+        value: { '@path': dataPath }
       };
       if(field.filterable === true) mcp.filterable = true;
       components.push(mcp);
@@ -706,7 +706,7 @@ function outCompileA2uiShorthand(spec){
         component: 'TextField',
         label: label || 'Input',
         variant: tfVariant,
-        value: { path: dataPath }
+        value: { '@path': dataPath }
       };
       if(typeof field.placeholder === 'string' && field.placeholder.trim()){
         tf.placeholder = field.placeholder.trim();
@@ -718,7 +718,7 @@ function outCompileA2uiShorthand(spec){
         id: compId,
         component: 'CheckBox',
         label: label || 'Enable',
-        value: { path: dataPath }
+        value: { '@path': dataPath }
       });
       dataModel[key] = Boolean(field['default']);
     } else if(type === 'slider' || type === 'range'){
@@ -733,7 +733,7 @@ function outCompileA2uiShorthand(spec){
         label: label || 'Value',
         min: minVal,
         max: maxVal,
-        value: { path: dataPath }
+        value: { '@path': dataPath }
       };
       if(typeof field.steps === 'number' && isFinite(field.steps) && field.steps > 0){
         sl.steps = field.steps;
@@ -749,7 +749,7 @@ function outCompileA2uiShorthand(spec){
         label: label || (type === 'time' ? 'Time' : (type === 'datetime' ? 'Date & Time' : 'Date')),
         enableDate: type !== 'time',
         enableTime: type !== 'date',
-        value: { path: dataPath }
+        value: { '@path': dataPath }
       };
       if(typeof field.min === 'string' && field.min.trim()) dt.min = field.min.trim();
       if(typeof field.max === 'string' && field.max.trim()) dt.max = field.max.trim();
@@ -760,7 +760,7 @@ function outCompileA2uiShorthand(spec){
     }
 
     stepChildren[fieldStep].push(compId);
-    contextMap[key] = { path: dataPath };
+    contextMap[key] = { '@path': dataPath };
   }
 
   var hasContextKey = false;

@@ -12,6 +12,7 @@ import { COWORK_JS } from '../src/server/ui-cowork.js';
 import { RICH_OUTPUT_GUIDANCE } from '../src/agent/output-style.js';
 import { formatA2uiActionMessage } from '../src/client-astryx/a2ui/actionFormat.js';
 import { isSafeAssetUrl } from '../src/client-astryx/a2ui/urlValidation.js';
+import { normalizeA2uiMessages } from '../src/client-astryx/a2ui/normalizePayload.js';
 
 type AnyRecord = Record<string, unknown>;
 type AnyFn = (...args: unknown[]) => unknown;
@@ -731,6 +732,7 @@ describe('A2UI output blocks, Coding/Cowork parity, Option B actions, and prompt
     const compiled = JSON.parse(JSON.stringify(outputs.outCompileA2uiShorthand(wizard))) as { title: string; messages: unknown[] };
     expect(compiled.title).toBe('Set up the Facebook marketing agent');
     expect(JSON.stringify(compiled.messages)).toContain('"agentname":"Scout"');
+    expect(JSON.stringify(compiled.messages)).toContain('"@path":"/agentname"');
     const processor = new MessageProcessor([v1BasicCatalog], undefined, { reportErrorsOnly: true });
     expect(processor.processMessagesWithErrors(compiled.messages)).toEqual([]);
     const surface = processor.getSurface('create_agent');
@@ -742,6 +744,23 @@ describe('A2UI output blocks, Coding/Cowork parity, Option B actions, and prompt
     // A single field list stays a plain form, not a one-tab wizard.
     const plain = JSON.parse(JSON.stringify(outputs.outCompileA2uiShorthand({ title: 'One', fields: [{ id: 'a', type: 'text', label: 'A' }] }))) as { messages: unknown[] };
     expect(JSON.stringify(plain.messages)).not.toContain('"component":"Tabs"');
+  });
+
+  it('upgrades legacy path bindings for v1.0 without touching structural child templates', () => {
+    const messages = [
+      { version: '1.0', updateDataModel: { surfaceId: 's', path: '/name', value: 'Scout' } },
+      { version: '1.0', updateComponents: { surfaceId: 's', components: [
+        { id: 'f', component: 'TextField', value: { path: '/name' } },
+        { id: 'col', component: 'Column', children: [{ componentId: 'f', path: '/items' }] },
+        { id: 'cp', component: 'ChoicePicker', options: [{ label: 'A', value: 'a' }], value: { path: '/pick' } },
+      ] } },
+    ];
+    const out = normalizeA2uiMessages(messages) as any[];
+    expect(out[0]).toBe(messages[0]);
+    const components = out[1].updateComponents.components;
+    expect(components[0].value).toEqual({ path: '/name', '@path': '/name' });
+    expect(components[1].children[0]).toEqual({ componentId: 'f', path: '/items' });
+    expect(components[2].value).toEqual({ path: '/pick', '@path': '/pick' });
   });
 
   it('routes output suggestions and output form through shared outRenderBlocks on both Coding and Cowork', () => {

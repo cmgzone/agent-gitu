@@ -11,6 +11,7 @@ import {
 import { getHostBridge } from '../bridge';
 import { formatA2uiActionMessage } from './actionFormat';
 import { astryxCatalogs } from './astryxCatalog';
+import { normalizeA2uiMessages } from './normalizePayload';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -127,7 +128,7 @@ export function A2uiSurfaceCard({ payload, hostEl }: A2uiSurfaceCardProps) {
       syncSurfaces();
     });
 
-    const returnedErrors = processor.processMessagesWithErrors(parsed);
+    const returnedErrors = processor.processMessagesWithErrors(normalizeA2uiMessages(parsed));
     for (const err of returnedErrors) {
       const msg = err?.error?.message;
       if (msg && !collectedErrors.includes(msg)) {

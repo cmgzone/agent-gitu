@@ -3,6 +3,7 @@ import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { BrowserBridge, BrowserState, BrowserScreenshot } from './browser.js';
 import { normalizeUrl } from './browser.js';
+import { browserExecutable } from './executable.js';
 
 export const SERVER_BROWSER_SETUP =
   'Server browser unavailable. Install the matching browser with: npx playwright install --with-deps chromium. Restart the runtime after enabling its dependencies. Your profile is preserved.';
@@ -35,15 +36,7 @@ export class ServerBrowser implements BrowserBridge {
     return this.current.available && (Boolean(this.context) || Boolean(this.executable()));
   }
   private executable(): string | undefined {
-    if (existsSync(chromium.executablePath())) return chromium.executablePath();
-    if (this.options.systemBrowser && process.platform === 'win32') {
-      for (const root of [process.env['PROGRAMFILES(X86)'], process.env['PROGRAMFILES'], process.env['LOCALAPPDATA']]) {
-        if (!root) continue;
-        const edge = path.join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe');
-        if (existsSync(edge)) return edge;
-      }
-    }
-    return undefined;
+    return browserExecutable({ system: this.options.systemBrowser });
   }
   state(): BrowserState {
     return {

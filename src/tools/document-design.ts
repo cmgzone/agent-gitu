@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { chromium, type Browser, type BrowserContext } from 'playwright';
+import { browserExecutable } from '../browser/executable.js';
 import type { ToolContext } from './tools.js';
 export type Cell = string | number | boolean | null | { formula: string; result?: string | number | boolean } | { date: string };
 export interface DocImage {
@@ -344,18 +345,7 @@ export function documentHtml(title: string, subtitle: string, sections: DocSecti
     '</main></body></html>'
   );
 }
-function browserExecutable(): string | undefined {
-  if (existsSync(chromium.executablePath())) return chromium.executablePath();
-  const candidates =
-    process.platform === 'win32'
-      ? [process.env['PROGRAMFILES(X86)'], process.env['PROGRAMFILES'], process.env['LOCALAPPDATA']].flatMap((root) =>
-          root ? [path.join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'), path.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe')] : [],
-        )
-      : process.platform === 'darwin'
-        ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge']
-        : ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
-  return candidates.find((file) => existsSync(file));
-}
+
 /** A temporary, offline print context: it never opens the user's browser profile. */
 export class DocumentRenderer {
   private browser?: Browser;
@@ -370,7 +360,7 @@ export class DocumentRenderer {
   private async ready() {
     this.signal?.throwIfAborted();
     if (this.context) return this.context;
-    const executablePath = browserExecutable();
+    const executablePath = browserExecutable({ system: true });
     if (!executablePath) throw Error('PDF/illustrated icon rendering needs Chromium or Microsoft Edge. Use DOCX, XLSX or HTML, or install the bundled Playwright browser.');
     this.browser = await chromium.launch({ executablePath, headless: true, timeout: 30000 });
     this.signal?.throwIfAborted();

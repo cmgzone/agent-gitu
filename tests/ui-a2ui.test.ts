@@ -707,6 +707,43 @@ describe('A2UI output blocks, Coding/Cowork parity, Option B actions, and prompt
     ).toBeNull();
   });
 
+  it('compiles a long form into short wizard steps inside one card', () => {
+    const outputs = loadOutputs();
+    const wizard = {
+      title: 'Set up the Facebook marketing agent',
+      action: 'create_agent',
+      submitLabel: 'Create',
+      steps: [
+        { title: 'Basics', fields: [
+          { id: 'agentName', type: 'text', label: 'Agent name', default: 'Scout' },
+          { id: 'agentType', type: 'select', label: 'Agent type', style: 'chips', options: ['Permanent teammate', 'Temporary sub-agent'], default: 'Permanent teammate' },
+        ] },
+        { title: 'Access', fields: [
+          { id: 'channels', type: 'multiselect', label: 'Channels to manage', style: 'chips', options: ['Facebook Page', 'Instagram', 'LinkedIn'] },
+          { id: 'permissions', type: 'select', label: 'Permissions', style: 'chips', options: ['Post & reply', 'Read-only drafts', 'Shell access'] },
+        ] },
+        { title: 'Apps', fields: [
+          { id: 'apps', type: 'multiselect', label: 'Proposed apps', options: ['Facebook', 'Gmail', 'Google Calendar'] },
+          { id: 'instructions', type: 'textarea', label: 'Custom instructions' },
+        ] },
+      ],
+    };
+    const compiled = JSON.parse(JSON.stringify(outputs.outCompileA2uiShorthand(wizard))) as { title: string; messages: unknown[] };
+    expect(compiled.title).toBe('Set up the Facebook marketing agent');
+    expect(JSON.stringify(compiled.messages)).toContain('"agentname":"Scout"');
+    const processor = new MessageProcessor([v1BasicCatalog], undefined, { reportErrorsOnly: true });
+    expect(processor.processMessagesWithErrors(compiled.messages)).toEqual([]);
+    const surface = processor.getSurface('create_agent');
+    expect(surface).toBeDefined();
+    expect(surface?.componentsModel.get('steps')).toBeDefined();
+    expect(surface?.componentsModel.get('step_0')).toBeDefined();
+    expect(surface?.componentsModel.get('step_2')).toBeDefined();
+    processor.dispose();
+    // A single field list stays a plain form, not a one-tab wizard.
+    const plain = JSON.parse(JSON.stringify(outputs.outCompileA2uiShorthand({ title: 'One', fields: [{ id: 'a', type: 'text', label: 'A' }] }))) as { messages: unknown[] };
+    expect(JSON.stringify(plain.messages)).not.toContain('"component":"Tabs"');
+  });
+
   it('routes output suggestions and output form through shared outRenderBlocks on both Coding and Cowork', () => {
     const SPY =
       'var __outCalls = [];\nfunction outRenderBlocks(t) { __outCalls.push(String(t)); return "<<SHARED_UI>>"; }\n';

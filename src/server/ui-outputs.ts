@@ -590,11 +590,24 @@ function outA2uiOptions(list){
 }
 function outCompileA2uiShorthand(spec){
   if(!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
-  var rawFields = null;
-  if(Array.isArray(spec.fields) && spec.fields.length){
-    rawFields = spec.fields.slice(0, 20);
-  } else if((Array.isArray(spec.options) && spec.options.length) || (Array.isArray(spec.choices) && spec.choices.length)){
-    rawFields = [{
+  // A wizard keeps a long setup short: each step becomes one tab holding a few
+  // fields, while the submit button stays outside the tabs and sends them all.
+  var steps = [];
+  if(Array.isArray(spec.steps) && spec.steps.length){
+    spec.steps.slice(0, 6).forEach(function(step, index){
+      if(!step || typeof step !== 'object' || Array.isArray(step)) return;
+      var fields = Array.isArray(step.fields) ? step.fields.slice(0, 12) : [];
+      if(!fields.length) return;
+      steps.push({
+        title: typeof step.title === 'string' && step.title.trim() ? step.title.trim().slice(0, 80) : 'Step ' + (index + 1),
+        fields: fields
+      });
+    });
+  }
+  if(!steps.length && Array.isArray(spec.fields) && spec.fields.length){
+    steps = [{ title: '', fields: spec.fields.slice(0, 20) }];
+  } else if(!steps.length && ((Array.isArray(spec.options) && spec.options.length) || (Array.isArray(spec.choices) && spec.choices.length))){
+    steps = [{ title: '', fields: [{
       id: 'choice',
       type: spec.multiple ? 'multiselect' : 'select',
       label: typeof spec.label === 'string' ? spec.label : (typeof spec.question === 'string' ? spec.question : ''),
@@ -602,9 +615,13 @@ function outCompileA2uiShorthand(spec){
       style: spec.style || 'chips',
       filterable: spec.filterable,
       'default': spec['default']
-    }];
+    }] }];
   }
-  if(!rawFields || !rawFields.length) return null;
+  if(!steps.length) return null;
+  var flatFields = [];
+  steps.forEach(function(step, stepIndex){ step.fields.forEach(function(field){ flatFields.push({ field: field, step: stepIndex }); }); });
+  flatFields = flatFields.slice(0, 24);
+  var stepChildren = steps.map(function(){ return []; });
 
   var rawTitle = typeof spec.title === 'string' && spec.title.trim()
     ? spec.title.trim()
@@ -619,8 +636,9 @@ function outCompileA2uiShorthand(spec){
     rootChildren.push('desc');
   }
 
-  for(var i = 0; i < rawFields.length; i++){
-    var field = rawFields[i];
+  for(var i = 0; i < flatFields.length; i++){
+    var field = flatFields[i].field;
+    var fieldStep = flatFields[i].step;
     if(!field || typeof field !== 'object' || Array.isArray(field)) return null;
     var baseKey = outA2uiSlug(field.id || field.name || ('field_' + i), 'field_' + i);
     var key = baseKey, suffix = 2;
@@ -741,13 +759,26 @@ function outCompileA2uiShorthand(spec){
       return null;
     }
 
-    rootChildren.push(compId);
+    stepChildren[fieldStep].push(compId);
     contextMap[key] = { path: dataPath };
   }
 
   var hasContextKey = false;
   for(var ck in contextMap){ if(Object.prototype.hasOwnProperty.call(contextMap, ck)){ hasContextKey = true; break; } }
   if(!hasContextKey) return null;
+
+  if(steps.length > 1){
+    var tabs = [];
+    steps.forEach(function(step, index){
+      var colId = 'step_' + index;
+      components.push({ id: colId, component: 'Column', children: stepChildren[index] });
+      tabs.push({ title: step.title || ('Step ' + (index + 1)), child: colId });
+    });
+    components.push({ id: 'steps', component: 'Tabs', tabs: tabs });
+    rootChildren.push('steps');
+  } else {
+    rootChildren = rootChildren.concat(stepChildren[0] || []);
+  }
 
   var submitText = typeof spec.submitLabel === 'string' && spec.submitLabel.trim()
     ? spec.submitLabel.trim()

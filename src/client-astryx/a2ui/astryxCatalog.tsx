@@ -230,6 +230,16 @@ function resolveFirstError(
   return undefined;
 }
 
+/**
+ * Text-ish components accept only primitives. An unresolved data-model binding
+ * arrives as an object, and printing it would show "[object Object]" in a form.
+ */
+function displayText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return '';
+}
+
 function AstryxTextView({
   text,
   variant,
@@ -237,7 +247,7 @@ function AstryxTextView({
   text?: unknown;
   variant?: unknown;
 }) {
-  const content = String(text ?? '');
+  const content = displayText(text);
   const variantKey = typeof variant === 'string' ? variant : 'body';
   const headingLevel = HEADING_VARIANT_LEVEL[variantKey];
   if (headingLevel) {
@@ -515,7 +525,7 @@ function AstryxButtonView({
       : variant === 'borderless'
         ? 'ghost'
         : 'secondary';
-  const label = String(accessibilityLabel ?? '').trim() || 'Action';
+  const label = displayText(accessibilityLabel).trim() || 'Action';
   const errorText = resolveFirstError(isValid, validationErrors);
 
   return (
@@ -558,14 +568,13 @@ function AstryxTextFieldView({
   validationErrors?: string[];
   setValue?: (next: string) => void;
 }) {
-  const fieldLabel = String(label ?? '').trim() || 'Input';
-  const placeholderText =
-    typeof placeholder === 'string' ? placeholder : undefined;
+  const fieldLabel = displayText(label).trim() || 'Input';
+  const placeholderText = displayText(placeholder).trim() || undefined;
   const errorMessage = resolveFirstError(isValid, validationErrors);
   const status = errorMessage
     ? { type: 'error' as const, message: errorMessage }
     : undefined;
-  const strValue = String(value ?? '');
+  const strValue = displayText(value);
 
   if (variant === 'longText') {
     return (
@@ -621,7 +630,7 @@ function AstryxCheckBoxView({
   validationErrors?: string[];
   setValue?: (next: boolean) => void;
 }) {
-  const boxLabel = String(label ?? '').trim() || 'Option';
+  const boxLabel = displayText(label).trim() || 'Option';
   const errorMessage = resolveFirstError(isValid, validationErrors);
   return (
     <CheckboxInput
@@ -655,15 +664,15 @@ function AstryxChoicePickerView({
   setValue?: (next: string[]) => void;
 }) {
   const safeOptions = (Array.isArray(options) ? options : []).map((opt) => {
-    const val = String(opt?.value ?? '');
+    const val = displayText(opt?.value) || displayText(opt?.label);
     return {
       value: val,
-      label: String(opt?.label ?? val),
+      label: displayText(opt?.label) || val,
     };
-  });
+  }).filter((opt) => opt.value);
   const selected = Array.isArray(value) ? value.map(String) : [];
   const isMulti = variant === 'multipleSelection';
-  const groupLabel = String(label ?? '').trim();
+  const groupLabel = displayText(label).trim();
   const errorMessage = resolveFirstError(isValid, validationErrors);
   const status = errorMessage
     ? { type: 'error' as const, message: errorMessage }
@@ -789,7 +798,7 @@ function AstryxSliderView({
 
   return (
     <Slider
-      label={String(label ?? '').trim() || 'Value'}
+      label={displayText(label).trim() || 'Value'}
       min={minVal}
       max={maxVal}
       step={step}
@@ -827,7 +836,7 @@ function AstryxDateTimeInputView({
   validationErrors?: string[];
   setValue?: (next: string) => void;
 }) {
-  const fieldLabel = String(label ?? '').trim() || 'Date & Time';
+  const fieldLabel = displayText(label).trim() || 'Date & Time';
   const raw = String(value ?? '').trim();
   const minStr = String(min ?? '').trim();
   const maxStr = String(max ?? '').trim();

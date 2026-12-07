@@ -6,8 +6,8 @@ export const UI_THEME_CSS = String.raw`
     --chat-cloud-light:transparent; --chat-cloud-shade:transparent;
     --bg: #000000; --workspace: #000000; --sidebar-faded: #141417; --card: #1A1A1E; --card2: #121215; --sidebar: #141417;
     --border: oklch(1 0 0 / 10%); --border2: oklch(1 0 0 / 18%); --line: oklch(1 0 0 / 10%);
-    --text: #F4F4F5; --muted: #A1A1AA; --faint: #71717A;
-    --accent: #3B82F6; --on-accent: #FFFFFF; --dark: #FFFFFF;
+    --text: #F4F4F5; --muted: #A1A1AA; --faint: #85858F;
+    --accent: #3B82F6; --on-accent: #09090B; --dark: #FFFFFF;
     --hover: #222227; --selected: #26262C; --selection: #132440;
     --ok: #7cd49c; --err: #f0958d; --run: #60A5FA; --evidence: #e3b963;
     --ok-dim: #1a2921; --err-dim: #311f1e; --run-dim: #132440; --amber-bg: #2b2416;
@@ -24,7 +24,7 @@ export const UI_THEME_CSS = String.raw`
     --chat-cloud-light:transparent; --chat-cloud-shade:transparent;
     --bg: #F7F8FA; --workspace: #FFFFFF; --sidebar-faded: #F7F8FA; --card: #FFFFFF; --card2: #EEF1F6; --sidebar: #FFFFFF;
     --border: oklch(0 0 0 / 8%); --border2: oklch(0 0 0 / 15%); --line: oklch(0 0 0 / 8%);
-    --text: #09090B; --muted: #52525B; --faint: #71717A;
+    --text: #09090B; --muted: #52525B; --faint: #6B6B73;
     --accent: #0057D8; --on-accent: #FFFFFF; --dark: #09090B;
     --hover: #EEF1F6; --selected: #E6F0FF; --selection: #E6F0FF;
     --ok: #1f6d43; --err: #b42318; --run: #0057D8; --evidence: #7a5400;
@@ -131,7 +131,7 @@ export const UI_THEME_JS = String.raw`
   function syncThemeColor() {
     var meta = document.querySelector('meta[name="theme-color"]');
     if (!meta) { meta = document.createElement('meta'); meta.setAttribute('name', 'theme-color'); document.head.appendChild(meta); }
-    meta.setAttribute('content', document.documentElement.getAttribute('data-theme') === 'light' ? '#f1f4f7' : '#111112');
+    meta.setAttribute('content', document.documentElement.getAttribute('data-theme') === 'light' ? '#F7F8FA' : '#000000');
   }
   function applyTheme() {
     var choice = themeChoice(S.settings.theme);

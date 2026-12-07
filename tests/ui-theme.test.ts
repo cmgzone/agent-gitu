@@ -29,11 +29,11 @@ describe('appearance preference', () => {
   it('follows the operating system until an explicit theme is selected', () => {
     const u = themeFixture();
     expect(u.current()).toBe('light');
-    expect(u.meta.content).toBe('#f1f4f7');
+    expect(u.meta.content).toBe('#F7F8FA');
     u.media.matches = true;
     u.listeners.system!();
     expect(u.current()).toBe('dark');
-    expect(u.meta.content).toBe('#111112');
+    expect(u.meta.content).toBe('#000000');
     u.context.setTheme('light');
     u.listeners.system!();
     expect(u.current()).toBe('light');
@@ -69,7 +69,7 @@ describe('appearance preference', () => {
     u.context.localStorage = { getItem: () => JSON.stringify({ settings: { theme } }) };
     new Script(UI_THEME_BOOTSTRAP).runInContext(u.context);
     expect(u.current()).toBe(theme === 'light' ? 'light' : 'dark');
-    expect(u.meta.content).toBe(theme === 'light' ? '#f1f4f7' : '#111112');
+    expect(u.meta.content).toBe(theme === 'light' ? '#F7F8FA' : '#000000');
     expect(UI_HTML.indexOf('id="themeBootstrap"')).toBeLessThan(UI_HTML.indexOf('<style>'));
   });
 
@@ -94,7 +94,7 @@ function contrast(a: string, b: string) {
 
 describe('theme readability', () => {
   const palettes = [...UI_THEME_CSS.matchAll(/:root(?:\[data-theme="light"\])?\s*\{([^}]+)\}/g)].map(rule =>
-    Object.fromEntries([...rule[1]!.matchAll(/--([\w-]+):\s*(#[\da-f]{6})/g)].map(match => [match[1], match[2]])) as Record<string, string>,
+    Object.fromEntries([...rule[1]!.matchAll(/--([\w-]+):\s*(#[\da-f]{6})/gi)].map(match => [match[1], match[2]])) as Record<string, string>,
   );
   it.each(palettes.map((palette, i) => [i === 0 ? 'dark' : 'light', palette] as const))('keeps text readable in %s mode', (_name, palette) => {
     for (const foreground of ['text', 'muted', 'faint']) {

@@ -37,6 +37,6 @@ describe('main chat reasoning stream', () => {
     u.context.renderReasoningStream(u.sink, 'x'.repeat(30000));
     expect(u.sink.textContent.length).toBe(24000);
     expect(u.sink.scrollTop).toBe(5);
-    expect(UI_HTML).toContain('id="workingReasoning"');
+    expect(UI_HTML).not.toContain('id="workingReasoning"');
   });
 });

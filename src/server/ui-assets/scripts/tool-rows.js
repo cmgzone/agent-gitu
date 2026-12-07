@@ -251,10 +251,11 @@
     row.appendChild(wrap);
   }
 
-  // The model's own reasoning. A run that thinks silently is indistinguishable
-  // from a run that is stuck, so the trace is shown — collapsed by default,
-  // live while it streams.
+  // The model's own reasoning. Hidden by default: the working indicator already
+  // says what phase the run is in, and the raw trace is noise in the transcript.
+  // Developer mode still exposes it for debugging.
   function applyReasoning(runId, typed) {
+    if (typeof devMode !== 'function' || !devMode()) return;
     var stream = $('stream');
     var sess = S.sessions[runId];
     if (!stream || !sess || !typed || !typed.text) return;

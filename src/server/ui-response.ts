@@ -135,7 +135,7 @@ export const UI_RESPONSE_JS = String.raw`
       var thoughtContent = thinkMatch[1].trim();
       var remainder = rawText.replace(/<think>[\s\S]*?(?:<\/think>|$)/i, '').trim();
       var thoughtPrefix = '';
-      if (thoughtContent) {
+      if (thoughtContent && typeof devMode === 'function' && devMode()) {
         thoughtPrefix = '<details class="exec-details tl-thought-details"><summary><span class="thought-bulb">&#128161;</span> <b>Thought process</b><span class="chev">\u25B8</span></summary><div class="thought-body">' + responseEscape(thoughtContent) + '</div></details>';
       }
       if (!remainder) return thoughtPrefix;

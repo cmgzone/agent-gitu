@@ -196,6 +196,7 @@ function uiHarness() {
   const stream = node('div');
   const toolRow = node('div');
   context.S = { sessions: { run1: { nodes: {} } } };
+  context.devMode = () => true;
   context.findToolRow = () => toolRow;
   context.$ = () => stream;
   context.appendLive = (_stream: unknown, el: FakeNode) => stream.appendChild(el);
@@ -360,6 +361,13 @@ describe('the main agent shows the change and the thinking', () => {
   it('ignores an empty trace rather than showing an empty panel', () => {
     const { context, stream } = uiHarness();
     context.applyReasoning('run1', { type: 'reasoning', text: '' });
+    expect(stream.querySelectorAll('.thinkbox')).toHaveLength(0);
+  });
+
+  it('hides the reasoning trace outside developer mode', () => {
+    const { context, stream } = uiHarness();
+    context.devMode = () => false;
+    context.applyReasoning('run1', { type: 'reasoning', text: 'Private thought.' });
     expect(stream.querySelectorAll('.thinkbox')).toHaveLength(0);
   });
 });

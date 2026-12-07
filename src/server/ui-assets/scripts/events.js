@@ -105,7 +105,7 @@
       // a visible bullet row with no text.
       if (!sess.nodes.thought && !chunk.trim()) return;
       if (!sess.nodes.thought) {
-        if (sess && sess.nodes && sess.nodes.reasoningText && !sess.nodes.attachedReasoning) {
+        if (typeof devMode === 'function' && devMode() && sess && sess.nodes && sess.nodes.reasoningText && !sess.nodes.attachedReasoning) {
           var rt = sess.nodes.reasoningText.trim();
           if (rt) {
             sess.nodes.attachedReasoning = true;

@@ -182,7 +182,7 @@
     });
   }
   function titleCase(m) { return m.replace(/(^|[-.])([a-z])/g, function (a, sep, ch) { return sep + ch.toUpperCase(); }); }
-  // Display-only model-name polish: the provider's own `name` field always wins.
+  // Display-only model-name polish: the provider's own name field always wins.
   // This only refines ids that arrive without one, and must never rename an id
   // into a DIFFERENT model id (that is how the picker showed a name the router
   // did not serve).

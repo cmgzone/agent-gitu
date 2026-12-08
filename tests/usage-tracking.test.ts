@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { HermesServer } from '../src/server/server.js';
 import { OpenAiCompatClient, UsageTrackingClient, type LlmClient, LlmMessage, LlmOptions } from '../src/llm/llm.js';
 import { usageCostUsd } from '../src/llm/providers.js';
@@ -79,6 +79,25 @@ describe('usageCostUsd', () => {
 });
 
 describe('session usage over HTTP', () => {
+  // The usage page also reports the Pikpam credit balance when a PikRouter key
+  // exists. Keep the developer's real keys out of this test so it never calls
+  // the live credits endpoint.
+  const keyVars = ['PIKROUTER_API_KEY', 'HERMES_PIKROUTER_API_KEY', 'PIKROUTER_TOKEN'] as const;
+  const savedKeys = new Map<string, string | undefined>();
+  beforeEach(() => {
+    for (const name of keyVars) {
+      savedKeys.set(name, process.env[name]);
+      delete process.env[name];
+    }
+  });
+  afterEach(() => {
+    for (const name of keyVars) {
+      const value = savedKeys.get(name);
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
   function makeProject(name: string): string {
     const dir = mkdtempSync(path.join(tmpdir(), `hermes-usage-${name}-`));
     writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: `usage-${name}`, scripts: { test: 'node --version' } }, null, 2));
@@ -145,12 +164,28 @@ describe('session usage over HTTP', () => {
     expect(usage.inputTokens).toBe(usage.messages * 100);
     expect(usage.outputTokens).toBe(usage.messages * 10);
     expect(usage.cachedTokens).toBe(usage.messages * 20);
+
+    type UsageSummary = {
+      credits: unknown;
+      tokens: { inputTokens: number; outputTokens: number; cachedTokens: number; messages: number; sessions: number; coworkTurns: number };
+    };
+    const summary = (await fetch(`${base}/api/usage`).then((r) => r.json())) as UsageSummary;
+    expect(summary.credits).toBeNull();
+    expect(summary.tokens.sessions).toBeGreaterThanOrEqual(1);
+    expect(summary.tokens.inputTokens).toBeGreaterThanOrEqual(usage.inputTokens);
+    expect(summary.tokens.outputTokens).toBeGreaterThanOrEqual(usage.outputTokens);
+    expect(summary.tokens.cachedTokens).toBeGreaterThanOrEqual(usage.cachedTokens);
+    expect(summary.tokens.messages).toBeGreaterThanOrEqual(usage.messages);
     await first.stop();
 
     const second = new HermesServer({ passwordRequired: false, cwd: dir, port: 0, llm: usageReportingLlm() });
     const secondPort = await second.start();
     const restored = await fetch(`http://127.0.0.1:${secondPort}/api/runs/${created.runId}`).then((r) => r.json());
     expect(restored.usage).toMatchObject(usage);
+    const restoredSummary = (await fetch(`http://127.0.0.1:${secondPort}/api/usage`).then((r) => r.json())) as UsageSummary;
+    expect(restoredSummary.tokens.inputTokens).toBeGreaterThanOrEqual(usage.inputTokens);
+    expect(restoredSummary.tokens.outputTokens).toBeGreaterThanOrEqual(usage.outputTokens);
+    expect(restoredSummary.tokens.cachedTokens).toBeGreaterThanOrEqual(usage.cachedTokens);
     await second.stop();
   }, 30000);
 });

@@ -798,6 +798,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     ,eye: CW_SVG_OPEN + '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>'
     ,plug: CW_SVG_OPEN + '<path d="M9 2v6M15 2v6"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v5"/></svg>'
     ,lock: CW_SVG_OPEN + '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>'
+    ,wallet: CW_SVG_OPEN + '<path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4z"/></svg>'
     ,user: CW_SVG_OPEN + '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg>'
     ,monitor: CW_SVG_OPEN + '<rect x="3" y="3" width="18" height="13" rx="2"/><path d="M8 21h8M12 16v5"/></svg>'
     ,cpu: CW_SVG_OPEN + '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg>'
@@ -1296,6 +1297,8 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         '<button type="button" id="cwSlimGroups" title="Team groups" aria-label="Team groups">' + cwIcon('users') + '</button>' +
         '<button type="button" id="cwSlimScheduled" title="Scheduled tasks" aria-label="Scheduled tasks">' + cwIcon('clock') + '</button>' +
         '<button type="button" id="cwSlimConn" title="Connections" aria-label="Connections">' + cwIcon('link') + '</button>' +
+        '<button type="button" id="cwSlimUsage" title="Usage &amp; credits" aria-label="Usage and credits">' + cwIcon('wallet') + '</button>' +
+        '<button type="button" id="cwSlimVault" title="Vault" aria-label="Vault">' + cwIcon('lock') + '</button>' +
         '<span class="cw-slim-gap" aria-hidden="true"></span>' +
         '<button type="button" id="cwSlimSettings" title="Settings" aria-label="Settings">' + cwIcon('sliders') + '</button>' +
         '<button type="button" id="cwSlimProfile" title="' + esc(info.name) + ' · Profile" aria-label="' + esc(info.name) + ' profile">' + esc(info.label) + '</button>' +
@@ -1311,6 +1314,8 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         '<div class="cw-rail-scroll" id="cwRail"></div>' +
         '<div class="cw-rail-foot">' +
           '<button type="button" class="cw-rail-foot-icon" id="cwSidebarConn" title="Connections" aria-label="Connections">' + cwIcon('link') + '</button>' +
+          '<button type="button" class="cw-rail-foot-icon" id="cwSidebarUsage" title="Usage &amp; credits" aria-label="Usage and credits">' + cwIcon('wallet') + '</button>' +
+          '<button type="button" class="cw-rail-foot-icon" id="cwSidebarVault" title="Vault" aria-label="Vault">' + cwIcon('lock') + '</button>' +
           '<button type="button" class="cw-rail-foot-icon" id="cwSidebarSettings" title="Settings" aria-label="Settings">' + cwIcon('sliders') + '</button>' +
           '<button type="button" id="cwSidebarProfile" title="' + esc(info.name) + ' · Profile" aria-label="' + esc(info.name) + ' profile">' + esc(info.label) + '</button>' +
         '</div>' +
@@ -1339,6 +1344,10 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     if ($('cwSlimScheduled')) $('cwSlimScheduled').onclick = function () { if (typeof openSettings === 'function') openSettings('cron'); };
     if ($('cwSlimConn')) $('cwSlimConn').onclick = function () { cwOpenConnections(); };
     if ($('cwSidebarConn')) $('cwSidebarConn').onclick = function () { cwOpenConnections(); };
+    if ($('cwSlimUsage')) $('cwSlimUsage').onclick = function () { if (typeof openSettings === 'function') openSettings('usage'); };
+    if ($('cwSidebarUsage')) $('cwSidebarUsage').onclick = function () { if (typeof openSettings === 'function') openSettings('usage'); };
+    if ($('cwSlimVault')) $('cwSlimVault').onclick = function () { if (typeof openSettings === 'function') openSettings('vault'); };
+    if ($('cwSidebarVault')) $('cwSidebarVault').onclick = function () { if (typeof openSettings === 'function') openSettings('vault'); };
     if ($('cwSlimSettings')) $('cwSlimSettings').onclick = function () { if (typeof openSettings === 'function') openSettings('overview'); };
     if ($('cwSidebarSettings')) $('cwSidebarSettings').onclick = function () { if (typeof openSettings === 'function') openSettings('overview'); };
     if ($('cwSlimProfile')) $('cwSlimProfile').onclick = function () { cwOpenProfile(); };

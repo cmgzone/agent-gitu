@@ -113,7 +113,7 @@ import {
   sanitizeCalendarFields,
   type CalendarScheduleFields,
 } from '../cron/calendar-schedule.js';
-import { ProjectGuard, ProjectGuardError } from '../guard/project-guard.js';
+import { hasProjectMarker, ProjectGuard, ProjectGuardError, type ProjectGuardAccessOptions } from '../guard/project-guard.js';
 import { gitCommit, gitDiff, gitDiscard, gitInfo, gitInit, gitPush } from '../git/git.js';
 import { TaskLedger } from '../ledger/task-ledger.js';
 import { samePath } from '../ledger/project-identity.js';
@@ -1000,9 +1000,30 @@ export class GituServer {
     });
   }
 
+  private isManagedProjectPath(targetPath: string): boolean {
+    try {
+      const managedRoot = realpathSync(projectsDir());
+      const resolved = realpathSync(nodePath.resolve(targetPath));
+      const rel = nodePath.relative(managedRoot, resolved);
+      return rel !== '' && rel !== '..' && !rel.startsWith(`..${nodePath.sep}`) && !nodePath.isAbsolute(rel) && !rel.includes(nodePath.sep);
+    } catch {
+      return false;
+    }
+  }
+
+  private projectAccessOptions(targetPath?: string, explicitSelection = false): ProjectGuardAccessOptions {
+    const allowUnmarked = Boolean(
+      targetPath && !isDriveRoot(nodePath.resolve(targetPath)) && (explicitSelection || this.isManagedProjectPath(targetPath)),
+    );
+    return {
+      accessMode: () => (codingAutoApprove() ? 'full' : 'workspace'),
+      ...(allowUnmarked ? { allowUnmarked: true } : {}),
+    };
+  }
+
   private projectRoot(): string | undefined {
     try {
-      return ProjectGuard.detect(this.config.cwd).lock.repoRoot;
+      return ProjectGuard.detect(this.config.cwd, this.projectAccessOptions(this.config.cwd)).lock.repoRoot;
     } catch {
       return undefined;
     }
@@ -1038,7 +1059,9 @@ export class GituServer {
         continue;
       }
       try {
-        const root = ProjectGuard.detect(c).lock.repoRoot;
+        const explicitTaskPath = c !== this.config.cwd || Boolean(queryPath && c === queryPath);
+        const allowUnmarked = explicitTaskPath && !isDriveRoot(nodePath.resolve(c));
+        const root = (allowUnmarked ? ProjectGuard.detect(c, { allowUnmarked: true }) : ProjectGuard.detect(c)).lock.repoRoot;
         startupRoots?.set(c, root);
         return root;
       } catch {
@@ -1084,7 +1107,7 @@ export class GituServer {
   private async recoverSessionLedger(session: RunSession, repoRoot: string, mode: 'agent' | 'fast' | 'standard' | 'chat'): Promise<TaskLedger | undefined> {
     if (!session.taskId) return undefined;
     try {
-      const project = ProjectGuard.detect(repoRoot).lock;
+      const project = ProjectGuard.detect(repoRoot, this.projectAccessOptions(repoRoot, Boolean(session.projectPath))).lock;
       const headBranch = (await gitExec(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '')).trim();
       const branch = session.branch ?? (headBranch || undefined);
       const lastCommit = (await gitExec(repoRoot, ['rev-parse', '--short', 'HEAD']).catch(() => '')).trim() || undefined;
@@ -1670,7 +1693,7 @@ export class GituServer {
     this.server = server;
     let startupLock: ProjectLock | undefined;
     try {
-      startupLock = ProjectGuard.detect(this.config.cwd).lock;
+      startupLock = ProjectGuard.detect(this.config.cwd, this.projectAccessOptions(this.config.cwd)).lock;
     } catch {
       /* not a project yet */
     }
@@ -3986,7 +4009,7 @@ export class GituServer {
   private chiefProjectContext(cwd?: string): string | undefined {
     try {
       const target = cwd ?? this.projectRoot() ?? this.config.cwd;
-      const lock = ProjectGuard.detect(target).lock;
+      const lock = ProjectGuard.detect(target, this.projectAccessOptions(target, Boolean(cwd))).lock;
       const lines: string[] = [];
       if (lock.name) lines.push(`Project: ${lock.name}`);
       if (lock.techStack?.length) lines.push(`Stack: ${lock.techStack.join(', ')}`);
@@ -4367,8 +4390,9 @@ export class GituServer {
     /** The account the runtime granted this session, assigned when it builds the run. */
     const budgetRef: { current?: BudgetAccount } = {};
     let ignorePaths: string[] | undefined;
+    const delegatedProjectAccess = this.projectAccessOptions(root, true);
     try {
-      ignorePaths = ProjectGuard.detect(root).lock.ignorePaths;
+      ignorePaths = ProjectGuard.detect(root, delegatedProjectAccess).lock.ignorePaths;
     } catch {
       /* not a locked project: the index watches everything */
     }
@@ -4407,6 +4431,7 @@ export class GituServer {
             // Specialists inherit the owner's live Full Access choice, never a
             // per-request flag and never a model-supplied value.
             fullAccess: () => codingAutoApprove(),
+            allowUnmarked: delegatedProjectAccess.allowUnmarked,
             onEvent: (text) => emit(text),
           })
         : undefined;
@@ -4821,10 +4846,10 @@ export class GituServer {
         }
         if (action === 'set_project') { const selected = realpathSync(String(params['projectPath'] ?? '')); if (!statSync(selected).isDirectory()) throw Error('Choose a project folder.'); return output(saveRuntimeSelection({ projectPath: selected })); }
         const input = params['input']; if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('Provide a settings input object.');
-        const patch = input as Record<string, unknown>, allowed = ['theme', 'mode', 'autonomy', 'fallbackModels', 'coworkLearning'];
+        const patch = input as Record<string, unknown>, allowed = ['theme', 'mode', 'autonomy', 'fallbackModels', 'coworkLearning', 'customProjectMarkers'];
         if (Object.keys(patch).some(key => !allowed.includes(key))) throw Error('Unknown app setting. Credentials and security grants use their dedicated controls.');
         if ('theme' in patch || 'mode' in patch) saveOnboarding({ ...readOnboarding(), ...('theme' in patch ? { theme: patch['theme'] } : {}), ...('mode' in patch ? { mode: patch['mode'] } : {}) });
-        const settings = updateWorkspaceSettings({ ...('autonomy' in patch ? { autonomy: patch['autonomy'] as any } : {}), ...('fallbackModels' in patch ? { fallbackModels: patch['fallbackModels'] as any } : {}), ...('coworkLearning' in patch ? { coworkLearning: patch['coworkLearning'] as any } : {}) });
+        const settings = updateWorkspaceSettings({ ...('autonomy' in patch ? { autonomy: patch['autonomy'] as any } : {}), ...('fallbackModels' in patch ? { fallbackModels: patch['fallbackModels'] as any } : {}), ...('coworkLearning' in patch ? { coworkLearning: patch['coworkLearning'] as any } : {}), ...('customProjectMarkers' in patch ? { customProjectMarkers: patch['customProjectMarkers'] as any } : {}) });
         return output({ settings, appearance: readOnboarding() });
       }
       const send = (conversationId: string, agentId: string, text: string, allowSelf = false): ToolResult => {
@@ -7320,7 +7345,43 @@ export class GituServer {
         const agents = store.listAgents();
         const memoryCounts: Record<string, number> = {};
         for (const agent of agents) memoryCounts[agent.id] = this.coworkMemory().count(agent);
-        this.sendJson(res, 200, { agents, availableSkills, memoryCounts, computers: agents.map((a) => this.coworkComputer(a.id).status()), cloudServers: this.cloudServers(), profile: store.userProfile() });
+        const busyAgentSet = new Set<string>();
+        const waitingAgentSet = new Set<string>();
+        const agentIdByName = new Map(agents.map((a) => [a.name, a.id]));
+        for (const [convId, run] of this.coworkRuns) {
+          if (!run?.busy) continue;
+          const progresses = Object.values(run.progresses ?? {});
+          if (progresses.length > 0) {
+            for (const p of progresses) {
+              if (p.agentId) busyAgentSet.add(p.agentId);
+            }
+          } else if (run.working) {
+            const byName = agentIdByName.get(run.working);
+            if (byName) busyAgentSet.add(byName);
+          } else {
+            const conv = store.getConversation(convId);
+            if (conv?.kind === 'dm' && conv.memberIds[0]) busyAgentSet.add(conv.memberIds[0]);
+          }
+        }
+        for (const conv of store.listConversations()) {
+          for (const reqItem of store.requests(conv.id)) {
+            if (reqItem.status === 'open' && !reqItem.hiddenAt && !reqItem.appConnection && reqItem.agentId) {
+              waitingAgentSet.add(reqItem.agentId);
+            }
+          }
+        }
+        const codingActive = [...this.sessions.values()].some((s) => s.status === 'running' || s.status === 'waiting_for_model');
+        this.sendJson(res, 200, {
+          agents,
+          availableSkills,
+          memoryCounts,
+          computers: agents.map((a) => this.coworkComputer(a.id).status()),
+          cloudServers: this.cloudServers(),
+          profile: store.userProfile(),
+          busyAgentIds: [...busyAgentSet],
+          waitingAgentIds: [...waitingAgentSet],
+          codingActive,
+        });
         return true;
       }
       if (method === 'POST') {
@@ -10449,7 +10510,7 @@ export class GituServer {
 
     if (method === 'GET' && path === '/api/project') {
       try {
-        const guard = await ProjectGuard.detectAsync(this.config.cwd);
+        const guard = await ProjectGuard.detectAsync(this.config.cwd, this.projectAccessOptions(this.config.cwd));
         this.sendJson(res, 200, guard.lock);
       } catch (err) {
         this.sendJson(res, 200, { name: '(none)', repoRoot: this.config.cwd, error: (err as Error).message });
@@ -10911,6 +10972,23 @@ export class GituServer {
       }
     }
 
+    if (path === '/api/project-markers') {
+      if (method === 'GET') {
+        this.sendJson(res, 200, { customProjectMarkers: loadWorkspaceSettings().customProjectMarkers ?? [] });
+        return;
+      }
+      if (method === 'POST') {
+        const body = await this.readBody(req);
+        if (!Array.isArray(body['customProjectMarkers'])) {
+          this.sendJson(res, 400, { error: 'customProjectMarkers must be an array' });
+          return;
+        }
+        const settings = updateWorkspaceSettings({ customProjectMarkers: body['customProjectMarkers'] as never });
+        this.sendJson(res, 200, { ok: true, customProjectMarkers: settings.customProjectMarkers ?? [] });
+        return;
+      }
+    }
+
     if (method === 'GET' && path === '/api/projects') {
       try {
         this.sendJson(res, 200, { projects: listProjects() });
@@ -11147,12 +11225,13 @@ export class GituServer {
       for (const c of [queryPath ?? undefined, this.config.cwd]) {
         if (!c || !isAllowed(c)) continue;
         try {
-          return ProjectGuard.detect(nodePath.resolve(c)).lock.repoRoot;
+          const resolved = nodePath.resolve(c);
+          return ProjectGuard.detect(resolved, this.projectAccessOptions(resolved, Boolean(queryPath && c === queryPath))).lock.repoRoot;
         } catch {
           /* try next */
         }
       }
-      return ProjectGuard.detect(this.config.cwd).lock.repoRoot;
+      return ProjectGuard.detect(this.config.cwd, this.projectAccessOptions(this.config.cwd)).lock.repoRoot;
     };
 
     if (method === 'GET' && path === '/api/git') {
@@ -12103,6 +12182,62 @@ export class GituServer {
       return;
     }
 
+    if (method === 'GET' && path === '/api/usage') {
+      // Aggregate token spend from every run this workspace has recorded, plus
+      // the Cowork turns tracked live in this process. Sessions already include
+      // Cowork coding tasks, so the two sources do not overlap.
+      const tokens = {
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        messages: 0,
+        sessions: 0,
+        coworkTurns: 0,
+      };
+      for (const session of this.sessions.values()) {
+        const usage = session.usage;
+        if (!usage) continue;
+        tokens.sessions += 1;
+        tokens.inputTokens += usage.inputTokens || 0;
+        tokens.outputTokens += usage.outputTokens || 0;
+        tokens.cachedTokens += usage.cachedTokens || 0;
+        tokens.messages += usage.messages || 0;
+      }
+      for (const bucket of this.coworkUsage.values()) {
+        tokens.coworkTurns += bucket.turns || 0;
+        tokens.inputTokens += bucket.inputTokens || 0;
+        tokens.outputTokens += bucket.outputTokens || 0;
+        tokens.cachedTokens += bucket.cachedTokens || 0;
+      }
+      let credits:
+        | {
+            balance: number;
+            available?: number;
+            usdValue?: number;
+            creditRate?: string;
+            lifetimeSpentCredits?: number;
+            totalUsageCalls?: number;
+          }
+        | null = null;
+      const spec = PROVIDERS['pikrouter'];
+      if (spec && providerKey(spec)?.key) {
+        const data = await this.getPikRouterCredits(url.searchParams.get('refresh') === 'true');
+        if (data) {
+          credits = {
+            ...data.credits,
+            ...(data.usage?.lifetimeSpentCredits !== undefined
+              ? { lifetimeSpentCredits: data.usage.lifetimeSpentCredits }
+              : {}),
+            ...(data.usage?.totalUsageCalls !== undefined
+              ? { totalUsageCalls: data.usage.totalUsageCalls }
+              : {}),
+          };
+        }
+      }
+      this.sendJson(res, 200, { credits, tokens });
+      return;
+    }
+
     if (method === 'GET' && path === '/api/pikrouter/credits') {
       try {
         const spec = PROVIDERS['pikrouter'];
@@ -12187,8 +12322,7 @@ export class GituServer {
           .map((d) => nodePath.join(abs, d.name))
           .sort((a, b) => a.localeCompare(b));
         const parent = nodePath.dirname(abs);
-        const markers = ['package.json', 'pyproject.toml', 'cargo.toml', 'go.mod', 'pom.xml', '.git'];
-        const isProject = markers.some((m) => existsSync(nodePath.join(abs, m)));
+        const isProject = hasProjectMarker(abs);
         this.sendJson(res, 200, {
           path: abs,
           parent: parent === abs ? '' : parent,
@@ -12204,7 +12338,7 @@ export class GituServer {
 
     if (method === 'GET' && path === '/api/files') {
       try {
-        const guard = await ProjectGuard.detectAsync(this.config.cwd);
+        const guard = await ProjectGuard.detectAsync(this.config.cwd, this.projectAccessOptions(this.config.cwd));
         const { readdir, lstat } = await import('node:fs/promises');
         const MAX_LISTED_FILES = 5_000;
         const files: string[] = [];
@@ -12245,7 +12379,7 @@ export class GituServer {
 
     if (method === 'GET' && path === '/api/tasks') {
       try {
-        const guard = ProjectGuard.detect(this.config.cwd);
+        const guard = ProjectGuard.detect(this.config.cwd, this.projectAccessOptions(this.config.cwd));
         const tasks = TaskLedger.list(guard.lock.repoRoot).map((t) => ({
           taskId: t.data.taskId,
           goal: t.data.goal,
@@ -12468,7 +12602,7 @@ export class GituServer {
         const folder = realpathSync(nodePath.resolve(selected));
         if (!statSync(folder).isDirectory() || nodePath.parse(folder).root === folder) throw new Error('Choose a folder below a drive or filesystem root.');
         const root = session.worktreePath ?? session.projectPath ?? this.projectRoot() ?? this.config.cwd;
-        const guard = ProjectGuard.detect(root);
+        const guard = ProjectGuard.detect(root, this.projectAccessOptions(root, Boolean(session.worktreePath ?? session.projectPath)));
         if (guard.isInsideProject(folder)) guard.assertReadable(folder);
         else guard.diagnosticReadScope(folder);
         const key = process.platform === 'win32' ? folder.toLowerCase() : folder;
@@ -12560,7 +12694,8 @@ export class GituServer {
         const taggedSession = taggedSessions.find(session => session.writableFolders.includes(root)) ?? taggedSessions[0];
         if (!knownRoots.includes(root) && !managedProject && !taggedSession) throw new Error('Choose a known project workspace.');
         const writable = knownRoots.includes(root) || managedProject || Boolean(taggedSession?.writableFolders.includes(root));
-        const guard = ProjectGuard.detect(taggedSession ? taggedSession.worktreePath ?? taggedSession.projectPath ?? this.config.cwd : root);
+        const mobileTarget = taggedSession ? taggedSession.worktreePath ?? taggedSession.projectPath ?? this.config.cwd : root;
+        const guard = ProjectGuard.detect(mobileTarget, this.projectAccessOptions(mobileTarget, Boolean(taggedSession || knownRoots.includes(root) || managedProject)));
         if (taggedSession) { guard.setTaggedReadFolders(() => taggedSession.taggedFolders); guard.setTaggedWriteFolders(() => taggedSession.writableFolders); }
         const relative = String(body['path'] ?? url.searchParams.get('path') ?? '');
         if (nodePath.isAbsolute(relative)) throw new Error('Choose a relative project path.');
@@ -13559,8 +13694,9 @@ export class GituServer {
     // catalog once per run so even brand-new providers report vision correctly.
     peekModelCatalog() ?? (await fetchModelCatalog().catch(() => undefined));
     if (!isCurrentExecution()) return;
+    const projectAccess = this.projectAccessOptions(opts.projectPath ?? this.config.cwd, Boolean(opts.projectPath));
     try {
-      projectLock = (await ProjectGuard.detectAsync(opts.projectPath ?? this.config.cwd)).lock;
+      projectLock = (await ProjectGuard.detectAsync(opts.projectPath ?? this.config.cwd, projectAccess)).lock;
       root = projectLock.repoRoot;
       ignorePaths = projectLock.ignorePaths;
     } catch (error) {
@@ -13640,6 +13776,7 @@ export class GituServer {
             agentEffort: (name) => agentStore.get(name)?.effort,
             // Delegated lanes inherit the owner's live Full Access choice.
             fullAccess: () => codingAutoApprove(),
+            allowUnmarked: projectAccess.allowUnmarked,
             // Specialists inherit this run's autonomy: a delegated lane changes
             // approach instead of dying, still bounded by its own ceiling and
             // by this run's budget.
@@ -13816,6 +13953,7 @@ export class GituServer {
         // choice and are re-read live at execution time, so granting or revoking
         // Full Access from Code mode applies to the very next tool call.
         fullAccess: () => codingAutoApprove(),
+        allowUnmarked: projectAccess.allowUnmarked,
         autoLearn: opts.autoLearn,
         requirePlanReview: opts.review,
         criteria: opts.criteria,

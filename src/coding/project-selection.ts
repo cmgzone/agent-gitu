@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { hasProjectMarker } from '../guard/project-guard.js';
 
 export class CodingProjectSelectionError extends Error {
   constructor(message: string, readonly candidates: string[]) { super(message); this.name = 'CodingProjectSelectionError'; }
@@ -42,7 +43,7 @@ export function projectForCoding(base: string, goal: string, selected?: string):
     .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink() && !entry.name.startsWith('.'))
     .filter((entry) => {
       const root = path.join(base, entry.name);
-      if (!['package.json', '.git', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'pubspec.yaml'].some((marker) => existsSync(path.join(root, marker)))) return false;
+      if (!hasProjectMarker(root)) return false;
       const escaped = entry.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       return new RegExp('(^|[^a-zA-Z0-9_-])' + escaped + '($|[^a-zA-Z0-9_-])', 'i').test(goal);
     });

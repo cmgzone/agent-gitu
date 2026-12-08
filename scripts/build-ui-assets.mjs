@@ -16,6 +16,14 @@ export function bundleUiAssets(source = fileURLToPath(new URL('src/server/ui-ass
   if (!assets['index.html']) throw new Error('UI bundle is missing index.html');
   mkdirSync(path.dirname(output), { recursive: true });
   writeFileSync(output, '// Generated from src/server/ui-assets by npm run build.\nexport const UI_ASSETS = ' + JSON.stringify(assets) + ';\n');
+  const avatarSrc = path.join(source, 'scripts', 'agent-avatar.js');
+  const dockAvatarDest = fileURLToPath(new URL('desktop/agent-avatar.js', project));
+  if (assets['scripts/agent-avatar.js']) {
+    const content = readFileSync(avatarSrc, 'utf8');
+    let current = '';
+    try { current = readFileSync(dockAvatarDest, 'utf8'); } catch {}
+    if (current !== content) writeFileSync(dockAvatarDest, content);
+  }
   return Object.keys(assets).length;
 }
 

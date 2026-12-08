@@ -5,7 +5,79 @@ const { fileURLToPath, pathToFileURL } = require('node:url');
 
 const DEFAULT_EDGE = 'right';
 const ALLOWED_EDGES = new Set(['right', 'bottom', 'left']);
-const VALID_SHAPES = new Set(['orb', 'block', 'tip', 'hexa', 'nova', 'dia', 'penta', 'luna', 'plus', 'pill']);
+const VALID_SHAPES = ['orb', 'block', 'tip', 'hexa', 'nova', 'dia', 'penta', 'luna', 'plus', 'pill'];
+const VALID_SHAPE_SET = new Set(VALID_SHAPES);
+const CHARACTER_SILHOUETTES = {
+  orb: 'blob',
+  block: 'squircle',
+  tip: 'drop',
+  hexa: 'cloud',
+  nova: 'triangle',
+  dia: 'pill',
+  penta: 'blob',
+  luna: 'cloud',
+  plus: 'squircle',
+  pill: 'pill',
+};
+const CHARACTER_DEFAULT_COLORS = {
+  orb: '#ff6b57',
+  block: '#4c7df0',
+  tip: '#eab308',
+  hexa: '#3fd68f',
+  nova: '#9c6df2',
+  dia: '#29b7ad',
+  penta: '#f39b52',
+  luna: '#4f6396',
+  plus: '#7ccf35',
+  pill: '#ec4899',
+};
+const MASCOT_BY_NAME = {
+  'p.a': { character: 'orb', color: '#ff6b57' },
+  pa: { character: 'orb', color: '#ff6b57' },
+  atlas: { character: 'block', color: '#4c7df0' },
+  nova: { character: 'nova', color: '#9c6df2' },
+  forge: { character: 'hexa', color: '#3fd68f' },
+  vault: { character: 'plus', color: '#7ccf35' },
+  aegis: { character: 'penta', color: '#f39b52' },
+  pulse: { character: 'dia', color: '#29b7ad' },
+  clara: { character: 'pill', color: '#ec4899' },
+  scout: { character: 'tip', color: '#eab308' },
+  lyra: { character: 'luna', color: '#4f6396' },
+};
+const LEGACY_COLOR_SHAPES = {
+  blue: 'block',
+  mint: 'hexa',
+  orange: 'penta',
+  purple: 'nova',
+  circle: 'orb',
+  sphere: 'orb',
+  'home-blob': 'orb',
+  cat: 'orb',
+  ufo: 'orb',
+  jelly: 'orb',
+  sprout: 'orb',
+  box: 'block',
+  square: 'block',
+  cube: 'block',
+  visor: 'block',
+  antenna: 'block',
+  bot: 'block',
+  triangle: 'tip',
+  cone: 'tip',
+  pyramid: 'tip',
+  hex: 'hexa',
+  hexagon: 'hexa',
+  star: 'nova',
+  spark: 'nova',
+  diamond: 'dia',
+  shield: 'penta',
+  pentagon: 'penta',
+  moon: 'luna',
+  crescent: 'luna',
+  cross: 'plus',
+  capsule: 'pill',
+};
+const CODING_CHARACTER = { character: 'orb', silhouette: 'blob', color: '#60a5fa' };
 const CODING_SHORTCUT_ID = '__coding__';
 const DOCK_THICKNESS = 68;
 const DOCK_COLLAPSED_THICKNESS = 22;
@@ -57,20 +129,73 @@ function saveDockPrefs(prefsPath, prefs) {
   return next;
 }
 
-function spriteNameFromShape(shape) {
+function spriteNameFromShape(shape, color) {
   const clean = String(shape || '').replace(/^dot-/, '').trim().toLowerCase();
-  if (VALID_SHAPES.has(clean)) return clean;
-  if (clean === 'circle' || clean === 'sphere') return 'orb';
-  if (clean === 'box' || clean === 'square' || clean === 'cube') return 'block';
-  if (clean === 'triangle' || clean === 'cone') return 'tip';
-  if (clean === 'hex' || clean === 'hexagon') return 'hexa';
-  if (clean === 'star' || clean === 'spark') return 'nova';
-  if (clean === 'diamond') return 'dia';
-  if (clean === 'shield' || clean === 'pentagon') return 'penta';
-  if (clean === 'moon' || clean === 'crescent') return 'luna';
-  if (clean === 'cross') return 'plus';
-  if (clean === 'capsule') return 'pill';
+  if (VALID_SHAPE_SET.has(clean)) return clean;
+  if (Object.prototype.hasOwnProperty.call(LEGACY_COLOR_SHAPES, clean)) {
+    return LEGACY_COLOR_SHAPES[clean];
+  }
+  if (/^#[0-9a-f]{6}$/i.test(String(color || ''))) {
+    const rgb = [1, 3, 5].map((i) => parseInt(String(color).slice(i, i + 2), 16));
+    let best = 'nova';
+    let bestDist = Infinity;
+    for (const candidate of VALID_SHAPES) {
+      const hex = CHARACTER_DEFAULT_COLORS[candidate];
+      const dist = [1, 3, 5].reduce((sum, i, ch) => sum + Math.pow(rgb[ch] - parseInt(hex.slice(i, i + 2), 16), 2), 0);
+      if (dist < bestDist) {
+        best = candidate;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }
   return 'orb';
+}
+
+function characterSilhouetteFromShape(shape, color) {
+  const name = spriteNameFromShape(shape, color);
+  return CHARACTER_SILHOUETTES[name] || 'blob';
+}
+
+function resolveAgentCharacter(agent, index = 0, allAgents = []) {
+  const avatar = agent && agent.avatar ? agent.avatar : null;
+  const rawShape = String(avatar?.shape || '').replace(/^dot-/, '').trim().toLowerCase();
+  const validHex = /^#[0-9a-f]{6}$/i.test(String(avatar?.color || '')) ? String(avatar.color).toLowerCase() : '';
+  const hasKnownShape = VALID_SHAPE_SET.has(rawShape) || Object.prototype.hasOwnProperty.call(LEGACY_COLOR_SHAPES, rawShape);
+
+  let character;
+  let color;
+  if (hasKnownShape) {
+    character = spriteNameFromShape(avatar.shape, validHex);
+    color = validHex || CHARACTER_DEFAULT_COLORS[character];
+  } else if (validHex) {
+    character = spriteNameFromShape('', validHex);
+    color = validHex;
+  } else {
+    const nameKey = String(agent?.name || '').trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(MASCOT_BY_NAME, nameKey)) {
+      character = MASCOT_BY_NAME[nameKey].character;
+      color = MASCOT_BY_NAME[nameKey].color;
+    } else {
+      let idx = typeof index === 'number' && index >= 0 ? index : -1;
+      if (idx < 0 && Array.isArray(allAgents) && agent?.id) {
+        idx = allAgents.findIndex((item) => item && item.id === agent.id);
+      }
+      if (idx < 0) {
+        const key = String(agent?.id || agent?.name || 'agent');
+        let hash = 0;
+        for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+        idx = hash;
+      }
+      character = VALID_SHAPES[idx % VALID_SHAPES.length];
+      color = CHARACTER_DEFAULT_COLORS[character];
+    }
+  }
+  return {
+    character,
+    silhouette: CHARACTER_SILHOUETTES[character] || 'blob',
+    color,
+  };
 }
 
 function computeDockBounds(workArea, edge, itemCount, collapsed) {
@@ -167,6 +292,7 @@ function createDockManager(options = {}) {
   let chatWin = null;
   let activeChatTarget = { mode: 'chat', agentId: '' }; // mode: 'chat' | 'manage' | 'coding'
   let cachedAgents = [];
+  let cachedCodingActive = false;
   let shortcutRegistered = false;
   let hostDesktopStatus = null;
   let hostDesktopFingerprint = '';
@@ -253,16 +379,18 @@ function createDockManager(options = {}) {
     }
   }
 
-  async function decorateAgent(agent) {
-    const shape = agent?.avatar?.shape || 'dot-orb';
-    const color = agent?.avatar?.color || '#ff6b57';
-    let imageDataUrl = resolveSpriteDataUrl(assetsDir, shape, spriteCache);
+  async function decorateAgent(agent, index, allAgents, activityState = {}) {
+    const charInfo = resolveAgentCharacter(agent, index, allAgents);
+    const shape = `dot-${charInfo.character}`;
+    const color = charInfo.color;
+    const fallbackSprite = resolveSpriteDataUrl(assetsDir, charInfo.character, spriteCache);
+    let customImageUrl = '';
     if (agent?.avatar?.imageUrl && typeof agent.avatar.imageUrl === 'string') {
       const origin = getActiveOrigin();
-      const rawUrl = agent.avatar.imageUrl;
-      if (rawUrl.startsWith('data:image/')) {
-        imageDataUrl = rawUrl;
-      } else if (origin && rawUrl.startsWith('/')) {
+      const rawUrl = agent.avatar.imageUrl.trim();
+      if (/^data:image\/(?:png|jpeg|webp);base64,/i.test(rawUrl)) {
+        customImageUrl = rawUrl;
+      } else if (origin && /^\/api\/(?:cowork|inbox)\/agents\/[\w-]+\/avatar(?:\?v=\d+)?$/.test(rawUrl)) {
         try {
           const fetchFn = getSessionFetch();
           const r = await fetchFn(`${origin}${rawUrl}`, { method: 'GET', headers: { origin } });
@@ -270,20 +398,37 @@ function createDockManager(options = {}) {
             const ct = r.headers.get('content-type') || 'image/png';
             const buf = Buffer.from(await r.arrayBuffer());
             if (buf.length > 0 && buf.length < 2 * 1024 * 1024) {
-              imageDataUrl = `data:${ct.split(';')[0]};base64,${buf.toString('base64')}`;
+              customImageUrl = `data:${ct.split(';')[0]};base64,${buf.toString('base64')}`;
             }
           }
         } catch {
-          /* fall back to plush sprite */
+          /* fall back to clay character */
         }
       }
     }
+    const id = String(agent.id || '');
+    const hostWorking = Boolean(
+      hostDesktopStatus &&
+      hostDesktopStatus.active &&
+      hostDesktopStatus.control !== 'user' &&
+      hostDesktopStatus.lastAction?.agentId === id,
+    );
+    const isWorking = hostWorking || Boolean(activityState.busySet && activityState.busySet.has(id));
+    const isWaiting = !isWorking && Boolean(activityState.waitingSet && activityState.waitingSet.has(id));
     return {
-      id: String(agent.id || ''),
+      id,
       name: String(agent.name || 'Agent'),
       tagline: String(agent.tagline || ''),
       chiefOfStaff: Boolean(agent.chiefOfStaff),
-      avatar: { shape, color, imageDataUrl },
+      activity: isWorking ? 'working' : isWaiting ? 'waiting' : 'ready',
+      avatar: {
+        shape,
+        color,
+        character: charInfo.character,
+        silhouette: charInfo.silhouette,
+        customImageUrl,
+        imageDataUrl: customImageUrl || fallbackSprite,
+      },
     };
   }
 
@@ -296,11 +441,16 @@ function createDockManager(options = {}) {
         authRequired: res.status === 401 || res.code === 'APP_LOCKED',
         error: res.error,
         agents: cachedAgents,
-        codingSprite: resolveSpriteDataUrl(assetsDir, 'hexa', spriteCache),
+        codingActive: cachedCodingActive,
+        codingCharacter: CODING_CHARACTER,
+        codingSprite: resolveSpriteDataUrl(assetsDir, CODING_CHARACTER.character, spriteCache),
       };
     }
     const rawAgents = Array.isArray(res.data?.agents) ? res.data.agents : [];
-    cachedAgents = await Promise.all(rawAgents.map((a) => decorateAgent(a)));
+    const busySet = new Set(Array.isArray(res.data?.busyAgentIds) ? res.data.busyAgentIds.map(String) : []);
+    const waitingSet = new Set(Array.isArray(res.data?.waitingAgentIds) ? res.data.waitingAgentIds.map(String) : []);
+    cachedCodingActive = Boolean(res.data?.codingActive);
+    cachedAgents = await Promise.all(rawAgents.map((a, idx) => decorateAgent(a, idx, rawAgents, { busySet, waitingSet })));
     const p = readPrefs();
     const pinnedIds = p.pinnedAgentIds === null
       ? cachedAgents.slice(0, 5).map((a) => a.id)
@@ -321,7 +471,9 @@ function createDockManager(options = {}) {
       theme,
       origin: getActiveOrigin(),
       hostDesktop: hostDesktopStatus,
-      codingSprite: resolveSpriteDataUrl(assetsDir, 'hexa', spriteCache),
+      codingActive: cachedCodingActive,
+      codingCharacter: CODING_CHARACTER,
+      codingSprite: resolveSpriteDataUrl(assetsDir, CODING_CHARACTER.character, spriteCache),
     };
   }
 
@@ -342,7 +494,15 @@ function createDockManager(options = {}) {
   }
 
   function broadcastState() {
-    const payload = { prefs: readPrefs(), theme, origin: getActiveOrigin(), target: activeChatTarget, hostDesktop: hostDesktopStatus };
+    const payload = {
+      prefs: readPrefs(),
+      theme,
+      origin: getActiveOrigin(),
+      target: activeChatTarget,
+      hostDesktop: hostDesktopStatus,
+      codingActive: cachedCodingActive,
+      codingCharacter: CODING_CHARACTER,
+    };
     if (dockWin && !dockWin.isDestroyed()) {
       try { dockWin.webContents.send('gitu:dock:state', payload); } catch {}
     }
@@ -928,10 +1088,16 @@ function createDockManager(options = {}) {
 
 module.exports = {
   CODING_SHORTCUT_ID,
+  CODING_CHARACTER,
+  CHARACTER_SILHOUETTES,
+  CHARACTER_DEFAULT_COLORS,
+  MASCOT_BY_NAME,
   normalizePrefs,
   loadDockPrefs,
   saveDockPrefs,
   spriteNameFromShape,
+  characterSilhouetteFromShape,
+  resolveAgentCharacter,
   computeDockBounds,
   computeChatBounds,
   createDockManager,

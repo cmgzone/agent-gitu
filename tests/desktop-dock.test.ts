@@ -63,11 +63,58 @@ describe('desktop floating agent dock manager', () => {
     expect(collapsedDock.width).toBeLessThan(30);
   });
 
-  it('maps character shapes to canonical plush sprite names', () => {
+  it('maps character shapes, silhouettes, and app teammate defaults identically to the main UI', () => {
     expect(dock.spriteNameFromShape('dot-orb')).toBe('orb');
     expect(dock.spriteNameFromShape('dot-hexa')).toBe('hexa');
     expect(dock.spriteNameFromShape('star')).toBe('nova');
     expect(dock.spriteNameFromShape('cube')).toBe('block');
+    expect(dock.spriteNameFromShape('dot-blue')).toBe('block');
+    expect(dock.spriteNameFromShape('dot-mint')).toBe('hexa');
     expect(dock.spriteNameFromShape('unknown')).toBe('orb');
+
+    expect(dock.characterSilhouetteFromShape('dot-orb')).toBe('blob');
+    expect(dock.characterSilhouetteFromShape('dot-block')).toBe('squircle');
+    expect(dock.characterSilhouetteFromShape('dot-hexa')).toBe('cloud');
+    expect(dock.characterSilhouetteFromShape('dot-nova')).toBe('triangle');
+    expect(dock.characterSilhouetteFromShape('dot-tip')).toBe('drop');
+    expect(dock.characterSilhouetteFromShape('dot-dia')).toBe('pill');
+
+    expect(dock.resolveAgentCharacter({ id: 'pa', name: 'P.A' })).toEqual({
+      character: 'orb',
+      silhouette: 'blob',
+      color: '#ff6b57',
+    });
+    expect(dock.resolveAgentCharacter({ id: 'forge', name: 'Forge' })).toEqual({
+      character: 'hexa',
+      silhouette: 'cloud',
+      color: '#3fd68f',
+    });
+    expect(dock.resolveAgentCharacter({ id: 'custom', name: 'Maya', avatar: { shape: 'dot-luna', color: '#9C6DF2' } })).toEqual({
+      character: 'luna',
+      silhouette: 'cloud',
+      color: '#9c6df2',
+    });
+    expect(dock.CODING_CHARACTER).toEqual({
+      character: 'orb',
+      silhouette: 'blob',
+      color: '#60a5fa',
+    });
+  });
+
+  it('ships valid dock & quick-chat HTML synced with the main <agent-avatar> component', () => {
+    const srcAvatar = readFileSync(path.resolve('src/server/ui-assets/scripts/agent-avatar.js'), 'utf8');
+    const dockAvatar = readFileSync(path.resolve('desktop/agent-avatar.js'), 'utf8');
+    expect(dockAvatar).toBe(srcAvatar);
+
+    for (const file of ['desktop/dock.html', 'desktop/quick-chat.html']) {
+      const html = readFileSync(path.resolve(file), 'utf8');
+      expect(html).toContain('<script src="./agent-avatar.js"></script>');
+      expect(html).toContain('agent-avatar');
+      const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+      expect(scripts.length).toBeGreaterThanOrEqual(1);
+      for (const body of scripts) {
+        expect(() => new Function(body)).not.toThrow();
+      }
+    }
   });
 });

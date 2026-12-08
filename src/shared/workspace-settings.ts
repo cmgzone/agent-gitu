@@ -12,6 +12,7 @@ export interface WorkspaceSettingDefinition {
 export const WORKSPACE_SETTINGS_CATALOG: WorkspaceSettingDefinition[] = [
   { id: 'overview', icon: 'layers', title: 'Overview', detail: 'Workspace overview, quick actions, and settings search', group: 'Console', keywords: 'dashboard home console' },
   { id: 'general', icon: 'gear', title: 'General', detail: 'Appearance, defaults, reasoning, account, and phone access', group: 'Console', keywords: 'theme account logout sign out phone qr' },
+  { id: 'usage', icon: 'wallet', title: 'Usage', detail: 'Credit balance and token usage', group: 'Console', keywords: 'credits tokens spend cost billing wallet', aliases: ['credits', 'tokens', 'billing'] },
   { id: 'providers', icon: 'layers', title: 'Providers', detail: 'Models, API keys, and provider accounts', group: 'AI & Integrations', keywords: 'models api keys pikrouter' },
   { id: 'connections', icon: 'plug', title: 'Connections', detail: 'Apps, accounts, custom APIs, and service permissions', group: 'AI & Integrations', keywords: 'apps accounts oauth custom apis integrations', aliases: ['connected-apps', 'apps', 'accounts', 'custom-apis'] },
   { id: 'agents', icon: 'users', title: 'Specialist agents', detail: 'Coding specialists and orchestration', group: 'AI & Integrations', keywords: 'teammates specialists' },

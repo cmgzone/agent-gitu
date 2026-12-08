@@ -837,6 +837,39 @@
             .catch(function (e) { toast(e.message, true); });
         };
       }
+    } else if (S.setSection === 'usage') {
+      b.innerHTML = '<h1>Usage</h1>' +
+        '<p class="connection-intro">Credit balance and token usage for this workspace.</p>' +
+        '<div class="setcard" id="usageCard"><div class="setrow"><div class="grow"><div class="d">Loading usage…</div></div></div></div>';
+      var fmtCount = function (value) { return Number(value || 0).toLocaleString(); };
+      var fmtCredits = function (value) {
+        if (typeof value !== 'number' || !isFinite(value)) return '—';
+        if (value === 0) return '0';
+        if (value < 0.01) return value.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+        if (value % 1 === 0) return value.toFixed(0);
+        return value.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+      };
+      api('/api/usage').then(function (data) {
+        var card = $('usageCard'); if (!card) return;
+        var credits = data && data.credits;
+        var tokens = (data && data.tokens) || {};
+        var balance = credits ? (credits.available !== undefined ? credits.available : credits.balance) : undefined;
+        card.innerHTML =
+          '<div class="setrow"><div class="grow"><div class="t">Pikpam credits</div><div class="d">' +
+            (credits
+              ? esc(fmtCredits(balance) + ' credits available' + (credits.creditRate ? ' · ' + credits.creditRate : '') + (credits.lifetimeSpentCredits !== undefined ? ' · ' + fmtCredits(credits.lifetimeSpentCredits) + ' spent lifetime' : ''))
+              : 'Sign in to Pikpam to load your credit balance.') +
+          '</div></div><button type="button" class="btn ghost" id="usageTopup">Top up</button></div>' +
+          '<div class="setrow"><div class="grow"><div class="t">Input tokens</div><div class="d">' + esc(fmtCount(tokens.inputTokens)) + ' prompt tokens</div></div></div>' +
+          '<div class="setrow"><div class="grow"><div class="t">Output tokens</div><div class="d">' + esc(fmtCount(tokens.outputTokens)) + ' reply tokens</div></div></div>' +
+          '<div class="setrow"><div class="grow"><div class="t">Cached tokens</div><div class="d">' + esc(fmtCount(tokens.cachedTokens)) + ' input tokens served from cache</div></div></div>' +
+          '<div class="setrow"><div class="grow"><div class="t">Coverage</div><div class="d">' + esc(fmtCount(tokens.sessions)) + ' runs · ' + esc(fmtCount(tokens.coworkTurns)) + ' Cowork turns on this device</div></div></div>';
+        var topup = $('usageTopup');
+        if (topup) topup.onclick = function () { if (typeof openPikRouterTopup === 'function') openPikRouterTopup(); };
+      }).catch(function (e) {
+        var card = $('usageCard');
+        if (card) card.innerHTML = '<div class="setrow"><div class="grow"><div class="d">' + esc(e.message || 'Could not load usage.') + '</div></div></div>';
+      });
     } else if (S.setSection === 'workspace') {
       Promise.all([api('/api/files'), api('/api/home')]).then(function (res) {
         var files = res[0].files || [];

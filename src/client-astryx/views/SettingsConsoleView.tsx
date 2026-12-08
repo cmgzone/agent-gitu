@@ -35,11 +35,13 @@ import {
 } from '../components/AppIcons';
 import {LocalLinkSection} from './LocalLinkSection';
 import {ScheduleCalendarSection} from './ScheduleCalendarSection';
+import {UsageSection} from './UsageSection';
 import {VaultSection} from './VaultSection';
 
 const NATIVE_SECTIONS = new Set([
   'overview',
   'general',
+  'usage',
   'local-link',
   'cron',
   'permissions',
@@ -1167,6 +1169,8 @@ export function SettingsConsoleView({
               ) : null}
 
               {activeSection === 'local-link' ? <LocalLinkSection /> : null}
+
+              {activeSection === 'usage' ? <UsageSection /> : null}
 
               {activeSection === 'vault' ? <VaultSection /> : null}
 

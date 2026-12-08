@@ -171,6 +171,22 @@ export interface WorkspaceSettings {
   hostDesktop?: HostDesktopSettings;
   /** Maximum attachment/upload size in bytes, or null for Unlimited. */
   maxFileBytes?: number | null;
+  /** User-defined project marker filenames or basename globs for future stacks/tools. */
+  customProjectMarkers?: CustomProjectMarkerRule[];
+}
+
+export interface CustomProjectMarkerRule {
+  /** Exact filename/directory name (e.g. "flake.nix") or simple basename glob (e.g. "*.myproj", "project.*"). */
+  marker: string;
+  /** Optional tech stack labels attributed when this marker matches. */
+  stack?: string[];
+  /** Optional top-level ignore directory names added to `ProjectLock.ignorePaths`. */
+  ignorePaths?: string[];
+  /** Optional default commands for this marker when package.json scripts are absent. */
+  testCommand?: string;
+  buildCommand?: string;
+  lintCommand?: string;
+  typecheckCommand?: string;
 }
 
 export interface HostDesktopSettings {
@@ -218,6 +234,71 @@ function safeCustomBaseUrl(value: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function sanitizeSingleSegmentNames(value: unknown, maxLen = 64): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of value) {
+    if (typeof raw !== 'string') continue;
+    const item = raw.trim().slice(0, maxLen);
+    if (!item || item === '.' || item === '..' || item.includes('/') || item.includes('\\') || item.includes('\0')) continue;
+    if (seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function sanitizeCommandField(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim().slice(0, 240);
+  return trimmed || undefined;
+}
+
+export function sanitizeCustomProjectMarkers(value: unknown): CustomProjectMarkerRule[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const out: CustomProjectMarkerRule[] = [];
+  for (const raw of value) {
+    const src = typeof raw === 'string'
+      ? { marker: raw }
+      : raw && typeof raw === 'object'
+        ? (raw as Record<string, unknown>)
+        : undefined;
+    if (!src) continue;
+    const marker = typeof src['marker'] === 'string' ? src['marker'].trim().slice(0, 80) : '';
+    if (!marker || marker === '.' || marker === '..' || marker.includes('/') || marker.includes('\\') || marker.includes('\0')) {
+      continue;
+    }
+    // Reject overly broad all-wildcard patterns that would match every folder.
+    if (marker === '*' || marker === '*.*') continue;
+    const key = marker.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const stack = Array.isArray(src['stack'])
+      ? src['stack']
+          .map((item) => (typeof item === 'string' ? item.trim().toLowerCase().slice(0, 48) : ''))
+          .filter(Boolean)
+          .filter((item, index, all) => all.indexOf(item) === index)
+      : undefined;
+    const ignorePaths = sanitizeSingleSegmentNames(src['ignorePaths']);
+    const testCommand = sanitizeCommandField(src['testCommand']);
+    const buildCommand = sanitizeCommandField(src['buildCommand']);
+    const lintCommand = sanitizeCommandField(src['lintCommand']);
+    const typecheckCommand = sanitizeCommandField(src['typecheckCommand']);
+    out.push({
+      marker,
+      ...(stack?.length ? { stack } : {}),
+      ...(ignorePaths?.length ? { ignorePaths } : {}),
+      ...(testCommand ? { testCommand } : {}),
+      ...(buildCommand ? { buildCommand } : {}),
+      ...(lintCommand ? { lintCommand } : {}),
+      ...(typecheckCommand ? { typecheckCommand } : {}),
+    });
+  }
+  return out;
 }
 
 export function sanitizeCustomProviders(value: unknown): CustomProviderProfile[] | undefined {
@@ -290,6 +371,7 @@ export function loadWorkspaceSettings(): WorkspaceSettings {
   const projectsPath = typeof data['projectsPath'] === 'string' && data['projectsPath'] ? String(data['projectsPath']) : undefined;
   const fallbackModels = sanitizeFallbackModels(data['fallbackModels']);
   const customProviders = sanitizeCustomProviders(data['customProviders']);
+  const customProjectMarkers = sanitizeCustomProjectMarkers(data['customProjectMarkers']);
   const coworkLearning = sanitizeCoworkLearning(data['coworkLearning']);
   const autonomy = sanitizeAutonomy(data['autonomy']);
   const hostDesktop = sanitizeHostDesktop(data['hostDesktop']);
@@ -304,6 +386,7 @@ export function loadWorkspaceSettings(): WorkspaceSettings {
     ...(data['codingAccess'] === 'ask' || data['codingAccess'] === 'full' ? { codingAccess: data['codingAccess'] } : {}),
     ...(fallbackModels ? { fallbackModels } : {}),
     ...(customProviders ? { customProviders } : {}),
+    ...(customProjectMarkers?.length ? { customProjectMarkers } : {}),
     ...(coworkLearning ? { coworkLearning } : {}),
     ...(autonomy ? { autonomy } : {}),
     ...(hostDesktop ? { hostDesktop } : {}),
@@ -327,6 +410,11 @@ export function updateWorkspaceSettings(patch: Partial<WorkspaceSettings>): Work
     const providers = sanitizeCustomProviders(patch.customProviders ?? []);
     if (providers && providers.length > 0) merged.customProviders = providers;
     else delete merged.customProviders;
+  }
+  if ('customProjectMarkers' in patch) {
+    const markers = sanitizeCustomProjectMarkers(patch.customProjectMarkers ?? []);
+    if (markers && markers.length > 0) merged.customProjectMarkers = markers;
+    else delete merged.customProjectMarkers;
   }
   if ('coworkLearning' in patch) {
     const learning = sanitizeCoworkLearning(patch.coworkLearning);

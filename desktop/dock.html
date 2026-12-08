@@ -2,27 +2,28 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src data:;" />
 <title>Agent Gitu Dock</title>
 <style>
   :root {
-    --bg: rgba(24, 24, 29, 0.88);
-    --border: rgba(255, 255, 255, 0.13);
+    --bg: rgba(24, 24, 29, 0.9);
+    --border: rgba(255, 255, 255, 0.14);
     --item-bg: rgba(255, 255, 255, 0.06);
-    --item-hover: rgba(255, 255, 255, 0.15);
+    --item-hover: rgba(255, 255, 255, 0.14);
     --ink: #f4f4f6;
     --muted: #a1a1aa;
     --accent: #ff6b57;
-    --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    --dock-accent: #ff6b57;
+    --shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
   }
   :root[data-theme="light"] {
-    --bg: rgba(252, 252, 253, 0.92);
-    --border: rgba(20, 22, 28, 0.12);
+    --bg: rgba(252, 252, 253, 0.93);
+    --border: rgba(20, 22, 28, 0.13);
     --item-bg: rgba(20, 22, 28, 0.05);
     --item-hover: rgba(20, 22, 28, 0.11);
     --ink: #18181b;
     --muted: #63636e;
-    --shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
+    --shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
   html, body {
@@ -43,20 +44,28 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
-    padding: 10px 8px;
+    padding: 9px 7px;
     border-radius: 26px;
     background: var(--bg);
     border: 1px solid var(--border);
     box-shadow: var(--shadow);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(20px) saturate(1.18);
+    -webkit-backdrop-filter: blur(20px) saturate(1.18);
     max-width: 100%;
     max-height: 100%;
   }
   body[data-edge="bottom"] .dock {
     flex-direction: row;
-    padding: 8px 10px;
+    padding: 7px 9px;
+  }
+  .dock-body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  body[data-edge="bottom"] .dock-body {
+    flex-direction: row;
   }
   .dock.collapsed {
     padding: 0;
@@ -65,27 +74,29 @@
     border-radius: 10px;
     justify-content: center;
     cursor: pointer;
-    gap: 0;
   }
   body[data-edge="bottom"] .dock.collapsed {
     width: 76px;
     height: 16px;
   }
+  .dock.collapsed .dock-body { display: none; }
+  .dock:not(.collapsed) .collapse-bar { display: none; }
   .collapse-bar {
-    width: 4px;
-    height: 30px;
+    width: 5px;
+    height: 34px;
     border-radius: 99px;
-    background: var(--muted);
-    opacity: 0.75;
-    transition: opacity 0.15s, background 0.15s;
+    background: linear-gradient(180deg, var(--dock-accent), var(--muted));
+    opacity: 0.85;
+    transition: opacity 0.15s, transform 0.15s;
   }
   body[data-edge="bottom"] .collapse-bar {
-    width: 30px;
-    height: 4px;
+    width: 34px;
+    height: 5px;
+    background: linear-gradient(90deg, var(--dock-accent), var(--muted));
   }
   .dock.collapsed:hover .collapse-bar {
     opacity: 1;
-    background: var(--accent);
+    transform: scale(1.08);
   }
   .slots {
     display: flex;
@@ -93,6 +104,7 @@
     align-items: center;
     gap: 7px;
     overflow: hidden;
+    padding: 1px;
   }
   body[data-edge="bottom"] .slots {
     flex-direction: row;
@@ -101,35 +113,69 @@
     position: relative;
     width: 44px;
     height: 44px;
-    border-radius: 15px;
+    border-radius: 16px;
     border: 1.5px solid transparent;
-    background: var(--item-bg);
+    background: transparent;
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: transform 0.16s cubic-bezier(.2,.8,.2,1), background 0.15s, border-color 0.15s;
+    transition: transform 0.16s cubic-bezier(.2,.8,.2,1), background 0.16s, border-color 0.16s, box-shadow 0.16s;
     padding: 0;
     color: var(--ink);
   }
   .slot:hover {
-    transform: scale(1.09);
-    background: var(--item-hover);
+    transform: translateY(-1px) scale(1.08);
+    background: color-mix(in srgb, var(--slot-accent, var(--accent)) 14%, var(--item-bg));
+    border-color: color-mix(in srgb, var(--slot-accent, var(--accent)) 36%, transparent);
   }
   .slot:active {
-    transform: scale(0.95);
+    transform: scale(0.94);
   }
   .slot.active {
     border-color: var(--slot-accent, var(--accent));
-    background: var(--item-hover);
-    box-shadow: 0 0 0 2px rgba(255, 107, 87, 0.18);
+    background: color-mix(in srgb, var(--slot-accent, var(--accent)) 20%, var(--item-bg));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--slot-accent, var(--accent)) 24%, transparent);
   }
-  .slot img {
+  .slot.working {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--slot-accent, var(--accent)) 45%, transparent);
+    animation: slot-pulse 2s ease-in-out infinite;
+  }
+  .slot.custom-photo {
+    background: var(--item-bg);
+    overflow: visible;
+  }
+  .slot img.custom-img {
     width: 36px;
     height: 36px;
-    object-fit: contain;
-    border-radius: 10px;
+    object-fit: cover;
+    border-radius: 12px;
     pointer-events: none;
+  }
+  .cw-char {
+    display: inline-flex;
+    width: 38px;
+    height: 38px;
+    flex: none;
+    pointer-events: none;
+    transform-origin: 50% 85%;
+    animation: cw-char-breathe 6.2s ease-in-out infinite;
+  }
+  .slot.working > .cw-char {
+    animation-name: cw-char-attentive;
+    animation-duration: 3.8s;
+  }
+  @keyframes cw-char-breathe {
+    0%, 100% { transform: translateY(0) rotate(-0.6deg) scale(1); }
+    50% { transform: translateY(-1px) rotate(0.6deg) scale(1.008); }
+  }
+  @keyframes cw-char-attentive {
+    0%, 100% { transform: translateY(0) rotate(-1deg); }
+    50% { transform: translateY(-1.5px) rotate(1deg); }
+  }
+  @keyframes slot-pulse {
+    0%, 100% { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--slot-accent, var(--accent)) 32%, transparent); }
+    50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--slot-accent, var(--accent)) 52%, transparent); }
   }
   .slot .initials {
     font-size: 14px;
@@ -138,16 +184,50 @@
   }
   .slot .dot {
     position: absolute;
-    right: 2px;
-    bottom: 2px;
+    right: 1px;
+    bottom: 1px;
     width: 9px;
     height: 9px;
     border-radius: 50%;
     background: #22c55e;
     border: 2px solid #18181d;
+    transition: background 0.15s, transform 0.15s;
+  }
+  .slot.working .dot {
+    background: var(--slot-accent, #38bdf8);
+    transform: scale(1.12);
+  }
+  .slot.waiting .dot {
+    background: #f59e0b;
+    transform: scale(1.1);
   }
   :root[data-theme="light"] .slot .dot {
     border-color: #fcfcfd;
+  }
+  .slot .code-badge {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    min-width: 17px;
+    height: 15px;
+    padding: 0 3px;
+    border-radius: 6px;
+    background: #18181d;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    color: #93c5fd;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: Consolas, monospace;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
+    pointer-events: none;
+  }
+  :root[data-theme="light"] .slot .code-badge {
+    background: #ffffff;
+    border-color: rgba(20, 22, 28, 0.16);
+    color: #2563eb;
   }
   .divider {
     width: 24px;
@@ -172,11 +252,12 @@
     cursor: pointer;
     font-size: 16px;
     font-weight: 600;
-    transition: background 0.14s, transform 0.14s;
+    transition: background 0.14s, transform 0.14s, border-color 0.14s;
     padding: 0;
   }
   .ctrl:hover {
     background: var(--item-hover);
+    border-color: color-mix(in srgb, var(--dock-accent) 40%, var(--border));
     transform: scale(1.06);
   }
   .ctrl.subtle {
@@ -193,6 +274,8 @@
     background: var(--item-bg);
     transform: none;
   }
+  body[data-edge="left"] #collapseBtn svg { transform: rotate(180deg); }
+  body[data-edge="bottom"] #collapseBtn svg { transform: rotate(90deg); }
   .live-controls[hidden] { display: none; }
   .live-controls {
     display: grid;
@@ -230,34 +313,42 @@
   .live-btn.stop:hover { background: rgba(239, 68, 68, 0.22); }
   .live-btn.voice { color: #38bdf8; }
   svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  @media (prefers-reduced-motion: reduce) {
+    .cw-char, .slot.working { animation: none !important; }
+    .slot, .ctrl, .collapse-bar { transition: none !important; }
+  }
 </style>
 </head>
 <body data-edge="right">
   <div id="dock" class="dock" role="toolbar" aria-label="Agent Gitu Dock">
-    <div id="slots" class="slots"></div>
-    <div id="liveControls" class="live-controls" hidden>
-      <button id="liveToggleBtn" class="live-btn pause" type="button" title="Pause agent"></button>
-      <button id="liveStopBtn" class="live-btn stop" type="button" title="Stop agent">
-        <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></svg>
+    <div id="collapseBar" class="collapse-bar" title="Expand Agent Gitu Dock"></div>
+    <div class="dock-body">
+      <div id="slots" class="slots"></div>
+      <div id="liveControls" class="live-controls" hidden>
+        <button id="liveToggleBtn" class="live-btn pause" type="button" title="Pause agent"></button>
+        <button id="liveStopBtn" class="live-btn stop" type="button" title="Stop agent">
+          <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></svg>
+        </button>
+        <button id="liveVoiceBtn" class="live-btn voice" type="button" title="Live Voice in Quick Chat">
+          <svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+        </button>
+        <button id="liveTypeBtn" class="live-btn" type="button" title="Type command to agent">
+          <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        </button>
+      </div>
+      <div class="divider"></div>
+      <button id="addBtn" class="ctrl" type="button" title="Add or manage agent shortcuts (+)">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
       </button>
-      <button id="liveVoiceBtn" class="live-btn voice" type="button" title="Live Voice in Quick Chat">
-        <svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+      <button id="appBtn" class="ctrl" type="button" title="Open full Agent Gitu window">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
       </button>
-      <button id="liveTypeBtn" class="live-btn" type="button" title="Type command to agent">
-        <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      <button id="collapseBtn" class="ctrl subtle" type="button" title="Tuck dock to edge">
+        <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
       </button>
     </div>
-    <div class="divider"></div>
-    <button id="addBtn" class="ctrl" type="button" title="Add or manage agent shortcuts (+)">
-      <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-    </button>
-    <button id="appBtn" class="ctrl" type="button" title="Open full Agent Gitu window">
-      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
-    </button>
-    <button id="collapseBtn" class="ctrl subtle" type="button" title="Tuck dock to edge">
-      <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
-    </button>
   </div>
+<script src="./agent-avatar.js"></script>
 <script>
 (function () {
   const dockEl = document.getElementById('dock');
@@ -271,6 +362,11 @@
   const appBtn = document.getElementById('appBtn');
   const collapseBtn = document.getElementById('collapseBtn');
 
+  const SILHOUETTES = {
+    orb: 'blob', block: 'squircle', tip: 'drop', hexa: 'cloud', nova: 'triangle',
+    dia: 'pill', penta: 'blob', luna: 'cloud', plus: 'squircle', pill: 'pill',
+  };
+
   let state = {
     agents: [],
     pinnedAgents: [],
@@ -278,8 +374,83 @@
     theme: 'dark',
     target: { mode: 'chat', agentId: '' },
     hostDesktop: null,
+    codingActive: false,
+    codingCharacter: { character: 'orb', silhouette: 'blob', color: '#60a5fa' },
     codingSprite: '',
   };
+
+  function characterMeta(avatar) {
+    const raw = avatar && typeof avatar === 'object' ? avatar : {};
+    const charName = raw.character || String(raw.shape || '').replace(/^dot-/, '').trim().toLowerCase() || 'orb';
+    const silhouette = raw.silhouette || SILHOUETTES[charName] || 'blob';
+    const color = /^#[0-9a-f]{6}$/i.test(raw.color || '') ? raw.color.toLowerCase() : '#ff6b57';
+    const customImageUrl = raw.customImageUrl || '';
+    return { charName, silhouette, color, customImageUrl };
+  }
+
+  function applySlotAvatar(btn, opts) {
+    const { charName, silhouette, color, customImageUrl, expression, move, badgeHtml, dotClass } = opts;
+    btn.style.setProperty('--slot-accent', color);
+    btn.classList.toggle('custom-photo', Boolean(customImageUrl));
+
+    if (customImageUrl) {
+      let img = btn.querySelector('img.custom-img');
+      if (!img) {
+        btn.innerHTML = '';
+        img = document.createElement('img');
+        img.className = 'custom-img';
+        btn.appendChild(img);
+      }
+      if (img.src !== customImageUrl) img.src = customImageUrl;
+      img.alt = opts.alt || '';
+    } else {
+      let av = btn.querySelector('agent-avatar');
+      if (!av) {
+        btn.innerHTML = '';
+        av = document.createElement('agent-avatar');
+        av.className = 'cw-char';
+        av.setAttribute('size', '38');
+        av.setAttribute('aria-hidden', 'true');
+        btn.appendChild(av);
+      }
+      if (av.getAttribute('shape') !== silhouette) av.setAttribute('shape', silhouette);
+      if (av.getAttribute('accent') !== color) av.setAttribute('accent', color);
+      if (av.getAttribute('data-character') !== charName) av.setAttribute('data-character', charName);
+      if (av.getAttribute('expression') !== expression) av.setAttribute('expression', expression);
+      if (move) {
+        if (av._dockMove !== move && typeof av.playMove === 'function') {
+          av._dockMove = move;
+          av.playMove(move, true);
+        }
+      } else if (av._dockMove) {
+        av._dockMove = null;
+        if (typeof av.stopMove === 'function') av.stopMove();
+      }
+    }
+
+    if (badgeHtml) {
+      let badge = btn.querySelector('.code-badge');
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'code-badge';
+        badge.innerHTML = badgeHtml;
+        btn.appendChild(badge);
+      }
+      const dot = btn.querySelector('.dot');
+      if (dot) dot.remove();
+    } else {
+      const badge = btn.querySelector('.code-badge');
+      if (badge) badge.remove();
+      if (dotClass) {
+        let dot = btn.querySelector('.dot');
+        if (!dot) {
+          dot = document.createElement('span');
+          btn.appendChild(dot);
+        }
+        dot.className = 'dot';
+      }
+    }
+  }
 
   function renderLiveControls() {
     if (!liveControlsEl) return;
@@ -299,85 +470,140 @@
     document.documentElement.dataset.theme = state.theme === 'light' ? 'light' : 'dark';
     const edge = (state.prefs && state.prefs.edge) || 'right';
     document.body.dataset.edge = edge;
+
+    let dockAccent = '#ff6b57';
+    if (state.target?.mode === 'coding') {
+      dockAccent = (state.codingCharacter && state.codingCharacter.color) || '#60a5fa';
+    } else if (state.target?.agentId && Array.isArray(state.pinnedAgents)) {
+      const hit = state.pinnedAgents.find((a) => a.id === state.target.agentId);
+      if (hit && hit.avatar && hit.avatar.color) dockAccent = hit.avatar.color;
+    } else if (Array.isArray(state.pinnedAgents) && state.pinnedAgents[0]?.avatar?.color) {
+      dockAccent = state.pinnedAgents[0].avatar.color;
+    }
+    document.documentElement.style.setProperty('--dock-accent', dockAccent);
   }
 
   function render() {
     applyThemeAndEdge();
     const collapsed = Boolean(state.prefs && state.prefs.collapsed);
+    dockEl.className = collapsed ? 'dock collapsed' : 'dock';
     if (collapsed) {
-      dockEl.className = 'dock collapsed';
-      dockEl.innerHTML = '<div class="collapse-bar" title="Expand Agent Gitu Dock"></div>';
       dockEl.onclick = () => { void window.gituDock.setCollapsed(false); };
       return;
     }
+    dockEl.onclick = null;
 
-    if (dockEl.classList.contains('collapsed')) {
-      window.location.reload();
-      return;
+    const existing = new Map();
+    for (const child of Array.from(slotsEl.children)) {
+      const k = child.getAttribute('data-slot-key');
+      if (k) existing.set(k, child);
     }
 
-    dockEl.onclick = null;
-    slotsEl.innerHTML = '';
-
+    const orderedNodes = [];
     const items = Array.isArray(state.pinnedAgents) ? state.pinnedAgents : [];
+    const hd = state.hostDesktop;
+    const hostAgentId = hd && hd.lastAction && hd.lastAction.agentId;
+
     for (const ag of items) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'slot' + (state.target?.mode === 'chat' && state.target?.agentId === ag.id ? ' active' : '');
-      btn.title = ag.tagline ? `${ag.name} — ${ag.tagline}` : ag.name;
-      if (ag.avatar && ag.avatar.color) {
-        btn.style.setProperty('--slot-accent', ag.avatar.color);
+      const key = `agent:${ag.id}`;
+      let btn = existing.get(key);
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('data-slot-key', key);
+        slotsEl.appendChild(btn);
       }
-      if (ag.avatar && ag.avatar.imageDataUrl) {
-        const img = document.createElement('img');
-        img.src = ag.avatar.imageDataUrl;
-        img.alt = ag.name;
-        btn.appendChild(img);
-      } else {
-        const span = document.createElement('span');
-        span.className = 'initials';
-        span.textContent = (ag.name || 'A').slice(0, 2).toUpperCase();
-        btn.appendChild(span);
-      }
-      const dot = document.createElement('span');
-      dot.className = 'dot';
-      btn.appendChild(dot);
+      const hostWorking = Boolean(hd && hd.active && hd.control !== 'user' && hostAgentId === ag.id);
+      const isWorking = hostWorking || ag.activity === 'working';
+      const isWaiting = !isWorking && (ag.activity === 'waiting' || (hd && hd.control === 'user' && hostAgentId === ag.id));
+      const isActive = state.target?.mode === 'chat' && state.target?.agentId === ag.id;
+      btn.className = 'slot' + (isActive ? ' active' : '') + (isWorking ? ' working' : isWaiting ? ' waiting' : '');
+      const statusSuffix = isWorking ? ' (working)' : isWaiting ? ' (waiting for you)' : '';
+      btn.title = (ag.tagline ? `${ag.name} — ${ag.tagline}` : ag.name) + statusSuffix;
+
+      const meta = characterMeta(ag.avatar);
+      applySlotAvatar(btn, {
+        ...meta,
+        alt: ag.name,
+        expression: isWorking ? 'thinking' : isWaiting ? 'surprised' : 'idle',
+        move: isWorking ? 'wobble' : null,
+        dotClass: 'dot',
+      });
       btn.onclick = () => {
+        const av = btn.querySelector('agent-avatar');
+        if (av && typeof av.playMove === 'function' && !isWorking) av.playMove('bounce', false);
         void window.gituDock.openChat({ mode: 'chat', agentId: ag.id });
       };
-      slotsEl.appendChild(btn);
+      orderedNodes.push(btn);
     }
 
     if (!state.prefs || state.prefs.includeCodingShortcut !== false) {
-      const codeBtn = document.createElement('button');
-      codeBtn.type = 'button';
-      codeBtn.className = 'slot' + (state.target?.mode === 'coding' ? ' active' : '');
-      codeBtn.title = 'Coding Agent — quick coding chat';
-      codeBtn.style.setProperty('--slot-accent', '#3fd68f');
-      if (state.codingSprite) {
-        const img = document.createElement('img');
-        img.src = state.codingSprite;
-        img.alt = 'Coding';
-        codeBtn.appendChild(img);
-      } else {
-        codeBtn.innerHTML = '<svg viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>';
+      const key = '__coding__';
+      let codeBtn = existing.get(key);
+      if (!codeBtn) {
+        codeBtn = document.createElement('button');
+        codeBtn.type = 'button';
+        codeBtn.setAttribute('data-slot-key', key);
+        slotsEl.appendChild(codeBtn);
       }
+      const codingBusy = Boolean(state.codingActive);
+      const isActive = state.target?.mode === 'coding';
+      codeBtn.className = 'slot' + (isActive ? ' active' : '') + (codingBusy ? ' working' : '');
+      codeBtn.title = codingBusy ? 'Coding Agent — running task in workspace' : 'Coding Agent — quick coding chat';
+      const cc = state.codingCharacter || { character: 'orb', silhouette: 'blob', color: '#60a5fa' };
+      applySlotAvatar(codeBtn, {
+        charName: cc.character || 'orb',
+        silhouette: cc.silhouette || 'blob',
+        color: cc.color || '#60a5fa',
+        customImageUrl: '',
+        alt: 'Coding Agent',
+        expression: codingBusy ? 'thinking' : 'idle',
+        move: codingBusy ? 'wobble' : null,
+        badgeHtml: '&lt;/&gt;',
+      });
       codeBtn.onclick = () => {
+        const av = codeBtn.querySelector('agent-avatar');
+        if (av && typeof av.playMove === 'function' && !codingBusy) av.playMove('bounce', false);
         void window.gituDock.openChat({ mode: 'coding', agentId: '__coding__' });
       };
-      slotsEl.appendChild(codeBtn);
+      orderedNodes.push(codeBtn);
     }
-    renderLiveControls();
 
     if (items.length === 0 && state.prefs && state.prefs.includeCodingShortcut === false) {
-      const hint = document.createElement('button');
-      hint.type = 'button';
-      hint.className = 'slot';
-      hint.title = 'Pin an agent to your dock';
-      hint.innerHTML = '<span class="initials">AI</span>';
+      const key = '__hint__';
+      let hint = existing.get(key);
+      if (!hint) {
+        hint = document.createElement('button');
+        hint.type = 'button';
+        hint.className = 'slot';
+        hint.setAttribute('data-slot-key', key);
+        hint.title = 'Pin an agent to your dock';
+        slotsEl.appendChild(hint);
+      }
+      applySlotAvatar(hint, {
+        charName: 'orb',
+        silhouette: 'blob',
+        color: '#ff6b57',
+        customImageUrl: '',
+        alt: 'Add Agent',
+        expression: 'idle',
+        move: null,
+      });
       hint.onclick = () => void window.gituDock.openChat({ mode: 'manage' });
-      slotsEl.appendChild(hint);
+      orderedNodes.push(hint);
     }
+
+    const keepSet = new Set(orderedNodes);
+    for (const child of Array.from(slotsEl.children)) {
+      if (!keepSet.has(child)) child.remove();
+    }
+    for (let i = 0; i < orderedNodes.length; i++) {
+      if (slotsEl.children[i] !== orderedNodes[i]) {
+        slotsEl.insertBefore(orderedNodes[i], slotsEl.children[i] || null);
+      }
+    }
+
+    renderLiveControls();
   }
 
   async function refresh() {
@@ -389,6 +615,8 @@
         if (snap.prefs) state.prefs = snap.prefs;
         if (snap.theme) state.theme = snap.theme;
         if (snap.hostDesktop !== undefined) state.hostDesktop = snap.hostDesktop;
+        if (snap.codingActive !== undefined) state.codingActive = snap.codingActive;
+        if (snap.codingCharacter) state.codingCharacter = snap.codingCharacter;
         if (snap.codingSprite) state.codingSprite = snap.codingSprite;
       }
     } catch {}

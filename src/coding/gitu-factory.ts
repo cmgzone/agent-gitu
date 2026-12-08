@@ -66,6 +66,8 @@ export interface GituFactoryOptions {
    * means the run's `autoApprove` grant is the authority.
    */
   fullAccess?: () => boolean;
+  /** Allow locking onto an explicitly user-selected directory even without a marker file. */
+  allowUnmarked?: boolean;
   /** Defaults to `true`. */
   autoLearn?: boolean;
   /** Defaults to `true`: a plan is reviewed before implementation starts. */
@@ -149,6 +151,7 @@ export function buildGituConfig(options: GituFactoryOptions, deps: GituFactoryDe
     // not whatever the engine happens to fall back to.
     autoApprove: options.autoApprove ?? false,
     fullAccess: options.fullAccess,
+    ...(options.allowUnmarked !== undefined ? { allowUnmarked: options.allowUnmarked } : {}),
     autoLearn: options.autoLearn ?? true,
     requirePlanReview: options.requirePlanReview ?? true,
     index: options.index,

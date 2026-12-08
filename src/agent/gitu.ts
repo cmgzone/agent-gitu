@@ -193,6 +193,8 @@ export interface GituConfig {
    * Never populated from model output or tool parameters.
    */
   fullAccess?: () => boolean;
+  /** Allow locking onto an explicitly user-selected directory even without a marker file. */
+  allowUnmarked?: boolean;
   /** Never auto-approve dangerous commands, even with autoApprove — the
    *  unattended-but-cautious middle ground. */
   safeMode?: boolean;
@@ -479,7 +481,10 @@ export class Gitu {
 
     let guard: ProjectGuard;
     try {
-      guard = await ProjectGuard.detectAsync(cwd, { accessMode: () => (fullAccess() ? 'full' : 'workspace') });
+      guard = await ProjectGuard.detectAsync(cwd, {
+        accessMode: () => (fullAccess() ? 'full' : 'workspace'),
+        ...(this.config.allowUnmarked ? { allowUnmarked: true } : {}),
+      });
     } catch (err) {
       if (err instanceof ProjectGuardError) throw err;
       throw err;

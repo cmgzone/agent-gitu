@@ -4,7 +4,7 @@ import path from 'node:path';
 import { EvidenceEngine, classifyEvidenceKind } from '../evidence/evidence.js';
 import { Executor } from '../executor/executor.js';
 import { getWorkspaceFingerprint, gitExec, isGitRepo } from '../git/git.js';
-import { ProjectGuard } from '../guard/project-guard.js';
+import { ProjectGuard, type ProjectGuardAccessOptions } from '../guard/project-guard.js';
 import { TaskLedger } from '../ledger/task-ledger.js';
 import { extractJson, LlmError, parseXmlFunctionCall, type LlmClient, type LlmMessage } from '../llm/llm.js';
 import { resilientLlm } from '../llm/resilient.js';
@@ -142,6 +142,8 @@ export interface SubAgentRunnerDeps {
    * specialist lane can never widen it: it only mirrors the host's setting.
    */
   fullAccess?: () => boolean;
+  /** Allow locking onto an explicitly user-selected directory even without a marker file. */
+  allowUnmarked?: boolean;
   onEvent?: (text: string) => void;
 }
 
@@ -352,6 +354,13 @@ export class SubAgentRunner {
 
   constructor(private readonly deps: SubAgentRunnerDeps) {}
 
+  private projectAccess(): ProjectGuardAccessOptions {
+    return {
+      accessMode: () => (this.deps.fullAccess?.() === true ? 'full' : 'workspace'),
+      ...(this.deps.allowUnmarked ? { allowUnmarked: true } : {}),
+    };
+  }
+
   /** Identity-bearing metadata avoids attributing concurrent same-name lanes
    * to each other. It contains public activity, never model reasoning. */
   private publishJob(job: InternalSubAgentJob, phase: NonNullable<SubAgentJob['phase']>, current: string, activity?: string): void {
@@ -416,7 +425,7 @@ export class SubAgentRunner {
     // instead of silently starting duplicate work.
     let recovered: SubAgentJob[] = [];
     try {
-      const repoRoot = ProjectGuard.detect(this.deps.cwd).lock.repoRoot;
+      const repoRoot = ProjectGuard.detect(this.deps.cwd, this.projectAccess()).lock.repoRoot;
       recovered = this.checkpointStore(repoRoot)
         .listResumable()
         .filter((checkpoint) => (!wanted || wanted.has(checkpoint.logicalJobId)) && ![...this.jobs.values()].some((job) => job.logicalJobId === checkpoint.logicalJobId))
@@ -697,7 +706,7 @@ export class SubAgentRunner {
     let executionAttempt = 1;
     if (spec.resume?.jobId) {
       try {
-        const repoRoot = ProjectGuard.detect(this.deps.cwd).lock.repoRoot;
+        const repoRoot = ProjectGuard.detect(this.deps.cwd, this.projectAccess()).lock.repoRoot;
         executionAttempt = (this.checkpointStore(repoRoot).get(logicalJobId)?.executionAttempt ?? 0) + 1;
       } catch {
         // The resume path itself reports a missing checkpoint truthfully.
@@ -1039,7 +1048,10 @@ export class SubAgentRunner {
     };
 
     try {
-      const guard = ProjectGuard.detect(workRoot, { accessMode: () => (fullAccess() ? 'full' : 'workspace') });
+      const guard = ProjectGuard.detect(workRoot, {
+        accessMode: () => (fullAccess() ? 'full' : 'workspace'),
+        ...(this.deps.allowUnmarked ? { allowUnmarked: true } : {}),
+      });
       projectScope = guard.lock.name;
       const nativeResumeLedger = llm.nativeTask && resumedFrom ? TaskLedger.list(workRoot).find(candidate => isNativeExecutionMode(candidate.data.execution?.mode) && candidate.activeWorkPhase()?.goal === task) : undefined;
       ledger = nativeResumeLedger ?? TaskLedger.create({

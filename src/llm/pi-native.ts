@@ -270,7 +270,7 @@ export function classifyPiError(error: unknown, providerId?: string): LlmError {
             ? 'rate_limit_temporary'
             : /quota|insufficient|billing|credit/i.test(message)
               ? 'quota_exhausted'
-              : /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|network|socket hang up/i.test(message)
+              : /ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|ETIMEDOUT|UND_ERR_|fetch failed|network|socket hang up|connection (?:error|reset|closed|refused|dropped)|request timed out|timed out/i.test(message)
                 ? 'network'
                 : 'provider_unavailable';
   return new LlmError(`The model turn failed: ${message}`, { kind });

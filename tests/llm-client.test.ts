@@ -726,6 +726,26 @@ describe('effort semantics', () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it('caps max effort at high for routed models instead of forwarding an unsupported value', async () => {
+    let requestBody: Record<string, unknown> | undefined;
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+        requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch;
+      const routed = new OpenAiCompatClient({ apiKey: 'pk-x', baseUrl: 'https://pikrouter.pikpam.com/v1', model: 'routed-model' });
+      await expect(routed.complete([{ role: 'user', content: 'hi' }], { effort: 'max', retries: 0 })).resolves.toBe('ok');
+      // PikRouter fronts arbitrary upstreams: high is the highest universal value.
+      expect(requestBody).toMatchObject({ reasoning_effort: 'high', thinking: { type: 'enabled' } });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
 
 describe('extractJson', () => {

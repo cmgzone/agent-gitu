@@ -104,9 +104,11 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
     // cannot serve (503/400) when discovery is cold.
     defaultModel: '',
     models: [],
-    effortLevels: ['low', 'medium', 'high', 'max'],
+    // Routers proxy arbitrary upstream models: only low|medium|high is
+    // universally accepted, so max collapses on the wire (see effortWireValue).
+    effortLevels: ['low', 'medium', 'high'],
     effortLabels: { medium: 'medium (= high)' },
-    maxEffort: 'distinct',
+    maxEffort: 'collapses-to-high',
     toolMode: 'auto',
     publicModels: true,
     authoritativeLiveModels: true,

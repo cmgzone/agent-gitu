@@ -697,7 +697,7 @@ export class OpenAiCompatClient implements LlmClient {
     if (opts.json) body['response_format'] = { type: 'json_object' };
     if (/\/\/openrouter\.ai(?:\/|$)/i.test(this.baseUrl)) { body['provider'] = { allow_fallbacks: true, ...(typeof body['provider'] === 'object' && body['provider'] ? (body['provider'] as Record<string, unknown>) : {}) }; }
     if (opts.onReasoningDelta && /\/\/openrouter\.ai(?:\/|$)/i.test(this.baseUrl)) {
-      body['reasoning'] = { exclude: false, ...(opts.effort ? { effort: opts.effort } : { enabled: true }) };
+      body['reasoning'] = { exclude: false, ...(opts.effort ? { effort: effortWireValue(opts.effort, 'openai') } : { enabled: true }) };
     }
     if (opts.onReasoningDelta && /\/\/generativelanguage\.googleapis\.com(?:\/|$)/i.test(this.baseUrl) && /^gemini-(?:2\.5|[3-9])/.test(this.model)) {
       body['extra_body'] = { google: { thinking_config: { include_thoughts: true } } };
@@ -724,7 +724,14 @@ export class OpenAiCompatClient implements LlmClient {
         // direct-API requests retain the requested reasoning effort across
         // provider changes and compatible SDK implementations.
         body['thinking'] = { type: 'enabled' };
-        body['reasoning_effort'] = effortWireValue(opts.effort, 'deepseek');
+        // Only DeepSeek's own API documents a distinct "max" effort. Routers
+        // (PikRouter and other compatible proxies) front arbitrary upstream
+        // models that reject it with a 400, so they get the highest value
+        // every OpenAI-compatible upstream accepts.
+        body['reasoning_effort'] = effortWireValue(
+          opts.effort,
+          /api\.deepseek\.com(?:\/|$)/i.test(this.baseUrl) ? 'deepseek' : 'openai',
+        );
       } else if (!body['reasoning']) {
         body['reasoning_effort'] = effortWireValue(opts.effort, 'openai');
       }

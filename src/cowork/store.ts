@@ -2278,7 +2278,9 @@ const LEGACY_AVATAR_SHAPES = new Map<string, CoworkAvatar['shape']>([
   ['dot-blue', 'dot-block'], ['dot-mint', 'dot-hexa'], ['dot-orange', 'dot-penta'], ['dot-purple', 'dot-nova'],
 ]);
 function sanitizeAvatar(value: unknown, fallback: CoworkAvatar | undefined): CoworkAvatar {
-  const raw = (value ?? {}) as Record<string, unknown>;
+  // Legacy rosters stored avatars as bare strings/emoji: only a real object
+  // can carry fields, and `in` on a primitive would throw.
+  const raw: Record<string, unknown> = value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
   const color = typeof raw['color'] === 'string' && /^#[0-9a-f]{6}$/i.test(raw['color']) ? raw['color'].toLowerCase() : fallback?.color ?? '#8f80ff';
   const suppliedShape = typeof raw['shape'] === 'string' ? raw['shape'] : '';
   const shape = AVATAR_SHAPES.has(suppliedShape) ? suppliedShape as CoworkAvatar['shape'] : LEGACY_AVATAR_SHAPES.get(suppliedShape) ?? fallback?.shape ?? 'orb';

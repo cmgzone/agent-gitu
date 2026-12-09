@@ -144,6 +144,12 @@ export interface CompactionOptions {
  * letting a single log defeat the whole history budget.
  */
 export function compactRecentMessage(message: LlmMessage, maxChars = COMPACT_RECENT_MESSAGE_MAX_CHARS): boolean {
+  // An unchanged-evidence replay is the model's only copy of a source it may
+  // still act on: trimming it turns "unchanged source already observed" into a
+  // dead end, because re-reading only serves the same cached text. Reads are
+  // already bounded by the read tool, so keeping them cannot defeat the budget
+  // the way an unbounded command log would.
+  if (typeof message.content === 'string' && message.content.includes('CACHED INVESTIGATION OBSERVATION')) return false;
   if (typeof message.content !== 'string') {
     if (Array.isArray(message.content)) {
       let modified = false;

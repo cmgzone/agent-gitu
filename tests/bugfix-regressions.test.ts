@@ -203,14 +203,22 @@ describe('shiftPrefixEndAfterCompaction (M15)', () => {
 // ---- M8: Windows shell spawn quoting ---------------------------------------
 
 describe('windows spawn quoting (M8)', () => {
-  it('quotes args containing spaces and quotes per argv rules', () => {
+  it('quotes every arg and neutralizes quotes, percent expansion and line breaks', () => {
     if (process.platform !== 'win32') return;
-    expect(windowsQuote('plain')).toBe('plain');
+    // Always quoted: a plain-looking arg can still contain cmd metacharacters,
+    // and the batch shim re-parses the raw text after cmd strips the quotes.
+    expect(windowsQuote('plain')).toBe('"plain"');
     expect(windowsQuote('a b')).toBe('"a b"');
     expect(windowsQuote('')).toBe('""');
-    expect(windowsQuote('he said "hi"')).toBe('"he said \\"hi\\""');
-    // A trailing backslash with no metacharacters needs no quoting.
-    expect(windowsQuote('trail\\')).toBe('trail\\');
+    // Embedded quotes are DOUBLED so they survive both parses; backslash
+    // escaping would only satisfy the first (CommandLineToArgvW) parse.
+    expect(windowsQuote('he said "hi"')).toBe('"he said ""hi"""');
+    // A trailing backslash doubles before the closing quote per argv rules.
+    expect(windowsQuote('trail\\')).toBe('"trail\\\\"');
+    // `%VAR%` expansion is interrupted by the empty `%cd:~,%` substring.
+    expect(windowsQuote('100%')).toBe('"100%%cd:~,%"');
+    // cmd.exe treats CR/LF as command separators and offers no escape.
+    expect(() => windowsQuote('a\nb')).toThrow(TypeError);
   });
 
   it('returns a pre-quoted single cmdline for .cmd shims instead of raw args', () => {

@@ -658,7 +658,7 @@ export class RecoveryOrchestrator {
         resourceEpochs: this.strategyGuard.getResourceEpochs(),
         material: false,
       });
-      this.strategyGuard.markOutcome(evaluation.detectedContradiction.fingerprint, true);
+      if (active) this.strategyGuard.markLastOutcome(active.id, true);
 
       const targetLine =
         problem.repairTarget && problem.repairTarget.kind !== 'unknown'

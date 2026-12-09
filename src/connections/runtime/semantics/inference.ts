@@ -35,10 +35,15 @@ function sideEffectFor(action: CapabilityAction): SideEffect {
 }
 
 /** Decide how a required input gets its value. */
-function resolutionFor(input: { semanticRole?: string; required: boolean; enumValues?: string[] }): InputResolution {
+function resolutionFor(input: { semanticRole?: string; required: boolean; enumValues?: string[] }, action: CapabilityAction): InputResolution {
   if (input.semanticRole === 'credential-secret' || input.semanticRole === 'database-admin-password') return 'credential';
   if (input.semanticRole === 'parent-scope-id' || input.semanticRole === 'resource-id') return 'discoverable';
-  if (input.semanticRole === 'resource-name') return 'generated';
+  if (input.semanticRole === 'resource-name') {
+    // Fabricating a name is only meaningful when the operation creates a
+    // resource. On a read it turns a genuine 404 into a "rejected operation".
+    const mutating = action !== 'read' && action !== 'discover' && action !== 'search';
+    return mutating ? 'generated' : input.required ? 'user-required' : 'known';
+  }
   if (input.required) return 'user-required';
   return 'known';
 }
@@ -67,7 +72,7 @@ export function identifierStem(externalName: string): string {
   return conceptFromWord(tokens.join('-')).id;
 }
 
-function normalizeParameter(param: RawParameter): CapabilityInput {
+function normalizeParameter(param: RawParameter, action: CapabilityAction): CapabilityInput {
   const binding = inferSemanticRole(param.externalName, { description: param.description });
   const input: CapabilityInput = {
     externalName: param.externalName,
@@ -83,7 +88,7 @@ function normalizeParameter(param: RawParameter): CapabilityInput {
   }
   if (param.description) input.description = param.description;
   if (param.enumValues && param.enumValues.length > 0) input.enumValues = param.enumValues;
-  input.resolution = resolutionFor({ semanticRole: input.semanticRole, required: param.required, enumValues: input.enumValues });
+  input.resolution = resolutionFor({ semanticRole: input.semanticRole, required: param.required, enumValues: input.enumValues }, action);
   return input;
 }
 
@@ -96,7 +101,7 @@ export function normalizeOperations(rawOperations: RawOperation[]): Capability[]
     const targetName = raw.targetHint?.name ?? raw.id;
     const { target, variants } = inferSemanticTarget({ name: targetName, description: raw.description, enumValues, evidence: raw.targetHint?.evidence });
 
-    const inputs = raw.parameters.map(normalizeParameter);
+    const inputs = raw.parameters.map((parameter) => normalizeParameter(parameter, action));
     const outputs: CapabilityOutput[] = raw.outputs.map((out) => {
       const binding = inferSemanticRole(out.externalName);
       if (binding) return { externalName: out.externalName, semanticRole: binding.semanticRole, roleConfidence: binding.confidence, type: schemaType(out.type), description: out.description };

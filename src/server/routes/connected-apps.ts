@@ -225,15 +225,17 @@ export async function connectedAppsRoutes(req: IncomingMessage, res: ServerRespo
       const body = await deps.readBody(req);
       const accountId = String(body['accountId'] ?? '');
       const store = deps.cowork();
-      store.revokeAppAccountPermissions(accountId);
       try {
         await deps.mailConnections.remove(accountId);
-        deps.sendJson(res, 200, { ok: true });
-        return;
       } catch (error) {
+        // The mailbox is still connected: revoking its permissions first
+        // would leave a live mailbox the agent can no longer use.
         deps.sendJson(res, 400, { error: error instanceof Error ? error.message : 'Could not remove this mailbox.' });
         return;
       }
+      store.revokeAppAccountPermissions(accountId);
+      deps.sendJson(res, 200, { ok: true });
+      return;
     }
     if (path === '/api/connected-apps/mail/check' && method === 'POST') {
       if (!AppAuth.local(req) && (!deps.appAuth.secure(req) || !deps.appAuth.authenticated(req))) {

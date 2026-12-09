@@ -291,8 +291,12 @@ function outChartSvg(spec){
     }
 
     var max = Math.max.apply(null, flat), min = Math.min.apply(null, flat);
+    if(!isFinite(max) || !isFinite(min)){ max = 1; min = 0; }
     if(max === min) max = min + 1;
+    // Always include the zero baseline: positive-only data grows up from the
+    // bottom, negative-only data hangs down from the top.
     if(min > 0) min = 0;
+    if(max < 0) max = 0;
     var y = function(v){ return padT + ph - ((v - min) / (max - min)) * ph; };
     for(var g=0; g<=4; g++){
       var gv = min + (max-min)*(g/4), gy = Math.round(y(gv)) + 0.5;
@@ -326,7 +330,7 @@ function outChartSvg(spec){
         var bd = Array.isArray(series[bi].data) ? series[bi].data : [];
         for(var bj=0; bj<labels.length; bj++){
           var bv = Number(bd[bj]); if(!isFinite(bv)) continue;
-          var zero = y(0), top = Math.min(zero, y(bv));
+          var zero = y(Math.min(max, Math.max(min, 0))), top = Math.min(zero, y(bv));
           var bx = padL + gw*bj + (gw-inner)/2 + bi*bw;
           s += '<rect class="out-bar" x="' + bx.toFixed(2) + '" y="' + top.toFixed(2) + '" width="' + Math.max(1, bw-1).toFixed(2) + '" height="' + Math.max(1, Math.abs(zero - y(bv))).toFixed(2) + '" rx="2" fill="' + outColor(bi) + '"><title>' + outEsc(String(series[bi].name || 'series') + ' ' + labels[bj] + ': ' + outNum(bv)) + '</title></rect>';
         }

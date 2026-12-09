@@ -312,6 +312,27 @@ export interface PiRuntimeOptions {
   compactFn?: PiCompactionExtensionOptions['compactFn'];
 }
 
+/** Pure read/inspection tools that have no side effects and can run concurrently in one batch. */
+const PARALLEL_SAFE_TOOLS: ReadonlySet<string> = new Set([
+  'read_file',
+  'list_files',
+  'search_files',
+  'gitu_read_file',
+  'gitu_list_files',
+  'gitu_search_files',
+  'web_search',
+  'web_fetch',
+  'list_skills',
+  'list_mcp',
+  'list_connections',
+  'vault_list',
+  'agent_status',
+  'search_history',
+  'connection_read',
+  'inspect_connection_response',
+  'use_skill_reference',
+]);
+
 /** One pi `AgentSession` owns every model and tool round of a turn. */
 export class PiNativeRuntime implements NativeTaskRuntime {
   readonly mode = 'pi-native' as const;
@@ -334,6 +355,8 @@ export class PiNativeRuntime implements NativeTaskRuntime {
     let session: PiSession | undefined;
     let unsubscribe: (() => void) | undefined;
     let onAbort: (() => void) | undefined;
+    /** Once a tool has run, retrying the same prompt could duplicate its side effects. */
+    let toolExecuted = false;
     try {
       const promptChars = input.text.length + input.instructions.length;
       if (promptChars > PLATFORM_SAFETY_MAX_CHARS) {
@@ -396,9 +419,10 @@ export class PiNativeRuntime implements NativeTaskRuntime {
           label: tool.name,
           description: tool.description,
           parameters: (tool.schema ?? { type: 'object', properties: {} }) as ToolDefinition['parameters'],
-          // Side effects are serial, matching Gitu's existing semantics.
-          executionMode: 'sequential',
+          // Read-only tools can run concurrently; side-effecting tools stay serial.
+          executionMode: PARALLEL_SAFE_TOOLS.has(tool.name) ? 'parallel' : 'sequential',
           execute: async (toolCallId, params) => {
+            toolExecuted = true;
             await events;
             const answer = await input.onRequest('item/tool/call', {
               callId: toolCallId,
@@ -557,6 +581,7 @@ export class PiNativeRuntime implements NativeTaskRuntime {
           isPikProvider &&
           isFreeModelTarget &&
           /429|rate[_ -]?limit|high demand|openrouter\/free/i.test(errText) &&
+          !toolExecuted &&
           !input.signal.aborted
         ) {
           if (onAbort) {

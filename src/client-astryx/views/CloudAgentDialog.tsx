@@ -279,6 +279,10 @@ export function CloudAgentDialog({
       );
       const newest = res.state?.instances?.[0];
       if (newest) setPendingConnectId(newest.id);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not claim free Cloud Agent.';
+      setErrorMsg(message);
+      host?.toast(message, true);
     } finally {
       setClaimingFree(false);
     }
@@ -327,6 +331,10 @@ export function CloudAgentDialog({
           setPendingConnectId(newest.id);
         }
       }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Cloud Agent order could not be placed.';
+      setErrorMsg(message);
+      host?.toast(message, true);
     } finally {
       setOrdering(false);
     }
@@ -351,13 +359,17 @@ export function CloudAgentDialog({
       host?.toast('Payment confirmed and Cloud Agent provisioning started.');
       const newest = res.state?.instances?.[0];
       if (newest) setPendingConnectId(newest.id);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Payment verification failed.';
+      setErrorMsg(message);
+      host?.toast(message, true);
     } finally {
       setVerifyingOrder(false);
     }
   };
 
   const handleOpenTopup = () => {
-    void cloudBridge.openTopup();
+    void cloudBridge.openTopup().catch(() => host?.toast('Could not open the Pikpam Wallet recharge page.', true));
     host?.toast('Opened Pikpam Wallet recharge in your browser.');
   };
 

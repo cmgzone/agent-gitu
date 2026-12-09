@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, readdirSync, lstatSync, readlinkSync } from 'node:fs';
 import { readFile, lstat } from 'node:fs/promises';
@@ -93,7 +94,41 @@ async function contentSignatures(root: string, paths: string[], options: Fingerp
   return { signatures, partial };
 }
 
+/**
+ * Run-scoped memo for workspace fingerprints.
+ *
+ * A fingerprint hashes every tracked+untracked project file, and one coding
+ * turn asks for the same root's fingerprint several times around a single
+ * action (evidence linking, plan checks, verification scopes). The memo is
+ * scoped with AsyncLocalStorage so it can never leak across runs, and it is
+ * cleared after every executed tool ({@link invalidateWorkspaceFingerprint}),
+ * so a memoized value is only reused while the workspace is known unchanged.
+ */
+const fingerprintMemo = new AsyncLocalStorage<Map<string, string>>();
+
+export function runWithFingerprintScope<T>(work: () => Promise<T>): Promise<T> {
+  return fingerprintMemo.run(new Map(), work);
+}
+
+/** Drop memoized fingerprints after anything that may have changed the
+ *  workspace (tool execution, checkpoint restore, subagent merge). No-op when
+ *  no scope is active. */
+export function invalidateWorkspaceFingerprint(): void {
+  fingerprintMemo.getStore()?.clear();
+}
+
 export async function getWorkspaceFingerprint(root: string, options: FingerprintOptions = {}): Promise<string> {
+  const memo = fingerprintMemo.getStore();
+  if (!memo) return computeWorkspaceFingerprint(root, options);
+  const key = `${root}\0${options.paths?.slice().sort().join('\0') ?? ''}`;
+  const cached = memo.get(key);
+  if (cached !== undefined) return cached;
+  const value = await computeWorkspaceFingerprint(root, options);
+  memo.set(key, value);
+  return value;
+}
+
+async function computeWorkspaceFingerprint(root: string, options: FingerprintOptions): Promise<string> {
   options.signal?.throwIfAborted();
   if (!isGitRepo(root)) {
     // Non-git projects use content identity too: timestamps and identical

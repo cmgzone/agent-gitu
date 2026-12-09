@@ -5,8 +5,15 @@
  * action overlay showing where the agent is clicking/typing, and forwards
  * human clicks/keys when control is active.
  */
+/** Serialize a value for embedding in an inline script without allowing `</script>` breakout. */
+function scriptJson(value: unknown): string {
+  return JSON.stringify(value ?? '').replace(/[<\u2028\u2029]/g, (ch) =>
+    ch === '<' ? '\\u003c' : ch === '\u2028' ? '\\u2028' : '\\u2029',
+  );
+}
+
 export function hostDesktopView(options: { agentId?: string; preview?: boolean } = {}): string {
-  const agentId = JSON.stringify(options.agentId ?? '');
+  const agentId = scriptJson(options.agentId ?? '');
   const preview = JSON.stringify(Boolean(options.preview));
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Agent Gitu · My Laptop</title><style>
 html,body{width:100%;height:100%;margin:0;overflow:hidden;background:radial-gradient(90% 60% at 50% 0%,rgba(21,154,245,.14),transparent 55%),#071127;color:#eef4ff;font:13px/1.45 system-ui,-apple-system,sans-serif;user-select:none}

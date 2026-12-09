@@ -1166,10 +1166,13 @@ export const COWORK_WORKBENCH_JS = String.raw`
 
   function cwIngestCodingEvent(entry, ev) {
     if (!entry || !ev) return;
-    if (ev.i != null) {
+    // Replayed legacy events carry i; native typed frames carry no i but do
+    // carry a sequence. Both must be deduped or a reconnect duplicates the feed.
+    var seenKey = ev.i != null ? 'i:' + ev.i : (ev.seq != null ? 'n:' + ev.seq + ':' + (ev.t || '') : null);
+    if (seenKey) {
       entry._seenIds = entry._seenIds || {};
-      if (entry._seenIds[ev.i]) return;
-      entry._seenIds[ev.i] = true;
+      if (entry._seenIds[seenKey]) return;
+      entry._seenIds[seenKey] = true;
     }
     if (ev.i == null && ev.typed) {
       var tp = ev.typed;
@@ -1233,7 +1236,7 @@ export const COWORK_WORKBENCH_JS = String.raw`
       if (tp.type === 'file_changed' && tp.path) {
         cwAddCodingFile(entry, tp.path);
         var editStep = cwFindCodingStep(entry, tp.path, true);
-        if (editStep && editStep.kind === 'edit') {
+        if (editStep && editStep.toolKind === 'edit') {
           if (typeof tp.linesAdded === 'number') editStep.added = tp.linesAdded;
           if (typeof tp.linesRemoved === 'number') editStep.removed = tp.linesRemoved;
           if (Array.isArray(tp.diff) && tp.diff.length) editStep.diff = tp.diff;
@@ -1761,7 +1764,7 @@ export const COWORK_WORKBENCH_JS = String.raw`
       }
     });
     (cw.missions || []).forEach(function (m) {
-      var st = m.status === 'running' ? 'In Progress' : m.status === 'completed' ? 'Completed' : m.status === 'failed' ? 'Failed' : 'Pending';
+      var st = m.status === 'running' ? 'In Progress' : (m.status === 'completed' || m.status === 'done') ? 'Completed' : m.status === 'failed' ? 'Failed' : 'Pending';
       items.push({
         status: st,
         title: m.title || m.goal || 'Mission',

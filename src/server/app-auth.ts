@@ -8,7 +8,9 @@ const derive = (password: string, salt: string): Promise<Buffer> =>
     scrypt(password, salt, 32, { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 }, (error, key) => (error ? reject(error) : resolve(key)));
   });
 const COOKIE = 'gitu_session';
-const COOKIE_MAX_AGE_SECONDS = 10 * 365 * 24 * 60 * 60;
+/** Sessions expire 30 days after they are issued, on both the cookie and the server. */
+export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const COOKIE_MAX_AGE_SECONDS = SESSION_TTL_MS / 1000;
 const WINDOW_MS = 15 * 60 * 1000;
 interface PasswordRecord {
   version: 1 | 2;
@@ -21,6 +23,8 @@ interface PasswordRecord {
 }
 interface Session {
   streams: Set<ServerResponse | Duplex>;
+  /** Epoch ms when the session was issued; sessions older than SESSION_TTL_MS are rejected. */
+  createdAt: number;
 }
 
 /** App authentication is independent from native/mobile API credentials. */
@@ -57,11 +61,31 @@ export class AppAuth {
     }
     if (existsSync(this.sessionFile)) {
       const saved = JSON.parse(readFileSync(this.sessionFile, 'utf8')) as { version?: number; owner?: unknown; sessions?: unknown };
-      if (saved.version !== 1 || !Array.isArray(saved.sessions) || saved.sessions.length > 100 || saved.sessions.some((key) => typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key))) {
+      const entries = Array.isArray(saved.sessions) ? saved.sessions : [];
+      const valid =
+        (saved.version === 1 || saved.version === 2) &&
+        Array.isArray(saved.sessions) &&
+        entries.length <= 100 &&
+        entries.every((entry) =>
+          typeof entry === 'string'
+            ? /^[a-f0-9]{64}$/.test(entry)
+            : Boolean(entry) &&
+              typeof entry === 'object' &&
+              /^[a-f0-9]{64}$/.test(String((entry as { key?: unknown }).key)) &&
+              Number.isFinite((entry as { createdAt?: unknown }).createdAt),
+        );
+      if (!valid) {
         throw new Error('App sessions are damaged. Remove the sessions file to require sign-in again.');
       }
       if (saved.owner === (this.record?.userId ?? null)) {
-        for (const key of saved.sessions) this.sessions.set(key as string, { streams: new Set() });
+        const now = Date.now();
+        for (const entry of entries) {
+          // Version 1 entries carried no issue time. Treat them as expired rather than
+          // silently extending the old ten-year cookies.
+          const key = typeof entry === 'string' ? entry : (entry as { key: string }).key;
+          const createdAt = typeof entry === 'string' ? 0 : (entry as { createdAt: number }).createdAt;
+          if (now - createdAt <= SESSION_TTL_MS) this.sessions.set(key, { streams: new Set(), createdAt });
+        }
       }
     }
   }
@@ -194,7 +218,11 @@ export class AppAuth {
   private persistSessions(): void {
     const temporary = this.sessionFile + '.' + randomBytes(8).toString('hex') + '.tmp';
     try {
-      writeFileSync(temporary, JSON.stringify({ version: 1, owner: this.record?.userId ?? null, sessions: [...this.sessions.keys()] }), { mode: 0o600, flag: 'wx' });
+      writeFileSync(
+        temporary,
+        JSON.stringify({ version: 2, owner: this.record?.userId ?? null, sessions: [...this.sessions].map(([key, session]) => ({ key, createdAt: session.createdAt })) }),
+        { mode: 0o600, flag: 'wx' },
+      );
       renameSync(temporary, this.sessionFile);
     } finally {
       if (existsSync(temporary)) unlinkSync(temporary);
@@ -203,7 +231,21 @@ export class AppAuth {
 
   authenticated(req: IncomingMessage): boolean {
     const token = this.token(req);
-    return Boolean(token && this.sessions.has(this.sessionKey(token)));
+    if (!token) return false;
+    const key = this.sessionKey(token);
+    const session = this.sessions.get(key);
+    if (!session) return false;
+    if (Date.now() - session.createdAt > SESSION_TTL_MS) {
+      this.sessions.delete(key);
+      for (const response of session.streams) response.destroy();
+      try {
+        this.persistSessions();
+      } catch {
+        /* An unwritable sessions file must not turn an expired session into a valid one. */
+      }
+      return false;
+    }
+    return true;
   }
 
   track(req: IncomingMessage, res: ServerResponse | Duplex): void {
@@ -240,7 +282,7 @@ export class AppAuth {
       evicted = { key: oldest, session };
     }
     const key = this.sessionKey(token);
-    this.sessions.set(key, { streams: new Set() });
+    this.sessions.set(key, { streams: new Set(), createdAt: Date.now() });
     try {
       this.persistSessions();
     } catch (error) {

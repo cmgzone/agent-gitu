@@ -75,19 +75,38 @@ export function completionDisposition(verified: boolean, waiting = false): 'done
   return waiting ? 'waiting' : verified ? 'done' : 'working';
 }
 
+/** Default ceiling for one logical request waiting on an outage: enough to
+ *  ride out a provider blip, never enough to look like a hang. */
+export const RECOVERY_MAX_ATTEMPTS = 4;
+export const RECOVERY_MAX_TOTAL_WAIT_MS = 120_000;
+
 /** Keep the same logical request and saved tool results through an outage. */
 export function recoveringLlm(client: LlmClient, recovery: {
   onWait?: (delayMs: number, attempt: number) => void;
+  /** Called once when the wait budget is exhausted, before the last error is thrown. */
+  onGiveUp?: (info: { delayMs: number; attempt: number; error: Error }) => void;
   baseDelayMs?: number;
+  /** Attempts after which the request gives up. Defaults to RECOVERY_MAX_ATTEMPTS; pass Infinity to wait indefinitely. */
+  maxAttempts?: number;
+  /** Total backoff time this request may spend waiting. Defaults to RECOVERY_MAX_TOTAL_WAIT_MS; pass Infinity to wait indefinitely. */
+  maxTotalWaitMs?: number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 } = {}): LlmClient {
+  const maxAttempts = recovery.maxAttempts ?? RECOVERY_MAX_ATTEMPTS;
+  const maxTotalWaitMs = recovery.maxTotalWaitMs ?? RECOVERY_MAX_TOTAL_WAIT_MS;
   const run = async <T>(request: () => Promise<T>, opts?: LlmOptions): Promise<T> => {
+    let waitedMs = 0;
     for (let attempt = 1; ; attempt++) {
       opts?.signal?.throwIfAborted();
       try { return await request(); } catch (error) {
         opts?.signal?.throwIfAborted();
         const delay = providerRecoveryDelay(error, attempt, recovery.baseDelayMs);
         if (delay === undefined) throw error;
+        if (attempt >= maxAttempts || waitedMs + delay > maxTotalWaitMs) {
+          recovery.onGiveUp?.({ delayMs: delay, attempt, error: error as Error });
+          throw error;
+        }
+        waitedMs += delay;
         opts?.onStreamReset?.();
         recovery.onWait?.(delay, attempt);
         await (recovery.sleep ? recovery.sleep(delay, opts?.signal) : sleep(delay, undefined, { signal: opts?.signal }));

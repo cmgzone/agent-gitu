@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 // Namespace access (rather than named imports) keeps these calls interceptable
 // by tests, matching src/llm/credential-file.ts. The durability guarantee below
 // is only worth asserting if a test can observe it.
@@ -16,10 +16,8 @@ export function shortId(prefix: string): string {
     String(d.getMonth() + 1).padStart(2, '0'),
     String(d.getDate()).padStart(2, '0'),
   ].join('');
-  const rand = createHash('sha1')
-    .update(`${Date.now()}-${Math.random()}`)
-    .digest('hex')
-    .slice(0, 6);
+  // 24 random bits: IDs are opaque and must not be guessable from the clock.
+  const rand = randomBytes(3).toString('hex');
   return `${prefix}-${date}-${rand}`;
 }
 
@@ -298,7 +296,7 @@ function keepBackup(file: string): void {
 
 export function writeJson(file: string, data: unknown, options: { mode?: number } = {}): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.${Math.floor(Math.random() * 1e6)}.tmp`;
+  const tmp = `${file}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`;
   // fsync before the rename. Without it the filesystem can publish a
   // preallocated-but-unwritten file, which subsequently reads back as NUL
   // bytes — the corruption that produced a 105-byte all-NUL package.json.

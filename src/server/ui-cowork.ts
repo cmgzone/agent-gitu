@@ -1817,7 +1817,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         cw.threadId = null;
         cw.threads = [];
       }
-      if (cw.profileOpen && cw.profileAgentId === agentId && typeof cwCloseProfile === 'function') cwCloseProfile();
+      if (cw.profileOpen && cw.profileAgentId === agentId && typeof cwReturnToChat === 'function') cwReturnToChat();
       if (typeof window !== 'undefined' && window.__gituAstryx && typeof window.__gituAstryx.refreshAgents === 'function') window.__gituAstryx.refreshAgents();
       cwLoad(true);
       toast('Deleted ' + (agentName || 'agent'));
@@ -1840,7 +1840,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       cw.threadId = null;
       cw.threads = [];
       cwSetSelectedAgent(null);
-      if (cw.profileOpen && typeof cwCloseProfile === 'function') cwCloseProfile();
+      if (cw.profileOpen && typeof cwReturnToChat === 'function') cwReturnToChat();
       if (typeof window !== 'undefined' && window.__gituAstryx && typeof window.__gituAstryx.refreshAgents === 'function') window.__gituAstryx.refreshAgents();
       cwLoad(true);
       var deleted = (d && typeof d.deletedCount === 'number') ? d.deletedCount : count;
@@ -5313,6 +5313,8 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var activeModel = selParts[0] === 'pikrouter' ? selParts.slice(1).join('::') : '';
     var memberIds = [];
     var chiefId = '';
+    var failedCount = 0;
+    var firstError = '';
     var pChain = Promise.resolve();
     specs.forEach(function (spec) {
       pChain = pChain.then(function () {
@@ -5348,7 +5350,10 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
             memberIds.push(res.agent.id);
             if (spec.chiefOfStaff && !chiefId) chiefId = res.agent.id;
           }
-        }).catch(function () {});
+        }).catch(function (e) {
+          failedCount += 1;
+          if (!firstError) firstError = (e && e.message) || 'agent creation failed';
+        });
       });
     });
     return pChain.then(function () {
@@ -5359,6 +5364,11 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         body: JSON.stringify({ kind: 'group', title: 'Pikpam Team', memberIds: memberIds, chiefId: chiefId || memberIds[0] })
       }).catch(function () { return null; });
     }).then(function (teamRes) {
+      if (memberIds.length === 0) {
+        if (triggerBtn) { triggerBtn.disabled = false; triggerBtn.textContent = 'Create all 10 Pikpam agents'; }
+        toast('Could not create the Pikpam team' + (firstError ? ': ' + firstError : ''), true);
+        return;
+      }
       if (modal && modal.isConnected) modal.remove();
       if (teamRes && teamRes.conversation) {
         if (!cw.convs.some(function (c) { return c.id === teamRes.conversation.id; })) cw.convs.push(teamRes.conversation);
@@ -5368,7 +5378,11 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         cwRenderRail();
         cwLoad(true);
       }
-      toast('Created all 10 Pikpam team agents');
+      if (memberIds.length >= specs.length) {
+        toast('Created all ' + specs.length + ' Pikpam team agents');
+      } else {
+        toast('Created ' + memberIds.length + ' of ' + specs.length + ' Pikpam team agents' + (failedCount ? ' (' + failedCount + ' failed)' : ''));
+      }
     }).catch(function (e) {
       if (triggerBtn) { triggerBtn.disabled = false; triggerBtn.textContent = 'Create all 10 Pikpam agents'; }
       toast((e && e.message) || 'Could not create team', true);

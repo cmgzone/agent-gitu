@@ -534,6 +534,11 @@ export class GituSessionRuntime {
     /** Set once when a run is stopped by its allocation, not by the engine. */
     let budgetStop: string | undefined;
 
+    /** The user's stop note while it still governs the settling run. The run
+     *  promise settles later and must not overwrite 'cancelled' with its
+     *  report status (or 'failed' with the abort error). */
+    let cancelRequested: string | undefined;
+
     /**
      * What is left of the allocation, in the words a person reading a task log
      * needs. Used both to refuse a run up front and to explain a mid-run stop.
@@ -592,6 +597,7 @@ export class GituSessionRuntime {
 
     const execute = async (goal: string): Promise<CodingRunResult> => {
       const executionId = shortId('exec');
+      cancelRequested = undefined;
       currentExecutionId = executionId;
       // Resolved before any state moves: a session that cannot start a run must
       // not publish `run_started` or report itself as running.
@@ -629,20 +635,28 @@ export class GituSessionRuntime {
         const result = await engine.run(goal);
         taskId = result.ledger.data.taskId;
         report = result.report;
-        status = result.report.status === 'complete' ? 'completed' : result.report.status === 'blocked' ? 'blocked' : 'failed';
-        // The engine's report cannot see the allocation, so a run stopped for
-        // budget reports that — not a generic stall — to whoever asked for it.
-        if (budgetStop) {
+        if (cancelRequested) {
+          status = 'cancelled';
+          error = cancelRequested;
+        } else if (budgetStop) {
+          // The engine's report cannot see the allocation, so a run stopped for
+          // budget reports that — not a generic stall — to whoever asked for it.
           status = 'blocked';
           error = budgetStop;
         } else {
+          status = result.report.status === 'complete' ? 'completed' : result.report.status === 'blocked' ? 'blocked' : 'failed';
           error = undefined;
         }
         finishedAt = nowIso();
         return { sessionId: id, executionId, status, report, error };
       } catch (err) {
-        status = 'failed';
-        error = (err as Error).message;
+        if (cancelRequested) {
+          status = 'cancelled';
+          error = cancelRequested;
+        } else {
+          status = 'failed';
+          error = (err as Error).message;
+        }
         finishedAt = nowIso();
         return { sessionId: id, executionId, status, error };
       } finally {
@@ -697,6 +711,7 @@ export class GituSessionRuntime {
         // stop it asked for but that has not finished unwinding.
         currentEngine?.stop();
         if (status === 'running' || status === 'waiting_for_model') {
+          cancelRequested = note;
           status = 'cancelled';
           error = note;
           finishedAt = nowIso();

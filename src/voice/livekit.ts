@@ -6,6 +6,10 @@ import { extractLastJsonObject, requestLlmTurn } from '../llm/llm.js';
 
 export const DEFAULT_PIKPAM_VOICE_BASE_URL = 'https://pikpam.com/api/voice';
 
+/** Room tokens are minted for this long, so a tracked call must expire with it. */
+const VOICE_CALL_TTL_MINUTES = 15;
+const VOICE_CALL_TTL_MS = VOICE_CALL_TTL_MINUTES * 60_000;
+
 export interface VoiceTarget {
   kind: 'main' | 'cowork'; runId?: string; conversationId?: string; threadId?: string;
   agentId?: string; provider?: string; model?: string; projectPath?: string;
@@ -322,7 +326,7 @@ export class GituVoiceCalls {
     const config = liveKitConfiguration();
     if (config) {
       const id = randomUUID(), room = 'gitu-' + randomBytes(16).toString('hex'), identity = 'user-' + randomUUID();
-      const token = new AccessToken(config.apiKey, config.apiSecret, { identity, name: 'You', ttl: '15m' });
+      const token = new AccessToken(config.apiKey, config.apiSecret, { identity, name: 'You', ttl: `${VOICE_CALL_TTL_MINUTES}m` });
       token.addGrant({ roomJoin: true, room, canPublish: true, canPublishData: true, canSubscribe: true, canUpdateOwnMetadata: false });
       const host = config.url.replace(/^wss:/, 'https:');
       const rooms = new RoomServiceClient(host, config.apiKey, config.apiSecret, { requestTimeout: 15 });
@@ -331,7 +335,7 @@ export class GituVoiceCalls {
       try {
         // Job metadata carries no Gitu credentials, tools, paths or conversation text.
         await dispatch.createDispatch(room, config.agentName, { metadata: JSON.stringify({ participantIdentity: identity, callId: id }) });
-        this.calls.set(id, { id, room, identity, mode: 'byok', target: { ...target }, name, expiresAt: Date.now() + 60 * 60_000, responses: new Map(), history: [] });
+        this.calls.set(id, { id, room, identity, mode: 'byok', target: { ...target }, name, expiresAt: Date.now() + VOICE_CALL_TTL_MS, responses: new Map(), history: [] });
         return { callId: id, url: config.url, token: await token.toJwt(), name, mode: 'byok' };
       } catch {
         await rooms.deleteRoom(room).catch(() => undefined);
@@ -377,7 +381,7 @@ export class GituVoiceCalls {
           canPublish: true,
           canSubscribe: true,
           canPublishData: true,
-          ttlMinutes: 15,
+          ttlMinutes: VOICE_CALL_TTL_MINUTES,
         },
         timeoutMs: 15_000,
       },
@@ -397,7 +401,7 @@ export class GituVoiceCalls {
       pikpamToken,
       target: { ...target },
       name,
-      expiresAt: Date.now() + 60 * 60_000,
+      expiresAt: Date.now() + VOICE_CALL_TTL_MS,
       responses: new Map(),
       history: [],
     });

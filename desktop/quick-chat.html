@@ -543,6 +543,13 @@
   let workingText = '';
   let lastError = '';
   let pollTimer = null;
+  /** Guards overlapping polls: a slow response for an old mode/room must not
+   *  overwrite the view the user has since switched to. */
+  let pollSeq = 0;
+  /** Paged coding events per run: the endpoint returns at most 200 at a time,
+   *  so always asking after=-1 silently stops updating long runs. */
+  let codingEventsRun = '';
+  let codingEvents = [];
   let sending = false;
   let voiceOpen = false;
   let voiceSrcKey = '';
@@ -962,9 +969,19 @@
   }
 
   async function pollMessages() {
-    if (mode === 'manage' || snap.authRequired) return;
+    if (mode === 'manage') return;
+    const seq = ++pollSeq;
+    if (snap.authRequired) {
+      // A 401 is not permanent: the user may unlock the main window while the
+      // dock is open. Re-check instead of latching the sign-in screen forever.
+      await loadSnapshot();
+      if (seq !== pollSeq) return;
+      renderAll();
+      if (snap.authRequired) return;
+    }
     if (mode === 'coding') {
       const runsRes = await window.gituDock.api('/api/runs', 'GET');
+      if (seq !== pollSeq) return;
       if (!runsRes.ok) {
         if (runsRes.status === 401) snap.authRequired = true;
         renderAll();
@@ -980,20 +997,35 @@
         return;
       }
       activeRunId = latest.runId;
-      const evRes = await window.gituDock.api(`/api/mobile/runs/${encodeURIComponent(latest.runId)}/events?after=-1`, 'GET');
-      if (evRes.ok && evRes.data) {
-        const s = evRes.data.session || latest;
-        busy = s.status === 'running' || s.status === 'starting';
+      if (codingEventsRun !== latest.runId) {
+        codingEventsRun = latest.runId;
+        codingEvents = [];
+      }
+      let after = codingEvents.length ? codingEvents[codingEvents.length - 1].i : -1;
+      let sessionView = latest;
+      for (;;) {
+        const evRes = await window.gituDock.api(`/api/mobile/runs/${encodeURIComponent(latest.runId)}/events?after=${encodeURIComponent(after)}`, 'GET');
+        if (seq !== pollSeq) return;
+        if (!evRes.ok || !evRes.data) break;
+        sessionView = evRes.data.session || sessionView;
         const evs = Array.isArray(evRes.data.events) ? evRes.data.events : [];
+        codingEvents.push(...evs);
+        if (typeof evRes.data.cursor === 'number') after = evRes.data.cursor;
+        else if (evs.length) after = evs[evs.length - 1].i;
+        if (!evRes.data.more || evs.length === 0) break;
+      }
+      {
+        const s = sessionView;
+        busy = s.status === 'running' || s.status === 'starting';
         const parsed = [];
         if (s.goal) parsed.push({ role: 'user', text: s.goal, label: 'You' });
-        for (const ev of evs) {
+        for (const ev of codingEvents) {
           const t = String(ev.text || '');
           if (t.startsWith('user-msg ')) parsed.push({ role: 'user', text: t.slice(9), label: 'You' });
           else if (t.startsWith('say ')) parsed.push({ role: 'agent', text: t.slice(4), label: 'Coding Agent' });
         }
         messages = parsed;
-        const lastEv = evs[evs.length - 1];
+        const lastEv = codingEvents[codingEvents.length - 1];
         workingText = busy ? String(lastEv?.text || 'Working…').slice(0, 80) : '';
       }
       renderAll();
@@ -1009,12 +1041,17 @@
     }
     if (!activeConvId) {
       activeConvId = await ensureDmConversation(ag.id);
+      if (seq !== pollSeq) return;
     }
     if (!activeConvId) {
       renderAll();
       return;
     }
-    const viewRes = await window.gituDock.api(`/api/cowork/conversations/${encodeURIComponent(activeConvId)}/messages?rosterRevision=0`, 'GET');
+    const requestedConvId = activeConvId;
+    const viewRes = await window.gituDock.api(`/api/cowork/conversations/${encodeURIComponent(requestedConvId)}/messages?rosterRevision=0`, 'GET');
+    // Switching conversations while this request was in flight: its answer
+    // belongs to the old room and must be dropped.
+    if (seq !== pollSeq || activeConvId !== requestedConvId) return;
     if (!viewRes.ok) {
       if (viewRes.status === 401) snap.authRequired = true;
       else lastError = viewRes.error || '';

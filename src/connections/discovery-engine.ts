@@ -167,6 +167,8 @@ function stableJson(value: unknown): string {
 
 export class DiscoveryFactCache {
   private entries = new Map<string, CacheEntry>();
+  /** A long-lived server must not grow one map per connection without bound. */
+  private static readonly MAX_ENTRIES = 512;
 
   private key(connectionId: string, operationId: string, args: Record<string, unknown>): string {
     return `${connectionId}:${operationId}:${stableJson(args)}`;
@@ -185,6 +187,21 @@ export class DiscoveryFactCache {
   }
 
   set(connectionId: string, operationId: string, args: Record<string, unknown>, role: DiscoveryRole, data: unknown): void {
+    // Drop expired short-TTL entries first, then the oldest insertion. Run-scoped
+    // facts stay hot until a write invalidates them, but old connections must
+    // still age out when the cache reaches its bound.
+    if (!this.entries.has(this.key(connectionId, operationId, args)) && this.entries.size >= DiscoveryFactCache.MAX_ENTRIES) {
+      const now = Date.now();
+      for (const [entryKey, entry] of this.entries) {
+        const ttl = CACHE_TTL_MS[entry.role];
+        if (ttl !== 'run-scoped' && now - entry.cachedAt > ttl) this.entries.delete(entryKey);
+      }
+      while (this.entries.size >= DiscoveryFactCache.MAX_ENTRIES) {
+        const oldest = this.entries.keys().next().value;
+        if (oldest === undefined) break;
+        this.entries.delete(oldest);
+      }
+    }
     this.entries.set(this.key(connectionId, operationId, args), { data, cachedAt: Date.now(), role });
   }
 
@@ -408,8 +425,12 @@ export class UniversalDiscoveryEngine {
       // Execute
       let result: { ok: boolean; status: number; data: unknown; message: string };
       try {
-        // Build path: substitute :id or similar path templates if present
-        const path = matchedResource ? op.path.replace(/:id\b|:uuid\b/, matchedResource.id) : op.path;
+        // Build path: substitute :id / :uuid / {id} path templates if present.
+        // Percent-encode the id so a name containing '/', '?' or '#' cannot
+        // change which endpoint is called.
+        const path = matchedResource
+          ? op.path.replace(/:id\b|:uuid\b|\{id\}|\{uuid\}/g, encodeURIComponent(matchedResource.id))
+          : op.path;
         result = await this.fetcher({ baseUrl: this.baseUrl, path, method: op.method, headers: this.authHeaders });
         networkCalls++;
       } catch {

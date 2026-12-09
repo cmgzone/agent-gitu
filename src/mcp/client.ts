@@ -1,6 +1,7 @@
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { resolveSpawn } from '../lsp/server-registry.js';
 import { ensureGituHome } from '../workspace/home.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -74,8 +75,11 @@ export class McpClient {
         // A dead child's stdin emits EPIPE asynchronously; without a handler
         // that becomes an uncaught exception crashing the agent process.
         this.proc.stdin?.on('error', () => {});
+        // A chunk can split a multi-byte UTF-8 sequence; decoding each chunk
+        // independently would corrupt the JSON payload.
+        const stdoutDecoder = new StringDecoder('utf8');
         this.proc.stdout?.on('data', (chunk: Buffer) => {
-          this.buffer += chunk.toString('utf8');
+          this.buffer += stdoutDecoder.write(chunk);
           let idx: number;
           while ((idx = this.buffer.indexOf('\n')) >= 0) {
             const line = this.buffer.slice(0, idx).trim();
@@ -138,11 +142,7 @@ export class McpClient {
               return;
             }
             this.ready = undefined;
-            try {
-              this.proc?.kill();
-            } catch {
-              /* already gone */
-            }
+            this.killProc();
             this.proc = undefined;
             if (!settled) {
               settled = true;
@@ -253,11 +253,29 @@ export class McpClient {
     return text || '(no output)';
   }
 
+  /** Kill the whole process tree: a Windows stdio server often runs under
+   *  cmd.exe/npx, so killing only the direct child leaves the real server alive.
+   *  taskkill is awaited synchronously: callers (tests, shutdown) delete the
+   *  server's directory right after, and an async tree kill holds it open. */
+  private killProc(): void {
+    const proc = this.proc;
+    if (!proc?.pid) return;
+    if (process.platform === 'win32') {
+      try {
+        execFileSync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+        return;
+      } catch {
+        /* already gone, or taskkill unavailable */
+      }
+    }
+    try { proc.kill(); } catch { /* already gone */ }
+  }
+
   kill(): void {
     void this.remote?.close().catch(()=>{});this.remote=undefined;this.transport=undefined;
     for (const waiter of this.pending.values()) waiter.reject(new Error('MCP server configuration changed or connection closed. Retry discovery.'));
     this.pending.clear();
-    this.proc?.kill();
+    this.killProc();
     this.proc = undefined;
     this.ready = undefined;
     this.buffer = '';

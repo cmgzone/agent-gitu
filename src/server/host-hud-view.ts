@@ -4,10 +4,17 @@
  * replies use the exact natural neural voice agent as Voice Mode, while syncing
  * live captions, phase, and volume into the click-through cursor halo & bubble.
  */
+/** Serialize a value for embedding in an inline script without allowing `</script>` breakout. */
+function scriptJson(value: unknown): string {
+  return JSON.stringify(value ?? '').replace(/[<\u2028\u2029]/g, (ch) =>
+    ch === '<' ? '\\u003c' : ch === '\u2028' ? '\\u2028' : '\\u2029',
+  );
+}
+
 export function hostHudView(options: { agentId?: string; agentName?: string; conversationId?: string; embed?: 'dock-voice' } = {}): string {
-  const agentId = JSON.stringify(options.agentId ?? '');
-  const agentName = JSON.stringify(options.agentName || 'Agent');
-  const conversationId = JSON.stringify(options.conversationId ?? '');
+  const agentId = scriptJson(options.agentId ?? '');
+  const agentName = scriptJson(options.agentName || 'Agent');
+  const conversationId = scriptJson(options.conversationId ?? '');
   const embed = options.embed === 'dock-voice' ? 'dock-voice' : '';
   return `<!doctype html>
 <html>

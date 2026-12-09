@@ -191,7 +191,16 @@ async function showStartupWindow() {
     if (event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== pathToFileURL(path.join(__dirname, 'startup.html')).href || starting) return;
     void start().catch(showStartupFailure);
   });
-  await win.loadFile(path.join(__dirname, 'startup.html'));
+  try {
+    await win.loadFile(path.join(__dirname, 'startup.html'));
+  } catch (err) {
+    // A startup page that cannot load must not leave an invisible, unrecoverable
+    // window behind: drop it so the failure path can quit or retry visibly.
+    log(`startup window failed to load: ${err && err.message}`);
+    startupWindow = null;
+    if (!win.isDestroyed()) win.destroy();
+    throw err;
+  }
   if (!win.isDestroyed()) win.show();
 }
 
@@ -231,7 +240,10 @@ function log(msg) {
 // pass (event, level:number, message, line, sourceId); newer ones pass a single
 // event object with .level/.message/.lineNumber/.sourceId. Handle both.
 function recordConsoleMessage(...args) {
-  const e = args[0] ?? {};
+  const event = args[0] ?? {};
+  // Electron 32+ emits (event, details); older builds emit
+  // (event, level:number, message, line, sourceId).
+  const details = args[1] && typeof args[1] === 'object' ? args[1] : event;
   let level, message, line, sourceId;
   if (typeof args[1] === 'number') {
     level = args[1];
@@ -239,10 +251,10 @@ function recordConsoleMessage(...args) {
     line = args[3];
     sourceId = args[4];
   } else {
-    level = e.level;
-    message = e.message;
-    line = e.lineNumber;
-    sourceId = e.sourceId;
+    level = details.level;
+    message = details.message;
+    line = details.lineNumber;
+    sourceId = details.sourceId;
   }
   const numeric = typeof level === 'number' ? level : { verbose: 0, info: 1, warning: 2, error: 3 }[String(level)] ?? 1;
   if (numeric < 2) return;
@@ -852,8 +864,9 @@ function createMainWindow() {
     try {
       const event = args[0] ?? {};
       const legacy = typeof args[1] === 'number';
-      const level = legacy ? args[1] : event.level;
-      const message = legacy ? args[2] : event.message;
+      const details = !legacy && args[1] && typeof args[1] === 'object' ? args[1] : event;
+      const level = legacy ? args[1] : details.level;
+      const message = legacy ? args[2] : details.message;
       const numeric = typeof level === 'number' ? level : { verbose: 0, info: 1, warning: 2, error: 3 }[String(level)] ?? 1;
       if (numeric >= 3) log(`mainWindow console error: ${String(message).slice(0, 300)}`);
     } catch {
@@ -1061,18 +1074,21 @@ function createMainWindow() {
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     // Compare parsed hosts, not string prefixes: startsWith('http://127.0.0.1')
     // also admits look-alike hosts like http://127.0.0.1.evil.com/.
+    let parsed;
     try {
-      const parsed = new URL(url);
-      if (
-        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-        (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]')
-      ) {
-        return { action: 'allow' };
-      }
+      parsed = new URL(url);
     } catch {
       return { action: 'deny' };
     }
-    shell.openExternal(url);
+    if (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]')
+    ) {
+      return { action: 'allow' };
+    }
+    // Only web URLs may leave the app: file:, smb: and custom schemes can
+    // launch local handlers or executables from renderer-supplied input.
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') shell.openExternal(url);
     return { action: 'deny' };
   });
   mainWindow.on('close', (e) => {

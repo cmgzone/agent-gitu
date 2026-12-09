@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EvidenceEngine, classifyEvidenceKind } from '../evidence/evidence.js';
 import { Executor } from '../executor/executor.js';
-import { getWorkspaceFingerprint, gitExec, isGitRepo } from '../git/git.js';
+import { getWorkspaceFingerprint, gitExec, invalidateWorkspaceFingerprint, isGitRepo } from '../git/git.js';
 import { ProjectGuard, type ProjectGuardAccessOptions } from '../guard/project-guard.js';
 import { TaskLedger } from '../ledger/task-ledger.js';
 import { extractJson, LlmError, parseXmlFunctionCall, type LlmClient, type LlmMessage } from '../llm/llm.js';
@@ -31,6 +31,7 @@ import {
   type SpecialistStopReason,
 } from './specialist-checkpoints.js';
 import { SkillStore, type SkillIdentity } from '../skills/skills.js';
+import { COMPACT_CHAR_BUDGET, COMPACT_TRIGGER, compactHistory, estimateMessageChars } from './compaction.js';
 import { estimateTokens, messageTextChars } from './telemetry.js';
 import type { AcceptanceCriterion, CriterionSpec, MemoryType, SpecialistHandoff } from '../types.js';
 
@@ -417,7 +418,9 @@ export class SubAgentRunner {
   status(ids?: string[]): SubAgentJob[] {
     const wanted = ids && ids.length > 0 ? new Set(ids) : undefined;
     const live = [...this.jobs.values()]
-      .filter((job) => !wanted || wanted.has(job.id))
+      // A resumed job is addressed by the logical id the caller knows (the
+      // checkpoint id); its runtime id is new, so match both.
+      .filter((job) => !wanted || wanted.has(job.id) || (job.logicalJobId !== undefined && wanted.has(job.logicalJobId)))
       .map((job) => this.snapshot(job));
     // A runner is intentionally short-lived (one Gitu execution), while a
     // worktree can outlive an app restart. Expose durable paused/interrupted
@@ -1129,6 +1132,9 @@ export class SubAgentRunner {
         { role: 'system', content: this.specialistSystemPrompt(name, role, guard.lock.repoRoot, Boolean(wt), criteriaList, job.spec.agent, guard.lock.name) },
         { role: 'user', content: `TASK: ${task}${criteriaPrompt}` },
       ];
+      /** The delegated task is promoted into the system prompt before the
+       *  first digest pass, so compaction can never fold it away. */
+      let taskInSystem = false;
       if (handoff) {
         messages.push({ role: 'user', content: renderSpecialistHandoff(handoff) });
       }
@@ -1229,13 +1235,17 @@ export class SubAgentRunner {
               for (const file of dirtyFiles) filesChanged.add(file);
               checkpointedFiles = filesChanged.size;
               // Same .hermes exclusion as the final merge staging — private agent
-              // state must never leak into committed product branches.
-              await gitExec(wt.root, ['add', '-A', '--', ...filesToStage]);
-              const staged = await gitExec(wt.root, ['diff', '--cached', '--name-only']).catch(() => '');
-              if (staged.trim()) {
-                const ident = await this.identityArgs(repoRoot);
-                await gitExec(wt.root, [...ident, 'commit', '-m', `subagent ${name}: checkpoint (${label})`.slice(0, 180), '--no-verify']);
-                emit(`subagent ${name} checkpoint (${label}) committed`);
+              // state must never leak into committed product branches. An empty
+              // path list means every reported change was private: `git add -A --`
+              // with no paths would stage the entire tree, so skip staging.
+              if (filesToStage.length > 0) {
+                await gitExec(wt.root, ['add', '-A', '--', ...filesToStage]);
+                const staged = await gitExec(wt.root, ['diff', '--cached', '--name-only']).catch(() => '');
+                if (staged.trim()) {
+                  const ident = await this.identityArgs(repoRoot);
+                  await gitExec(wt.root, [...ident, 'commit', '-m', `subagent ${name}: checkpoint (${label})`.slice(0, 180), '--no-verify']);
+                  emit(`subagent ${name} checkpoint (${label}) committed`);
+                }
               }
             }
           }
@@ -1303,6 +1313,19 @@ export class SubAgentRunner {
         emit(`subagent ${name} [running] ${job.id} — turn ${turnsUsed}/${turnBudget}`);
         job.contextTokens = estimateTokens(messages.reduce((chars, message) => chars + messageTextChars(message), 0));
         this.publishJob(job, 'reasoning', `Considering the next step · turn ${turnsUsed}`, `Model turn ${turnsUsed}`);
+        // A long specialist lane used to grow until the provider's prompt
+        // limit. Compact old observations in place; the task statement moves
+        // into the system prompt first so the digest pass cannot drop it.
+        if (!taskInSystem && (messages.length > COMPACT_TRIGGER || estimateMessageChars(messages) > COMPACT_CHAR_BUDGET)) {
+          taskInSystem = true;
+          const system = messages[0];
+          if (system && typeof system.content === 'string') {
+            messages[0] = { ...system, content: `${system.content}\n\nDELEGATED TASK (verbatim): ${task}${criteriaPrompt}` };
+          }
+        }
+        if (compactHistory(messages, (text) => emit(`subagent ${name}: ${text}`))) {
+          this.publishJob(job, 'reasoning', `Compacted earlier observations · turn ${turnsUsed}`, `Model turn ${turnsUsed}`);
+        }
         const reply = await completeSpecialistTurn(
           llm,
           messages,
@@ -1706,7 +1729,9 @@ export class SubAgentRunner {
       if (wt) {
         if (ok) {
           const reconciled = await this.reconcileWorktree(wt, repoRoot, name, task);
-          summary = reconciled.summary;
+          // Keep the specialist's own report; the merge note is operational
+          // detail, not a replacement for what the delegate actually found.
+          summary = summary ? `${summary}\n\nWORKTREE: ${reconciled.summary}` : reconciled.summary;
           ok = reconciled.ok;
           if (!ok) {
             status = 'FAILED';
@@ -1933,45 +1958,51 @@ export class SubAgentRunner {
       const settle = mergeChain
         .catch(() => {})
         .then(async (): Promise<{ ok: boolean; summary: string }> => {
-          const attemptMerge = (...extra: string[]): Promise<string> =>
-            gitExec(repoRoot, [...ident, 'merge', wt.branch, '--no-ff', '-m', `merge ${commitMsg}`, ...extra]);
           try {
-            await attemptMerge();
-          } catch (errFirst) {
-            // Undo the partial merge state, then retry once with the patient
-            // diff strategy: many "conflicts" are just hunk relocations that
-            // -X patience resolves cleanly.
-            await gitExec(repoRoot, ['merge', '--abort']).catch(() => {});
+            const attemptMerge = (...extra: string[]): Promise<string> =>
+              gitExec(repoRoot, [...ident, 'merge', wt.branch, '--no-ff', '-m', `merge ${commitMsg}`, ...extra]);
             try {
-              await attemptMerge('-X', 'patience');
-            } catch {
-              const dirty = await gitExec(repoRoot, ['status', '--porcelain']).catch(() => '');
-              const unmerged = dirty
-                .split(/\r?\n/)
-                .filter((l) => /^(UU|AA|DD|AU|UA|UD|DU)\s/.test(l))
-                .map((l) => l.slice(3).trim());
+              await attemptMerge();
+            } catch (errFirst) {
+              // Undo the partial merge state, then retry once with the patient
+              // diff strategy: many "conflicts" are just hunk relocations that
+              // -X patience resolves cleanly.
               await gitExec(repoRoot, ['merge', '--abort']).catch(() => {});
-              if (unmerged.length > 0) {
-                emit(`subagent ${name} — merge conflict; work PRESERVED on ${wt.branch} for manual recovery`);
+              try {
+                await attemptMerge('-X', 'patience');
+              } catch {
+                const dirty = await gitExec(repoRoot, ['status', '--porcelain']).catch(() => '');
+                const unmerged = dirty
+                  .split(/\r?\n/)
+                  .filter((l) => /^(UU|AA|DD|AU|UA|UD|DU)\s/.test(l))
+                  .map((l) => l.slice(3).trim());
+                await gitExec(repoRoot, ['merge', '--abort']).catch(() => {});
+                if (unmerged.length > 0) {
+                  emit(`subagent ${name} — merge conflict; work PRESERVED on ${wt.branch} for manual recovery`);
+                  return {
+                    ok: false,
+                    summary:
+                      `Merge conflict when reconciling worktree changes. The specialist's work is NOT lost — it is committed on branch ${wt.branch} ` +
+                      `(worktree ${wt.root}). Recover it with: git merge ${wt.branch} — resolve conflicts manually, or re-delegate a narrower task. ` +
+                      `Conflicting paths: ${unmerged.join(', ')}`,
+                  };
+                }
+                emit(`subagent ${name} — merge refused by main tree state; work PRESERVED on ${wt.branch}`);
                 return {
                   ok: false,
                   summary:
-                    `Merge conflict when reconciling worktree changes. The specialist's work is NOT lost — it is committed on branch ${wt.branch} ` +
-                    `(worktree ${wt.root}). Recover it with: git merge ${wt.branch} — resolve conflicts manually, or re-delegate a narrower task. ` +
-                    `Conflicting paths: ${unmerged.join(', ')}`,
+                    `Worktree changes were NOT merged: ${(errFirst as Error).message} (the main working tree likely has conflicting uncommitted changes). ` +
+                    `The work is committed on branch ${wt.branch}; recover later with: git merge ${wt.branch}`,
                 };
               }
-              emit(`subagent ${name} — merge refused by main tree state; work PRESERVED on ${wt.branch}`);
-              return {
-                ok: false,
-                summary:
-                  `Worktree changes were NOT merged: ${(errFirst as Error).message} (the main working tree likely has conflicting uncommitted changes). ` +
-                  `The work is committed on branch ${wt.branch}; recover later with: git merge ${wt.branch}`,
-              };
             }
+            emit(`subagent ${name} — merged cleanly into the main working tree`);
+            return { ok: true, summary: '(isolated worktree: changes committed and merged back cleanly)' };
+          } finally {
+            // The parent worktree may have changed (successful merge, or an
+            // aborted partial merge); never trust an older fingerprint memo.
+            invalidateWorkspaceFingerprint();
           }
-          emit(`subagent ${name} — merged cleanly into the main working tree`);
-          return { ok: true, summary: '(isolated worktree: changes committed and merged back cleanly)' };
         });
       mergeChain = settle;
       return settle;

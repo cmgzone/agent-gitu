@@ -371,61 +371,78 @@ export function VaultSection() {
     }
   };
 
-  const buildPayloadFields = (): VaultItemFields => {
+  const buildPayloadFields = (storedFields?: VaultItemFields): VaultItemFields => {
+    // The list API exposes only an 80-char preview. When editing, values the
+    // user did not touch must come from the stored item, otherwise saving a
+    // label change would truncate long notes and custom fields to the preview.
+    const previews = new Map((editingMeta?.fields ?? []).map(f => [f.field, f.preview ?? '']));
+    const merged = (field: string, value: string): string | undefined => {
+      if (!editingMeta || value !== (previews.get(field) ?? '')) return value;
+      const stored = storedFields?.[field as keyof VaultItemFields];
+      return typeof stored === 'string' ? stored : value;
+    };
+
     const cleanCustom = customFields
-      .map((cf, idx) => ({
-        key:
+      .map((cf, idx) => {
+        const key =
           (cf.key || cf.label || `field_${idx + 1}`)
             .trim()
             .toLowerCase()
-            .replace(/[^a-z0-9_-]+/g, '_') || `field_${idx + 1}`,
-        label: cf.label.trim(),
-        value: cf.value,
-        secret: cf.secret,
-      }))
+            .replace(/[^a-z0-9_-]+/g, '_') || `field_${idx + 1}`;
+        const stored =
+          !cf.secret && editingMeta && cf.value === (previews.get(`custom:${key}`) ?? '')
+            ? storedFields?.customFields?.find(f => f.key === key)?.value
+            : undefined;
+        return {
+          key,
+          label: cf.label.trim(),
+          value: stored ?? cf.value,
+          secret: cf.secret,
+        };
+      })
       .filter(cf => cf.label && (cf.value || (editingMeta && cf.secret)));
 
     if (category === 'login') {
       return {
-        username,
-        email,
+        username: merged('username', username),
+        email: merged('email', email),
         ...(password ? {password} : {}),
-        notes,
-        ...(cleanCustom.length > 0 ? {customFields: cleanCustom} : {}),
+        notes: merged('notes', notes),
+        ...(cleanCustom.length > 0 || editingMeta ? {customFields: cleanCustom} : {}),
       };
     }
     if (category === 'card') {
       return {
-        cardholderName,
+        cardholderName: merged('cardholderName', cardholderName),
         ...(cardNumber ? {cardNumber} : {}),
-        expMonth,
-        expYear,
+        expMonth: merged('expMonth', expMonth),
+        expYear: merged('expYear', expYear),
         ...(cvv ? {cvv} : {}),
-        billingZip,
-        billingAddress,
-        notes,
-        ...(cleanCustom.length > 0 ? {customFields: cleanCustom} : {}),
+        billingZip: merged('billingZip', billingZip),
+        billingAddress: merged('billingAddress', billingAddress),
+        notes: merged('notes', notes),
+        ...(cleanCustom.length > 0 || editingMeta ? {customFields: cleanCustom} : {}),
       };
     }
     if (category === 'identity') {
       return {
-        fullName,
-        email,
-        phone,
-        addressLine1,
-        addressLine2,
-        city,
-        state: stateRegion,
-        postalCode,
-        country,
-        company,
-        notes,
-        ...(cleanCustom.length > 0 ? {customFields: cleanCustom} : {}),
+        fullName: merged('fullName', fullName),
+        email: merged('email', email),
+        phone: merged('phone', phone),
+        addressLine1: merged('addressLine1', addressLine1),
+        addressLine2: merged('addressLine2', addressLine2),
+        city: merged('city', city),
+        state: merged('state', stateRegion),
+        postalCode: merged('postalCode', postalCode),
+        country: merged('country', country),
+        company: merged('company', company),
+        notes: merged('notes', notes),
+        ...(cleanCustom.length > 0 || editingMeta ? {customFields: cleanCustom} : {}),
       };
     }
     return {
       ...(notes ? {notes} : {}),
-      ...(cleanCustom.length > 0 ? {customFields: cleanCustom} : {}),
+      ...(cleanCustom.length > 0 || editingMeta ? {customFields: cleanCustom} : {}),
     };
   };
 
@@ -442,7 +459,15 @@ export function VaultSection() {
         .split(',')
         .map(s => s.trim())
         .filter(Boolean);
-      const fields = buildPayloadFields();
+      let storedFields: VaultItemFields | undefined;
+      if (editingMeta) {
+        const full = await host.api<{item: VaultItemFull}>(
+          `/api/vault/items/${encodeURIComponent(editingMeta.id)}?reveal=1`,
+        );
+        if (!full.item?.fields) throw new Error('Could not load the saved Vault item.');
+        storedFields = full.item.fields;
+      }
+      const fields = buildPayloadFields(storedFields);
       if (editingMeta) {
         await host.api(`/api/vault/items/${encodeURIComponent(editingMeta.id)}`, {
           method: 'PUT',
@@ -547,7 +572,7 @@ export function VaultSection() {
         </HStack>
       </HStack>
 
-      {errorMsg ? <Banner variant="error" message={errorMsg} /> : null}
+      {errorMsg ? <Banner status="error" title={errorMsg} /> : null}
 
       <Card padding={4}>
         <VStack gap={3}>
@@ -710,7 +735,7 @@ export function VaultSection() {
           content={
             <LayoutContent>
               <VStack gap={3} padding={4}>
-                {formError ? <Banner variant="error" message={formError} /> : null}
+                {formError ? <Banner status="error" title={formError} /> : null}
 
                 {!editingMeta ? (
                   <SegmentedControl

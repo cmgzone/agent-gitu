@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ProjectGuard } from '../guard/project-guard.js';
 import type { TaskLedger } from '../ledger/task-ledger.js';
+import { invalidateWorkspaceFingerprint } from '../git/git.js';
 
 const execGit = promisify(execFile);
 
@@ -45,6 +46,9 @@ export class CheckpointManager {
   }
 
   async ensureTaskBranch(taskId: string): Promise<{ ok: boolean; branch?: string; message: string }> {
+    // Switching branches rewrites the worktree; a fingerprint memoized before
+    // this call must not survive it.
+    invalidateWorkspaceFingerprint();
     if (!await this.isGitRepo()) {
       return { ok: false, message: 'Not a git repository; checkpoints disabled. Changes are still tracked in the ledger.' };
     }
@@ -117,6 +121,8 @@ export class CheckpointManager {
   async rollback(ref: string): Promise<CheckpointResult> {
     if (!await this.isGitRepo()) return { ok: false, message: 'No git repository.' };
     const result = await this.gitSafe(['reset', '--hard', ref]);
+    // The reset rewrote the worktree, whatever it returned.
+    invalidateWorkspaceFingerprint();
     if (result === undefined) return { ok: false, message: `Rollback to ${ref} failed.` };
     return { ok: true, ref, message: `Rolled back to ${ref.slice(0, 8)}` };
   }

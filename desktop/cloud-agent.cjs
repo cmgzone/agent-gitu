@@ -122,13 +122,21 @@ function createCloudAgentManager(options = {}) {
   let cachedPrefs = null;
 
   function readPrefs() {
-    if (!cachedPrefs) cachedPrefs = loadCloudAgentPrefs(getPrefsPath());
+    if (!cachedPrefs) {
+      // The prefs path depends on the engine state dir, which may not be known
+      // yet when the tray first reads status. Do not latch defaults for it.
+      const prefsPath = getPrefsPath();
+      if (!prefsPath) return loadCloudAgentPrefs(prefsPath);
+      cachedPrefs = loadCloudAgentPrefs(prefsPath);
+    }
     return cachedPrefs;
   }
 
   function writePrefs(patch) {
     const merged = { ...readPrefs(), ...patch };
-    cachedPrefs = saveCloudAgentPrefs(getPrefsPath(), merged);
+    const prefsPath = getPrefsPath();
+    if (!prefsPath) return merged;
+    cachedPrefs = saveCloudAgentPrefs(prefsPath, merged);
     return cachedPrefs;
   }
 

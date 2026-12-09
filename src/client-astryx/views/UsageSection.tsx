@@ -136,7 +136,7 @@ export function UsageSection() {
         />
       </HStack>
 
-      {errorMsg ? <Banner variant="error" message={errorMsg} /> : null}
+      {errorMsg ? <Banner status="error" title={errorMsg} /> : null}
 
       <Card padding={4}>
         <VStack gap={3}>

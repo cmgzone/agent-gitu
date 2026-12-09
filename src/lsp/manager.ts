@@ -226,6 +226,8 @@ export class LspManager {
   private readonly openedDocuments = new WeakMap<LspClient, Set<string>>();
   /** Per-URI serialization chains for document syncs. */
   private readonly syncChains = new Map<string, Promise<string>>();
+  /** Per-server serialization chains for restarts (a crash wakes many queries). */
+  private readonly restartChains = new Map<string, Promise<LspClient>>();
   /** A missing server is installed at most once, even when queries run in parallel. */
   private readonly installPromises = new Map<string, Promise<boolean>>();
   readonly registry: ServerRegistry;
@@ -353,21 +355,33 @@ export class LspManager {
     return client;
   }
 
-  private async restart(serverName: string): Promise<LspClient> {
-    const old = this.clients.get(serverName);
-    if (old) {
-      try {
-        await old.shutdown();
-      } catch {
-        /* already gone */
+  private restart(serverName: string, failed?: LspClient): Promise<LspClient> {
+    // Serialize per server: concurrent queries that all saw the same crashed
+    // client must not each tear down the replacement the previous one started.
+    const prior = this.restartChains.get(serverName) ?? Promise.resolve();
+    const run = prior.catch(() => {}).then(async () => {
+      const current = this.clients.get(serverName);
+      // Another restart already replaced the client we saw fail.
+      if (failed && current && current !== failed) return current;
+      if (current) {
+        try {
+          await current.shutdown();
+        } catch {
+          /* already gone */
+        }
+        if (this.clients.get(serverName) === current) this.clients.delete(serverName);
       }
-      this.clients.delete(serverName);
-    }
-    const config = this.registry.serversList().find((s) => s.name === serverName);
-    if (!config) throw new Error(`LSP server "${serverName}" is no longer registered`);
-    const client = this.makeClient(config);
-    this.clients.set(serverName, client);
-    return client;
+      const config = this.registry.serversList().find((s) => s.name === serverName);
+      if (!config) throw new Error(`LSP server "${serverName}" is no longer registered`);
+      const client = this.makeClient(config);
+      this.clients.set(serverName, client);
+      return client;
+    });
+    this.restartChains.set(serverName, run);
+    void run.catch(() => {}).finally(() => {
+      if (this.restartChains.get(serverName) === run) this.restartChains.delete(serverName);
+    });
+    return run;
   }
 
   private async syncDocument(client: LspClient, file: string, languageId: string): Promise<string> {
@@ -424,7 +438,7 @@ export class LspManager {
       return await fn(client, uri);
     } catch (err) {
       if (!isConnectionError(err as Error)) throw err;
-      const fresh = await this.restart(config.name);
+      const fresh = await this.restart(config.name, client);
       const uri = await this.syncDocument(fresh, file, languageId);
       return fn(fresh, uri);
     }

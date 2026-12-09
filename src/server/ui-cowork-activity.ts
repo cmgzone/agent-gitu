@@ -156,7 +156,7 @@ export const COWORK_CLEAN_ACTIVITY_JS = String.raw`
     return Boolean(label && label !== 'Working on your request…');
   }
   function cwActSyncTracker(cw, progresses, hasOpenReq) {
-    var runKey = ((cw && cw.active) || 'default') + ':' + ((cw && cw.activeThreadId) || 'main');
+    var runKey = ((cw && cw.active) || 'default') + ':' + ((cw && cw.threadId) || 'main');
     if (!cw._actRuns) cw._actRuns = {};
     if (!cw._actCompleted) cw._actCompleted = {};
     var now = Date.now();
@@ -305,7 +305,7 @@ export const COWORK_CLEAN_ACTIVITY_JS = String.raw`
     if(!cw.busy)return '';
     var progresses=(cw.progresses&&cw.progresses.length)?cw.progresses:(cw.progress?[cw.progress]:[]);
     var progress=progresses[0];
-    var runKey = ((cw && cw.active) || 'default') + ':' + ((cw && cw.activeThreadId) || 'main');
+    var runKey = ((cw && cw.active) || 'default') + ':' + ((cw && cw.threadId) || 'main');
     var run = cw._actRuns && cw._actRuns[runKey];
     var priorSteps = run && Array.isArray(run.steps) ? run.steps.length : 0;
     var label = cwActSafeStepLabel(progress, cw, priorSteps);

@@ -195,8 +195,24 @@ export function InboxView({
   const [messages, setMessages] = useState<InboxMessageRecord[]>([]);
   const [activeAgentTurnIds, setActiveAgentTurnIds] = useState<string[]>([]);
   const [watchingNow, setWatchingNow] = useState(false);
-  const [privateWhisper, setPrivateWhisper] = useState(false);
-  const [draft, setDraft] = useState('');
+  // Drafts and the whisper toggle belong to a room, not to the whole Inbox:
+  // switching rooms used to carry half-written text (and whisper mode) into
+  // the next conversation.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [whispers, setWhispers] = useState<Record<string, boolean>>({});
+  const draftKey = selectedRoomId;
+  const draft = drafts[draftKey] ?? '';
+  const privateWhisper = whispers[draftKey] ?? false;
+  const setDraft = (value: string | ((prev: string) => string)): void =>
+    setDrafts((prev) => {
+      const next = typeof value === 'function' ? value(prev[draftKey] ?? '') : value;
+      return { ...prev, [draftKey]: next };
+    });
+  const setPrivateWhisper = (value: boolean | ((prev: boolean) => boolean)): void =>
+    setWhispers((prev) => {
+      const next = typeof value === 'function' ? value(prev[draftKey] ?? false) : value;
+      return { ...prev, [draftKey]: next };
+    });
   const [sending, setSending] = useState(false);
 
   const [workspaceDrawerOpen, setWorkspaceDrawerOpen] = useState(false);
@@ -234,12 +250,18 @@ export function InboxView({
 
   const selectedRoomIdRef = useRef(selectedRoomId);
   selectedRoomIdRef.current = selectedRoomId;
+  // Room membership PATCHes send whole arrays: two quick toggles computed
+  // from the same stale snapshot would make the second undo the first. Queue
+  // per room and always compute from the latest loaded state.
+  const latestStateRef = useRef<InboxStateResponse | null>(null);
+  const roomPatchQueues = useRef(new Map<string, Promise<void>>());
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
 
   const loadState = useCallback(async () => {
     try {
       const data = await inboxFetch<InboxStateResponse>('/api/inbox/state');
+      latestStateRef.current = data;
       setState(data);
       setError(null);
       setSelectedRoomId((prev) => {
@@ -266,6 +288,9 @@ export function InboxView({
         activeAgentTurnIds?: string[];
         watching?: boolean;
       }>(`/api/inbox/rooms/${encodeURIComponent(roomId)}/messages`);
+      // A slow response for the previous room must not overwrite the room the
+      // user is now looking at.
+      if (selectedRoomIdRef.current !== roomId) return;
       setMessages(data.messages);
       setActiveAgentTurnIds(Array.isArray(data.activeAgentTurnIds) ? data.activeAgentTurnIds : []);
       setWatchingNow(Boolean(data.watching));
@@ -285,6 +310,7 @@ export function InboxView({
       const data = await inboxFetch<InboxWorkspaceResponse>(
         `/api/inbox/rooms/${encodeURIComponent(roomId)}/workspace`,
       );
+      if (selectedRoomIdRef.current !== roomId) return;
       setRoomNotes(data.notes ?? []);
       setRoomTasks(data.tasks ?? []);
     } catch {
@@ -299,6 +325,14 @@ export function InboxView({
   }, [loadState]);
 
   useEffect(() => {
+    // Clear the previous room's content immediately; otherwise its messages,
+    // notes and tasks stay on screen while the new room is loading.
+    setMessages([]);
+    setActiveAgentTurnIds([]);
+    setWatchingNow(false);
+    setRoomNotes([]);
+    setRoomTasks([]);
+    setWorkspaceLoading(Boolean(selectedRoomId));
     void loadMessages(selectedRoomId);
     void loadWorkspace(selectedRoomId);
   }, [selectedRoomId, loadMessages, loadWorkspace]);
@@ -685,35 +719,50 @@ export function InboxView({
     window.location.assign('/');
   };
 
-  const handleToggleRoomAgent = async (room: InboxRoomRecord, agentId: string, enabled: boolean) => {
-    const next = enabled
-      ? [...new Set([...room.activeAgentIds, agentId])]
-      : room.activeAgentIds.filter((id) => id !== agentId);
-    try {
-      await inboxFetch(`/api/inbox/rooms/${encodeURIComponent(room.id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ activeAgentIds: next }),
+  const patchRoom = (roomId: string, patch: (room: InboxRoomRecord) => Record<string, unknown>, failure: string): Promise<void> => {
+    const previous = roomPatchQueues.current.get(roomId) ?? Promise.resolve();
+    const next = previous
+      .then(async () => {
+        const current = latestStateRef.current?.rooms.find((r) => r.id === roomId);
+        if (!current) return;
+        try {
+          await inboxFetch(`/api/inbox/rooms/${encodeURIComponent(roomId)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(patch(current)),
+          });
+          await loadState();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : failure);
+        }
+      })
+      .finally(() => {
+        if (roomPatchQueues.current.get(roomId) === next) roomPatchQueues.current.delete(roomId);
       });
-      await loadState();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update room agents.');
-    }
+    roomPatchQueues.current.set(roomId, next);
+    return next;
   };
 
-  const handleToggleRoomMember = async (room: InboxRoomRecord, memberId: string, enabled: boolean) => {
-    const next = enabled
-      ? [...new Set([...room.memberIds, memberId])]
-      : room.memberIds.filter((id) => id !== memberId);
-    try {
-      await inboxFetch(`/api/inbox/rooms/${encodeURIComponent(room.id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ memberIds: next }),
-      });
-      await loadState();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update room members.');
-    }
-  };
+  const handleToggleRoomAgent = (room: InboxRoomRecord, agentId: string, enabled: boolean) =>
+    patchRoom(
+      room.id,
+      (current) => ({
+        activeAgentIds: enabled
+          ? [...new Set([...current.activeAgentIds, agentId])]
+          : current.activeAgentIds.filter((id) => id !== agentId),
+      }),
+      'Could not update room agents.',
+    );
+
+  const handleToggleRoomMember = (room: InboxRoomRecord, memberId: string, enabled: boolean) =>
+    patchRoom(
+      room.id,
+      (current) => ({
+        memberIds: enabled
+          ? [...new Set([...current.memberIds, memberId])]
+          : current.memberIds.filter((id) => id !== memberId),
+      }),
+      'Could not update room members.',
+    );
 
   const handleUpdateRoomTrigger = async (room: InboxRoomRecord, mode: InboxTriggerMode) => {
     try {
@@ -1213,16 +1262,20 @@ export function InboxView({
                 ) : (
                   <List density="compact" hasDividers edge="flush">
                     {state.invites.map((inv) => {
-                      const active = !inv.revokedAt && inv.usedCount < inv.maxUses;
+                      // An invite past expiresAt is dead even before anyone
+                      // revokes it: showing Active offered a Copy link that
+                      // could not be redeemed.
+                      const expired = Boolean(inv.expiresAt) && Date.parse(inv.expiresAt!) <= Date.now();
+                      const active = !inv.revokedAt && !expired && inv.usedCount < inv.maxUses;
                       return (
                         <ListItem
                           key={inv.id}
                           label={inv.label || inv.targetEmail || `Invite (${inv.scopeType})`}
-                          description={`${inv.pikpamInviteUrl || 'Local invite'} · Used ${inv.usedCount}/${inv.maxUses} · Policy: ${inv.toolPolicy}`}
+                          description={`${inv.pikpamInviteUrl || 'Local invite'} · Used ${inv.usedCount}/${inv.maxUses} · Policy: ${inv.toolPolicy}${expired ? ' · Expired' : ''}`}
                           startContent={
                             <StatusDot
                               variant={active ? 'success' : 'neutral'}
-                              label={active ? 'Active' : 'Closed'}
+                              label={active ? 'Active' : expired && !inv.revokedAt ? 'Expired' : 'Closed'}
                             />
                           }
                           endContent={
@@ -1255,36 +1308,59 @@ export function InboxView({
           </VStack>
         ) : !selectedRoom ? (
           <Center width="100%" height="100%" className="gitu-inbox-hero">
-            <VStack gap={4} hAlign="center" maxWidth={480}>
-              <AppIcon icon={Users} size="lg" color="accent" />
-              <VStack gap={1} hAlign="center">
-                <Heading level={2}>Your shared inbox, in one place</Heading>
-                <Text color="secondary" justify="center">
-                  {isOwner
-                    ? 'Collaborate with invited humans and your AI teammates inside shared rooms with clear tool permissions.'
-                    : 'No rooms have been assigned to your account yet.'}
-                </Text>
+            {error && !state ? (
+              // A failed initial load used to land here as if there were no
+              // rooms, hiding the reason from the user.
+              <VStack gap={4} hAlign="center" maxWidth={480}>
+                <AppIcon icon={Users} size="lg" color="accent" />
+                <VStack gap={1} hAlign="center">
+                  <Heading level={2}>Inbox could not load</Heading>
+                  <Text color="secondary" justify="center">
+                    {error}
+                  </Text>
+                </VStack>
+                <Button
+                  label="Retry"
+                  variant="primary"
+                  onClick={() => {
+                    setError(null);
+                    setLoading(true);
+                    void loadState();
+                  }}
+                />
               </VStack>
-              {isOwner ? (
-                <HStack gap={2} wrap="wrap" hAlign="center">
-                  <Button
-                    label="New room"
-                    variant="primary"
-                    icon={<AppIcon icon={Plus} size="sm" />}
-                    onClick={() => setNewRoomOpen(true)}
-                  />
-                  <Button
-                    label="Invite human"
-                    variant="secondary"
-                    icon={<AppIcon icon={Link2} size="sm" />}
-                    onClick={() => {
-                      setLatestInviteUrl('');
-                      setInviteOpen(true);
-                    }}
-                  />
-                </HStack>
-              ) : null}
-            </VStack>
+            ) : (
+              <VStack gap={4} hAlign="center" maxWidth={480}>
+                <AppIcon icon={Users} size="lg" color="accent" />
+                <VStack gap={1} hAlign="center">
+                  <Heading level={2}>Your shared inbox, in one place</Heading>
+                  <Text color="secondary" justify="center">
+                    {isOwner
+                      ? 'Collaborate with invited humans and your AI teammates inside shared rooms with clear tool permissions.'
+                      : 'No rooms have been assigned to your account yet.'}
+                  </Text>
+                </VStack>
+                {isOwner ? (
+                  <HStack gap={2} wrap="wrap" hAlign="center">
+                    <Button
+                      label="New room"
+                      variant="primary"
+                      icon={<AppIcon icon={Plus} size="sm" />}
+                      onClick={() => setNewRoomOpen(true)}
+                    />
+                    <Button
+                      label="Invite human"
+                      variant="secondary"
+                      icon={<AppIcon icon={Link2} size="sm" />}
+                      onClick={() => {
+                        setLatestInviteUrl('');
+                        setInviteOpen(true);
+                      }}
+                    />
+                  </HStack>
+                ) : null}
+              </VStack>
+            )}
           </Center>
         ) : (
           <>

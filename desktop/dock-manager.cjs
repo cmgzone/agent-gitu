@@ -306,12 +306,22 @@ function createDockManager(options = {}) {
   const chatFileUrl = pathToFileURL(path.join(__dirname, 'quick-chat.html')).href;
 
   function readPrefs() {
-    if (!prefs) prefs = loadDockPrefs(getPrefsPath());
+    if (!prefs) {
+      // The engine (and its state directory) may not exist yet when the tray is
+      // first drawn. Never cache defaults for an empty path: re-read once the
+      // real per-user prefs file becomes available.
+      const prefsPath = getPrefsPath();
+      if (!prefsPath) return normalizePrefs(null);
+      prefs = loadDockPrefs(prefsPath);
+    }
     return prefs;
   }
 
   function writePrefs(patch) {
-    prefs = saveDockPrefs(getPrefsPath(), { ...readPrefs(), ...patch });
+    const prefsPath = getPrefsPath();
+    const merged = { ...readPrefs(), ...patch };
+    if (!prefsPath) return normalizePrefs(merged);
+    prefs = saveDockPrefs(prefsPath, merged);
     onChange(getStatus());
     broadcastState();
     return prefs;

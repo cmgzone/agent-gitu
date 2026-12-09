@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { Client } from 'ssh2';
 import { loadStoredKeys, removeStoredKey, setStoredKey } from '../llm/keys.js';
@@ -153,7 +154,7 @@ export class SshConnectionRegistry {
     const connected = await openSsh({ ...target, hostFingerprint }, password);
     connected.end();
     const existing = this.list().find((profile) => profile.host === target.host && profile.port === target.port && profile.username === target.username);
-    const id = existing?.id ?? `ssh-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e5).toString(36)}`;
+    const id = existing?.id ?? `ssh-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
     const now = new Date().toISOString();
     const profile: SshConnectionProfile = { id, label, ...target, hostFingerprint, computerQuotaRoot: input.computerQuotaRoot === undefined ? existing?.computerQuotaRoot : computerQuotaRoot || undefined, createdAt: existing?.createdAt ?? now, updatedAt: now };
     const profiles = this.list().filter((item) => item.id !== id).map(({ hasCredential: _hasCredential, ...item }) => item);

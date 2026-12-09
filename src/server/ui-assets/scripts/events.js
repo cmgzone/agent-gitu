@@ -17,7 +17,9 @@
       if (!sess || !sess.nodes) return;
       try {
         var exchange=JSON.parse(text.slice(10)),row=document.createElement('div');row.className='live-chat-exchange';
-        row.innerHTML='<small>'+esc(exchange.role==='user'?'You · Live conversation':'Agent Gitu · Live conversation')+'</small>'+md(String(exchange.content||''));
+        var content=String(exchange.content||'');
+        var rendered=typeof renderResponseText==='function'?renderResponseText(content):esc(content);
+        row.innerHTML='<small>'+esc(exchange.role==='user'?'You · Live conversation':'Agent Gitu · Live conversation')+'</small>'+rendered;
         insertTimelineNode(sess,row,ev.t);stickScroll(stream);return;
       } catch { return; }
     }

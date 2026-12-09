@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ensureGituHome } from '../workspace/home.js';
@@ -59,7 +60,7 @@ export class PendingSkillStore {
    *  is preserved for the audit trail. */
   add(input: { kind: 'create' | 'update'; name: string; description?: string; instructions?: string; agentName?: string }): PendingSkillChange {
     const change: PendingSkillChange = {
-      id: `psk-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`,
+      id: `psk-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
       kind: input.kind,
       name: input.name,
       ...(input.description ? { description: input.description } : {}),
@@ -77,7 +78,7 @@ export class PendingSkillStore {
   /** Stage a reviewed-on-disk skill directory (Teacher Mode). */
   addStaged(input: { name: string; description: string; stagedPath: string; agentName?: string; source?: string }): PendingSkillChange {
     const change: PendingSkillChange = {
-      id: `psk-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`,
+      id: `psk-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
       kind: 'create',
       name: input.name,
       description: input.description,

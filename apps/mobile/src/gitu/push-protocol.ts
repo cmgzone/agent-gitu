@@ -52,6 +52,12 @@ export const PUSH_BRIDGE_JS = String.raw`
     delete pending[message.id]; clearTimeout(request.timer);
     if (message.error) request.reject(new Error(message.error)); else request.resolve(message.result);
   };
+  // A navigation destroys this bridge: settle its in-flight requests instead of
+  // leaving their promises pending forever.
+  if (window.addEventListener) window.addEventListener('pagehide', function () {
+    for (var id in pending) { var request = pending[id]; clearTimeout(request.timer); request.reject(new Error('The page navigated before the notification request finished.')); }
+    pending = {};
+  });
   async function api(method, device, test) {
     var url = '/api/mobile/push' + (test ? '/test' : '') + (method === 'GET' ? '?deviceId=' + encodeURIComponent(device.deviceId) : '');
     var response = await fetch(url, { method: method, credentials: 'same-origin', headers: { 'content-type': 'application/json' },

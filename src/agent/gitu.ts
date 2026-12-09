@@ -11,7 +11,7 @@ import { parentReverifyCriterion, type OracleRunner } from '../evidence/reverify
 import { bindCriterionVerification, inspectVerificationCommand } from '../evidence/verification-command.js';
 import { MissionGraph } from '../execution/mission.js';
 import { Executor } from '../executor/executor.js';
-import { generateSmartCommitMessage, getWorkspaceFingerprint, gitExec, gitInfo } from '../git/git.js';
+import { generateSmartCommitMessage, getWorkspaceFingerprint, gitExec, gitInfo, runWithFingerprintScope } from '../git/git.js';
 import { ProjectGuard, ProjectGuardError } from '../guard/project-guard.js';
 import { TaskLedger } from '../ledger/task-ledger.js';
 import { DEFAULT_LOOP_POLICY, LoopDetector } from '../loop/loop-detector.js';
@@ -71,6 +71,7 @@ import { validateSpecialistEvidence } from './specialist-evidence.js';
 import { VERIFIER_AGENT, buildVerifierContract, verdictForFinding } from './findings.js';
 import {
   RecoveryRisk,
+  type AcceptanceCriterion,
   type CompletionReport,
   type ContextPack,
   type CriterionEvidenceType,
@@ -452,7 +453,14 @@ export class Gitu {
     this.config.onCodingEvent?.({ type: 'reasoning', text: trimmed.length > 4000 ? `…${trimmed.slice(-4000)}` : trimmed });
   }
 
-  async run(goal: string): Promise<GituRunResult> {
+  run(goal: string): Promise<GituRunResult> {
+    // One fingerprint memo per run: repeated verification of the same
+    // workspace is reused within the run and dropped after every tool call,
+    // and nothing survives into the next run.
+    return runWithFingerprintScope(() => this.runInner(goal));
+  }
+
+  private async runInner(goal: string): Promise<GituRunResult> {
     const { cwd } = this.config;
     /**
      * Re-read at every decision. The user's saved access choice is the only
@@ -476,6 +484,8 @@ export class Gitu {
       }),
       {
         onWait: (delay) => this.emit(`recover  Model temporarily unavailable. Waiting ${Math.ceil(delay / 1000)}s…`),
+        onGiveUp: ({ attempt }) =>
+          this.emit(`recover  Model still unavailable after ${attempt} attempt(s). Stopping this turn so the saved task can resume later.`),
       },
     );
 
@@ -950,27 +960,36 @@ export class Gitu {
         // candidates; only strong duplicates merge; possible duplicates and
         // possible contradictions are flagged (advisory). Embedding failure
         // degrades silently to the lexical path.
-        try {
-          memory.setEmbedder(resolveEmbedder());
-          const consolidation = await memory.consolidateSemantic({ scope: guard.lock.name, maxPool: 40 });
-          if (consolidation.merged.length > 0) {
-            this.emit(`memory   semantic consolidation merged ${consolidation.merged.length} duplicate group(s)`);
+        // Semantic consolidation and decay are advisory: with an embeddings
+        // endpoint they cost HTTP round trips, so they never gate intake. The
+        // embedder itself is still installed synchronously (retrieval uses it).
+        const embedder = resolveEmbedder();
+        memory.setEmbedder(embedder);
+        const maintainMemory = async (): Promise<void> => {
+          try {
+            const consolidation = await memory.consolidateSemantic({ scope: guard.lock.name, maxPool: 40 });
+            if (consolidation.merged.length > 0) {
+              this.emit(`memory   semantic consolidation merged ${consolidation.merged.length} duplicate group(s)`);
+            }
+            for (const flag of consolidation.flagged.filter((f) => f.relationship === 'possible-contradiction').slice(0, 3)) {
+              this.emit(`memory   possible contradiction flagged (${flag.relationship}, score ${flag.hybrid.toFixed(2)}) — advisory, needs evaluation`);
+            }
+          } catch {
+            /* consolidation is advisory — memory keeps working without it */
           }
-          for (const flag of consolidation.flagged.filter((f) => f.relationship === 'possible-contradiction').slice(0, 3)) {
-            this.emit(`memory   possible contradiction flagged (${flag.relationship}, score ${flag.hybrid.toFixed(2)}) — advisory, needs evaluation`);
+          // Conservative decay (review Phase 7): archive stale, never-used,
+          // low-confidence observations so memory.json stays meaningful for the
+          // project's lifetime. Decisions/constraints/lessons never decay.
+          try {
+            const decayed = memory.decay();
+            if (decayed.length > 0) this.emit(`memory   decayed ${decayed.length} stale memory(ies) to archived`);
+          } catch {
+            /* decay is advisory */
           }
-        } catch {
-          /* consolidation is advisory — memory keeps working without it */
-        }
-        // Conservative decay (review Phase 7): archive stale, never-used,
-        // low-confidence observations so memory.json stays meaningful for the
-        // project's lifetime. Decisions/constraints/lessons never decay.
-        try {
-          const decayed = memory.decay();
-          if (decayed.length > 0) this.emit(`memory   decayed ${decayed.length} stale memory(ies) to archived`);
-        } catch {
-          /* decay is advisory */
-        }
+        };
+        // Without an embedder this is a fast lexical pass; keep it ordered.
+        if (embedder) void maintainMemory();
+        else await maintainMemory();
         // Retrieval sees the criteria and their pinned verification commands,
         // not just the one-line goal — they name concrete APIs/files the goal
         // wording often omits.
@@ -992,7 +1011,13 @@ export class Gitu {
           }
         }
         if (!pack) {
-          const hybrid = await context.buildPackHybrid(activeGoal, contextBudget, retrievalTexts, resolveEmbedder());
+          // Only a bounded slice of files is embedded before the first model
+          // call; the rest warms in the background when the index outlives this
+          // run (a watched server index), so a cold repo does not stall intake.
+          const hybrid = await context.buildPackHybrid(activeGoal, contextBudget, retrievalTexts, resolveEmbedder(), {
+            foregroundEmbedBudget: 32,
+            warmRemainder: Boolean(this.config.index),
+          });
           pack = hybrid.pack;
           semantic = hybrid.semantic;
         }
@@ -1168,10 +1193,16 @@ export class Gitu {
           role: 'user',
           content: `User request (chat mode — answer directly and helpfully without tools or action JSON envelopes; you may include fenced output suggestions, output form, or output ui blocks when clickable choices or structured UI help): ${activeGoal}`,
         });
+        // Chat mode used to call the model with no signal, so Stop could not
+        // cancel the stream. Mirror the native and loop paths: a per-run
+        // controller that stop() aborts.
+        this.abortController = new AbortController();
+        if (this.aborted) this.abortController.abort();
         const reply = await llm.completeStream(
           messages,
           {
             effort: effortPlan.llmEffort ?? this.config.effort,
+            signal: this.abortController.signal,
             onReasoningDelta: (delta: string) => this.emit(`activity reasoning-delta ${JSON.stringify(delta)}`),
             onStreamReset: () => this.emit('activity reasoning-reset'),
             onActivity: (activity: LlmActivityEvent) => {
@@ -3748,9 +3779,31 @@ export class Gitu {
                 this.emit(`browser action serialized — one state-changing operation at a time`);
               }
               const currentFp = await getWorkspaceFingerprint(guard.activeWritableRoot);
+              const validImage = (img: unknown): img is string =>
+                typeof img === 'string' && /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]{200,}$/.test(img);
               const parts: string[] = [];
+              let unpersisted = false;
               for (const [i, o] of outcomes.entries()) {
                 if (!o) { parts.push(`[${i + 1}] (not executed)`); continue; }
+                // The serial path treats these outcomes as stop signals. A batch
+                // cannot un-run its already-started siblings, but it must still
+                // surface the denial/loop verdict instead of continuing as if
+                // the call had been an ordinary failure.
+                if (o.blockedByLoop) {
+                  memory.add({
+                    type: 'failure',
+                    claim: `Repeated failure on ${o.record.paramsSummary}: ${action.calls[i]?.reason ?? ''}`,
+                    scope: guard.lock.name,
+                    confidence: 0.8,
+                  });
+                  parts.push(`[${i + 1}] ${o.record.paramsSummary} → error\n${o.result.output}\nThis method is exhausted, not the whole task. Inspect the cause and try a different authorized method; do not repeat this unchanged call or evade a permission denial.`);
+                  continue;
+                }
+                if (o.deniedByPolicy) {
+                  parts.push(`[${i + 1}] ${o.record.paramsSummary} → denied\n${o.result.output}`);
+                  continue;
+                }
+                if (o.result.errorSignature === 'write-not-persisted') unpersisted = true;
                 let evidenceNote = '';
                 if (o.record.tool === 'run_command') {
                   const params = action.calls[i]?.params ?? {};
@@ -3782,7 +3835,40 @@ export class Gitu {
                   : undefined;
                 parts.push(`[${i + 1}] ${o.record.paramsSummary} → ${o.result.ok ? 'success' : 'error'}\n${formatToolOutput(o.record.tool, rawOutput, DEFAULT_MAX_TOOL_OUTPUT_CHARS, refPath)}${evidenceNote}`);
               }
-              observe(`PARALLEL RESULTS:\n${parts.join('\n\n')}`);
+              let parallelText = `PARALLEL RESULTS:\n${parts.join('\n\n')}`;
+              if (unpersisted) {
+                parallelText += `\n\nHARD STOP: a workspace mutation was not persisted in the active writable target (${guard.activeWritableRoot}). Do not retry a different file path; repair the session workspace authority, then resume.`;
+              }
+              // A screenshot batched through `parallel` is still a visual look:
+              // deliver it exactly as the serial tool path does, otherwise the
+              // visual gate passes while the model never sees the image.
+              const images = outcomes
+                .map((o) => o?.result.image)
+                .filter((img): img is string => validImage(img) && Boolean(this.config.supportsImages));
+              const undelivered = outcomes.filter((o) => o?.result.image && !(validImage(o.result.image) && this.config.supportsImages)).length;
+              if (undelivered > 0) {
+                parallelText += `\n(${undelivered} screenshot(s) captured but not deliverable to the current model${this.config.supportsImages ? ' (invalid image data)' : ' (no image support)'}; they are visible in the desktop Browser panel.)`;
+              }
+              if (images.length > 0) {
+                const dropped = stripStaleImages(messages, KEEP_RECENT_SCREENSHOTS, prefixEnd, (m) =>
+                  isDurableVisualReferenceMessage(m, rehydratedVisuals),
+                );
+                if (dropped > 0) this.emit(`image    dropped ${dropped} stale screenshot(s) from model context`);
+                for (const img of images) telemetry.noteScreenshot(img.length - img.indexOf(',') - 1);
+                observe([
+                  { type: 'text', text: parallelText },
+                  ...images.map((url): LlmContentPart => ({ type: 'image_url', image_url: { url } })),
+                ]);
+                this.emit(`image    ${images.length} visual result(s) attached to model context`);
+              } else {
+                observe(parallelText);
+              }
+              if (unpersisted) {
+                ledger.addBlocker(`Workspace mutation was not persisted in the active writable target (${guard.activeWritableRoot}); execution stopped before claiming any file change.`);
+                exitReason = 'blocked';
+                this.emit('blocked  WRITE_NOT_PERSISTED — canonical workspace verification failed');
+                break mainLoop;
+              }
               break;
             }
             case 'report_finding': {
@@ -4118,6 +4204,8 @@ export class Gitu {
                   });
                   return { passed: out.result.ok, output: out.result.output, exitCode: out.result.exitCode };
                 };
+                const priorCriterionIds = new Set(activeWorkPhase.priorCriterionIds);
+                const currentPhaseCriteria = ledger.data.acceptanceCriteria.filter((criterion) => !priorCriterionIds.has(criterion.id));
                 for (let j = 0; j < results.length; j++) {
                   const r = results[j]!;
                   const specs = runTasks[j]?.criteria ?? [];
@@ -4126,13 +4214,33 @@ export class Gitu {
                     verification: typeof spec === 'object' ? spec.verification : undefined,
                     evidenceType: typeof spec === 'object' ? spec.evidenceType : undefined,
                   }));
+                  // Specialist ids are local to the delegated contract. Resolve
+                  // them to THIS phase's criteria by contract text before ever
+                  // touching a bare `ac-N` id: in a follow-up phase that id
+                  // belongs to an older criterion and must not be rewritten.
+                  const localCriterion = (localId: string): AcceptanceCriterion | undefined => {
+                    const match = /^ac-(\d+)$/.exec(localId);
+                    if (!match) {
+                      return currentPhaseCriteria.find((criterion) => criterion.id === localId)
+                        ?? ledger.data.acceptanceCriteria.find((criterion) => criterion.id === localId);
+                    }
+                    const index = Number(match[1]) - 1;
+                    const spec = specs[index];
+                    const text = typeof spec === 'string' ? spec : spec?.text;
+                    if (text) {
+                      const normalized = text.trim().replace(/\s+/g, ' ').toLowerCase();
+                      return currentPhaseCriteria.find((criterion) => criterion.text.trim().replace(/\s+/g, ' ').toLowerCase() === normalized);
+                    }
+                    return currentPhaseCriteria[index];
+                  };
                   const verdict = validateSpecialistEvidence(r.evidenceReport, expected);
                   if (verdict.rejected.length > 0) specialistOrVerificationUncertain = true;
                   for (const a of verdict.accepted) {
-                    const mainCriterion = ledger.data.acceptanceCriteria.find((c) => c.id === a.criterionId);
+                    const mainCriterion = localCriterion(a.criterionId);
                     if (!mainCriterion) {
-                      validationLines.push(`  ✗ ${a.criterionId}: main ledger has no criterion ${a.criterionId} to attach specialist evidence to`);
-                      this.emit(`delegate-claim ${r.agent} ${a.criterionId}: REJECTED — no matching criterion in the main ledger`);
+                      specialistOrVerificationUncertain = true;
+                      validationLines.push(`  ✗ ${a.criterionId}: delegated criterion does not match any criterion in the main ledger's current phase`);
+                      this.emit(`delegate-claim ${r.agent} ${a.criterionId}: REJECTED — no matching criterion in the current phase`);
                       continue;
                     }
                     const currentFp = await getWorkspaceFingerprint(guard.activeWritableRoot);
@@ -4186,7 +4294,7 @@ export class Gitu {
                         workspaceFingerprint: currentFp,
                       });
                       ledger.save();
-                      const link = evidence.link(ledger.data, a.criterionId, ev.id, currentFp);
+                      const link = evidence.link(ledger.data, mainCriterion.id, ev.id, currentFp);
                       ledger.save();
                       if (link.ok) {
                         validationLines.push(`  ✓ ${a.criterionId} backed by ${a.evidenceId} (${a.evidence.command ?? a.evidence.id}) via ${r.agent}`);

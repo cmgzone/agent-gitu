@@ -404,7 +404,11 @@ export function evaluateAuthority(input: ChiefInput, policy: AuthorityPolicy): C
   const { request } = input;
   if (request.kind === 'approval') {
     const command = approvalCommand(request.request.summary);
-    if (command && policy.approvals.routineCommands.some((pattern) => matches(pattern, command))) {
+    // Prefix patterns only describe a single routine command. Chaining, pipes,
+    // redirection, command substitution or newlines make the appended command
+    // part of the same approval, so never auto-approve a compound shell line.
+    const compound = command !== undefined && /[;&|<>`\n\r]|\$\(/.test(command);
+    if (command && !compound && policy.approvals.routineCommands.some((pattern) => matches(pattern, command))) {
       return { action: 'approve', reason: `routine command under this session's authority policy: ${command}` };
     }
     return { action: 'escalate', reason: `not a routine action under the authority policy (${request.request.why || request.request.tool})` };

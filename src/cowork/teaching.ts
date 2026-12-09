@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { LlmContentPart, LlmMessage } from '../llm/llm.js';
@@ -174,7 +175,7 @@ export class TeachingRecorder {
 
   start(agentId: string, title: string): TeachingEpisode {
     if (this.episodes.has(agentId)) throw new Error('A demonstration is already being recorded for this teammate.');
-    const id = `teach-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`;
+    const id = `teach-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
     const episode: TeachingEpisode = {
       id,
       agentId,

@@ -41,14 +41,21 @@ function canonicalPath(p: string): string {
 }
 
 /** A target path matches a scope entry when it is the entry, lives under it,
- *  or the entry names the target's basename (users say "llm.ts", not the
- *  full path). Matching is segment-aware: substring-comparing raw strings
- *  let "src/./x" bypass a deny of "src/x" and made an allow entry "src"
- *  match "src-anything/file.ts". */
-function pathMatchesScope(normalizedTarget: string, scopeEntry: string): boolean {
-  const targetSegments = `/${canonicalPath(normalizedTarget)}/`;
-  const entrySegments = `/${canonicalPath(scopeEntry)}/`;
-  return targetSegments.startsWith(entrySegments) || targetSegments.includes(entrySegments);
+ *  or ends with it (users say "llm.ts", not the full path). Matching is
+ *  segment-aware: substring-comparing raw strings let "src/./x" bypass a deny
+ *  of "src/x" and made an allow entry "src" match "src-anything/file.ts".
+ *  `anySegment` is for deny lists only, where a broader match is safer: an
+ *  allowed "src" must not admit "vendor/src/...", but a denied
+ *  "node_modules" should still cover a nested one. */
+function pathMatchesScope(normalizedTarget: string, scopeEntry: string, opts: { anySegment?: boolean } = {}): boolean {
+  const target = canonicalPath(normalizedTarget);
+  const entry = canonicalPath(scopeEntry);
+  if (!entry) return false;
+  const targetSegments = `/${target}/`;
+  const entrySegments = `/${entry}/`;
+  if (targetSegments.startsWith(entrySegments)) return true;
+  if (target === entry || target.endsWith(`/${entry}`)) return true;
+  return Boolean(opts.anySegment) && targetSegments.includes(entrySegments);
 }
 
 function evaluateStructured(
@@ -76,7 +83,7 @@ function evaluateStructured(
       if (tool !== 'write_file' && tool !== 'apply_edit' && tool !== 'create_document') return { allowed: true };
       const target = normalizePath(String(params['path'] ?? ''));
       const denied = constraint.deny ?? [];
-      if (denied.some((entry) => entry && pathMatchesScope(target, entry))) {
+      if (denied.some((entry) => entry && pathMatchesScope(target, entry, { anySegment: true }))) {
         return deny(`prohibits modifying "${params['path']}"`);
       }
       return { allowed: true };

@@ -56,7 +56,7 @@ describe('shared task recovery', () => {
     expect(completionDisposition(false, true)).toBe('waiting');
   });
 
-  it('preserves the same request through more than eight transient failures', async () => {
+  it('preserves the same request through more than eight transient failures when unbounded', async () => {
     let calls = 0;
     const messages = [{ role: 'user' as const, content: 'Continue from the saved tool result' }];
     const delays: number[] = [];
@@ -65,11 +65,44 @@ describe('shared task recovery', () => {
       complete: async input => { expect(input).toBe(messages); if (++calls < 11) throw new LlmError('503', { kind: 'provider_unavailable' }); return 'done'; },
       completeStream: async () => '',
     };
-    const result = await recoveringLlm(client, { sleep: async ms => { delays.push(ms); } }).complete(messages);
+    const result = await recoveringLlm(client, { sleep: async ms => { delays.push(ms); }, maxAttempts: Infinity, maxTotalWaitMs: Infinity }).complete(messages);
     expect(result).toBe('done');
     expect(calls).toBe(11);
     expect(delays).toHaveLength(10);
     expect(delays.at(-1)).toBe(300_000);
+  });
+
+  it('gives up after a bounded wait instead of retrying an outage forever', async () => {
+    let calls = 0;
+    const client: LlmClient = {
+      name: 'bounded',
+      complete: async () => { calls++; throw new LlmError('503', { kind: 'provider_unavailable' }); },
+      completeStream: async () => '',
+    };
+    const delays: number[] = [];
+    const gaveUp: { attempt: number; delayMs: number }[] = [];
+    await expect(
+      recoveringLlm(client, { sleep: async ms => { delays.push(ms); }, onGiveUp: ({ attempt, delayMs }) => gaveUp.push({ attempt, delayMs }) }).complete([]),
+    ).rejects.toThrow('503');
+    expect(calls).toBe(4);
+    expect(delays).toEqual([15_000, 30_000, 60_000]);
+    expect(gaveUp).toEqual([{ attempt: 4, delayMs: 120_000 }]);
+  });
+
+  it('stops waiting when the next backoff would exceed the total budget', async () => {
+    let calls = 0;
+    const client: LlmClient = {
+      name: 'budget',
+      complete: async () => { calls++; throw new LlmError('503', { kind: 'provider_unavailable' }); },
+      completeStream: async () => '',
+    };
+    const delays: number[] = [];
+    await expect(
+      recoveringLlm(client, { sleep: async ms => { delays.push(ms); }, maxAttempts: Infinity, maxTotalWaitMs: 40_000 }).complete([]),
+    ).rejects.toThrow('503');
+    // 15s fits, 30s would push the total to 45s.
+    expect(delays).toEqual([15_000]);
+    expect(calls).toBe(2);
   });
 
   it('cancels an automatic provider retry immediately on Stop', async () => {

@@ -115,10 +115,18 @@ Providers:
 function askApproval(question: string): Promise<boolean> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   return new Promise((resolve) => {
+    let answered = false;
     // stdin EOF (piped script, CI) closes readline without invoking the
     // question callback — resolve with the safe default instead of hanging.
-    rl.on('close', () => resolve(false));
+    rl.on('close', () => {
+      if (!answered) {
+        answered = true;
+        resolve(false);
+      }
+    });
     rl.question(question, (answer) => {
+      if (answered) return;
+      answered = true;
       rl.close();
       resolve(/^y(es)?$/i.test(answer.trim()));
     });
@@ -128,8 +136,16 @@ function askApproval(question: string): Promise<boolean> {
 function askLine(question: string): Promise<string> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   return new Promise((resolve) => {
-    rl.on('close', () => resolve(''));
+    let answered = false;
+    rl.on('close', () => {
+      if (!answered) {
+        answered = true;
+        resolve('');
+      }
+    });
     rl.question(question, (answer) => {
+      if (answered) return;
+      answered = true;
       rl.close();
       resolve(answer.trim());
     });

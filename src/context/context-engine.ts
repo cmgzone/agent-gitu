@@ -252,13 +252,27 @@ export class ContextEngine {
     budget: ContextBudget = DEFAULT_CONTEXT_BUDGET,
     extraTexts: string[] = [],
     embedder?: Embedder,
+    options: {
+      /** Files embedded before the prompt is served. The rest warm in the
+       *  background so a cold repo does not stall the first model call. */
+      foregroundEmbedBudget?: number;
+      /** Finish the remaining vectors after the pack is built. Only worth it
+       *  when the index outlives this run (a watched server index). */
+      warmRemainder?: boolean;
+    } = {},
   ): Promise<{ pack: ContextPack; semantic: boolean }> {
     if (this.index) await this.index.ensureFreshAsync(this.guard.lock.repoRoot, this.guard.lock.ignorePaths);
     const changes = await recentChangeScoresAsync(this.guard.lock.repoRoot);
     const pack = this.buildPack(goal, budget, extraTexts, false, changes);
     if (!embedder || !this.index) return { pack, semantic: false };
     try {
-      await this.index.updateVectors(embedder);
+      await this.index.updateVectors(embedder, options.foregroundEmbedBudget ?? Infinity);
+      if (options.warmRemainder) {
+        // Detached on purpose: the prompt only needs the budgeted vectors,
+        // and the next run benefits from a fully warm index.
+        const index = this.index;
+        void index.updateVectors(embedder).catch(() => undefined);
+      }
       const query = [goal, ...extraTexts].join('\n').slice(0, EMBED_MAX_CHARS);
       const sem = await this.index.semanticSearch(embedder, query);
       if (sem.size === 0) return { pack, semantic: false };

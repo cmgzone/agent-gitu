@@ -126,6 +126,15 @@ const PROBE = `(function(){
       out.layout.zeroSize += 1;
       if (out.samples.length < 12) sample('zero-size-interactive', 'high', el, r.width + 'x' + r.height);
     }
+    if (!invisible && !zero) {
+      // Below the fold is ordinary scrolling, not a defect: only off-canvas
+      // positions (left/right or above the viewport) are counted.
+      var outside = r.right <= 0 || r.bottom <= 0 || r.left >= window.innerWidth;
+      if (outside) {
+        out.layout.outsideViewport += 1;
+        if (out.samples.length < 12) sample('interactive-outside-viewport', 'medium', el, Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
+      }
+    }
     if (invisible && !zero) {
       out.styles.invisibleInteractive += 1;
       if (out.samples.length < 12) sample('invisible-interactive', 'high', el, 'display=' + style.display + ' visibility=' + style.visibility + ' opacity=' + style.opacity);

@@ -16,7 +16,10 @@ export interface AgentProfileSettings {
   personality?: AgentPersonality;
 }
 
-const text = (value: unknown, _max: number): string => (typeof value === 'string' ? value.trim() : '');
+const text = (value: unknown, max: number): string => {
+  const s = typeof value === 'string' ? value.trim() : '';
+  return s.length > max ? s.slice(0, max) : s;
+};
 
 export function sanitizeAgentProfile(input: AgentProfileSettings, previous?: AgentProfileSettings): AgentProfileSettings {
   const roles =

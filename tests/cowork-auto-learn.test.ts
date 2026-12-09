@@ -37,7 +37,17 @@ function depsFor(script: string[], overrides: Partial<CoworkRunnerDeps> = {}): C
 async function dmTurn(store: CoworkStore, agent: CoworkAgent, conv: CoworkConversation, text: string, script: string[], deps?: Partial<CoworkRunnerDeps>) {
   const trigger = store.appendMessage(conv.id, { role: 'user', text, via: 'web' });
   // currentMembers() reads deps.agents, so it must contain the saved agent.
-  return runConversationTurn({ conversation: conv, history: store.messages(conv.id), trigger, deps: depsFor(script, { agents: store.listAgents(), ...deps }), append: (m) => store.appendMessage(conv.id, m) });
+  const detached: Promise<void>[] = [];
+  const result = await runConversationTurn({
+    conversation: conv,
+    history: store.messages(conv.id),
+    trigger,
+    deps: depsFor(script, { agents: store.listAgents(), background: (work) => detached.push(work), ...deps }),
+    append: (m) => store.appendMessage(conv.id, m),
+  });
+  // Post-turn learning is detached by design; flush it before asserting.
+  await Promise.allSettled(detached);
+  return result;
 }
 
 const listFilesCall = '<tool>{"name":"list_files","params":{"path":"."}}</tool>';

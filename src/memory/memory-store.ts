@@ -511,13 +511,20 @@ export class MemoryStore {
     });
   }
 
-  /** Revalidate a memory (review Phase 14): refresh verification state. */
+  /** Revalidate a memory (review Phase 14): refresh verification state.
+   *  A candidate can only leave candidate status through the same support
+   *  requirements as promote() — revalidation is not a promotion shortcut. */
   verify(id: string, opts: { evidence?: string; by?: string } = {}): MemoryEntry | undefined {
     return this.atomic(() => {
       this.refresh();
       const e = this.entries.find((m) => m.id === id);
       if (!e || e.status === 'superseded' || e.status === 'archived') return e;
-      e.status = e.status === 'durable' ? 'durable' : 'verified';
+      if ((e.status ?? 'candidate') === 'candidate') {
+        if (!opts.evidence && (e.sourceType === 'model_inference' || !e.sourceType)) {
+          throw new Error(`memory ${id} has no verification support — model inference needs evidence before promotion`);
+        }
+        e.status = 'verified';
+      }
       e.lastVerifiedAt = nowIso();
       e.updatedAt = nowIso();
       if (opts.evidence) e.evidence = opts.evidence;

@@ -67,6 +67,10 @@ export class StrategyGuard {
   private globalEpoch = 0;
   private readonly resourceEpochs = new Map<string, number>();
   private readonly strategies = new Map<string, RecordedStrategy>();
+  /** Fingerprint of the last strategy admitted per problem, so the outcome
+   *  callback marks the SAME record the guard created (a contradiction's own
+   *  fingerprint is a different preimage and never matches). */
+  private readonly lastAllowed = new Map<string, string>();
 
   advanceEpoch(reason?: string): number {
     this.globalEpoch += 1;
@@ -146,6 +150,7 @@ export class StrategyGuard {
       recorded.evidenceBasisDigest = identity.evidenceBasisDigest;
       recorded.attempts += 1;
       recorded.lastAttemptAt = Date.now();
+      this.lastAllowed.set(activeProblem.id, fingerprint);
       return { allowed: true, strategyFingerprint: fingerprint };
     }
 
@@ -190,6 +195,7 @@ export class StrategyGuard {
       failed: false,
     });
 
+    this.lastAllowed.set(activeProblem.id, fingerprint);
     return { allowed: true, strategyFingerprint: fingerprint };
   }
 
@@ -198,6 +204,13 @@ export class StrategyGuard {
     if (!fingerprint) return;
     const rec = this.strategies.get(fingerprint);
     if (rec) rec.failed = failed;
+  }
+
+  /** Mark the outcome of the strategy last admitted for this problem. The
+   *  outcome callback holds the detected contradiction, not the strategy
+   *  identity, so it must not try to derive the fingerprint itself. */
+  markLastOutcome(problemId: string, failed: boolean): void {
+    this.markOutcome(this.lastAllowed.get(problemId), failed);
   }
 
   buildIdentity(

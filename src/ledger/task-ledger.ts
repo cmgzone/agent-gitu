@@ -1003,9 +1003,13 @@ export class TaskLedger {
 
   async validateEnvironment(cwd: string): Promise<{ ok: boolean; reason?: string }> {
     const expected = this.data.worktreePath || this.data.project.repoRoot;
-    const normCwd = path.resolve(cwd).toLowerCase();
-    const normExpected = path.resolve(expected).toLowerCase();
-    if (normCwd !== normExpected) {
+    // Windows paths are case-insensitive; POSIX paths are not, so lowercasing
+    // there made /Repo and /repo compare equal.
+    const fold = (value: string): string => {
+      const resolved = path.resolve(value);
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+    if (fold(cwd) !== fold(expected)) {
       return {
         ok: false,
         reason: `Environment path mismatch: task expected "${expected}", but current working directory is "${cwd}".`,

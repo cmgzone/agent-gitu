@@ -61,6 +61,9 @@ export class LspClient {
           this.onNotification?.('_stderr', chunk.toString('utf8'));
         });
         this.proc.on('error', (err) => {
+          // A respawn starts a fresh byte stream: leftover bytes from the dead
+          // server would desynchronize Content-Length framing.
+          this.buf = Buffer.alloc(0);
           for (const w of this.pending.values()) {
             clearTimeout(w.timer);
             w.reject(err);
@@ -69,6 +72,7 @@ export class LspClient {
           reject(err);
         });
         this.proc.on('exit', (code) => {
+          this.buf = Buffer.alloc(0);
           if (!this.shuttingDown) {
             const err = new Error(`LSP server "${this.config.name}" exited with code ${code ?? 'unknown'}`);
             for (const w of this.pending.values()) {

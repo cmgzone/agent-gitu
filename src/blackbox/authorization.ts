@@ -151,8 +151,11 @@ export class AuthorizationService {
     if (challenge.status !== 'verified') throw new AuthorizationValidationError('Ownership challenge is not currently verified');
     if (request.target !== target.hostname) throw new AuthorizationValidationError('Authorization target does not match the verified hostname');
 
-    const issuedAt = this.#now().toISOString();
-    if (issuedAt < request.startsAt || issuedAt >= request.expiresAt) throw new AuthorizationValidationError('Authorization request is outside its validity window');
+    const issued = this.#now().getTime();
+    const issuedAt = new Date(issued).toISOString();
+    // Compare instants, not ISO strings: with a non-UTC offset the lexical
+    // order of two valid timestamps does not follow time order.
+    if (issued < Date.parse(request.startsAt) || issued >= Date.parse(request.expiresAt)) throw new AuthorizationValidationError('Authorization request is outside its validity window');
     const manifest: BlackBoxAuthorizationManifest = {
       ...request,
       id: randomUUID() as AuthorizationManifestId,

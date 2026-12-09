@@ -356,11 +356,18 @@ export class Proactivity {
     if(!summary.trim()||status!=='blocked'&&!evidence.length)throw Error('Record a concrete review result and the evidence you checked.');
     Object.assign(review,{status,summary:summary.slice(0,2000),evidence:evidence.slice(0,8).map(item=>item.slice(0,1000)),reviewedAt:new Date(this.now()).toISOString()});writeJson(this.file,data);return review;
   }
-  reserveReviewRepair(root:string,finding:string):{attempts:number;runId?:string;duplicate?:boolean}{
+  reserveReviewRepair(root:string,finding:string):{attempts:number;runId?:string;duplicate?:boolean;prior?:{attempts:number;finding:string;runId?:string}}{
     const data=this.read();data.reviewRepairs??={};const prior=data.reviewRepairs[root],key=digest(finding.trim().toLowerCase().replace(/\s+/g,' '));
     if(prior?.finding===key&&prior.runId)return{...prior,duplicate:true};
     if((prior?.attempts??0)>=2)throw Error('Two review repair passes have been used. Escalate the remaining defect to the user.');
-    const next={attempts:(prior?.attempts??0)+1,finding:key};data.reviewRepairs[root]=next;writeJson(this.file,data);return next;
+    const next={attempts:(prior?.attempts??0)+1,finding:key};data.reviewRepairs[root]=next;writeJson(this.file,data);return prior?{...next,prior}:next;
+  }
+  /** Undo a reservation whose repair never started, so a failed start does
+   *  not burn one of the two passes. */
+  releaseReviewRepair(root:string,prior?:{attempts:number;finding:string;runId?:string}):void{
+    const data=this.read();if(!data.reviewRepairs?.[root])return;
+    if(prior)data.reviewRepairs[root]=prior;else delete data.reviewRepairs[root];
+    writeJson(this.file,data);
   }
   linkReviewRepair(runId:string,completedAt:string,repairRunId:string):void{
     const data=this.read(),review=data.codingReviews?.[digest([runId,completedAt])];if(!review)return;review.repairRunId=repairRunId;

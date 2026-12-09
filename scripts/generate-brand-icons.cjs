@@ -61,6 +61,7 @@ app.whenReady().then(async () => {
   app.quit();
 }).catch((error) => {
   console.error(error);
-  app.exitCode = 1;
-  app.quit();
+  // `app.exitCode` is not an API: the failure used to exit 0, so `npm run dist`
+  // happily packaged stale icons.
+  app.exit(1);
 });

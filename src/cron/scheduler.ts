@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
@@ -88,7 +89,7 @@ export class CronStore {
     const nowIso = new Date().toISOString();
     const isCalendar = Boolean(calendarFields.recurrence && calendarFields.recurrence !== 'interval');
     const job: CronJob = {
-      id: input.id ?? `cron-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`,
+      id: input.id ?? `cron-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
       ...(input.title?.trim() ? { title: input.title.trim().slice(0, 120) } : {}),
       owner: input.owner ?? 'coding',
       every: effectiveEvery,

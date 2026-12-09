@@ -241,7 +241,7 @@
       ((typeof window.__pikRouterCredits.available === 'number' && window.__pikRouterCredits.available > 0) ||
         (typeof window.__pikRouterCredits.balance === 'number' && window.__pikRouterCredits.balance > 0))
     );
-    if (hasPikCredits && /^pikrouter::.*(?:[:\/-]free$|^big-pickle$)/i.test(current)) {
+    if (hasPikCredits && /^pikrouter::(?:.*[:\/-]free|big-pickle)$/i.test(current)) {
       current = '';
     }
     var found = false;

@@ -172,8 +172,11 @@ export interface PiSdk {
 }
 
 let pending: Promise<PiSdk> | undefined;
+let compatPatched = false;
 
 export function patchPiAiStringCompatibility(): void {
+  if (compatPatched) return;
+  compatPatched = true;
   try {
     const candidates = [
       fileURLToPath(new URL('../../../node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js', import.meta.url)),

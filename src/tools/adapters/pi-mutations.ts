@@ -67,6 +67,8 @@ export async function piWriteFile(
  * Edit a file using Pi's per-file mutation queue. Supports both Gitu's
  * { oldString, newString } and Pi-style { edits: [{ oldText, newText }] },
  * preserving Gitu's exact replacement semantics and diff accounting.
+ * Every listed edit is applied, in order; a multi-edit is never silently
+ * reduced to its first entry.
  */
 export async function piApplyEdit(
   ctx: ToolContext,
@@ -76,6 +78,48 @@ export async function piApplyEdit(
 ): Promise<ToolResult> {
   if (options?.forceNative) {
     return nativeApplyEdit(ctx, params);
+  }
+
+  const multiEdits = Array.isArray(params['edits'])
+    ? (params['edits'] as unknown[]).map((entry) => {
+        const edit = (entry ?? {}) as Record<string, unknown>;
+        return { oldString: edit['oldText'], newString: edit['newText'] };
+      })
+    : [];
+
+  if (multiEdits.length > 0) {
+    const rel = String(params['path'] ?? '');
+    if (!rel) return fail('apply_edit: missing "path"');
+    if (multiEdits.some((edit) => typeof edit.oldString !== 'string' || typeof edit.newString !== 'string')) {
+      return fail('apply_edit: every entry in "edits" needs string "oldText" and "newText"');
+    }
+    const abs = ctx.guard.resolve(rel);
+    ctx.guard.assertInside(abs);
+    if (signal?.aborted || ctx.signal?.aborted) return fail('apply_edit aborted.');
+    return withFileMutationQueue(abs, async () => {
+      let applied = 0;
+      for (const edit of multiEdits) {
+        if (signal?.aborted || ctx.signal?.aborted) {
+          return fail(`apply_edit aborted after ${applied} of ${multiEdits.length} edits.`);
+        }
+        const result = await nativeApplyEdit(ctx, {
+          ...params,
+          edits: undefined,
+          oldString: edit.oldString,
+          newString: edit.newString,
+        });
+        if (!result.ok) {
+          return {
+            ...result,
+            output:
+              `${result.output}\n(edit ${applied + 1} of ${multiEdits.length} failed; ` +
+              `${applied > 0 ? `${applied} earlier edit(s) were already applied to ${rel}` : 'nothing was changed'})`,
+          };
+        }
+        applied += 1;
+      }
+      return { ok: true, output: `Applied ${applied} edits to ${rel}. Read the file to confirm the result.`, filesTouched: [ctx.guard.toRelative(abs)] };
+    });
   }
 
   // Normalize Pi-style edits parameter if provided: { edits: [{ oldText, newText }] }

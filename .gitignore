@@ -43,3 +43,6 @@ release*/
 .commandcode/
 __pycache__/
 *.pyc
+
+# Local user credentials
+users.json

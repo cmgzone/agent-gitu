@@ -15,6 +15,7 @@ import type { ActionRecord, MemoryRetrievalContext, ToolResult } from '../types.
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { closestNameMatches, excerpt, hashParams, normalizeToolPath, summarizeParams } from '../util.js';
+import { invalidateWorkspaceFingerprint } from '../git/git.js';
 import { FileKnowledgeStore } from '../context/file-knowledge.js';
 import * as narration from '../agent/narration.js';
 
@@ -334,11 +335,12 @@ export class Executor {
    * every file it touches. Handlers still assert the boundary themselves.
    */
   async execute(req: ExecuteRequest): Promise<ExecuteOutcome> {
-    this.guard.beginToolAuthorization();
     try {
-      return await this.executeTool(req);
+      return await this.guard.withToolAuthorization(() => this.executeTool(req));
     } finally {
-      this.guard.endToolAuthorization();
+      // Any tool may have changed the workspace; a fingerprint memoized before
+      // this call must never be reused as verification evidence after it.
+      invalidateWorkspaceFingerprint();
     }
   }
 

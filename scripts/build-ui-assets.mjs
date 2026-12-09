@@ -22,7 +22,11 @@ export function bundleUiAssets(source = fileURLToPath(new URL('src/server/ui-ass
     const content = readFileSync(avatarSrc, 'utf8');
     let current = '';
     try { current = readFileSync(dockAvatarDest, 'utf8'); } catch {}
-    if (current !== content) writeFileSync(dockAvatarDest, content);
+    // Docker build stages exclude desktop/, so create the destination first.
+    if (current !== content) {
+      mkdirSync(path.dirname(dockAvatarDest), { recursive: true });
+      writeFileSync(dockAvatarDest, content);
+    }
   }
   return Object.keys(assets).length;
 }

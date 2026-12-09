@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { promisify } from 'node:util';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
@@ -632,15 +633,18 @@ export class ProjectGuard {
    */
   private accessModeSource?: () => ProjectAccessMode;
   private fixedAccessMode: ProjectAccessMode = 'workspace';
-  private accessDecision?: ProjectAccessMode;
+  /** Per tool execution, keyed by async context: parallel executions overlap,
+   *  so a shared mutable field would let one execution end (or begin) with
+   *  another's decision. */
+  private readonly accessDecisions = new AsyncLocalStorage<ProjectAccessMode>();
 
   /**
-   * Resolved per authorization boundary (see `beginToolAuthorization`), so a
+   * Resolved per authorization boundary (see `withToolAuthorization`), so a
    * revoked setting applies to the next tool execution rather than the next
    * task, without re-reading the owner's settings once per scanned file.
    */
   get accessMode(): ProjectAccessMode {
-    return this.accessDecision ?? this.resolveAccessMode();
+    return this.accessDecisions.getStore() ?? this.resolveAccessMode();
   }
 
   private resolveAccessMode(): ProjectAccessMode {
@@ -657,13 +661,11 @@ export class ProjectGuard {
    * Freeze the owner's decision for one tool execution. The Executor calls
    * this at the dispatch boundary: authorization is re-checked for every tool,
    * while adapters, scans and verification inside that call share one answer.
+   * Async-context scoped, so concurrent executions never see each other's
+   * decision.
    */
-  beginToolAuthorization(): void {
-    this.accessDecision = this.resolveAccessMode();
-  }
-
-  endToolAuthorization(): void {
-    this.accessDecision = undefined;
+  withToolAuthorization<T>(fn: () => T): T {
+    return this.accessDecisions.run(this.resolveAccessMode(), fn);
   }
 
   get fullAccess(): boolean {

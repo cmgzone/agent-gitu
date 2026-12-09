@@ -43,7 +43,7 @@ export const COWORK_PANELS_JS = String.raw`
   function cwPanelPreferences() {
     var saved={};try{saved=JSON.parse(localStorage.getItem('hermes.cowork.panels')||'{}')||{};}catch(e){}
     function width(value,fallback,min,max){return typeof value==='number'&&Number.isFinite(value)?Math.max(min,Math.min(max,Math.round(value))):fallback;}
-    return {railWidth:width(saved.railWidth,264,208,400),railCollapsed:saved.railCollapsed===true,infoOpen:false};
+    return {railWidth:width(saved.railWidth,264,208,400),infoWidth:width(saved.infoWidth,320,260,460),railCollapsed:saved.railCollapsed===true,infoOpen:false};
   }
   function cwSavePanelPreferences() {
     var cw=cwEnsure();try{localStorage.setItem('hermes.cowork.panels',JSON.stringify({railWidth:cw.railWidth,infoWidth:cw.infoWidth,railCollapsed:!!cw.railCollapsed,infoOpen:!!cw.infoOpen}));}catch(e){}

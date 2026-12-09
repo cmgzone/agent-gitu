@@ -339,6 +339,15 @@ export class CoworkComputer {
       await this.runtime.prepareGit?.(this, signal);
       this.lastFailure = undefined;
     } catch (err) {
+      const aborted = Boolean(signal?.aborted) || (err instanceof Error && (err.name === 'AbortError' || /aborted/i.test(err.message)));
+      if (aborted) {
+        // The owner stopped the start on purpose. That is not a provisioning
+        // failure: no cooldown, no Docker guidance, and no false "unavailable"
+        // state that would block an immediate retry.
+        this.state = 'stopped';
+        this.error = undefined;
+        throw err;
+      }
       this.state = 'unavailable';
       const guidance =
         this.runtime.cloud ? 'Check the saved cloud server connection and Docker on that server, then retry.' : process.platform === 'win32' ? 'Install/start Docker Desktop with Linux containers, then retry.' : 'Configure the server’s private desktop runtime, then retry.';

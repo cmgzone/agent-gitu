@@ -52,7 +52,6 @@ import type { CoworkMemory } from './memory.js';
 import type { CoworkRecall } from './recall.js';
 import type { CoworkComputer } from './computer.js';
 import { PendingSkillStore } from '../skills/pending.js';
-import { ProjectGuardError } from '../guard/project-guard.js';
 import {
   coworkGateOpen,
   coworkToolIds,
@@ -184,6 +183,8 @@ export const SUBAGENT_BLOCKED_TOOLS = [
   'recommend',
   'message_teammate',
   'schedule_followup',
+  'schedule_manage',
+  'local_pc',
   'ask_local_agent',
 ];
 /** Computer-only tools with no meaningful host equivalent. */
@@ -530,26 +531,12 @@ function unknownTool(tool: string, perms: CoworkToolPerms, subAgent = false): To
 function guardWithFolders(base: ToolContext['guard'], folders: string[]): ToolContext['guard'] {
   const roots = folders.map((folder) => path.resolve(folder)).filter(Boolean);
   if (roots.length === 0) return base;
-  const inside = (abs: string): boolean => {
-    const resolved = path.resolve(abs);
-    return roots.some((root) => {
-      const rel = path.relative(root, resolved);
-      return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-    });
-  };
   const guard = Object.create(base) as ToolContext['guard'];
-  guard.isInsideProject = (abs: string) => inside(abs) || base.isInsideProject(abs);
-  guard.assertInside = (abs: string) => {
-    if (!inside(abs)) {
-      base.assertInside(abs);
-      return;
-    }
-    // Tagged folders still must never expose Agent Gitu's private state.
-    const relative = path.relative(path.parse(path.resolve(abs)).root, path.resolve(abs));
-    if (relative.split(path.sep).some((part) => part.toLowerCase() === '.hermes')) {
-      throw new ProjectGuardError(`Path ${abs} is inside an Agent Gitu state directory and cannot be touched by tools.`);
-    }
-  };
+  // Route tagged folders through the real guard instead of replacing it with a
+  // bare containment check: that keeps symlink-escape, `.git`/`.hermes` and
+  // ignored-directory protections in force for user-tagged folders.
+  guard.setTaggedReadFolders(() => roots);
+  guard.setTaggedWriteFolders(() => roots);
   return guard;
 }
 
@@ -648,6 +635,16 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
         };
       }
       const action = actionRaw as LocalLinkAction;
+      // The Local PC bridge reaches the owner's real machine: mirror the same
+      // shell/write grants the workspace tools require, and never let a
+      // sub-agent use it to escape its parent's narrower permissions.
+      if (scope.isSubAgent) {
+        return { ok: false, output: 'local_pc is unavailable to a sub-agent. Report the blocker to your parent agent instead.' };
+      }
+      const localReadActions = new Set<LocalLinkAction>(['status', 'list_files', 'read_file', 'search_files', 'pull_file']);
+      const localWriteActions = new Set<LocalLinkAction>(['write_file', 'drop_file']);
+      if (localWriteActions.has(action) && !perms.allowWrites) return blocked(tool);
+      if (!localReadActions.has(action) && !perms.allowShell) return blocked(tool);
       const peer = typeof params['peer'] === 'string' && params['peer'].trim() ? params['peer'].trim() : undefined;
       const res = await scope.localLink.request(action, params, {
         ...(peer ? { peer } : {}),
@@ -2150,9 +2147,14 @@ async function coworkTeamManage(ctx: ToolContext, scope: CoworkToolScope | undef
       if (brief) {
         const started = kickoffGroupWork(scope, agent, conversation, brief);
         const workerTags = started.workerIds.map((id) => '@' + (roster.find((candidate) => candidate.id === id)?.name ?? id)).join(', ');
+        const kickoffNote = started.dispatched && !started.dispatched.ok
+          ? `The brief was posted, but the teammates could NOT be started${started.dispatched.error ? ` (${started.dispatched.error})` : ''}. Retry with team_manage action:"send_to_group" and group:"${conversation.title}".`
+          : started.dispatched?.queued
+            ? `The brief was posted and the work is queued for ${workerTags}.`
+            : `Work has started inside "${conversation.title}" for ${workerTags}.`;
         return {
           ok: true,
-          output: `Group chat "${conversation.title}" created (${conversation.id}) with ${memberTags} (Chief: ${chief.name}). Work has started inside "${conversation.title}" for ${workerTags}. Do NOT summon or run those teammates in this chat — reply briefly to the user that the team is now working in "${conversation.title}".`,
+          output: `Group chat "${conversation.title}" created (${conversation.id}) with ${memberTags} (Chief: ${chief.name}). ${kickoffNote} Do NOT summon or run those teammates in this chat — reply briefly to the user about "${conversation.title}".`,
         };
       }
       return {
@@ -2181,9 +2183,14 @@ async function coworkTeamManage(ctx: ToolContext, scope: CoworkToolScope | undef
       const workerTags = started.workerIds
         .map((id) => '@' + (store.getAgent(id)?.name ?? id))
         .join(', ');
+      const kickoffNote = started.dispatched && !started.dispatched.ok
+        ? `The brief was posted, but starting the work FAILED${started.dispatched.error ? `: ${started.dispatched.error}` : '.'} Check the group's teammates and retry.`
+        : started.dispatched?.queued
+          ? `The work is queued for ${workerTags}.`
+          : `${workerTags} started working there.`;
       return {
         ok: true,
-        output: `Posted kickoff brief in group "${targetGroup.title}" (${targetGroup.id}) and started ${workerTags} working there. Do NOT summon or run them in this chat — reply briefly to the user that work has started in "${targetGroup.title}".`,
+        output: `Posted kickoff brief in group "${targetGroup.title}" (${targetGroup.id}); ${kickoffNote} Do NOT summon or run them in this chat — reply briefly to the user about "${targetGroup.title}".`,
       };
     }
     if (action === 'create_thread') {

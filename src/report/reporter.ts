@@ -28,7 +28,9 @@ export interface ReportBuildScope {
 
 function friendlyChange(paramsSummary: string, reason: string): string {
   const raw = paramsSummary.replace(/\s+/g, ' ').trim();
-  const path = /^(?:write_file|apply_edit)\s+(.+)$/i.exec(raw)?.[1]?.trim();
+  // The ledger records the short tool names ("write src/x.ts", "edit src/x.ts");
+  // the long names cover older or native records.
+  const path = /^(?:write|edit|write_file|apply_edit)\s+(.+)$/i.exec(raw)?.[1]?.trim();
   const target = path ? `Updated ${path}` : 'Updated implementation files';
   const why = reason.replace(/\s+/g, ' ').trim().replace(/[.]+$/, '');
   return why ? `${target} — ${why.slice(0, 180)}` : target;

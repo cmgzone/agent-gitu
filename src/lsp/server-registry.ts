@@ -185,28 +185,35 @@ export function serverBinaryAvailable(config: LspServerConfig): boolean {
 }
 
 /**
- * Quote one argument per Microsoft's CommandLineToArgvW rules so it survives
- * being joined into a single cmd.exe command line. Needed because spawning
- * .cmd/.bat shims requires a shell, and with a shell Node concatenates
- * command+args WITHOUT escaping — args containing spaces or metacharacters
- * would break out of their positions (DEP0190).
+ * Quote one argument so it survives cmd.exe AND the second parse a batch shim
+ * performs through `%*`/`%~1`. A pure CommandLineToArgvW quote is not enough:
+ * after cmd strips the quotes the batch re-parses the raw text, so `&`, `|`
+ * and `%VAR%` would break out (the BatBadBut class, CVE-2024-24576).
+ * Following cross-spawn/Rust: keep quotes literal through both parses by
+ * doubling embedded quotes, and interrupt `%` expansion with the empty
+ * `%cd:~,%` substring.
  */
 export function windowsQuote(arg: string): string {
-  if (arg !== '' && !/[\s"]/.test(arg)) return arg;
-  let out = '"';
+  if (/[\r\n]/.test(arg)) {
+    // cmd.exe treats CR/LF as command separators and offers no escape.
+    throw new TypeError('LSP arguments cannot contain line breaks on Windows');
+  }
+  let quoted = '"';
   let backslashes = 0;
   for (const ch of arg) {
     if (ch === '\\') {
       backslashes += 1;
-    } else if (ch === '"') {
-      out += '\\'.repeat(backslashes * 2 + 1) + '"';
-      backslashes = 0;
-    } else {
-      out += '\\'.repeat(backslashes) + ch;
-      backslashes = 0;
+      continue;
     }
+    if (ch === '"') {
+      quoted += '\\'.repeat(backslashes * 2) + '""';
+    } else {
+      quoted += '\\'.repeat(backslashes) + ch;
+    }
+    backslashes = 0;
   }
-  return `${out}${'\\'.repeat(backslashes * 2)}"`;
+  quoted += '\\'.repeat(backslashes * 2) + '"';
+  return quoted.replace(/%/g, '%%cd:~,%');
 }
 
 /**

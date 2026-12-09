@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { sanitizeBrowserAuth, type BrowserAuthCard } from './browser-auth.js';
@@ -636,6 +637,14 @@ export interface CoworkNativeSession {
 
 export const EMPTY_COWORK_DATA: CoworkData = { agents: [], conversations: [], messages: {}, messageTombstones: {}, missions: [], subAgents: [], followUps: [], inbox: [], artifacts: [], todos: [], requests: [], workLog: [], widgets: [] };
 
+/** A hostile or hand-edited document can hold `null`/scalars inside an array;
+ *  one bad element must not abort load() and blank the whole team. */
+function objectArray<T>(value: unknown): T[] {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is T => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))
+    : [];
+}
+
 /** Accept only a well-formed envelope; a damaged record must not become a grant. */
 function sanitizeBudgetRecord(value: unknown): CoworkBudgetRecord | undefined {
   if (!value || typeof value !== 'object') return undefined;
@@ -737,8 +746,8 @@ export class CoworkStore {
       const parsed = JSON.parse(saved ?? readFileSync(file, 'utf8')) as Partial<CoworkData>;
       this.data = {
         nativeCodexSessions: parsed.nativeCodexSessions && typeof parsed.nativeCodexSessions === 'object' && !Array.isArray(parsed.nativeCodexSessions) ? parsed.nativeCodexSessions : {},
-        agents: Array.isArray(parsed.agents) ? parsed.agents : [],
-        conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
+        agents: objectArray(parsed.agents),
+        conversations: objectArray(parsed.conversations),
         messages: parsed.messages && typeof parsed.messages === 'object' ? parsed.messages : {},
         messageTombstones: parsed.messageTombstones && typeof parsed.messageTombstones === 'object' ? parsed.messageTombstones : {},
         userProfile: parsed.userProfile && typeof parsed.userProfile === 'object'
@@ -748,16 +757,16 @@ export class CoworkStore {
               preferences: typeof parsed.userProfile.preferences === 'string' ? parsed.userProfile.preferences : undefined,
             }
           : undefined,
-        missions: Array.isArray(parsed.missions) ? parsed.missions : [],
-        subAgents: Array.isArray(parsed.subAgents) ? parsed.subAgents : [],
-        followUps: Array.isArray(parsed.followUps) ? parsed.followUps : [],
-        inbox: Array.isArray(parsed.inbox) ? parsed.inbox : [],
-        artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : [],
-        todos: Array.isArray(parsed.todos) ? parsed.todos : [],
-        requests: Array.isArray(parsed.requests) ? parsed.requests : [],
+        missions: objectArray(parsed.missions),
+        subAgents: objectArray(parsed.subAgents),
+        followUps: objectArray(parsed.followUps),
+        inbox: objectArray(parsed.inbox),
+        artifacts: objectArray(parsed.artifacts),
+        todos: objectArray(parsed.todos),
+        requests: objectArray(parsed.requests),
         appPermissions: Array.isArray(parsed.appPermissions) ? parsed.appPermissions.filter(permission => permission && typeof permission.id === 'string' && typeof permission.agentId === 'string' && Boolean(sanitizeAppAction({ ...permission, args: {} }))) : [],
         appConnections: Array.isArray(parsed.appConnections) ? parsed.appConnections.filter(connection => connection && typeof connection.agentId === 'string' && Boolean(sanitizeAppAction({ ...connection, tool: 'connection', args: {} }))) : [],
-        workLog: Array.isArray(parsed.workLog) ? parsed.workLog : [],
+        workLog: objectArray(parsed.workLog),
         widgets: Array.isArray(parsed.widgets) ? parsed.widgets.map(sanitizeWidget).filter((widget): widget is CoworkWidget => Boolean(widget)) : [],
         budgets: sanitizeBudgets(parsed.budgets),
         contextCheckpoints: Array.isArray(parsed.contextCheckpoints) ? parsed.contextCheckpoints.filter(entry => entry && typeof entry.conversationId === 'string' && typeof entry.agentId === 'string' && Number.isSafeInteger(entry.throughSeq) && entry.throughSeq > 0 && typeof entry.summary === 'string').map(entry => ({ ...entry, summary: entry.summary })) : [],
@@ -794,8 +803,10 @@ export class CoworkStore {
           : [];
       }
       let identityChanged = avatarsChanged;
-      for (const [conversationId, list] of Object.entries(this.data.messages)) {
-        if (!Array.isArray(list)) { this.data.messages[conversationId] = []; continue; }
+      for (const [conversationId, rawList] of Object.entries(this.data.messages)) {
+        if (!Array.isArray(rawList)) { this.data.messages[conversationId] = []; continue; }
+        const list = rawList.filter((message) => Boolean(message) && typeof message === 'object' && !Array.isArray(message));
+        this.data.messages[conversationId] = list;
         let change = this.messageChangeCursor(conversationId);
         for (const message of list) {
           const before = JSON.stringify(message);
@@ -869,7 +880,7 @@ export class CoworkStore {
     if (input.cloudConnectionId && !/^[a-zA-Z0-9_-]{1,120}$/.test(input.cloudConnectionId)) throw new Error('Cloud server selection is invalid.');
     if (data.agents.some((a) => a.id !== existing?.id && a.name.toLowerCase() === name.toLowerCase())) throw new Error('Agent names must be unique so mentions identify one teammate.');
     const agent: CoworkAgent = {
-      id: existing?.id ?? (input.id && /^[\w-]+$/.test(input.id) ? input.id : `ca-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`),
+      id: existing?.id ?? (input.id && /^[\w-]+$/.test(input.id) ? input.id : `ca-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`),
       name,
       ...sanitizeAgentProfile(input, existing),
       avatar: sanitizeAvatar(input.avatar, existing?.avatar),
@@ -998,8 +1009,14 @@ export class CoworkStore {
     });
     const conversationIds = new Set(data.conversations.map((conversation) => conversation.id));
     for (const conversationId of previousConversationIds) {
-      if (!conversationIds.has(conversationId)) rmSync(this.artifactDir(conversationId), { recursive: true, force: true });
+      if (conversationIds.has(conversationId)) continue;
+      rmSync(this.artifactDir(conversationId), { recursive: true, force: true });
+      // The conversation itself is gone: its message log, tombstones and
+      // widgets must not linger in cowork.json (and then be re-saved forever).
+      delete data.messages[conversationId];
+      delete data.messageTombstones[conversationId];
     }
+    data.widgets = data.widgets.filter((widget) => conversationIds.has(widget.conversationId));
     data.missions = data.missions.filter((mission) => mission.agentId !== id && conversationIds.has(mission.conversationId));
     data.subAgents = data.subAgents.filter((instance) => instance.parentAgentId !== id && instance.rootAgentId !== id && conversationIds.has(instance.conversationId));
     data.followUps = data.followUps.filter((followUp) => followUp.agentId !== id && conversationIds.has(followUp.conversationId));
@@ -1045,7 +1062,7 @@ export class CoworkStore {
     const now = new Date().toISOString();
     const title = (input.title ?? existing?.title ?? '').trim();
     const conv: CoworkConversation = {
-      id: existing?.id ?? `cc-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`,
+      id: existing?.id ?? `cc-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
       kind: input.kind,
       title: title || (input.kind === 'group' ? 'Team room' : data.agents.find((a) => a.id === memberIds[0])?.name ?? 'Chat'),
       memberIds,
@@ -1118,7 +1135,7 @@ export class CoworkStore {
     if (existing) return existing;
     const label = (input.label ?? '').trim() || path.basename(folderPath) || folderPath;
     const tag: CoworkFolderTag = {
-      id: `cfd-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e5)}`,
+      id: `cfd-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
       path: folderPath,
       label,
       agentId: input.agentId,
@@ -1162,7 +1179,7 @@ export class CoworkStore {
     const duplicate = (conversation.threads ?? []).find((thread) => taskKey(thread.title) === taskKey(title));
     if (duplicate) return duplicate;
     const thread: CoworkThread = {
-      id: `cth-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e5)}`,
+      id: `cth-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
       title,
       topic: typeof input.topic === 'string' && input.topic.trim() ? input.topic.trim() : undefined,
       createdByAgentId: input.createdByAgentId,
@@ -1439,8 +1456,11 @@ export class CoworkStore {
 
   saveUserProfile(patch: CoworkUserProfile): CoworkUserProfile {
     const data = this.load();
-    const clean = (value: unknown, max: number): string | undefined =>
-      typeof value === 'string' && value.trim() ? value.trim() : undefined;
+    const clean = (value: unknown, max: number): string | undefined => {
+      if (typeof value !== 'string' || !value.trim()) return undefined;
+      const s = value.trim();
+      return s.length > max ? s.slice(0, max) : s;
+    };
     data.userProfile = {
       name: clean(patch.name, 80),
       about: clean(patch.about, 2_000),
@@ -1470,7 +1490,7 @@ export class CoworkStore {
     const goal = input.goal.trim();
     if (!goal) throw new Error('Mission goal is required');
     const mission: CoworkMission = {
-      id: `cm-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`,
+      id: `cm-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
       conversationId: input.conversationId,
       agentId: input.agentId,
       goal: goal,
@@ -1565,7 +1585,7 @@ export class CoworkStore {
     const reason = input.spawnedBy.reason.trim();
     if (!reason) throw new Error('Sub-agent spawn reason is required');
     const instance: SubAgentInstance = {
-      id: `csa-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e5)}`,
+      id: `csa-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
       conversationId: input.conversationId,
       ...(input.threadId ? { threadId: input.threadId } : {}),
       ...(input.missionId !== undefined ? { missionId: input.missionId } : {}),
@@ -1628,7 +1648,7 @@ export class CoworkStore {
     const existing = data.followUps.find((item) => item.conversationId === input.conversationId && item.agentId === input.agentId && taskKey(item.note) === taskKey(note));
     if (existing) return existing;
     const followUp: CoworkFollowUp = {
-      id: `cf-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`,
+      id: `cf-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
       conversationId: input.conversationId,
       agentId: input.agentId,
       note: note,
@@ -1669,7 +1689,7 @@ export class CoworkStore {
     const existing = data.inbox.find((item) => !item.deliveredAt && item.fromAgentId === input.fromAgentId && item.toAgentId === input.toAgentId && item.conversationId === input.conversationId && taskKey(item.text) === taskKey(text));
     if (existing) return existing;
     const message: CoworkInboxMessage = {
-      id: `ci-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`,
+      id: `ci-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
       fromAgentId: input.fromAgentId,
       toAgentId: input.toAgentId,
       conversationId: input.conversationId,
@@ -1718,7 +1738,7 @@ export class CoworkStore {
     if (bytes.length === 0) throw new Error('Artifact is empty');
     const limit = this.options?.maxFileBytes?.() ?? null;
     if (limit !== null && bytes.length > limit) throw new Error('Artifact exceeds your selected file-size limit.');
-    const id = input.id && /^[a-z0-9-]{8,80}$/i.test(input.id) ? input.id : `cf-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6)}`;
+    const id = input.id && /^[a-z0-9-]{8,80}$/i.test(input.id) ? input.id : `cf-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
     const storageName = `${id}-${name}`;
     const dir = this.artifactDir(conversation.id);
     mkdirSync(dir, { recursive: true });
@@ -1751,7 +1771,7 @@ export class CoworkStore {
     if (input.agentId && !this.getAgent(input.agentId)) throw new Error('Artifact agent not found.');
     const size=statSync(input.sourcePath).size, limit=this.options?.maxFileBytes?.() ?? null;
     if (limit!==null && size>limit) throw new Error('Artifact exceeds your selected file-size limit.');
-    const id=input.id && /^[\w-]{8,100}$/.test(input.id)?input.id:`cf-${Date.now().toString(36)}-${Math.floor(Math.random()*1e9)}`;
+    const id=input.id && /^[\w-]{8,100}$/.test(input.id)?input.id:`cf-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
     const prior=this.getArtifact(id); if (prior) { if(prior.conversationId!==input.conversationId)throw new Error('Artifact belongs to another conversation.');return prior; }
     const name=safeArtifactName(input.name), storageName=`${id}-${name}`,dir=this.artifactDir(input.conversationId);
     mkdirSync(dir,{recursive:true});copyFileSync(input.sourcePath,path.join(dir,storageName));
@@ -1820,7 +1840,7 @@ export class CoworkStore {
       return existing;
     }
     const widget: CoworkWidget = {
-      id: `cw-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e5)}`,
+      id: `cw-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
       conversationId: input.conversationId,
       title,
       icon: typeof input.icon === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(input.icon) ? input.icon : undefined,
@@ -1882,7 +1902,7 @@ export class CoworkStore {
     const existing = data.todos.find((todo) => todo.conversationId === input.conversationId && todo.agentId === input.agentId && taskKey(todo.text) === taskKey(text));
     if (existing) return existing;
     const now = new Date().toISOString();
-    const todo: CoworkTodo = { id: `ct-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e5)}`, conversationId: input.conversationId, agentId: input.agentId, text: text, status: 'pending', createdAt: now, updatedAt: now };
+    const todo: CoworkTodo = { id: `ct-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`, conversationId: input.conversationId, agentId: input.agentId, text: text, status: 'pending', createdAt: now, updatedAt: now };
     data.todos.push(todo);
     this.save();
     return todo;
@@ -1988,7 +2008,7 @@ export class CoworkStore {
     const requestOptions = [...new Set((input.options ?? []).map((option) => String(option).trim()).filter(Boolean))];
     const recommended = input.kind === 'question' && input.recommended !== undefined && requestOptions.includes(String(input.recommended).trim()) ? String(input.recommended).trim() : undefined;
     const request: CoworkRequest = {
-      id: `cr-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e5)}`,
+      id: `cr-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
       conversationId: input.conversationId,
       agentId: input.agentId,
       kind: input.kind,
@@ -2093,7 +2113,7 @@ export class CoworkStore {
     const permissions = data.appPermissions ??= [];
     const existing = permissions.find(permission => permission.agentId === request.agentId && permission.service === action.service && permission.accountId === action.accountId && permission.tool === action.tool);
     if (existing) return existing;
-    const permission: CoworkAppPermission = { id: `cap-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e5)}`, agentId: request.agentId, service: action.service, accountId: action.accountId, tool: action.tool, createdAt: new Date().toISOString() };
+    const permission: CoworkAppPermission = { id: `cap-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`, agentId: request.agentId, service: action.service, accountId: action.accountId, tool: action.tool, createdAt: new Date().toISOString() };
     permissions.push(permission);
     this.save();
     return permission;
@@ -2185,7 +2205,7 @@ export class CoworkStore {
     const data = this.load();
     if (!data.conversations.some((c) => c.id === conversationId)) throw new Error(`Conversation ${conversationId} not found`);
     const list = (data.messages[conversationId] ??= []);
-    const id = message.id ?? `cm-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6)}`;
+    const id = message.id ?? `cm-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
     if ((data.messageTombstones[conversationId] ?? []).some((entry) => entry.id === id)) {
       throw new Error(`Message ${id} was deleted`);
     }
@@ -2315,7 +2335,7 @@ function sanitizeSchedule(value: unknown): CoworkSchedule | undefined {
 }
 
 function randomId(prefix: string): string {
-  return `${prefix}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e5)}`;
+  return `${prefix}-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
 }
 
 function cleanString(value: unknown, max: number): string {

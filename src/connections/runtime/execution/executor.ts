@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { Capability, CapabilityInput } from '../model/capability.js';
 import { normalizeHttpFailure, normalizeTransportError, type SemanticError } from '../model/errors.js';
 import type { ExecutionOutcome } from '../model/verification.js';
@@ -29,7 +30,7 @@ export interface ExecutorOptions {
 }
 
 function randomSuffix(): string {
-  return Math.random().toString(36).slice(2, 8);
+  return randomBytes(3).toString('hex');
 }
 
 /** Providers that accept the TCP connection but never respond must not hang
@@ -149,7 +150,7 @@ export class UniversalExecutor {
     const { url, body } = this.buildUrl(capability, operation.pathTemplate, params);
     const { headers, secrets } = await this.authenticatedHeaders();
     const fetchImpl = this.options.fetchImpl ?? fetch;
-    const response = await fetchImpl(url, { method: operation.method, headers, body: operation.method === 'GET' || operation.method === 'DELETE' || Object.keys(body).length === 0 ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) });
+    const response = await fetchImpl(url, { method: operation.method, headers, body: operation.method === 'GET' || operation.method === 'DELETE' || Object.keys(body).length === 0 ? undefined : JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) });
     const text = await response.text();
     const safeText = scrub(text, secrets);
     let data: unknown;
@@ -173,7 +174,7 @@ export class UniversalExecutor {
     const selections = capability.outputs.length > 0 ? capability.outputs.map((o) => o.externalName).join(' ') : '__typename';
     const query = `${operation.operationType} { ${operation.field}${args ? `(${args})` : ''} { ${selections} } }`;
     const fetchImpl = this.options.fetchImpl ?? fetch;
-    const response = await fetchImpl(endpoint, { method: 'POST', headers, body: JSON.stringify({ query, variables: {} }), signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) });
+    const response = await fetchImpl(endpoint, { method: 'POST', headers, body: JSON.stringify({ query, variables: {} }), redirect: 'error', signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) });
     const text = await response.text();
     const safeText = scrub(text, secrets);
     let payload: { data?: unknown; errors?: { message?: string }[] } | undefined;

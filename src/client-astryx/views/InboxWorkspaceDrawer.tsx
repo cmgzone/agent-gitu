@@ -18,7 +18,7 @@ import { Switch } from '@astryxdesign/core/Switch';
 import { Text } from '@astryxdesign/core/Text';
 import { TextArea } from '@astryxdesign/core/TextArea';
 import { TextInput } from '@astryxdesign/core/TextInput';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppIcon,
   Bot,
@@ -210,8 +210,18 @@ export function InboxWorkspaceDrawer({
     [tasks],
   );
 
+  // Seed the share draft once per target/toggle choice. openTasks is a fresh
+  // array on every room poll, and re-running the effect on it would erase
+  // whatever the user had typed.
+  const shareSeedRef = useRef('');
   useEffect(() => {
-    if (!shareTarget) return;
+    if (!shareTarget) {
+      shareSeedRef.current = '';
+      return;
+    }
+    const seedKey = `${shareTarget.id}:${shareIncludeTasks}`;
+    if (shareSeedRef.current === seedKey) return;
+    shareSeedRef.current = seedKey;
     let body = `**${shareTarget.title}**\n\n${shareTarget.content}`;
     if (shareIncludeTasks && openTasks.length > 0) {
       const lines = openTasks

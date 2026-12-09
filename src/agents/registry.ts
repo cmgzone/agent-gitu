@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ensureGituHome } from '../workspace/home.js';
 
@@ -90,6 +91,28 @@ export class AgentStore {
     }
   }
 
+  /** Read for mutation: an unreadable registry must be repaired, never
+   *  silently replaced by an empty one on the next save. */
+  private readCustomForWrite(): AgentDef[] {
+    const file = this.filePath();
+    if (!existsSync(file)) return [];
+    try {
+      const data = JSON.parse(readFileSync(file, 'utf8')) as { agents?: AgentDef[] };
+      return Array.isArray(data.agents) ? data.agents.filter((a) => a && a.name) : [];
+    } catch (err) {
+      throw new Error(`agents.json is unreadable (${(err as Error).message}); repair or remove ${file} before changing agents.`);
+    }
+  }
+
+  /** Write-then-rename so a crash mid-write cannot truncate the roster. */
+  private writeCustom(agents: AgentDef[]): void {
+    const file = this.filePath();
+    mkdirSync(path.dirname(file), { recursive: true });
+    const temp = `${file}.${randomBytes(4).toString('hex')}.tmp`;
+    writeFileSync(temp, JSON.stringify({ agents }, null, 2));
+    renameSync(temp, file);
+  }
+
   /** Built-in roster + user entries; a custom agent overrides a same-name default. */
   list(): AgentDef[] {
     const byName = new Map<string, AgentDef>();
@@ -122,10 +145,10 @@ export class AgentStore {
     if (!input.role.trim()) throw new Error('Agent role/instructions are required');
     // Operate on the CUSTOM list only: writing list() here would snapshot the
     // built-in roster into agents.json and silently "freeze" future defaults.
-    const agents = this.readCustom();
+    const agents = this.readCustomForWrite();
     const existing = input.id ? agents.find((a) => a.id === input.id) : agents.find((a) => a.name.toLowerCase() === name);
     const def: AgentDef = {
-      id: existing?.id ?? `agent-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`,
+      id: existing?.id ?? `agent-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
       name,
       role: input.role.trim(),
       provider: input.provider || undefined,
@@ -134,15 +157,15 @@ export class AgentStore {
       createdAt: existing?.createdAt ?? new Date().toISOString(),
     };
     const next = existing ? agents.map((a) => (a.id === def.id ? def : a)) : [...agents, def];
-    writeFileSync(this.filePath(), JSON.stringify({ agents: next }, null, 2));
+    this.writeCustom(next);
     return def;
   }
 
   remove(id: string): boolean {
-    const agents = this.readCustom();
+    const agents = this.readCustomForWrite();
     const next = agents.filter((a) => a.id !== id);
     if (next.length === agents.length) return false;
-    writeFileSync(this.filePath(), JSON.stringify({ agents: next }, null, 2));
+    this.writeCustom(next);
     return true;
   }
 

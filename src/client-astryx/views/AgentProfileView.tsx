@@ -22,7 +22,7 @@ import {Tab, TabList} from '@astryxdesign/core/TabList';
 import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   getHostBridge,
   type AgentRole,
@@ -120,6 +120,10 @@ export function AgentProfileView({
     null,
   );
   const [memoryDraft, setMemoryDraft] = useState('');
+  // Responses are unsequenced network calls: track the newest request so a
+  // slow earlier selection/search cannot overwrite what the user sees now.
+  const memoryListSeq = useRef(0);
+  const memorySelectSeq = useRef(0);
 
   // Connected apps
   const [connectedApps, setConnectedApps] = useState<ConnectedAppAccount[]>([]);
@@ -155,6 +159,7 @@ export function AgentProfileView({
   const loadMemories = useCallback(
     async (q = '') => {
       if (!host || !agent) return;
+      const seq = ++memoryListSeq.current;
       setMemoryLoading(true);
       try {
         const res = await host.api<{entries?: MemoryEntryItem[]}>(
@@ -162,14 +167,16 @@ export function AgentProfileView({
             q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''
           }`,
         );
+        if (seq !== memoryListSeq.current) return;
         setMemories(res.entries || []);
       } catch (err) {
+        if (seq !== memoryListSeq.current) return;
         host.toast(
           err instanceof Error ? err.message : 'Could not load memory.',
           true,
         );
       } finally {
-        setMemoryLoading(false);
+        if (seq === memoryListSeq.current) setMemoryLoading(false);
       }
     },
     [agent, host],
@@ -203,15 +210,21 @@ export function AgentProfileView({
 
   const selectMemory = async (entry: MemoryEntryItem) => {
     if (!host || !agent) return;
+    const seq = ++memorySelectSeq.current;
     setSelectedMemoryId(entry.id);
     setMemoryDraft(entry.claim);
+    // Never leave the previous memory's detail in place while this one loads:
+    // "Save correction" would send its expectedUpdatedAt and be rejected.
+    setMemoryDetail({entry, audit: []});
     try {
       const res = await host.api<MemoryExplainResponse>(
         `/api/cowork/agents/${encodeURIComponent(agent.id)}/memory/${encodeURIComponent(entry.id)}`,
       );
+      if (seq !== memorySelectSeq.current) return;
       setMemoryDetail(res);
       setMemoryDraft(res.entry?.claim ?? entry.claim);
     } catch {
+      if (seq !== memorySelectSeq.current) return;
       setMemoryDetail({entry, audit: []});
     }
   };

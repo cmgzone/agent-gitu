@@ -408,7 +408,7 @@ export function codingServiceToolIds(): string[] {
     .map((tool) => tool.id);
 }
 
-export interface CoworkAccessInput extends Partial<ToolGrants> {}
+export type CoworkAccessInput = Partial<ToolGrants>;
 
 function gateOpen(gate: ToolGate | undefined, grants: CoworkAccessInput): boolean {
   switch (gate) {

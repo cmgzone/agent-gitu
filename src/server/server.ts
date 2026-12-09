@@ -389,6 +389,8 @@ interface RunSession {
   writableFolders: string[];
   branch?: string;
   worktreePath?: string;
+  /** Repository root used when checkpoints for this task were created. */
+  checkpointRoot?: string;
   /** Identity recorded for the task's project, when one has been recorded. */
   projectIdentity?: ProjectIdentity;
   /** True when the task ledger was rebuilt from session metadata (self-healed). */
@@ -1331,7 +1333,7 @@ export class GituServer {
       }
       if (existsSync(targetDir)) {
         // Target path is locked on disk; allocate a fresh recovery path
-        targetDir = `${canonicalPath}-rec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        targetDir = `${canonicalPath}-rec-${Date.now().toString(36)}-${randomBytes(2).toString('hex')}`;
       }
     }
 
@@ -1499,6 +1501,7 @@ export class GituServer {
       writableFolders: s.writableFolders,
       branch: s.branch,
       worktreePath: s.worktreePath,
+      checkpointRoot: s.checkpointRoot,
       projectIdentity: s.projectIdentity,
       startedAt: s.startedAt,
       status: s.status,
@@ -1555,6 +1558,24 @@ export class GituServer {
     void runtime?.cancel(reason);
   }
 
+  /** A setup failure before executeRun's guarded region must not leave a run "running". */
+  private failRunSetup(session: RunSession, error: unknown): void {
+    if (this.sessions.get(session.runId) !== session) return;
+    session.status = 'failed';
+    session.finishedAt = nowIso();
+    session.error = error instanceof Error ? error.message : String(error);
+    this.pushEvent(session, `error   ${session.error}`);
+    this.persistSession(session);
+  }
+
+  private closeServerBrowser(agentId: string): void {
+    const key = 'workspace:' + agentId;
+    const browser = this.serverBrowsers.get(key);
+    if (!browser) return;
+    this.serverBrowsers.delete(key);
+    void browser.close().catch(() => {});
+  }
+
   async start(): Promise<number> {
     this.stopping = false;
     ensureGituHome();
@@ -1571,8 +1592,17 @@ export class GituServer {
         this.sendJson(res, status, { error: msg });
       });
     });
-    const desktopSockets = new WebSocketServer({ noServer: true, maxPayload: 0, perMessageDeflate: false });
+    // Bounded incoming frames: clipboard/human-input messages are small, while an
+    // unbounded socket lets any authenticated client exhaust server memory.
+    const desktopSockets = new WebSocketServer({ noServer: true, maxPayload: 10 * 1024 * 1024, perMessageDeflate: false });
     this.desktopSockets = desktopSockets;
+    // An oversized frame makes ws emit 'error' (RangeError) before closing with 1009;
+    // without a listener that error would crash the process.
+    const guardDesktopClient = (client: WebSocket): void => {
+      client.on('error', (err) => {
+        logger.warn({ subsystem: 'desktop-stream', ...errorMetadata(err) }, 'Desktop stream socket error');
+      });
+    };
     let lastDesktopRejection = 0;
     server.on('upgrade', (req, socket, head) => {
       let upgradePath = '/';
@@ -1618,7 +1648,7 @@ export class GituServer {
         if (!this.appAuth.authenticated(req)) { reject(401); return; }
         const profile=this.ownerChromeProfile(),audio=req.url.endsWith('/audio');
         if(profile.snapshot().state!=='running'){reject(409);return;}
-        desktopSockets.handleUpgrade(req,socket,head,client=>{
+        desktopSockets.handleUpgrade(req,socket,head,client=>{guardDesktopClient(client);
           this.appAuth.track(req,socket);
           const opening=new AbortController();client.once('close',()=>opening.abort());
           void profile.stream(opening.signal,audio).then(desktop=>{if(client.readyState!==WebSocket.OPEN){desktop.destroy();return;}bridgeDesktop(client,desktop);}).catch(()=>client.close(1011,'Chrome profile unavailable'));
@@ -1630,7 +1660,7 @@ export class GituServer {
         try {
           preview = new URL(req.url ?? '/', 'http://localhost').searchParams.get('preview') === '1';
         } catch {}
-        desktopSockets.handleUpgrade(req, socket, head, (client) => {
+        desktopSockets.handleUpgrade(req, socket, head, (client) => {guardDesktopClient(client);
           this.appAuth.track(req, socket);
           this.hostDesktopClients.set(client, { preview });
           client.on('message', (raw, isBinary) => {
@@ -1668,7 +1698,7 @@ export class GituServer {
       const computer = this.coworkComputer(agent.id);
       if (agent.useHostComputer || computer.status().state !== 'running') { reject(409); return; }
       const audio = match[2] === 'audio';
-      desktopSockets.handleUpgrade(req, socket, head, (client) => {
+      desktopSockets.handleUpgrade(req, socket, head, (client) => {guardDesktopClient(client);
         this.appAuth.track(req, socket);
         this.desktopAgents.set(client, this.coworkRuntimeKey(agent.id));
         client.once('close', () => this.desktopAgents.delete(client));
@@ -1755,6 +1785,7 @@ export class GituServer {
         writableFolders: (entry.writableFolders ?? []).filter((folder) => (entry.taggedFolders ?? []).includes(folder)),
         branch,
         worktreePath,
+        checkpointRoot: entry.checkpointRoot,
         projectIdentity: entry.projectIdentity ?? undefined,
         mode,
         provider: entry.provider,
@@ -1978,13 +2009,21 @@ export class GituServer {
         };
         input.slot.connection = waiter;
         input.emit(`connection ${waiter.requirement.requestType === 'reauth' ? 'reauthorization needed' : 'waiting for secure setup'} — ${waiter.requirement.description}`);
-        setTimeout(() => {
+        const waiterResolve = waiter.resolve;
+        const timer = setTimeout(() => {
           if (input.slot.connection === waiter) {
             input.slot.connection = undefined;
             input.emit('connection setup timed out — prerequisite remains unresolved');
             resolve(false);
           }
         }, this.config.approvalTimeoutMs ?? APPROVAL_TIMEOUT_MS);
+        // An unanswered form must not keep the process alive for the whole
+        // timeout, and a form answered early must not leave its timer behind.
+        timer.unref?.();
+        waiter.resolve = (approved: boolean) => {
+          clearTimeout(timer);
+          waiterResolve(approved);
+        };
       });
     return { connectionActionHandler, safestProviderRead, connectionOperationHandler, connectionRecoveryCheck, connectionRequestHandler };
   }
@@ -2087,7 +2126,7 @@ export class GituServer {
   ): Promise<PendingSkillChange> {
     const skills = SkillStore.forProject(ensureGituHome().workspace);
     const pending = PendingSkillStore.forHome();
-    const id = `psk-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`;
+    const id = `psk-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
     const stagedRoot = nodePath.join(ensureGituHome().root, 'Pending', 'skills');
     const frames: { file: string; bytes: Buffer }[] = [];
     for (const frame of episode.frames) {
@@ -2561,6 +2600,8 @@ export class GituServer {
       model: resolvedInfo?.model ?? input.agent?.model,
       actionProtocolMode: resolvedInfo?.toolMode,
       autonomy,
+    }).catch((error) => {
+      this.failRunSetup(session, error);
     }).finally(() => {
       const finished = this.sessions.get(session.runId);
       const status = finished?.status;
@@ -2834,13 +2875,7 @@ export class GituServer {
         );
         return true;
       }
-      res.writeHead(200, {
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'no-store',
-        'x-frame-options': 'DENY',
-        'content-security-policy': "frame-ancestors 'none'",
-      });
-      res.end(INBOX_HTML);
+      this.sendHtml(res, 200, INBOX_HTML, { 'cache-control': 'no-store' });
       return true;
     }
 
@@ -4730,7 +4765,7 @@ export class GituServer {
   }
 
   private checkpointWorkspaceKey(session: RunSession, root?: string): string {
-    return session.coworkTask?.execution === 'private' ? 'private:' + session.coworkTask.agentId : nodePath.resolve(root ?? session.worktreePath ?? session.projectPath ?? this.config.cwd).toLowerCase();
+    return session.coworkTask?.execution === 'private' ? 'private:' + session.coworkTask.agentId : nodePath.resolve(root ?? session.checkpointRoot ?? session.worktreePath ?? session.projectPath ?? this.config.cwd).toLowerCase();
   }
 
   private checkpointWorkspacesOverlap(a: string, b: string): boolean {
@@ -4739,7 +4774,7 @@ export class GituServer {
   }
 
   private async codingCheckpoint(session: RunSession, operation: 'create' | 'seal' | 'list' | 'restore', id?: string, root?: string) {
-    const options = { root: root ?? session.worktreePath ?? session.projectPath ?? this.config.cwd, storage: nodePath.join(ensureGituHome().sessions, 'coding-checkpoints'), key: session.runId, id, label: 'Before coding · ' + session.goal.slice(0, 100) };
+    const options = { root: root ?? session.checkpointRoot ?? session.worktreePath ?? session.projectPath ?? this.config.cwd, storage: nodePath.join(ensureGituHome().sessions, 'coding-checkpoints'), key: session.runId, id, label: 'Before coding · ' + session.goal.slice(0, 100) };
     if (session.coworkTask?.execution !== 'private') return workspaceCheckpoint(operation, options);
     const source = session.coworkTask;
     const agent = this.cowork().getAgent(source.agentId);
@@ -5262,8 +5297,14 @@ export class GituServer {
       const goal = String(params['goal'] ?? '').trim(); if (!goal) throw Error('Provide a concrete defect and acceptance checks.');
       const reservation = this.proactivity().reserveReviewRepair(review.root, review.summary ?? goal);
       if (reservation.duplicate) return { ok: true, output: JSON.stringify({ runId: reservation.runId, message: 'A repair was already requested for this finding.' }) };
-      const accepted = await this.delegation().start(scope, { goal: 'P.A verified a defect while reviewing coding task ' + task.runId + '.\nFinding: ' + review.summary + '\nEvidence: ' + review.evidence.join('\n') + '\nRepair and verify: ' + goal, projectPath: task.worktreePath ?? task.projectPath, mode: 'agent' }, true);
-      if (!accepted.ok) throw Error(accepted.output); const handle = JSON.parse(accepted.output) as { runId: string }; const repair = this.sessions.get(handle.runId); if (repair?.coworkTask) { repair.coworkTask.reviewRootId = review.root; this.persistSession(repair); } this.proactivity().linkReviewRepair(task.runId, task.finishedAt, handle.runId); return accepted;
+      let accepted: ToolResult;
+      try {
+        accepted = await this.delegation().start(scope, { goal: 'P.A verified a defect while reviewing coding task ' + task.runId + '.\nFinding: ' + review.summary + '\nEvidence: ' + review.evidence.join('\n') + '\nRepair and verify: ' + goal, projectPath: task.worktreePath ?? task.projectPath, mode: 'agent' }, true);
+      } catch (error) {
+        this.proactivity().releaseReviewRepair(review.root, reservation.prior);
+        throw error;
+      }
+      if (!accepted.ok) { this.proactivity().releaseReviewRepair(review.root, reservation.prior); throw Error(accepted.output); } const handle = JSON.parse(accepted.output) as { runId: string }; const repair = this.sessions.get(handle.runId); if (repair?.coworkTask) { repair.coworkTask.reviewRootId = review.root; this.persistSession(repair); } this.proactivity().linkReviewRepair(task.runId, task.finishedAt, handle.runId); return accepted;
     } catch (error) {
       const message = (error as Error).message;
       if (message.startsWith('Two review repair passes') && scope.conversationId) {
@@ -5452,14 +5493,14 @@ export class GituServer {
       if(pending.kind==='followup'&&!store.listFollowUps().some(follow=>follow.id===pending.sourceId)){ledger.cancel(pending.id);continue;}
       if(pending.kind==='schedule'){
         const schedule=store.getConversation(pending.conversationId)?.schedule;
-        if(!schedule?.enabled||'schedule:'+pending.conversationId+':'+JSON.stringify(schedule)!==pending.sourceId){ledger.cancel(pending.id);continue;}
+        if(!schedule?.enabled||this.coworkScheduleKey(pending.conversationId)!==pending.sourceId){ledger.cancel(pending.id);continue;}
       }
       const job=ledger.claim(pending.id);if(!job)continue;
       if(job.kind==='coding_review')this.codingReviewContext.set(job.conversationId,job.sourceId);
       const accepted=this.dispatchAgentWake(job.conversationId,job.agentId,job.instruction,'schedule',{triggerId:'background-'+job.id+'-'+job.leaseId,timeoutMs:job.kind==='coding_review'?180000:undefined,onSettled:error=>{
         if(job.kind==='coding_review'){this.codingReviewContext.delete(job.conversationId);const review=job.completedAt?ledger.codingReview(job.sourceId,job.completedAt):undefined;if(!error&&review?.status==='queued')error=Error('The coding review ended without a verified result.');}
         ledger.settle(job.id,error?.message);
-        if(job.kind==='schedule'){const conversation=store.getConversation(job.conversationId);if(conversation?.schedule&&'schedule:'+conversation.id+':'+JSON.stringify(conversation.schedule)===job.sourceId)store.updateConversation(conversation.id,{schedule:{...conversation.schedule,lastRunAt:nowIso(),...(conversation.schedule.recurrence==='once'?{enabled:false}:{})}});}
+        if(job.kind==='schedule'){const conversation=store.getConversation(job.conversationId);if(conversation?.schedule&&this.coworkScheduleKey(conversation.id)===job.sourceId)store.updateConversation(conversation.id,{schedule:{...conversation.schedule,lastRunAt:nowIso(),...(conversation.schedule.recurrence==='once'?{enabled:false}:{})}});}
         if(!error){if(job.kind==='followup')store.takeFollowUp(job.sourceId);if(job.kind==='inbox')store.markInboxDelivered([job.sourceId]);}
         this.publishCowork(job.conversationId);
       }});
@@ -6399,7 +6440,18 @@ export class GituServer {
         const current = this.coworkRuns.get(conversationId);
         if (current?.abort === abort) {
           this.coworkRuns.delete(conversationId);
-          this.reconcileOrphanedCoworkMessages(conversationId);
+          // A message can be queued between the drain loop seeing an empty
+          // queue and this cleanup. Hand those to a fresh turn instead of
+          // letting reconcile mark them as failed.
+          const pending = current.queue.splice(0);
+          const [next, ...rest] = pending;
+          const started = next && !abort.signal.aborted ? this.beginCoworkTurn(conversationId, next) : undefined;
+          if (started?.ok) {
+            const nextRun = this.coworkRuns.get(conversationId);
+            if (nextRun && rest.length) nextRun.queue.push(...rest);
+          } else {
+            this.reconcileOrphanedCoworkMessages(conversationId);
+          }
           this.publishCowork(conversationId);
         }
       });
@@ -7012,6 +7064,28 @@ export class GituServer {
     this.personalBackgroundTick();
   }
 
+  /**
+   * Stable identity for a conversation's recurring schedule. It deliberately
+   * excludes `lastRunAt` (and `enabled`, which is checked separately): the
+   * source id is persisted on queued work, so a volatile field would invalidate
+   * that work the moment a manual run records its start.
+   */
+  private coworkScheduleKey(conversationId: string): string | undefined {
+    const schedule = this.cowork().getConversation(conversationId)?.schedule;
+    if (!schedule) return undefined;
+    const identity = {
+      goal: schedule.goal,
+      every: schedule.every,
+      recurrence: schedule.recurrence,
+      atTime: schedule.atTime,
+      daysOfWeek: schedule.daysOfWeek,
+      runAt: schedule.runAt,
+      timezone: schedule.timezone,
+      createdAt: schedule.createdAt,
+    };
+    return 'schedule:' + conversationId + ':' + JSON.stringify(identity);
+  }
+
   private coworkScheduleTick(): void {
     this.coworkAutonomyTick();
     const store = this.cowork();
@@ -7037,7 +7111,8 @@ export class GituServer {
       }
       const agent = store.getAgent(conv.chiefId ?? conv.memberIds[0] ?? '');
       if (!agent) continue;
-      const key = 'schedule:' + conv.id + ':' + JSON.stringify(schedule);
+      const key = this.coworkScheduleKey(conv.id);
+      if (!key) continue;
       const label = schedule.recurrence && schedule.recurrence !== 'interval'
         ? `${schedule.recurrence}${schedule.atTime ? ` ${schedule.atTime}` : ''}`
         : `every ${schedule.every}`;
@@ -7457,6 +7532,7 @@ export class GituServer {
           if (store.deleteAgent(target.id)) {
             deletedIds.push(target.id);
             await this.coworkComputers.get(this.coworkRuntimeKey(target.id))?.stop().catch(() => {});
+            this.closeServerBrowser(target.id);
             this.coworkTools.get(this.coworkRuntimeKey(target.id))?.mcp?.killAll();
             this.coworkTools.delete(this.coworkRuntimeKey(target.id));
             this.coworkComputers.delete(this.coworkRuntimeKey(target.id));
@@ -7561,6 +7637,7 @@ export class GituServer {
       const removed = store.deleteAgent(agentMatch[1]!);
       if (removed && target) {
         await this.coworkComputers.get(this.coworkRuntimeKey(target.id))?.stop().catch(() => {});
+        this.closeServerBrowser(target.id);
         this.coworkTools.get(this.coworkRuntimeKey(target.id))?.mcp?.killAll();
         this.coworkTools.delete(this.coworkRuntimeKey(target.id));
         this.coworkComputers.delete(this.coworkRuntimeKey(target.id));
@@ -8865,6 +8942,25 @@ export class GituServer {
     res.end(data);
   }
 
+  /**
+   * Serve an HTML document with a per-response script nonce. The document's own
+   * inline bootstrap scripts receive the nonce; markup injected later through
+   * innerHTML cannot execute because it cannot guess the nonce.
+   */
+  private sendHtml(res: http.ServerResponse, status: number, html: string, headers: Record<string, string> = {}, extraCsp = ''): void {
+    const nonce = randomBytes(16).toString('base64');
+    const body = html.replace(/<script(?![^>]*\ssrc=)/gi, `<script nonce="${nonce}"`);
+    res.writeHead(status, {
+      'content-type': 'text/html; charset=utf-8',
+      'x-frame-options': 'DENY',
+      // Extra directives come first so a page that must stay iframe-embeddable can
+      // override frame-ancestors: the first occurrence of a directive wins.
+      'content-security-policy': `${extraCsp ? `${extraCsp}; ` : ''}script-src 'self' 'nonce-${nonce}'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`,
+      ...headers,
+    });
+    res.end(body);
+  }
+
   private async fileRoutes(req: http.IncomingMessage, res: http.ServerResponse, path: string, method: string): Promise<boolean> {
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (path === '/api/files/policy') {
@@ -9658,8 +9754,13 @@ export class GituServer {
         res.end();
         return;
       }
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" });
-      res.end(authPage(!this.appAuth.configured, AppAuth.local(req), this.appAuth.requiresEmail, this.appAuth.remoteRegistrationEnabled && this.appAuth.secure(req), this.appAuth.lanLogin(req), { pikrouterOAuth: true, google: this.googleSignIn.enabled && this.appAuth.requiresEmail && (AppAuth.local(req)||this.appAuth.secure(req)), link: url.searchParams.get('link') === 'google' && this.appAuth.authenticated(req) }));
+      this.sendHtml(
+        res,
+        200,
+        authPage(!this.appAuth.configured, AppAuth.local(req), this.appAuth.requiresEmail, this.appAuth.remoteRegistrationEnabled && this.appAuth.secure(req), this.appAuth.lanLogin(req), { pikrouterOAuth: true, google: this.googleSignIn.enabled && this.appAuth.requiresEmail && (AppAuth.local(req)||this.appAuth.secure(req)), link: url.searchParams.get('link') === 'google' && this.appAuth.authenticated(req) }),
+        { 'cache-control': 'no-store' },
+        "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'",
+      );
       return;
     }
     // Browser sign-in entry point for the desktop app. The state cookie is set
@@ -10002,8 +10103,8 @@ export class GituServer {
         if (method === 'GET' && (path.endsWith('/view') || path.endsWith('/screen'))) {
           if (path.endsWith('/screen') && profile.snapshot().state !== 'running') { this.sendJson(res, 409, { error: 'Start Chrome before opening its screen.' }); return; }
           const html = path.endsWith('/screen') ? desktopView('', true) : chromeProfileView(url.searchParams.get('returnTo') ?? undefined);
-          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'SAMEORIGIN', 'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'self'" });
-          res.end(html); return;
+          this.sendHtml(res, 200, html, { 'cache-control': 'no-store', 'x-frame-options': 'SAMEORIGIN', 'referrer-policy': 'no-referrer' }, "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self'");
+          return;
         }
         if (method === 'POST' && path === '/api/chrome-profile') {
           const body = await this.readBody(req);
@@ -10037,7 +10138,7 @@ export class GituServer {
       if (!this.isSameOrigin(req)) { this.sendJson(res, 403, { error: 'cross-origin request rejected' }); return; }
       try {
         const agentId = serverBrowserRoute[1] ?? 'workspace'; if (agentId !== 'workspace' && !this.cowork().getAgent(agentId)) throw new Error('Agent not found.'); const browser = this.serverBrowser(agentId);
-        if (serverBrowserRoute[2] && method === 'GET') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'SAMEORIGIN', 'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'" }); res.end(serverBrowserView(path.slice(0, -5))); return; }
+        if (serverBrowserRoute[2] && method === 'GET') { this.sendHtml(res, 200, serverBrowserView(path.slice(0, -5)), { 'cache-control': 'no-store', 'x-frame-options': 'SAMEORIGIN', 'referrer-policy': 'no-referrer' }, "default-src 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; form-action 'none'; frame-ancestors 'self'"); return; }
         if (method === 'GET') { this.sendJson(res, 200, { screenshot: await browser.ownerScreenshot(), control: browser.state().control }); return; }
         if (method === 'POST') { const body = await this.readBody(req), action = String(body['action']); if (action === 'take-control' || action === 'return-control') { browser.setControl(action === 'take-control' ? 'user' : 'agent'); this.sendJson(res, 200, { ok: true }); } else this.sendJson(res, 200, { state: await browser.human(action, body) }); return; } this.sendJson(res, 405, { error: 'Method not allowed.' });
       } catch (error) { this.sendJson(res, 400, { error: (error as Error).message }); } return;
@@ -10061,35 +10162,36 @@ export class GituServer {
       const computer = this.coworkComputer(agent.id);
       if (!agent.useHostComputer) await computer.refreshStatus();
       if (agent.useHostComputer || computer.status().state !== 'running') { this.sendJson(res, 409, { error: 'Start the private desktop first.' }); return; }
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'SAMEORIGIN', 'content-security-policy': "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; frame-ancestors 'self'" });
-      res.end(desktopView(agent.id)); return;
+      this.sendHtml(res, 200, desktopView(agent.id), { 'cache-control': 'no-store', 'x-frame-options': 'SAMEORIGIN' }, "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; frame-ancestors 'self'");
+      return;
     }
 
     if (path === '/api/host-desktop/view' && method === 'GET') {
-      res.writeHead(200, {
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'no-store',
-        'x-frame-options': 'SAMEORIGIN',
-        'content-security-policy': "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; base-uri 'none'; frame-ancestors 'self'",
-      });
-      res.end(hostDesktopView({
-        agentId: url.searchParams.get('agentId') ?? '',
-        preview: url.searchParams.get('preview') === '1',
-      }));
+      this.sendHtml(
+        res,
+        200,
+        hostDesktopView({
+          agentId: url.searchParams.get('agentId') ?? '',
+          preview: url.searchParams.get('preview') === '1',
+        }),
+        { 'cache-control': 'no-store', 'x-frame-options': 'SAMEORIGIN' },
+        "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; frame-ancestors 'self'",
+      );
       return;
     }
     if (path === '/api/host-desktop/hud' && method === 'GET') {
-      res.writeHead(200, {
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'no-store',
-        'content-security-policy': "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' https: wss: ws:; media-src 'self' blob: mediastream:; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'",
-      });
-      res.end(hostHudView({
-        agentId: url.searchParams.get('agentId') ?? '',
-        agentName: url.searchParams.get('agentName') ?? 'Agent',
-        conversationId: url.searchParams.get('conversationId') ?? '',
-        ...(url.searchParams.get('mode') === 'dock-voice' ? { embed: 'dock-voice' as const } : {}),
-      }));
+      this.sendHtml(
+        res,
+        200,
+        hostHudView({
+          agentId: url.searchParams.get('agentId') ?? '',
+          agentName: url.searchParams.get('agentName') ?? 'Agent',
+          conversationId: url.searchParams.get('conversationId') ?? '',
+          ...(url.searchParams.get('mode') === 'dock-voice' ? { embed: 'dock-voice' as const } : {}),
+        }),
+        { 'cache-control': 'no-store', 'x-frame-options': 'SAMEORIGIN' },
+        "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self' https: wss: ws:; media-src 'self' blob: mediastream:; img-src 'self' data: blob:; form-action 'none'; frame-ancestors 'self'",
+      );
       return;
     }
     if (path === '/api/host-desktop/status' && method === 'GET') {
@@ -10411,15 +10513,9 @@ export class GituServer {
         return;
       }
       this.mobileAccess.issue(req, res);
-      res.writeHead(200, {
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'no-store',
-        // Only the app's own top-level WebView (or the desktop shell) may load
-        // this page. Third-party sites cannot iframe the workspace.
-        'x-frame-options': 'DENY',
-        'content-security-policy': "frame-ancestors 'none'",
-      });
-      res.end(UI_HTML);
+      // Only the app's own top-level WebView (or the desktop shell) may load
+      // this page. Third-party sites cannot iframe the workspace.
+      this.sendHtml(res, 200, UI_HTML, { 'cache-control': 'no-store' });
       return;
     }
     if (method === 'POST' && path === '/api/mobile/disconnect') {
@@ -10476,14 +10572,8 @@ export class GituServer {
       // cache when the workspace server is offline. Keep it private and
       // immediately stale so connected clients always revalidate it.
       const webViewShell = /AgentGituMobile/.test(String(req.headers['user-agent'] ?? ''));
-      res.writeHead(200, {
-        'content-type': 'text/html; charset=utf-8',
-        ...(webViewShell ? { 'cache-control': 'private, max-age=0, must-revalidate' } : { 'cache-control': 'no-store' }),
-        // Private workspace shell: never embeddable by another website.
-        'x-frame-options': 'DENY',
-        'content-security-policy': "frame-ancestors 'none'",
-      });
-      res.end(UI_HTML);
+      // Private workspace shell: never embeddable by another website.
+      this.sendHtml(res, 200, UI_HTML, webViewShell ? { 'cache-control': 'private, max-age=0, must-revalidate' } : { 'cache-control': 'no-store' });
       return;
     }
 
@@ -11169,10 +11259,18 @@ export class GituServer {
         } else if (browserMatch[1] === 'forward') {
           this.sendJson(res, 200, await b.forward());
         } else if (browserMatch[1] === 'click') {
-          if (typeof body['selector'] === 'string' && body['selector'] && b.clickSelector) {
-            this.sendJson(res, 200, await b.clickSelector(String(body['selector'])));
+          const selector = typeof body['selector'] === 'string' ? body['selector'] : '';
+          if (selector) {
+            if (!b.clickSelector) {
+              this.sendJson(res, 503, { error: 'the connected browser cannot click by selector; pass x and y coordinates' });
+              return;
+            }
+            this.sendJson(res, 200, await b.clickSelector(selector));
+          } else if (typeof body['x'] !== 'number' || typeof body['y'] !== 'number') {
+            this.sendJson(res, 400, { error: 'click requires a selector or numeric x and y coordinates' });
+            return;
           } else {
-            this.sendJson(res, 200, await b.click(Number(body['x'] ?? 0), Number(body['y'] ?? 0)));
+            this.sendJson(res, 200, await b.click(body['x'], body['y']));
           }
         } else if (browserMatch[1] === 'hover' && b.hover) {
           this.sendJson(res, 200, await b.hover(Number(body['x'] ?? 0), Number(body['y'] ?? 0)));
@@ -11194,8 +11292,12 @@ export class GituServer {
             return;
           }
           this.sendJson(res, 200, await b.focus());
-        } else {
+        } else if (browserMatch[1] === 'reload') {
           this.sendJson(res, 200, await b.reload());
+        } else {
+          // The action exists in the route but this browser bridge does not
+          // implement it. Never fall through to reloading the page.
+          this.sendJson(res, 503, { error: `the connected browser does not support "${browserMatch[1]}"` });
         }
       } catch (err) {
         this.sendJson(res, err instanceof ServerBrowserUnavailableError ? 503 : 400, { error: (err as Error).message });
@@ -11720,11 +11822,13 @@ export class GituServer {
             const agent = coworkStore.getAgent(conv.chiefId ?? conv.memberIds[0] ?? '');
             if (!agent) { this.sendJson(res, 400, { error: 'No active teammate in this chat.' }); return; }
             const instruction = `Scheduled task (triggered manually): ${conv.schedule.goal}`;
+            const scheduleKey = this.coworkScheduleKey(conv.id);
+            if (!scheduleKey) { this.sendJson(res, 404, { error: 'Cowork schedule not found.' }); return; }
             const accepted = this.dispatchAgentWake(conv.id, agent.id, instruction, 'schedule');
             if (!accepted) {
               this.proactivity().enqueue(
-                { kind: 'schedule', sourceId: `manual:${conv.id}:${Date.now()}`, conversationId: conv.id, agentId: agent.id, instruction },
-                `manual-schedule:${conv.id}:${Date.now()}`,
+                { kind: 'schedule', sourceId: scheduleKey, conversationId: conv.id, agentId: agent.id, instruction },
+                scheduleKey,
               );
             }
             coworkStore.updateConversation(conv.id, { schedule: { ...conv.schedule, lastRunAt: nowIso() } });
@@ -13698,6 +13802,7 @@ export class GituServer {
     try {
       projectLock = (await ProjectGuard.detectAsync(opts.projectPath ?? this.config.cwd, projectAccess)).lock;
       root = projectLock.repoRoot;
+      session.checkpointRoot = root;
       ignorePaths = projectLock.ignorePaths;
     } catch (error) {
       // A stale picker/session path must never execute against the server's
@@ -14080,7 +14185,9 @@ export class GituServer {
           actionProtocolMode: session.actionProtocolMode,
           autoApprove: session.autoApprove,
           autonomy: opts.autonomy ?? resolveAutonomy(loadWorkspaceSettings().autonomy),
-        }).catch(() => {});
+        }).catch((error) => {
+          this.failRunSetup(session, error);
+        });
       }
     } catch (err) {
       if (!isCurrentExecution()) return;
@@ -14135,6 +14242,8 @@ export class GituServer {
                 ? { taskId: session.taskId, message: 'continue' }
                 : opts.resume,
               conversationHistory: this.conversationHistory(session),
+            }).catch((error) => {
+              this.failRunSetup(session, error);
             });
             return;
           } catch (fallbackError) {

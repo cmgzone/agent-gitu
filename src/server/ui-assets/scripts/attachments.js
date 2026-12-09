@@ -177,12 +177,16 @@
           else if (action === 'schedule') openSettings('cron');
         };
       });
-      if (!plusMenu._boundOutside) {
-        plusMenu._boundOutside = true;
+      if (!S.plusMenuDocBound) {
+        S.plusMenuDocBound = true;
+        // The menu element is recreated on every navigation, so resolve it
+        // inside the handler instead of closing over one rendered instance.
         document.addEventListener('click', function (e) {
-          if (!plusMenu.hasAttribute('hidden') && e.target !== plusBtn && !plusBtn.contains(e.target) && !plusMenu.contains(e.target)) {
-            plusMenu.setAttribute('hidden', '');
-            plusBtn.setAttribute('aria-expanded', 'false');
+          var menu = $('homePlusMenu'), btn = $('homePlusBtn');
+          if (!menu || !btn) return;
+          if (!menu.hasAttribute('hidden') && e.target !== btn && !btn.contains(e.target) && !menu.contains(e.target)) {
+            menu.setAttribute('hidden', '');
+            btn.setAttribute('aria-expanded', 'false');
           }
         });
       }

@@ -209,16 +209,16 @@ describe('ProjectGuard Full Access mode', () => {
       },
     });
 
-    guard.beginToolAuthorization();
-    expect(guard.accessMode).toBe('full');
-    expect(guard.accessMode).toBe('full');
+    guard.withToolAuthorization(() => {
+      expect(guard.accessMode).toBe('full');
+      expect(guard.accessMode).toBe('full');
+    });
     expect(reads).toBe(1);
-    guard.endToolAuthorization();
 
     mode = 'workspace';
-    guard.beginToolAuthorization();
-    expect(guard.accessMode).toBe('workspace');
-    guard.endToolAuthorization();
+    guard.withToolAuthorization(() => {
+      expect(guard.accessMode).toBe('workspace');
+    });
   });
 
   it('applies access revocation to the next tool call without rebuilding the guard', () => {

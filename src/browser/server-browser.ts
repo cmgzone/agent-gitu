@@ -61,6 +61,14 @@ export class ServerBrowser implements BrowserBridge {
   }
   private async ready(): Promise<Page> {
     if (this.page && !this.page.isClosed()) return this.page;
+    // A closed popup must not tear down the whole context: reuse the other
+    // tabs of the persistent profile before ever launching a second context
+    // on the same user-data directory (which fails and marks us unavailable).
+    if (this.context) {
+      this.page = this.context.pages().find((page) => !page.isClosed());
+      if (!this.page) this.page = await this.context.newPage();
+      return this.page;
+    }
     if (this.opening) return this.opening;
     this.opening = (async () => {
       mkdirSync(this.profile, { recursive: true, mode: 0o700 });
@@ -72,6 +80,9 @@ export class ServerBrowser implements BrowserBridge {
         // Login popups stay in this isolated browser profile and the chat viewer.
         this.context.on('page', (page) => {
           this.page = page;
+          page.once('close', () => {
+            if (this.page === page) this.page = this.context?.pages().find((candidate) => !candidate.isClosed());
+          });
         });
         return this.page;
       } catch {

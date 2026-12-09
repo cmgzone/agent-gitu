@@ -20,7 +20,6 @@ import {
   Layout,
   LayoutContent,
   LayoutFooter,
-  StackItem,
   VStack,
 } from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';

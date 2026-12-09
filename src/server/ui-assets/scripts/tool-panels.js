@@ -319,7 +319,7 @@
           : null);
       function fmtCreds(c) {
         if (typeof c !== 'number' || !isFinite(c)) return '—';
-        var s = (c % 1 === 0 ? c.toFixed(0) : c.toFixed(2)).replace(/0+$/, '').replace(/\.$/, '');
+        var s = (c % 1 === 0 ? c.toFixed(0) : c.toFixed(2)).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
         return c === 1 ? '1 credit' : (s || '0') + ' credits';
       }
       stat('Credit usage', fmtCreds(creditsUsed), true);

@@ -45,6 +45,8 @@ export interface StoredSession {
   writableFolders?: string[];
   branch?: string;
   worktreePath?: string;
+  /** Repository root the task's coding checkpoints were recorded against. */
+  checkpointRoot?: string;
   /**
    * Identity of the project this session is bound to (root, remote, root-commit
    * fingerprint). Additive: rows written before it existed simply have none, and
@@ -141,6 +143,7 @@ export class SessionStore {
          writableFolders TEXT,
          branch TEXT,
          worktreePath TEXT,
+         checkpointRoot TEXT,
          projectIdentity TEXT,
          startedAt TEXT,
          status TEXT,
@@ -204,6 +207,7 @@ export class SessionStore {
       ['sessions', 'coworkTask TEXT'],
       ['sessions', 'branch TEXT'],
       ['sessions', 'worktreePath TEXT'],
+      ['sessions', 'checkpointRoot TEXT'],
       ['sessions', 'projectIdentity TEXT'],
       ['sessions', 'taggedFolders TEXT'],
       ['sessions', 'writableFolders TEXT'],
@@ -225,8 +229,8 @@ export class SessionStore {
   upsertSession(s: StoredSession): void {
     this.db
       .prepare(
-        `INSERT INTO sessions (runId, taskId, goal, project, projectPath, taggedFolders, writableFolders, branch, worktreePath, startedAt, status, finishedAt, mode, provider, model, requestedProvider, requestedModel, activeProvider, activeModel, report, error, usage, modelRecovery, updatedAt, coworkTask, failureClass, projectIdentity)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO sessions (runId, taskId, goal, project, projectPath, taggedFolders, writableFolders, branch, worktreePath, checkpointRoot, startedAt, status, finishedAt, mode, provider, model, requestedProvider, requestedModel, activeProvider, activeModel, report, error, usage, modelRecovery, updatedAt, coworkTask, failureClass, projectIdentity)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(runId) DO UPDATE SET
            taskId = excluded.taskId,
            goal = excluded.goal,
@@ -236,6 +240,7 @@ export class SessionStore {
            writableFolders = excluded.writableFolders,
            branch = excluded.branch,
            worktreePath = excluded.worktreePath,
+           checkpointRoot = excluded.checkpointRoot,
            projectIdentity = excluded.projectIdentity,
            status = excluded.status,
            finishedAt = excluded.finishedAt,
@@ -264,6 +269,7 @@ export class SessionStore {
         JSON.stringify(s.writableFolders ?? []),
         s.branch ?? null,
         s.worktreePath ?? null,
+        s.checkpointRoot ?? null,
         s.startedAt ?? null,
         s.status,
         s.finishedAt ?? null,
@@ -381,6 +387,7 @@ export class SessionStore {
         writableFolders: string | null;
         branch: string | null;
         worktreePath: string | null;
+        checkpointRoot: string | null;
         projectIdentity: string | null;
         startedAt: string;
         status: string;
@@ -409,6 +416,7 @@ export class SessionStore {
       writableFolders: parseTaggedFolders(r.writableFolders),
       branch: r.branch ?? undefined,
       worktreePath: r.worktreePath ?? undefined,
+      checkpointRoot: r.checkpointRoot ?? undefined,
       projectIdentity: parseStoredIdentity(r.projectIdentity),
       startedAt: r.startedAt,
       status: r.status,
@@ -442,6 +450,7 @@ export class SessionStore {
         writableFolders: string | null;
         branch: string | null;
         worktreePath: string | null;
+        checkpointRoot: string | null;
         projectIdentity: string | null;
         startedAt: string;
         status: string;
@@ -471,6 +480,7 @@ export class SessionStore {
       writableFolders: parseTaggedFolders(r.writableFolders),
       branch: r.branch ?? undefined,
       worktreePath: r.worktreePath ?? undefined,
+      checkpointRoot: r.checkpointRoot ?? undefined,
       projectIdentity: parseStoredIdentity(r.projectIdentity),
       startedAt: r.startedAt,
       status: r.status,

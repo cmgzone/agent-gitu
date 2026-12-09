@@ -37,6 +37,13 @@ import { visibleCoworkText } from './visible-text.js';
 import type { LocalLinkBridge } from '../peer/local-link-protocol.js';
 import { AGENT_CREATION_GUIDANCE, agentCreationKind } from './live-messages.js';
 
+/** A cowork turn rides out a provider outage instead of dying after a couple
+ *  of minutes: the default recovery budget is sized for one request, while a
+ *  turn is the user's whole conversation. Backoff caps at 5 minutes, Status
+ *  keeps showing the wait, and Stop still aborts immediately. */
+const COWORK_RECOVERY_ATTEMPTS = 12;
+const COWORK_RECOVERY_MAX_WAIT_MS = 30 * 60_000;
+
 /** Describe the user's UI-selected host project for Cowork agents. */
 function selectedHostProjectPrompt(agent: Pick<CoworkAgent, 'useHostComputer'>): string | undefined {
   const raw = readRuntimeSelection().projectPath?.trim();
@@ -728,7 +735,7 @@ async function agentTurn(input: {
     // replaying earlier writes or asking the user to wake the agent again.
     maxRetries: 2,
     onRetry: ({ attempt, maxRetries, delayMs }) => deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: `Connection interrupted. Retrying in ${Math.ceil(delayMs / 1000)}s (${attempt}/${maxRetries})…` }),
-  }), { onWait: delay => deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: `Model temporarily unavailable. Retrying automatically in ${Math.ceil(delay / 1000)}s…` }), onGiveUp: ({ attempt }) => deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: `Model still unavailable after ${attempt} attempt(s). Stopping this turn; send the message again when the provider is back.` }) });
+  }), { maxAttempts: COWORK_RECOVERY_ATTEMPTS, maxTotalWaitMs: COWORK_RECOVERY_MAX_WAIT_MS, onWait: delay => deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: `Model temporarily unavailable. Retrying automatically in ${Math.ceil(delay / 1000)}s…` }), onGiveUp: ({ attempt }) => deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: `Model still unavailable after ${attempt} attempt(s). Stopping this turn; send the message again when the provider is back.` }) });
   const thread = activeThread(conversation, deps, threadId);
   const taskContext = renderCoworkTaskContext(history, deps.store?.contextCheckpoint(conversation.id, agent.id, thread?.id));
   const messages = buildCoworkMessages(agent, conversation, members, history, { ...deps, appContext: awareness?.context ?? deps.appContext }, activeThread(conversation, deps, threadId), input.media, supportsImages);
@@ -1495,7 +1502,7 @@ export async function runMissionSession(input: {
     const { mission, agent, deps } = input;
     const client = deps.resolveLlm(agent);
     const supportsImages = await deps.supportsImagesFor?.(agent) ?? true;
-    const llm = recoveringLlm(resilientLlm(client, { label: `mission ${agent.name}` }), { onWait: delay => deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: `Model temporarily unavailable. Retrying automatically in ${Math.ceil(delay / 1000)}s…` }) });
+    const llm = recoveringLlm(resilientLlm(client, { label: `mission ${agent.name}` }), { maxAttempts: COWORK_RECOVERY_ATTEMPTS, maxTotalWaitMs: COWORK_RECOVERY_MAX_WAIT_MS, onWait: delay => deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: `Model temporarily unavailable. Retrying automatically in ${Math.ceil(delay / 1000)}s…` }) });
     const artifactIds: string[] = [];
     const taggedFolders = (deps.store?.getConversation(mission.conversationId)?.folders ?? []).map((folder) => folder.path);
     const missionConversation = deps.store?.getConversation(mission.conversationId);

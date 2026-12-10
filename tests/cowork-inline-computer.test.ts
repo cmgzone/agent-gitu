@@ -18,7 +18,7 @@ function fixture() {
   nodes.cw=element();nodes.cwMsgs=element();nodes.cwComputerBtn=element();
   const frames:any[]=[];
   const context=createContext({S:{active:'cowork'},cwEnsure:()=>cw,cwActiveConv:()=>cw.convs.find((conv:any)=>conv.id===cw.active),cwConvMembers:(conv:any)=>cw.agents.filter((member:any)=>conv.memberIds.includes(member.id)),
-    cwAgentById:(id:string)=>cw.agents.find((member:any)=>member.id===id),$:(id:string)=>nodes[id],cwIcon:(name:string)=>'<svg>'+name+'</svg>',cwOpenDesktop:vi.fn(),cwOpenDm:vi.fn(async()=>{}),cwRenderChat:vi.fn(),cwRenderWorkbench:vi.fn(),cwAnimateChatBubbles:vi.fn(),
+    cwAgentById:(id:string)=>cw.agents.find((member:any)=>member.id===id),$:(id:string)=>nodes[id],cwIcon:(name:string)=>'<svg>'+name+'</svg>',cwOpenDesktop:vi.fn(),cwOpenDm:vi.fn(async()=>{}),cwRenderChat:vi.fn(),cwRenderWorkbench:vi.fn(),cwAnimateChatBubbles:vi.fn(),esc:(value:any)=>String(value??''),
     window:{matchMedia:()=>({matches:true})},document:{createElement:(tag:string)=>{const node=element();if(tag==='iframe')frames.push(node);return node;}},api:vi.fn()});
   new Script(COWORK_COMPUTER_JS).runInContext(context);
   return {context,cw,agent,nodes,frames};
@@ -42,6 +42,13 @@ describe('side-docked computer',()=>{
     f.nodes.cwComputerBtn.onclick();expect(f.nodes.cwInlineComputer).toBeUndefined();f.frames.length=0;
     f.cw.busy=true;f.cw.progresses=[{agentId:'gitu',phase:'reasoning'}];f.context.cwRenderComputerActivity();
     expect(f.nodes.cwComputerBtn.hidden).toBe(false);expect(f.nodes.cwInlineComputer).toBeUndefined();expect(f.frames).toHaveLength(0);expect(f.context.api).not.toHaveBeenCalled();
+  });
+  it('opens the compact dock even when the computer is not running',()=>{
+    const f=fixture();f.cw.computers=[];f.context.cwRenderComputerActivity();
+    f.nodes.cwComputerBtn.onclick();
+    expect(f.context.cwOpenDesktop).not.toHaveBeenCalled();
+    const card=f.nodes.cwInlineComputer;expect(card).toBeDefined();expect(f.frames).toHaveLength(0);
+    expect(card.querySelector('[data-computer-preview]').hidden).toBe(false);
   });
   it('reveals a live read-only preview only for GUI desktop tools, preserves it through progress changes, and removes it after work',()=>{
     const f=fixture();
@@ -98,9 +105,9 @@ describe('side-docked computer',()=>{
     f.cw.requests=[{id:'handoff',agentId:'gitu',conversationId:'chat',desktopHandoff:true,status:'open'}];f.context.cwRenderComputerActivity();
     const card=f.nodes.cwInlineComputer;
     expect(card.querySelector('[data-computer-title]').textContent).toBe('Your turn · Gitu');expect(f.nodes.cwComputerBtn.attrs['aria-label']).toBe('Open Atlas computer');expect(f.nodes.cwComputerBtn.attrs['data-handoff']).toBe('false');
-    f.nodes.cwComputerBtn.onclick();expect(f.context.cwOpenDesktop).toHaveBeenCalledWith('atlas');
+    f.nodes.cwComputerBtn.onclick();expect(f.context.cwOpenDesktop).not.toHaveBeenCalled();
     f.cw.selectedAgentId='gitu';f.context.cwRenderComputerActivity();expect(f.nodes.cwComputerBtn.attrs['data-handoff']).toBe('true');expect(f.nodes.cwComputerBtn.attrs['aria-controls']).toBe('cwInlineComputer');
-    f.nodes.cwComputerBtn.onclick();expect(f.context.cwOpenDesktop).toHaveBeenCalledOnce();expect(f.nodes.cwInlineComputer).toBeDefined();
+    f.nodes.cwComputerBtn.onclick();expect(f.context.cwOpenDesktop).not.toHaveBeenCalled();expect(f.nodes.cwInlineComputer).toBeDefined();
   });
   it('hides the shortcut when the active conversation has no agent',()=>{
     const f=fixture();f.cw.convs[0].memberIds=[];f.context.cwRenderComputerActivity();

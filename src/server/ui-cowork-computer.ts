@@ -18,6 +18,8 @@ export const COWORK_COMPUTER_CSS = String.raw`
   .cw-computer-dock [data-close-browser] { width:32px; height:32px; min-height:32px; padding:0; border-radius:50%; }
   .cw-computer-dock .cw-computer-preview { position:relative; width:100%; height:100%; flex:none; aspect-ratio:auto; padding:0; background:#071127; border-radius:16px; overflow:hidden; }
   .cw-computer-dock .cw-computer-preview iframe { width:100%; height:100%; display:block; border:0; border-radius:16px; background:#071127; pointer-events:none; }
+  .cw-computer-standby { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5px; width:100%; height:100%; padding:16px; text-align:center; color:#9db2d4; font-size:11.5px; line-height:1.5; background:radial-gradient(90% 70% at 50% 0%, rgba(21,154,245,.18), transparent 60%), #071127; }
+  .cw-computer-standby strong { color:#e8f1ff; font-size:13px; font-weight:600; }
   .cw-computer-foot { flex:none; display:flex; flex-direction:row; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px; border-top:1px solid var(--border); background:var(--card2); font-size:12px; color:var(--muted); }
   .cw-computer-foot-status { display:inline-flex; align-items:center; gap:7px; min-width:0; color:var(--text); font-weight:600; font-size:12px; }
   .cw-computer-foot-status span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -145,7 +147,7 @@ export const COWORK_COMPUTER_JS = String.raw`
     var activity=activities.find(function(item){return item.agent.id===cw.inlineComputerAgentId;})||activities.find(function(item){return item.handoff;})||activities[0];
     var conv=cwActiveConv(),members=conv?cwConvMembers(conv):[],shortcutAgent=members.find(function(agent){return agent.id===(cw.selectedAgentId||conv.chiefId);})||members[0];
     var shortcutActivity=shortcutAgent&&activities.find(function(item){return item.agent.id===shortcutAgent.id;}),shortcutCard=!!(activity&&shortcutAgent&&activity.agent.id===shortcutAgent.id);
-    if(button){button.hidden=!!(cw.profileOpen||cw.connectionsOpen||cw.galleryOpen||!shortcutAgent);button.setAttribute('data-handoff',String(!!(shortcutActivity&&shortcutActivity.handoff)));var toolsBtn=$('cwToolsBtn');if(toolsBtn)toolsBtn.setAttribute('data-handoff',String(!!(shortcutActivity&&shortcutActivity.handoff)));button.title=shortcutActivity?(shortcutActivity.handoff?'Your turn on the computer':'Open '+shortcutAgent.name+' computer'):shortcutAgent?'Open '+shortcutAgent.name+' computer':'Computer';button.setAttribute('aria-label',button.title);if(shortcutCard)button.setAttribute('aria-controls','cwInlineComputer');else button.removeAttribute('aria-controls');button.onclick=function(){if(!shortcutAgent)return;var computer=(cw.computers||[]).find(function(item){return item&&item.agentId===shortcutAgent.id;});if(shortcutAgent.useHostComputer||(computer&&computer.state==='running'))void cwOpenBrowser(shortcutAgent.id);else cwOpenDesktop(shortcutAgent.id);};}
+    if(button){button.hidden=!!(cw.profileOpen||cw.connectionsOpen||cw.galleryOpen||!shortcutAgent);button.setAttribute('data-handoff',String(!!(shortcutActivity&&shortcutActivity.handoff)));var toolsBtn=$('cwToolsBtn');if(toolsBtn)toolsBtn.setAttribute('data-handoff',String(!!(shortcutActivity&&shortcutActivity.handoff)));button.title=shortcutActivity?(shortcutActivity.handoff?'Your turn on the computer':'Open '+shortcutAgent.name+' computer'):shortcutAgent?'Open '+shortcutAgent.name+' computer':'Computer';button.setAttribute('aria-label',button.title);if(shortcutCard)button.setAttribute('aria-controls','cwInlineComputer');else button.removeAttribute('aria-controls');button.onclick=function(){if(shortcutAgent)void cwOpenBrowser(shortcutAgent.id);};}
     if(!host||!activity){if(card)card.remove();return;}
     if(!card){
       card=document.createElement('section');card.id='cwInlineComputer';card.className='cw-computer-dock';card.setAttribute('aria-label','Computer activity');card.setAttribute('data-cwentrance','computer-'+(cw.computerCardRevision=(cw.computerCardRevision||0)+1));
@@ -214,7 +216,14 @@ export const COWORK_COMPUTER_JS = String.raw`
       }
     }
     var source=browser?'/api/server-browser/'+encodeURIComponent(activity.agent.id)+'/view':hostScreen&&!(cw.desktopSession&&cw.desktopSession.agentId===activity.agent.id)?'/api/host-desktop/view?preview=1&agentId='+encodeURIComponent(activity.agent.id):activity.live&&!(cw.desktopSession&&cw.desktopSession.agentId===activity.agent.id)?'/api/cowork/agents/'+encodeURIComponent(activity.agent.id)+'/computer/view?preview=1':null;
-    if(preview._source!==source){preview.replaceChildren();preview._source=source;if(source){var frame=document.createElement('iframe');frame.src=source;frame.title=activity.agent.name+(browser?' browser':hostScreen?' live laptop screen':' live computer preview');frame.tabIndex=browser?0:-1;preview.appendChild(frame);}}
-    preview.hidden=!source;
+    if(modalOpen){preview.replaceChildren();preview._source=undefined;preview.hidden=true;}
+    else{
+      if(preview._source!==source){
+        preview.replaceChildren();preview._source=source;
+        if(source){var frame=document.createElement('iframe');frame.src=source;frame.title=activity.agent.name+(browser?' browser':hostScreen?' live laptop screen':' live computer preview');frame.tabIndex=browser?0:-1;preview.appendChild(frame);}
+        else{var standby=document.createElement('div');standby.className='cw-computer-standby';standby.innerHTML='<strong>'+esc(activity.agent.name)+'</strong><span>'+esc(activity.handoff?'Your turn on the computer.':(activity.computer&&activity.computer.state==='sleeping'?'Desktop is sleeping.':'Desktop is not running.'))+'</span><span>Tap to open the desktop.</span>';preview.appendChild(standby);}
+      }
+      preview.hidden=false;
+    }
   }
 `;

@@ -643,4 +643,4 @@ API: `GET /api/project|models|tasks|runs`, `POST /api/runs`,
 
 ## License
 
-Agent Gitu is open source under the [MIT License](LICENSE). Model usage, subscriptions, connected services, and hosting can have separate costs.
+Agent Gitu is open source under the [Apache License 2.0](LICENSE). Model usage, subscriptions, connected services, and hosting can have separate costs.

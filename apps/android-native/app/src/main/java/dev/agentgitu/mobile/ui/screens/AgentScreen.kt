@@ -985,7 +985,7 @@ fun AgentScreen(
                         }
                     }
 
-                    // Live Working Indicator (rich animated plush character + active tool/app scanner)
+                    // Live Working Indicator (rich animated clay character + active tool/app scanner)
                     if (activeRun.isRunning) {
                         item(key = "working_row") {
                             val lastEv = parsedStream.activityEvents.lastOrNull()

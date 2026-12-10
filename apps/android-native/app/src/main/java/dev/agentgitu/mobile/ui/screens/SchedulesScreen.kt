@@ -835,6 +835,7 @@ private fun ScheduleSwipeRow(
                         shapeName = item.agentShape,
                         imageUrl = item.agentAvatarUrl,
                         size = 40.dp,
+                        working = item.status == "running",
                         statusDotColor = when {
                             !item.enabled -> s.outlineVariant
                             item.status == "failed" -> s.error

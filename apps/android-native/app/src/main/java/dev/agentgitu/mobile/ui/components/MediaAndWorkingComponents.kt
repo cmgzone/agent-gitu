@@ -340,7 +340,7 @@ private fun extractVideoEmbedUrl(url: String): String? {
 
 /**
  * Beautiful animated working indicator showing:
- * - Animated breathing official AI plush character
+ * - Animated breathing clay AI character in its working expression
  * - Live active App / Website / Tool scanner badge with real favicon or app icon
  * - Animated wave dots & current phase / detail
  */

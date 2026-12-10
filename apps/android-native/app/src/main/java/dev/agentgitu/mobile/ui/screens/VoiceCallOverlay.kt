@@ -140,6 +140,7 @@ private fun VoiceCallMiniBar(
                 shapeName = voiceState.avatarShape,
                 size = 34.dp,
                 working = voiceState.phase in setOf("thinking", "speaking", "connecting", "preparing"),
+                expression = if (voiceState.phase == "speaking") ClayAvatarExpression.SPEAKING else null,
                 statusDotColor = statusColor,
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -351,6 +352,7 @@ private fun VoiceCallFullStage(
                         size = 108.dp,
                         floating = true,
                         working = voiceState.phase in setOf("thinking", "speaking", "connecting", "preparing"),
+                        expression = if (voiceState.phase == "speaking") ClayAvatarExpression.SPEAKING else null,
                         statusDotColor = statusColor,
                     )
                 }

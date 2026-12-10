@@ -10,10 +10,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,15 +39,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
@@ -59,7 +54,6 @@ import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
-import dev.agentgitu.mobile.R
 import dev.agentgitu.mobile.data.model.ConnectedServiceItem
 import dev.agentgitu.mobile.ui.theme.LocalStitchPalette
 import java.net.URI
@@ -631,20 +625,19 @@ data class OfficialCharacterSpec(
     val shape: String,
     val displayName: String,
     val accentHex: String,
-    @DrawableRes val drawableRes: Int,
 )
 
 val OFFICIAL_AI_CHARACTERS: List<OfficialCharacterSpec> = listOf(
-    OfficialCharacterSpec("dot-orb", "Orb", "#ff6b57", R.drawable.char_orb),
-    OfficialCharacterSpec("dot-block", "Block", "#4c7df0", R.drawable.char_block),
-    OfficialCharacterSpec("dot-tip", "Tip", "#eab308", R.drawable.char_tip),
-    OfficialCharacterSpec("dot-hexa", "Hexa", "#3fd68f", R.drawable.char_hexa),
-    OfficialCharacterSpec("dot-nova", "Nova", "#9c6df2", R.drawable.char_nova),
-    OfficialCharacterSpec("dot-dia", "Dia", "#29b7ad", R.drawable.char_dia),
-    OfficialCharacterSpec("dot-penta", "Penta", "#f39b52", R.drawable.char_penta),
-    OfficialCharacterSpec("dot-luna", "Luna", "#4f6396", R.drawable.char_luna),
-    OfficialCharacterSpec("dot-plus", "Plus", "#7ccf35", R.drawable.char_plus),
-    OfficialCharacterSpec("dot-pill", "Pill", "#ec4899", R.drawable.char_pill),
+    OfficialCharacterSpec("dot-orb", "Orb", "#ff6b57"),
+    OfficialCharacterSpec("dot-block", "Block", "#4c7df0"),
+    OfficialCharacterSpec("dot-tip", "Tip", "#eab308"),
+    OfficialCharacterSpec("dot-hexa", "Hexa", "#3fd68f"),
+    OfficialCharacterSpec("dot-nova", "Nova", "#9c6df2"),
+    OfficialCharacterSpec("dot-dia", "Dia", "#29b7ad"),
+    OfficialCharacterSpec("dot-penta", "Penta", "#f39b52"),
+    OfficialCharacterSpec("dot-luna", "Luna", "#4f6396"),
+    OfficialCharacterSpec("dot-plus", "Plus", "#7ccf35"),
+    OfficialCharacterSpec("dot-pill", "Pill", "#ec4899"),
 )
 
 private val CHARACTER_BY_SHAPE: Map<String, OfficialCharacterSpec> =
@@ -657,17 +650,18 @@ private val LEGACY_DOT_SHAPE_MAP: Map<String, String> = mapOf(
     "dot-purple" to "dot-nova",
 )
 
+/** Exact Web `CW_CHARACTER_PALETTE` from `src/server/ui-cowork-colors.ts`. */
 val OFFICIAL_COLOR_PALETTE: List<Pair<String, String>> = listOf(
     "Coral" to "#ff6b57",
-    "Cobalt" to "#4c7df0",
+    "Blue" to "#4c7df0",
     "Amber" to "#eab308",
     "Mint" to "#3fd68f",
     "Violet" to "#9c6df2",
     "Teal" to "#29b7ad",
-    "Tangerine" to "#f39b52",
-    "Slate" to "#4f6396",
+    "Orange" to "#f39b52",
+    "Indigo" to "#4f6396",
     "Lime" to "#7ccf35",
-    "Rose" to "#ec4899",
+    "Rose" to "#e66ca9",
 )
 
 private val HEX_COLOR_REGEX = Regex("^#[0-9a-fA-F]{6}$")
@@ -857,8 +851,8 @@ fun computeCharacterColorMatrixValues(
 }
 
 /**
- * Official Agent Gitu AI plush character renderer (with custom uploaded photo support
- * and exact CSS-parity hue/saturation/brightness recoloring matching Web / Cloud Agent).
+ * Official Agent Gitu AI clay character renderer (with custom uploaded photo support),
+ * matching the Web `<agent-avatar>` component.
  */
 @Composable
 fun StitchCharacterAvatar(
@@ -869,6 +863,7 @@ fun StitchCharacterAvatar(
     size: Dp = 56.dp,
     floating: Boolean = false,
     working: Boolean = false,
+    expression: ClayAvatarExpression? = null,
     statusDotColor: Color? = null,
 ) {
     val s = LocalStitchPalette.current
@@ -883,11 +878,9 @@ fun StitchCharacterAvatar(
     val glowColor = remember(effectiveHex) {
         parseHexColor(effectiveHex)
     }
-    val tintColorFilter = remember(spec.accentHex, effectiveHex) {
-        computeCharacterColorMatrixValues(spec.accentHex, effectiveHex)?.let { values ->
-            ColorFilter.colorMatrix(ColorMatrix(values))
-        }
-    }
+    // `working` mirrors the Web working avatar (thinking); callers can force an expression.
+    val resolvedExpression = expression
+        ?: if (working) ClayAvatarExpression.THINKING else ClayAvatarExpression.IDLE
     val resolvedCustomUrl = remember(imageUrl, media.baseUrl) {
         val raw = imageUrl?.trim().orEmpty()
         if (raw.isBlank()) "" else resolveMediaUrl(raw, media.baseUrl)
@@ -967,22 +960,22 @@ fun StitchCharacterAvatar(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                     error = {
-                        Image(
-                            painter = painterResource(id = spec.drawableRes),
+                        ClayAgentAvatar(
+                            shape = spec.shape,
+                            accent = glowColor,
+                            expression = resolvedExpression,
                             contentDescription = label.ifBlank { spec.displayName },
-                            contentScale = ContentScale.Fit,
-                            colorFilter = tintColorFilter,
                             modifier = Modifier.fillMaxSize().padding(2.dp),
                         )
                     },
                 )
             }
         } else {
-            Image(
-                painter = painterResource(id = spec.drawableRes),
+            ClayAgentAvatar(
+                shape = spec.shape,
+                accent = glowColor,
+                expression = resolvedExpression,
                 contentDescription = label.ifBlank { spec.displayName },
-                contentScale = ContentScale.Fit,
-                colorFilter = tintColorFilter,
                 modifier = avatarMotionModifier,
             )
         }

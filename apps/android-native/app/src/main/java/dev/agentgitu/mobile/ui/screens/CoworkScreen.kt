@@ -1342,7 +1342,7 @@ private fun CoworkChatScreen(
                     }
                 }
 
-                // Live Working Indicator (rich animated plush character + active app/website scanner badge)
+                // Live Working Indicator (rich animated clay character + active app/website scanner badge)
                 val activeProgresses = view?.progresses.orEmpty().filter {
                     !it.text.isNullOrBlank() || !it.tool.isNullOrBlank() || !it.appService.isNullOrBlank() || !it.webUrl.isNullOrBlank()
                 }

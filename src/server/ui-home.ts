@@ -91,6 +91,37 @@ export const HOME_CSS = String.raw`
   .home-session-empty { padding:4px 8px 6px; font-size:11.5px; color:var(--faint); margin:0; line-height:1.45; }
   .home-sidebar-foot { margin-top:auto; display:grid; gap:2px; padding:10px 10px 12px; border-top:1px solid var(--border); }
   .home-composer-wrap { width:min(680px,100%); margin:0; }
+  /* First-run setup stays inline: connect, then the same composer unlocks. */
+  .home-setup-card { width:min(680px,100%); margin:0 auto; padding:14px 16px; text-align:left; }
+  .home-setup-head { display:flex; align-items:flex-start; gap:12px; }
+  .home-setup-head > div { min-width:0; flex:1; }
+  .home-setup-card h3 { margin:0; font-size:14px; letter-spacing:-.01em; text-transform:none; color:var(--text); }
+  .home-setup-copy { margin:4px 0 0; color:var(--muted); font-size:12px; line-height:1.5; }
+  .home-setup-badge { flex:none; padding:3px 8px; border-radius:999px; border:1px solid var(--border); color:var(--faint); font:10px var(--mono); white-space:nowrap; }
+  .home-setup-primary { display:flex; align-items:center; gap:8px; margin-top:12px; }
+  .home-setup-primary .btn { min-height:34px; padding:7px 14px; }
+  .home-setup-note { margin:7px 0 0; color:var(--faint); font-size:11px; line-height:1.45; }
+  .home-setup-key { margin-top:10px; border-top:1px solid var(--border); padding-top:9px; }
+  .home-setup-key > summary { cursor:pointer; color:var(--muted); font-size:11.5px; font-weight:550; list-style:none; }
+  .home-setup-key > summary::-webkit-details-marker { display:none; }
+  .home-setup-key > summary::before { content:'›'; display:inline-block; margin-right:6px; color:var(--faint); transform:rotate(0deg); transition:transform .14s ease; }
+  .home-setup-key[open] > summary::before { transform:rotate(90deg); }
+  .home-setup-key > summary:hover { color:var(--text); }
+  .home-setup-label { display:block; margin:9px 0 5px; color:var(--muted); font-size:11px; font-weight:600; }
+  .home-setup-key select, .home-setup-key input[type=password], .home-setup-key input[type=text] { width:100%; min-height:34px; border:1px solid var(--border2); border-radius:9px; background:var(--card2); color:var(--text); font:inherit; font-size:12.5px; padding:0 10px; }
+  .home-setup-keyrow { display:flex; gap:6px; }
+  .home-setup-keyrow input { flex:1; min-width:0; }
+  .home-setup-keyrow .btn { flex:none; min-height:34px; padding:6px 10px; }
+  .home-setup-keyactions { display:flex; gap:8px; margin-top:9px; }
+  .home-setup-keyactions .btn { min-height:34px; padding:7px 14px; }
+  .home-setup-status { margin-top:9px; color:var(--muted); font-size:11.5px; line-height:1.45; }
+  .home-setup-status:empty { display:none; }
+  .home-setup-status.error { color:var(--err); }
+  .home-samples { display:flex; align-items:center; flex-wrap:wrap; gap:7px; margin:10px 6px 0; }
+  .home-samples-label { color:var(--faint); font-size:11px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; }
+  .home-sample { border:1px solid var(--border); border-radius:999px; background:var(--card2); color:var(--muted); font:inherit; font-size:11.5px; padding:5px 10px; cursor:pointer; transition:border-color .15s ease,color .15s ease,background .15s ease; }
+  .home-sample:hover { border-color:var(--border2); background:var(--hover); color:var(--text); }
+  .home-sample:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .home-sky .composer-topline { padding:0 6px 8px; }
   .home-project-label { display:none; }
   .home-attachment-policy { margin:0 10px 6px; color:var(--muted); font-size:11px; line-height:1.5; }

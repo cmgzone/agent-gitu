@@ -61,8 +61,10 @@ describe('UI — responsive task shell and trustworthy controls', () => {
   it('keeps task details accessible and bounds long timeline rendering', () => {
     expect(UI_HTML).not.toContain('id="runOverview"');
     expect(UI_HTML).toContain('data-tool="state"');
-    expect(UI_HTML).toContain('Run stopped — see Task details in the left sidebar to review and retry.');
     expect(UI_HTML).toContain("div.className = 'run-stop-note'");
+    expect(UI_HTML).toContain('data-stop-retry');
+    expect(UI_HTML).toContain('data-stop-topup');
+    expect(UI_HTML).toContain('data-stop-details');
     expect(UI_HTML).not.toContain("div.className = 'runcard-error'");
     expect(UI_HTML).toContain('var MAX_REPLAY_EVENTS = 240;');
     expect(UI_HTML).toContain('var MAX_TIMELINE_NODES = 220;');

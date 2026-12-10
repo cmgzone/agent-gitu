@@ -99,6 +99,8 @@
   .sb .chat .dot.blocked, .sb .chat .dot.failed { background: var(--red); }
   /* Inline end-of-stream failure note in the activity timeline. */
   .run-stop-note { margin: 7px 0; color: var(--faint); font-size: 10px; line-height: 1.35; letter-spacing: .01em; }
+  .run-stop-note .run-stop-actions { display:inline-flex; align-items:center; flex-wrap:wrap; gap:6px; margin-left:8px; }
+  .run-stop-note .run-stop-actions .btn { min-height:26px; padding:3px 9px; font-size:11px; }
   /* A user message whose send FAILED — kept visible with retry, no longer "pending". */
   .usermsg.failed > div { border-color: var(--err-border) !important; opacity: .85; }
   .sb .foot { border-top: 1px solid var(--border); padding: 10px 12px; display: flex; gap: 8px; align-items: center; }
@@ -147,6 +149,8 @@
   .home-plus-menu button.active .check { opacity: 1; }
   .home-plus-menu button .ico { color: var(--muted); display: inline-flex; }
   .home-plus-menu button .ico svg { width: 15px; height: 15px; }
+  .home-plus-menu .hp-text { display: grid; gap: 1px; min-width: 0; }
+  .home-plus-menu .hp-text small { color: var(--faint); font-size: 10.5px; line-height: 1.35; font-weight: 450; }
   .sugs { display: grid; grid-template-columns: repeat(4, 170px); gap: 10px; }
   @media (max-width: 900px) { .sugs { grid-template-columns: repeat(2, 170px); } }  .sug { min-height: 130px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-card, 16px); padding: 14px; text-align: left; cursor: pointer; font-size: 12.5px; color: var(--text); box-shadow: var(--shadow); transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease; }
   .sug:hover { border-color: var(--border2); box-shadow: var(--shadow-float); transform: translateY(-1px); }
@@ -255,6 +259,32 @@
   }
   .composer-topline .context-trigger { margin-left:auto; }
   .composer-topline .coding-access-pill + .context-trigger { margin-left:0; }
+  /* Four user states plus live spend, kept next to the composer where the
+     person acts — never a raw runtime status word in the main surface. */
+  .run-status { display:flex; align-items:center; gap:8px; min-width:0; padding:0 8px 7px; color:var(--muted); font-size:11.5px; line-height:1.35; }
+  .run-status[hidden] { display:none; }
+  .run-status .run-state-dot { width:7px; height:7px; border-radius:50%; background:var(--muted); flex:none; }
+  .run-status[data-state=working] .run-state-dot { background:var(--run); animation:runStatePulse 1.7s ease-in-out infinite; }
+  .run-status[data-state=waiting] .run-state-dot { background:var(--evidence); }
+  .run-status[data-state=stuck] .run-state-dot { background:var(--err); }
+  .run-status[data-state=done] .run-state-dot { background:var(--ok); }
+  .run-state-label { flex:none; color:var(--text); font-weight:650; white-space:nowrap; }
+  .run-status[data-state=waiting] .run-state-label { color:var(--evidence); }
+  .run-status[data-state=stuck] .run-state-label { color:var(--err); }
+  .run-state-copy { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .run-spend { margin-left:auto; flex:none; color:var(--faint); font:10.5px var(--mono); white-space:nowrap; }
+  .run-retry { flex:none; margin-left:2px; padding:3px 9px; border:1px solid var(--border2); border-radius:999px; background:var(--card2); color:var(--text); font:inherit; font-size:10.5px; font-weight:600; cursor:pointer; white-space:nowrap; }
+  .run-retry:hover { border-color:var(--accent); color:var(--accent); }
+  .run-retry[hidden] { display:none; }
+  .run-lowrisk { border-color:var(--border2); color:var(--muted); }
+  .run-lowrisk:hover { color:var(--accent); }
+  @keyframes runStatePulse { 0%,100% { opacity:1; } 50% { opacity:.35; } }
+  @media (max-width:520px) {
+    .run-status { padding:0 4px 6px; gap:6px; }
+    .run-state-copy { display:none; }
+    .run-spend { font-size:10px; }
+  }
+  @media (prefers-reduced-motion:reduce) { .run-status[data-state=working] .run-state-dot { animation:none; } }
   .composer-workspace svg { width:15px; height:15px; flex:none; }
   .composer-bar { flex-wrap:nowrap; gap:8px; }
   .composer-bar .model-control { min-width:0; flex:1 1 0; max-width:none; }

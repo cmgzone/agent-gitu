@@ -139,7 +139,7 @@ export type CodingEventPayload =
    *  envelope's `at` is a publication stamp and diverges under replay, so a
    *  consumer that wants request age reads this field and falls back to `at`
    *  only for an event classified from legacy text. */
-  | { type: 'approval_required'; approvalId: string; tool?: string; why?: string; summary?: string; requestedAt?: string }
+  | { type: 'approval_required'; approvalId: string; tool?: string; why?: string; summary?: string; tier?: 'safe' | 'moderate' | 'dangerous'; requestedAt?: string }
   /** Published by whichever surface resolved the request first. Exactly one
    *  approval object exists per session; this is how the other surfaces learn
    *  the request is no longer pending. */

@@ -326,9 +326,14 @@
       var failSwitch = $('sideFailSwitch');
       if (failSwitch) failSwitch.onclick = function () {
         closeToolPanel();
-        var pick = $('modelPick');
-        if (pick && !pick.disabled) openModelMenu();
-        else { var follow = $('follow'); if (follow) follow.focus(); }
+        // Arm the one-shot continuation: picking a model resumes the same task
+        // instead of leaving the person to retype the goal.
+        if (typeof requestModelRetry === 'function') requestModelRetry(runId);
+        else {
+          var pick = $('modelPick');
+          if (pick && !pick.disabled) openModelMenu();
+          else { var follow = $('follow'); if (follow) follow.focus(); }
+        }
       };
       var failSettings = $('sideFailSettings');
       if (failSettings) failSettings.onclick = function () { openSettings('providers'); };

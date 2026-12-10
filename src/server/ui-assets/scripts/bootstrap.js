@@ -106,6 +106,40 @@
     mascotState('testing');
   }
 
+  // Desktop notifications are an opt-in recovery path: approve the low-risk
+  // batch once, then get pulled back only when a real decision is needed.
+  function gituNotify(title, body) {
+    try {
+      if (typeof Notification === 'undefined') return false;
+      if (Notification.permission === 'granted') {
+        new Notification(String(title || 'Agent Gitu'), { body: String(body || ''), tag: 'agent-gitu-decision' });
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+  function enableDecisionNotifications() {
+    if (typeof Notification === 'undefined') {
+      toast('Notifications are not available in this browser.', true);
+      return;
+    }
+    if (Notification.permission === 'granted') {
+      S.notifyOnDecision = true;
+      toast('Notifications on — I’ll only interrupt you for a real decision.');
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      toast('Notifications are blocked in your browser settings.', true);
+      return;
+    }
+    Notification.requestPermission().then(function (permission) {
+      S.notifyOnDecision = permission === 'granted';
+      toast(S.notifyOnDecision
+        ? 'Notifications on — I’ll only interrupt you for a real decision.'
+        : 'Notifications stay off — you can enable them in your browser settings.', !S.notifyOnDecision);
+    }).catch(function () {});
+  }
+
   function toast(msg, isErr) {
     var wrap = $('toasts');
     if (!wrap) return;

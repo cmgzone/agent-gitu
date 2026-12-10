@@ -62,10 +62,20 @@
     if (!goal) { if ($('goal')) $('goal').focus(); return; }
     if (!S.modelsLoaded) { toast('Models are still loading — try again in a moment'); return; }
     // First-run funnel: a keyless install can only produce a failing run.
-    // Gate it behind provider setup with a one-click path instead.
+    // Keep the person on the composer screen — the inline setup card is the
+    // one step that unlocks it, not a detour through Settings.
     if (!hasAnyProviderKey() || !S.sel.model) {
-      toast('Connect a model provider first — opening Providers', true);
-      openSettings('providers');
+      var setupCard = $('homeSetupCard');
+      if (setupCard) {
+        setupCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (typeof homeSetupStatus === 'function') homeSetupStatus('Connect a provider to start your first task.');
+        var connect = $('homeSetupConnect');
+        if (connect) connect.focus();
+        else { var key = $('homeSetupKey'); if (key) key.focus(); }
+      } else {
+        toast('Connect a model provider first — opening Providers', true);
+        openSettings('providers');
+      }
       return;
     }
     homeCaptureDrafts();
@@ -433,7 +443,7 @@
       '<nav class="stage-dot-rail" id="stageDotRail" aria-label="Session stages" hidden></nav><div class="stage-rail-tip" id="stageRailTip" role="tooltip" hidden></div>' +
       '<div class="stream" id="stream" role="region" aria-label="Agent activity" tabindex="0"><details class="coding-checkpoints" id="runCheckpoints"><summary>Checkpoints &amp; rollback</summary><div id="runCheckpointList" style="padding:0 14px 10px"></div></details></div>' +
       '<button type="button" class="jump-latest" id="jumpLatest" hidden>↓ Jump to latest</button>' +
-      '<div class="bottom-composer"><details class="composer-todos" id="composerTodos" aria-label="Current task checklist" hidden></details><div class="composer-topline"><button type="button" class="composer-workspace" id="runProject" aria-label="Project '+esc(runProjectName)+'" title="Browse project folder">'+icon('folder')+'<span>'+esc(runProjectName)+'</span></button>' +
+      '<div class="bottom-composer"><div class="run-status" id="runStatus" role="status" aria-live="polite" hidden><span class="run-state-dot" aria-hidden="true"></span><span class="run-state-label" id="runStateLabel"></span><span class="run-state-copy" id="runStateCopy"></span><span class="run-spend" id="runSpend"></span><button type="button" class="run-retry run-lowrisk" id="runLowRisk" hidden></button><button type="button" class="run-retry" id="runRetry" hidden></button></div><details class="composer-todos" id="composerTodos" aria-label="Current task checklist" hidden></details><div class="composer-topline"><button type="button" class="composer-workspace" id="runProject" aria-label="Project '+esc(runProjectName)+'" title="Browse project folder">'+icon('folder')+'<span>'+esc(runProjectName)+'</span></button>' +
       '<button type="button" class="main-work-details" id="mainWorkDetails" aria-expanded="false" aria-controls="approachPanel">Work details</button>' +
       codingAccessPillHtml() +
       '<button type="button" class="context-trigger unknown" id="contextToggle" title="Session context and token usage" aria-label="Session context and token usage" aria-expanded="false" aria-controls="contextCard"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="context-ring-track" cx="12" cy="12" r="9"/><circle class="context-ring-progress" cx="12" cy="12" r="9" pathLength="100"/><circle class="context-ring-core" cx="12" cy="12" r="2"/></svg></button></div>' +
@@ -495,6 +505,15 @@
       $('follow').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
     };
     updateSendState();
+    if ($('runRetry')) $('runRetry').onclick = function () { requestModelRetry(runId); };
+    if ($('runLowRisk')) $('runLowRisk').onclick = function () {
+      var sess = S.sessions[runId];
+      if (!sess) return;
+      sess.lowRiskAuto = false;
+      renderRunStatus(runId);
+      toast('Low-risk auto-approve is off — every action asks again.');
+    };
+    renderRunStatus(runId);
     bindControls();
     bindPaste('follow');
     var replayEvents = sess.events;

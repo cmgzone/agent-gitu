@@ -134,6 +134,23 @@
       var activeSession = S.sessions[S.active];
       if (activeSession) activeSession.modelOverride = true;
       fillEffort('effort', provOf(model.value)); persist(); updateAttachState(); updateModelMeta();
+      // "Switch model & retry" armed this pick: continue the same task with
+      // the newly selected model instead of leaving the user at a dead end.
+      if (S.retryModelFor && S.retryModelFor === S.active) {
+        var retryFor = S.retryModelFor;
+        S.retryModelFor = null;
+        setTimeout(function () {
+          var live = S.sessions[retryFor];
+          var status = live && live.session && live.session.status;
+          // If the run recovered or finished while the picker was open, the
+          // model choice still applies to the next message but must not inject
+          // a spurious continuation.
+          if (S.active === retryFor && typeof sendFollow === 'function' &&
+              ['failed', 'blocked', 'stalled', 'waiting_for_model', 'cancelled'].indexOf(status) >= 0) {
+            sendFollow('Continue this task from where it stopped, using the model I just selected.');
+          }
+        }, 0);
+      }
     };
     if (effort) effort.onchange = function () { S.sel.effort = effort.value; persist(); };
 

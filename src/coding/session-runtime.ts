@@ -420,7 +420,7 @@ export class GituSessionRuntime {
 
     const approvalHandler: ApprovalHandler = (gate) => {
       const approvalId = shortId('appr');
-      const record: CodingApprovalRequest = { id: approvalId, tool: gate.tool, why: gate.why, summary: gate.summary, requestedAt: nowIso() };
+      const record: CodingApprovalRequest = { id: approvalId, tool: gate.tool, why: gate.why, summary: gate.summary, tier: gate.tier, requestedAt: nowIso() };
       const decided = new Promise<boolean>((resolve) => {
         const timer = setTimeout(() => {
           settleApproval(approvalId, false, 'timed out');
@@ -436,7 +436,7 @@ export class GituSessionRuntime {
       // The event and the pending record are the same request, so they share one
       // requestedAt; the envelope's `at` is a publication stamp and can diverge
       // from it under replay.
-      log.publishNative({ type: 'approval_required', approvalId, tool: gate.tool, why: gate.why, summary: gate.summary, requestedAt: record.requestedAt });
+      log.publishNative({ type: 'approval_required', approvalId, tool: gate.tool, why: gate.why, summary: gate.summary, tier: gate.tier, requestedAt: record.requestedAt });
       offerToChief({ kind: 'approval', requestId: approvalId, request: { kind: 'approval', request: record, tier: gate.tier } }, () => request.onApprovalRequired?.(record));
       return decided;
     };

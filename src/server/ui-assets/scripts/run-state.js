@@ -138,6 +138,172 @@
     return { title: shortText(text, 140), hint: 'Your task and history are preserved — pick an available model in the composer and send a message to retry.', canSwitchModel: true };
   }
 
+  // Four user states — working, waiting on you, stuck, done — replace the raw
+  // runtime vocabulary. Each carries one plain sentence: why, and what is next.
+  function runWaitingSentence(waiting) {
+    if (waiting === 'plan review') return 'The agent paused so you can approve its plan — review the plan card in the conversation.';
+    if (waiting === 'your answer') return 'The agent needs an answer before it can continue — answer the question card in the conversation.';
+    if (waiting === 'approval') return 'An action needs your approval before it can continue — review the approval card in the conversation.';
+    if (waiting === 'secure connection setup') return 'A secure connection needs your input — finish the connection card in the conversation.';
+    return 'The agent is waiting for you in the conversation.';
+  }
+  function runPlanStep(sess) {
+    var plan = sess && sess.ledger && sess.ledger.plan;
+    if (!Array.isArray(plan)) return '';
+    var active = plan.filter(function (step) { return step && step.status === 'in_progress'; })[0] ||
+      plan.filter(function (step) { return step && step.status === 'pending'; })[0];
+    return active && active.description ? String(active.description) : '';
+  }
+  function runStatusFor(session, sess, nowMs) {
+    if (!session) return null;
+    var now = typeof nowMs === 'number' ? nowMs : Date.now();
+    var waiting = typeof waitingFor === 'function' ? waitingFor(session) : null;
+    if (session.status === 'running') {
+      if (waiting) return { state: 'waiting', label: 'Waiting on you', sentence: runWaitingSentence(waiting) };
+      var step = runPlanStep(sess);
+      return {
+        state: 'working',
+        label: 'Working',
+        sentence: step
+          ? 'Working on “' + shortText(step, 90) + '” — follow along or steer from the composer.'
+          : 'Working on your task — follow along or steer from the composer.',
+      };
+    }
+    if (session.status === 'waiting_for_model') {
+      var retryAt = session.modelRecovery && session.modelRecovery.nextRetryAt;
+      var retrySeconds = retryAt ? Math.max(0, Math.ceil((Date.parse(retryAt) - now) / 1000)) : 0;
+      return {
+        state: 'stuck',
+        label: 'Stuck',
+        sentence: 'The model is unavailable — retrying automatically' + (retrySeconds ? ' in ' + retrySeconds + 's' : '') + '. Your work is saved.',
+        retry: true,
+      };
+    }
+    if (session.status === 'completed') {
+      var summary = session.report && (session.report.summary || session.report.title);
+      return {
+        state: 'done',
+        label: 'Done',
+        sentence: 'The task finished' + (summary ? ': ' + shortText(summary, 120) : '') + ' — review the result or send a follow-up.',
+      };
+    }
+    if (session.status === 'aborted' || session.status === 'cancelled') {
+      return { state: 'done', label: 'Done', sentence: 'You stopped this run — completed work is saved and you can continue anytime.' };
+    }
+    if (session.status === 'failed' || session.status === 'blocked' || session.status === 'stalled') {
+      var failure = failureSummary(session.error);
+      return {
+        state: 'stuck',
+        label: 'Stuck',
+        sentence: shortText(failure.title + (failure.hint ? ' — ' + failure.hint : ''), 210),
+        retry: Boolean(failure.canSwitchModel),
+      };
+    }
+    return null;
+  }
+  function runIsCredits(session) {
+    var usage = session && session.usage;
+    return Boolean(
+      (usage && usage.isCredits) ||
+      (session && session.provider && /pikrouter|pikprovider|^pik$/i.test(session.provider)) ||
+      (typeof window !== 'undefined' && window.__pikRouterActive)
+    );
+  }
+  function runCreditText(value) {
+    if (typeof value !== 'number' || !isFinite(value)) return '';
+    var text = (value % 1 === 0 ? value.toFixed(0) : value.toFixed(2)).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+    return (text || '0') + (value === 1 ? ' credit' : ' credits');
+  }
+  function runSpendInfo(session) {
+    var usage = session && session.usage;
+    if (!usage) return null;
+    var used;
+    if (runIsCredits(session)) {
+      used = typeof usage.creditsUsed === 'number' ? usage.creditsUsed : (typeof usage.costUsd === 'number' ? usage.costUsd * 100 : null);
+      if (used === null) return null;
+      var balance = typeof usage.creditsBalance === 'number'
+        ? usage.creditsBalance
+        : (typeof window !== 'undefined' && window.__pikRouterCredits && typeof window.__pikRouterCredits.balance === 'number'
+          ? (window.__pikRouterCredits.available !== undefined ? window.__pikRouterCredits.available : window.__pikRouterCredits.balance)
+          : null);
+      return {
+        text: runCreditText(used) + (balance !== null ? ' · ' + runCreditText(balance) + ' left' : ''),
+        title: 'Credit usage for this task' + (balance !== null ? ' · ' + runCreditText(balance) + ' remaining' : ''),
+      };
+    }
+    if (typeof usage.costUsd !== 'number') return null;
+    var text = (usage.costIncomplete ? '~$' : '$') + usage.costUsd.toFixed(usage.costUsd < 1 ? 4 : 2);
+    var ceiling = Number(S.sel && S.sel.spendCeilingUsd);
+    if (String(S.sel && S.sel.spendCeilingUsd || '').trim() && Number.isFinite(ceiling) && ceiling > 0) {
+      text += ' / $' + ceiling.toFixed(2);
+    }
+    return {
+      text: text,
+      title: 'Spend for this task · input ' + Number(usage.inputTokens || 0).toLocaleString() +
+        ' · cached ' + Number(usage.cachedTokens || 0).toLocaleString() +
+        ' · output ' + Number(usage.outputTokens || 0).toLocaleString() +
+        ' · ' + Number(usage.messages || 0) + ' messages',
+    };
+  }
+  function renderRunStatus(runId) {
+    var root = $('runStatus');
+    if (!root) return;
+    var sess = S.sessions[runId];
+    var info = runStatusFor(sess && sess.session, sess);
+    if (!info) { root.hidden = true; return; }
+    root.hidden = false;
+    root.setAttribute('data-state', info.state);
+    var label = $('runStateLabel');
+    if (label) label.textContent = info.label;
+    var copy = $('runStateCopy');
+    if (copy) { copy.textContent = info.sentence; copy.title = info.sentence; }
+    var spend = runSpendInfo(sess && sess.session);
+    var spendEl = $('runSpend');
+    if (spendEl) {
+      spendEl.hidden = !spend;
+      spendEl.textContent = spend ? spend.text : '';
+      spendEl.title = spend ? spend.title : '';
+    }
+    var retry = $('runRetry');
+    if (retry) {
+      retry.hidden = !info.retry;
+      retry.textContent = 'Switch model & retry';
+      retry.title = 'Pick another model and continue this task from where it stopped';
+    }
+    var lowRisk = $('runLowRisk');
+    if (lowRisk) {
+      var autoLow = Boolean(sess && sess.lowRiskAuto);
+      lowRisk.hidden = !autoLow;
+      if (autoLow) {
+        var approvedCount = (sess && sess.lowRiskApproved) || 0;
+        lowRisk.textContent = 'Low-risk reads auto-approved' + (approvedCount ? ' (' + approvedCount + ')' : '') + ' · Turn off';
+        lowRisk.title = 'Read-only checks are approved automatically for this task. Commands, writes and destructive actions still ask.';
+      }
+    }
+  }
+  // A dead end becomes a recovery path: pick a model, then continue the same
+  // task automatically instead of making the person explain it again.
+  function notifyRunOutcome(runId, session) {
+    if (!S.notifyOnDecision || typeof document === 'undefined' || !document.hidden || typeof gituNotify !== 'function') return;
+    var sess = S.sessions[runId];
+    if (!sess || sess.outcomeNotified === session.status + ':' + (session.finishedAt || '')) return;
+    if (session.status !== 'completed' && session.status !== 'failed' && session.status !== 'blocked' && session.status !== 'stalled') return;
+    sess.outcomeNotified = session.status + ':' + (session.finishedAt || '');
+    var info = runStatusFor(session, sess);
+    gituNotify(session.status === 'completed' ? 'Task finished' : 'Task needs attention', info ? info.sentence : '');
+  }
+  function requestModelRetry(runId) {
+    var pick = $('modelPick');
+    if (!pick || pick.disabled) {
+      toast('Connect a model provider first — opening Providers', true);
+      openSettings('providers');
+      return;
+    }
+    S.retryModelFor = runId;
+    openModelMenu();
+    toast('Pick a model — the task will continue automatically.');
+  }
+
   function pollRun(runId) {
     if (S.active !== runId) return;
     api('/api/runs/' + runId).then(function (session) {
@@ -153,6 +319,8 @@
       sess.writableFolders = session.writableFolders || [];
       renderTaggedFolders(runId);
       renderContextCard(runId);
+      renderRunStatus(runId);
+      notifyRunOutcome(runId, session);
       // A resumed run replays the whole history over SSE, re-creating tool
       // cards from earlier interrupted runs in the "working" state — those
       // suppress the thinking/reasoning/responding indicator for the entire
@@ -259,11 +427,21 @@
     div.className = 'run-stop-note';
     var isCreditsErr = /(?:no credits|insufficient balance|insufficient credits|out of credits|purchase more credits|\b402\b)/i.test(key) ||
       Boolean((session && session.provider && /pikrouter|pikprovider/i.test(session.provider) || (typeof window !== 'undefined' && window.__pikRouterActive)) && /billing|quota|credits/i.test(key));
-    if (isCreditsErr) {
-      div.innerHTML = '<span>Ran out of credits — </span><button type="button" class="btn dark" style="padding:4px 10px;font-size:12px;margin-left:4px" onclick="if(typeof openPikRouterTopup===\'function\')openPikRouterTopup();">Top up credits</button>';
-    } else {
-      div.textContent = 'Run stopped — see Task details in the left sidebar to review and retry.';
-    }
+    var failure = failureSummary(key);
+    // A stopped run is a recovery moment, not a dead end. Offer the two actions
+    // that actually move: top up if it is billing, or switch model and continue
+    // the same task. Details stays available for the raw provider error.
+    var actions = '';
+    if (isCreditsErr) actions += '<button type="button" class="btn dark" data-stop-topup>Top up credits</button>';
+    if (failure.canSwitchModel) actions += '<button type="button" class="btn ' + (isCreditsErr ? 'ghost' : 'dark') + '" data-stop-retry>Switch model &amp; retry</button>';
+    actions += '<button type="button" class="btn ghost" data-stop-details>Details</button>';
+    div.innerHTML = '<span>Run stopped — ' + esc(failure.title) + '.</span><span class="run-stop-actions">' + actions + '</span>';
+    var topup = div.querySelector('[data-stop-topup]');
+    if (topup) topup.onclick = function () { if (typeof openPikRouterTopup === 'function') openPikRouterTopup(); };
+    var retry = div.querySelector('[data-stop-retry]');
+    if (retry) retry.onclick = function () { requestModelRetry(runId); };
+    var details = div.querySelector('[data-stop-details]');
+    if (details) details.onclick = function () { if (typeof openToolPanel === 'function') openToolPanel('state'); };
     var w = $('working');
     if (w) stream.insertBefore(div, w); else stream.appendChild(div);
     stickScroll(stream, true);

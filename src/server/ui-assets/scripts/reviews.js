@@ -94,6 +94,7 @@
       sess.typedApprovals = sess.typedApprovals || {};
       sess.typedApprovals[typed.approvalId] = {
         id: typed.approvalId, tool: typed.tool, why: typed.why, summary: typed.summary,
+        tier: typed.tier,
         requestedAt: typed.requestedAt || frame.t,
       };
     } else if (typed.type === 'approval_resolved') {
@@ -132,33 +133,91 @@
     if(moved&&focused&&focused.isConnected&&cards.some(function(card){return card.contains(focused);})){focused.focus({preventScroll:true});if(selection&&focused.setSelectionRange)focused.setSelectionRange(selection.start,selection.end);}
   }
 
+  // Only read-only inspection can be pre-approved for the rest of a task.
+  // Commands, writes, MCP tools and anything the policy marked dangerous stay
+  // individual decisions, so "keep going" never becomes Full Access by stealth.
+  var LOW_RISK_APPROVAL_TOOLS = {
+    read_file: true, list_files: true, search_files: true,
+    browse: true, browser: true, web_search: true, web_fetch: true,
+    agent_status: true, connection_read: true, inspect_connection_response: true,
+    list_skills: true, list_mcp: true, list_connections: true, vault_list: true,
+  };
+  function approvalLowRisk(a) {
+    if (!a || a.tier === 'dangerous') return false;
+    var tool = String(a.tool || '');
+    if (tool.indexOf('lsp_') === 0) return true;
+    return Boolean(LOW_RISK_APPROVAL_TOOLS[tool]);
+  }
+  // The runtime holds one approval at a time, so a batch is a standing
+  // decision for read-only checks this task — not a hidden auto-approve.
+  function autoApproveLowRisk(runId, sess, list) {
+    var auto = {};
+    if (!sess || !sess.lowRiskAuto) return auto;
+    list.forEach(function (a) {
+      if (!approvalLowRisk(a)) return;
+      auto[a.id] = true;
+      sess.lowRiskAutoSeen = sess.lowRiskAutoSeen || {};
+      if (sess.lowRiskAutoSeen[a.id]) return;
+      sess.lowRiskAutoSeen[a.id] = true;
+      api('/api/approvals/' + encodeURIComponent(a.id), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ approved: true }),
+      }).then(function () {
+        sess.lowRiskApproved = (sess.lowRiskApproved || 0) + 1;
+        renderRunStatus(runId);
+        if (!sess.lowRiskToastShown) {
+          sess.lowRiskToastShown = true;
+          toast('Read-only checks are approved automatically now — dangerous actions still ask.');
+        }
+      }).catch(function () {
+        delete sess.lowRiskAutoSeen[a.id];
+        delete auto[a.id];
+      });
+    });
+    return auto;
+  }
+
   function renderApprovals(runId, session) {
     var stream = $('stream');
     if (!stream) return;
     var sess = S.sessions[runId];
     sess.apprShown = sess.apprShown || {};
+    var allPending = pendingApprovalsFor(sess, session);
+    var autoIds = autoApproveLowRisk(runId, sess, allPending);
     var pending = {};
-    pendingApprovalsFor(sess, session).forEach(function (a) {
+    allPending.forEach(function (a) {
       pending[a.id] = true;
+      if (autoIds[a.id]) return;
       if (sess.apprShown[a.id]) return;
       sess.apprShown[a.id] = true;
       var div = document.createElement('div');
       div.className = 'approval';
       div.setAttribute('data-aid', a.id);
       var presentation=cardActionPresentation(a.tool,a.why,a.summary);
+      var lowRisk = approvalLowRisk(a);
+      if (S.notifyOnDecision && typeof document !== 'undefined' && document.hidden && typeof gituNotify === 'function') {
+        gituNotify('Agent Gitu needs a decision', presentation.title + (presentation.detail ? ' — ' + presentation.detail : ''));
+      }
       var canRemember = a.tool === 'run_command';
-      var canGrantFull = !(S.settings && S.settings.autoApprove) && (
-        a.tool === 'run_command' || a.tool === 'read_file' || a.tool === 'list_files' ||
-        a.tool === 'search_files' || a.tool === 'write_file' || a.tool === 'edit_file' ||
+      var canGrantFull = !lowRisk && !(S.settings && S.settings.autoApprove) && (
+        a.tool === 'run_command' || a.tool === 'write_file' || a.tool === 'edit_file' ||
         a.tool === 'apply_edit' || a.tool === 'delete_file'
       );
       div.innerHTML =
-        '<h3>' + esc(presentation.title) + '</h3>' +
+        '<h3>' + (lowRisk ? '<span class="approval-risk-badge">Low risk</span>' : '') + esc(presentation.title) + '</h3>' +
         '<div class="meta-line">' + esc(presentation.detail) + '</div>' +
         (presentation.preview ? '<div class="approval-preview"><code>' + esc(presentation.preview) + '</code></div>' : '') +
         cardTechnicalDetails([a.why,a.summary].filter(Boolean).join('\n\n'),a.id) +
+        (lowRisk
+          ? '<div class="approval-lowrisk-note">Read-only check. “Keep going” approves similar read-only checks for this task — commands, writes and destructive actions still ask.</div>' +
+            '<label class="approval-notify"><input type="checkbox" class="appr-notify-cb"> Notify me only if a real decision needs me</label>'
+          : (sess.lowRiskAuto
+            ? '<div class="approval-lowrisk-note">Read-only checks are auto-approved for this task — this action still needs you. <button type="button" class="linkish" data-lowrisk-off="1">Turn off</button></div>'
+            : '')) +
         (canRemember ? '<label class="meta-line" style="display:flex;align-items:center;gap:6px;margin:8px 0 4px;cursor:pointer"><input type="checkbox" class="appr-remember-cb" style="width:auto;margin:0"> Always allow this command via Chief of Staff</label>' : '') +
-        '<div class="actions"><button class="btn dark" data-appr="' + esc(a.id) + '" data-ok="1">Approve</button>' +
+        '<div class="actions"><button class="btn dark" data-appr="' + esc(a.id) + '" data-ok="1"' + (lowRisk ? ' data-keep-going="1"' : '') + '>' + (lowRisk ? 'Approve &amp; keep going' : 'Approve') + '</button>' +
+        (lowRisk ? '<button class="btn ghost" data-appr="' + esc(a.id) + '" data-ok="1">Approve once</button>' : '') +
         (canGrantFull ? '<button class="btn ghost" data-appr="' + esc(a.id) + '" data-ok="1" data-grant-full="1">Approve &amp; full access</button>' : '') +
         '<button class="btn red" data-appr="' + esc(a.id) + '" data-ok="0">Deny</button></div>';
       var working = $('working');
@@ -166,11 +225,19 @@
       stickScroll(stream, true);
     });
     placeDecisionCards(stream);
-    var olds = stream.querySelectorAll('.approval');
+    var olds = stream.querySelectorAll('.approval[data-aid]');
     for (var i = 0; i < olds.length; i++) {
-      if (!pending[olds[i].getAttribute('data-aid')]) olds[i].remove();
+      var oldId = olds[i].getAttribute('data-aid');
+      if (!pending[oldId]) olds[i].remove();
     }
     stream.onclick = function (e) {
+      var offBtn = e.target && e.target.closest ? e.target.closest('[data-lowrisk-off]') : null;
+      if (offBtn) {
+        sess.lowRiskAuto = false;
+        renderRunStatus(runId);
+        toast('Low-risk auto-approve is off — every action asks again.');
+        return;
+      }
       var btn = e.target && e.target.closest ? e.target.closest('[data-appr]') : e.target;
       var id = btn && btn.getAttribute && btn.getAttribute('data-appr');
       if (id) {
@@ -179,9 +246,18 @@
         var card = btn.closest ? btn.closest('.approval') : null;
         var approved = btn.getAttribute('data-ok') === '1';
         var grantFull = approved && btn.getAttribute('data-grant-full') === '1';
+        var keepGoing = approved && btn.getAttribute('data-keep-going') === '1';
+        var notifyCb = card ? card.querySelector('.appr-notify-cb') : null;
         var rememberCb = card ? card.querySelector('.appr-remember-cb') : null;
         var payload = { approved: approved };
         if (approved && rememberCb && rememberCb.checked) payload.rememberForChief = true;
+        if (approved && notifyCb && notifyCb.checked && typeof enableDecisionNotifications === 'function') enableDecisionNotifications();
+        if (keepGoing) {
+          sess.lowRiskAuto = true;
+          sess.lowRiskAutoSeen = sess.lowRiskAutoSeen || {};
+          sess.lowRiskAutoSeen[id] = true;
+          renderRunStatus(runId);
+        }
         if (card) card.querySelectorAll('button,input').forEach(function (b) { b.disabled = true; });
         var beforeApprove = grantFull
           ? api('/api/coding-permissions', {
@@ -202,6 +278,7 @@
           })
           .then(function (r) {
             if (grantFull) toast('Full access enabled and action approved');
+            else if (keepGoing) toast('Read-only checks will keep going — dangerous actions still ask.');
             else if (r && r.rememberError) toast(r.rememberError, true);
             else if (r && r.rememberedRule) toast('Saved standing command rule for Chief of Staff');
           })

@@ -36,6 +36,9 @@ export interface CodingApprovalRequest {
   tool: string;
   why: string;
   summary?: string;
+  /** Policy risk tier. Lets a surface batch only the genuinely low-risk
+   *  requests and keep dangerous commands as individual decisions. */
+  tier?: 'safe' | 'moderate' | 'dangerous';
   requestedAt: string;
 }
 

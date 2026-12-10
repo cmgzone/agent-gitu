@@ -274,6 +274,11 @@
   .btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--border2); }
   .btn.red { background: transparent; color: var(--err); border: 1px solid var(--err-border); }
   .approval pre { font-family: var(--mono); font-size: 11.5px; background: var(--card2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; overflow-x: auto; margin: 6px 0 10px; }
+  .approval-risk-badge { display: inline-block; margin-right: 8px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--run-border, var(--border2)); color: var(--run, var(--accent)); font: 9.5px var(--mono); letter-spacing: .04em; vertical-align: 1px; }
+  .approval-lowrisk-note { margin-top: 8px; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+  .approval-notify { display: flex; align-items: center; gap: 7px; margin-top: 9px; color: var(--muted); font-size: 11.5px; cursor: pointer; }
+  .approval-notify input { width: auto; margin: 0; }
+  .approval .linkish { border: 0; background: transparent; padding: 0; color: var(--accent); font: inherit; font-size: 11.5px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
   .md-plan { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 4px 14px; margin: 6px 0; }
   .md-plan h4 { margin: 12px 0 6px; font-size: 12px; letter-spacing: .8px; text-transform: uppercase; color: var(--muted); }
   .md-plan ol { margin: 0 0 12px; padding-left: 20px; }

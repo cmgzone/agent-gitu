@@ -245,6 +245,8 @@ export interface PendingApproval {
   tool: string;
   why: string;
   summary: string;
+  /** Policy risk tier, when the runtime supplied it. */
+  tier?: 'safe' | 'moderate' | 'dangerous';
   requestedAt: string;
 }
 
@@ -9199,7 +9201,7 @@ export class GituServer {
       requestedModel: s.requestedModel ?? s.model,
       activeProvider: s.activeProvider ?? s.provider,
       activeModel: s.activeModel ?? s.model,
-      pendingApprovals: [...s.approvals.values()].map(({ id, tool, why, summary, requestedAt }) => ({ id, tool, why, summary, requestedAt })),
+      pendingApprovals: [...s.approvals.values()].map(({ id, tool, why, summary, tier, requestedAt }) => ({ id, tool, why, summary, ...(tier ? { tier } : {}), requestedAt })),
       pendingPlanReview: s.planReview
         ? { id: s.planReview.id, criteria: s.planReview.criteria, steps: s.planReview.steps, requestedAt: s.planReview.requestedAt }
         : undefined,
@@ -14020,6 +14022,7 @@ export class GituServer {
         tool: pending.tool,
         why: pending.why,
         summary: pending.summary ?? '',
+        ...(pending.tier ? { tier: pending.tier } : {}),
         requestedAt: pending.requestedAt,
       });
     };

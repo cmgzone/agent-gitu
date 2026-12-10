@@ -79,6 +79,165 @@
     });
   }
 
+  // First run used to dead-end in Settings → Providers. The one thing that
+  // blocks a first task belongs on the screen where the task is written:
+  // connect Pikpam (or paste a key), then the composer unlocks in place.
+  function homeSetupProviders() {
+    return (S.models || []).filter(function (p) { return p && (p.keyEnvVars || []).length; });
+  }
+  function homeSetupProvider() {
+    var list = homeSetupProviders();
+    var select = $('homeSetupProvider');
+    var id = select ? select.value : '';
+    return list.filter(function (p) { return p.id === id; })[0] ||
+      list.filter(function (p) { return p.id === 'pikrouter'; })[0] || list[0] || null;
+  }
+  function homeSetupStatus(text, error) {
+    var el = $('homeSetupStatus');
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'home-setup-status' + (error ? ' error' : '');
+    el.setAttribute('role', error ? 'alert' : 'status');
+  }
+  function homeProviderSetupHtml() {
+    var providers = homeSetupProviders();
+    var main = providers.filter(function (p) { return p.id === 'pikrouter'; })[0] || providers[0] || null;
+    var options = providers.map(function (p) {
+      return '<option value="' + esc(p.id) + '"' + (main && p.id === main.id ? ' selected' : '') + '>' + esc(p.label || p.id) + (providerIsUsable(p) ? ' · connected' : '') + '</option>';
+    }).join('');
+    return '<section class="setup-card home-setup-card" id="homeSetupCard" aria-labelledby="homeSetupTitle">' +
+      '<div class="home-setup-head"><div><h3 id="homeSetupTitle">Connect a model provider</h3>' +
+      '<p class="home-setup-copy">One step before your first task. Most people finish in under a minute.</p></div>' +
+      '<span class="home-setup-badge">~1 min</span></div>' +
+      (main && main.id === 'pikrouter'
+        ? '<div class="home-setup-primary"><button type="button" class="btn dark" id="homeSetupConnect">Continue with Pikpam</button>' +
+          '<button type="button" class="btn ghost" id="homeSetupRefresh">Refresh</button></div>' +
+          '<p class="home-setup-note">Opens a secure sign-in. You return here automatically.</p>'
+        : '') +
+      (providers.length
+        ? '<details class="home-setup-key"' + (main && main.id === 'pikrouter' ? '' : ' open') + '><summary>Use an API key instead</summary>' +
+          (providers.length > 1 ? '<label class="home-setup-label" for="homeSetupProvider">Provider</label><select id="homeSetupProvider">' + options + '</select>' : '<input type="hidden" id="homeSetupProvider" value="' + esc(main ? main.id : '') + '">') +
+          '<label class="home-setup-label" for="homeSetupKey">API key</label>' +
+          '<div class="home-setup-keyrow"><input id="homeSetupKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key"><button type="button" class="btn ghost" id="homeSetupShowKey" aria-label="Show API key">Show</button></div>' +
+          '<div class="home-setup-keyactions"><button type="button" class="btn dark" id="homeSetupSaveKey">Save key &amp; continue</button>' +
+          '<button type="button" class="btn ghost" id="homeSetupRefreshKey">Refresh</button></div>' +
+          '<p class="home-setup-note">Stored locally in Agent Gitu’s key store.</p></details>'
+        : '<button type="button" class="btn ghost" id="homeSetupRefresh">Refresh providers</button>') +
+      '<div class="home-setup-status" id="homeSetupStatus" role="status" aria-live="polite"></div>' +
+    '</section>';
+  }
+  function bindHomeProviderSetup() {
+    var card = $('homeSetupCard');
+    if (!card) return;
+    var connect = $('homeSetupConnect');
+    if (connect) connect.onclick = function () {
+      homeSetupStatus('Opening secure Pikpam sign-in…');
+      if (typeof startPikRouterOAuth === 'function') startPikRouterOAuth('/callback');
+      else homeSetupStatus('Could not open sign-in. Use an API key instead.', true);
+      // In-app and desktop sign-in both land back here; polling closes the
+      // loop even when the browser owns the callback.
+      if (S.homeSetupPoll) clearInterval(S.homeSetupPoll);
+      var checks = 0;
+      S.homeSetupPoll = setInterval(function () {
+        // Leaving the home screen abandons the wait: never yank the person
+        // back from wherever they went while signing in.
+        if (!card.isConnected) { clearInterval(S.homeSetupPoll); S.homeSetupPoll = null; return; }
+        checks++;
+        api('/api/auth/status').then(function (status) {
+          if (!status || !status.pikrouterConnected) return;
+          clearInterval(S.homeSetupPoll); S.homeSetupPoll = null;
+          if (!card.isConnected) return;
+          homeSetupStatus('Connected — loading models…');
+          loadModelCatalog(true).then(function () {
+            if (!card.isConnected) return;
+            if (hasAnyProviderKey()) { toast('Pikpam connected — you are ready to run'); openHome(); }
+            else homeSetupStatus('Signed in, but no model is available yet. Try Refresh.', true);
+          });
+        }).catch(function () {});
+        if (checks >= 90 && S.homeSetupPoll) {
+          clearInterval(S.homeSetupPoll); S.homeSetupPoll = null;
+          if (card.isConnected) homeSetupStatus('Still waiting for sign-in. Try again or use an API key instead.', true);
+        }
+      }, 2000);
+    };
+    var provider = $('homeSetupProvider');
+    if (provider && provider.tagName === 'SELECT') provider.onchange = function () { homeSetupStatus(''); };
+    var showKey = $('homeSetupShowKey');
+    if (showKey) showKey.onclick = function () {
+      var input = $('homeSetupKey');
+      if (!input) return;
+      var show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      showKey.textContent = show ? 'Hide' : 'Show';
+    };
+    var saveKey = $('homeSetupSaveKey');
+    if (saveKey) saveKey.onclick = function () {
+      var p = homeSetupProvider();
+      var input = $('homeSetupKey');
+      var key = input ? input.value.trim() : '';
+      var envVar = p && (p.keyEnvVars || [])[0];
+      if (!p || !envVar || !key) { homeSetupStatus('Paste an API key first.', true); if (input) input.focus(); return; }
+      saveKey.disabled = true;
+      homeSetupStatus('Saving key…');
+      api('/api/keys', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ envVar: envVar, key: key }) })
+        .then(function () {
+          if (input) input.value = '';
+          homeSetupStatus('Key saved — loading models…');
+          return loadModelCatalog(true);
+        })
+        .then(function () {
+          if (hasAnyProviderKey()) { toast('Provider connected — you are ready to run'); openHome(); }
+          else homeSetupStatus('Key saved, but no model is available yet. Try Refresh.', true);
+        })
+        .catch(function (error) { homeSetupStatus(error.message || 'Could not save the key.', true); })
+        .then(function () { if (saveKey.isConnected) saveKey.disabled = false; });
+    };
+    var refresh = $('homeSetupRefresh') || $('homeSetupRefreshKey');
+    if (refresh) refresh.onclick = function () {
+      refresh.disabled = true;
+      homeSetupStatus('Refreshing providers…');
+      loadModelCatalog(true).then(function () {
+        if (hasAnyProviderKey()) { toast('Provider connected — you are ready to run'); openHome(); }
+        else homeSetupStatus('Still not connected. Finish sign-in or save a key.', true);
+      }).catch(function (error) { homeSetupStatus(error.message || 'Could not refresh providers.', true); })
+        .then(function () { if (refresh.isConnected) refresh.disabled = false; });
+    };
+  }
+
+  // Empty-screen examples turn "what can this do?" into a one-click start.
+  // They fill the composer (editable) rather than launching blind.
+  function homeSampleTasks() {
+    return [
+      { label: 'Fix a failing test', goal: 'Find the failing test in this project, fix the cause, and run the suite to confirm it passes.' },
+      { label: 'Explain this codebase', goal: 'Give me a concise tour of this project: the main entry points, how the pieces connect, and where I should start reading.' },
+      { label: 'Add a small feature', goal: 'Add a small, useful feature to this project. Explain what you chose, implement it, and verify it works.' },
+      { label: 'Review recent changes', goal: 'Review the uncommitted changes in this project for bugs, missing tests, and risky behavior. Then fix what you find.' }
+    ];
+  }
+  function homeSamplesHtml() {
+    return '<div class="home-samples" id="homeSamples" aria-label="Example tasks"><span class="home-samples-label">Try</span>' +
+      homeSampleTasks().map(function (sample, index) {
+        return '<button type="button" class="home-sample" data-home-sample="' + index + '">' + esc(sample.label) + '</button>';
+      }).join('') + '</div>';
+  }
+  function bindHomeSamples() {
+    var wrap = $('homeSamples');
+    if (!wrap) return;
+    wrap.querySelectorAll('[data-home-sample]').forEach(function (button) {
+      button.onclick = function () {
+        var sample = homeSampleTasks()[Number(button.getAttribute('data-home-sample'))];
+        var ta = $('goal');
+        if (!sample || !ta) return;
+        ta.value = sample.goal;
+        homeSaveDraft(ta.value);
+        ta.style.height = 'auto';
+        ta.style.height = Math.min(180, ta.scrollHeight) + 'px';
+        ta.focus();
+        if (typeof ta.setSelectionRange === 'function') ta.setSelectionRange(ta.value.length, ta.value.length);
+      };
+    });
+  }
+
   function openHome() {
     homeCaptureDrafts();
     var transition=captureChatTransition();if(S.active==='home')transition=null;
@@ -100,15 +259,11 @@
       '<div class="home home-sky">' + homeNavigationHtml(cwProfileAgent()) + '<main class="home-main">' +
       '<header class="home-brand">' +
       '<div class="home-brand-lockup">' + /* GITU_VALUE_HOME_CHARACTER_JSON */ null + '<div><h1>What shall we build?</h1><p class="home-brand-copy">Choose a project and describe your task.</p></div></div></header>' +
-      (keyless
-        ? '<button class="setup-card" id="keylessCta" style="cursor:pointer;width:100%;text-align:left;display:block;margin:0 auto 8px;max-width:760px">' +
-          '<h3 style="margin:0 0 4px">Connect a model provider</h3>' +
-          '<div class="meta-line">Choose a provider and add a key to start your first task.</div><span class="setup-action">Open provider settings →</span></button>'
-      : '') +
+      (keyless ? homeProviderSetupHtml() : '') +
       '<div class="home-composer-wrap"><div class="composer-topline"><span class="home-project-label">Project</span><button type="button" class="composer-workspace" id="homeProj" aria-label="Project '+esc(name)+'" title="Choose project">'+icon('folder')+'<span>'+esc(name)+'</span></button>' + codingAccessPillHtml() + '</div>' +
       '<div class="composer"><textarea id="goal" aria-label="Describe your task" rows="2" placeholder="What would you like to build or fix?"></textarea>' +
       '<div class="thumbs" id="thumbs" hidden></div>' +
-      '<div class="composer-bar">' + controlsHtml() + '<button class="send" id="send" title="Start task" aria-label="Start task"' + (S.modelsLoaded && hasAnyProviderKey() ? '' : ' disabled') + '>&#8593;</button></div></div></div>' +
+      '<div class="composer-bar">' + controlsHtml() + '<button class="send" id="send" title="Start task" aria-label="Start task"' + (S.modelsLoaded && hasAnyProviderKey() ? '' : ' disabled') + '>&#8593;</button></div></div>' + homeSamplesHtml() + '</div>' +
       '</main></div>';
     $('cwHomeBtn').onclick=function(){$('goal').focus();};$('cwCurrentChat').onclick=function(){cwEnterWorkspace('chat',cwEnsure().selectedAgentId);};var homeInfoBtn=$('cwInfoBtn');if(homeInfoBtn)homeInfoBtn.onclick=function(){homeCloseNavigation();var agent=cwProfileAgent()||cwEnsure().agents[0];cwEnterWorkspace(agent?'profile':'new',agent&&agent.id);};$('homeSettings').onclick=function(){homeCloseNavigation();openSettings('overview');};homeBindNavigation();homeLoadProjects();homeLoadProfile();
     var ta = $('goal');
@@ -119,8 +274,8 @@
     bindPaste('goal');
     $('send').onclick = startRun;
     $('homeProj').onclick = openFolderBrowser;
-    var kcta = $('keylessCta');
-    if (kcta) kcta.onclick = function () { openSettings('providers'); };
+    bindHomeProviderSetup();
+    bindHomeSamples();
     playChatTransition(transition);
   }
 
@@ -321,6 +476,9 @@
     if (menu) menu.hidden = true;
     if (pick) pick.classList.remove('open');
     if (pick) pick.setAttribute('aria-expanded', 'false');
+    // Closing without picking cancels an armed "switch model & retry" rather
+    // than hijacking whichever model is chosen later for an unrelated reason.
+    if (S.retryModelFor) S.retryModelFor = null;
   }
   function bindModelMenu() {
     var pick = $('modelPick'), filter = $('modelFilter'), menu = $('modelMenu');
@@ -467,9 +625,9 @@
     var fullOn = Boolean(S.settings && S.settings.autoApprove);
     return voicePhoneButton('mainVoiceCall') + '<button type="button" class="pill control-pill" id="homePlusBtn" title="More actions" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">' + icon('plus') + '</button>' +
       '<div class="home-plus-menu" id="homePlusMenu" hidden role="menu" aria-label="More actions">' +
-        '<button type="button" id="menuAgent" data-hp="agent" role="menuitemradio" aria-checked="true"><span class="ico">' + icon('bolt') + '</span>Agent mode<span class="check">✓</span></button>' +
-        '<button type="button" id="menuPlan" data-hp="plan" role="menuitemradio" aria-checked="false"><span class="ico">' + icon('layers') + '</span>Plan mode<span class="check">✓</span></button>' +
-        '<button type="button" id="menuFullAccess" class="' + (fullOn ? 'active' : '') + '" data-hp="full-access" role="menuitemcheckbox" aria-checked="' + String(fullOn) + '"><span class="ico">' + icon('shield') + '</span>Full access<span class="check">✓</span></button>' +
+        '<button type="button" id="menuAgent" data-hp="agent" role="menuitemradio" aria-checked="true"><span class="ico">' + icon('bolt') + '</span><span class="hp-text"><span>Agent mode</span><small>Works until the task is done</small></span><span class="check">✓</span></button>' +
+        '<button type="button" id="menuPlan" data-hp="plan" role="menuitemradio" aria-checked="false"><span class="ico">' + icon('layers') + '</span><span class="hp-text"><span>Plan mode</span><small>Check the plan before edits</small></span><span class="check">✓</span></button>' +
+        '<button type="button" id="menuFullAccess" class="' + (fullOn ? 'active' : '') + '" data-hp="full-access" role="menuitemcheckbox" aria-checked="' + String(fullOn) + '"><span class="ico">' + icon('shield') + '</span><span class="hp-text"><span>Full access</span><small>No prompts for commands and edits</small></span><span class="check">✓</span></button>' +
         '<button type="button" data-hp="attach" role="menuitem"><span class="ico">' + icon('file') + '</span>Choose files</button>' +
         '<p class="home-attachment-policy" data-file-policy-label role="status">Maximum file size: Loading…</p>' +
         '<button type="button" data-hp="folder" role="menuitem"><span class="ico">' + icon('folder') + '</span>' + (S.active === 'home' ? 'Choose project folder' : 'Tag reference folder') + '</button>' +

@@ -542,12 +542,16 @@ class GituApiClient(
         threadId: String = "main",
         files: List<PendingAttachment> = emptyList(),
         referencedMessageIds: List<String> = emptyList(),
+        delivery: String? = null,
     ): SendTeamMessageResponse = request(
         "/api/cowork/conversations/${encodeQuery(conversationId)}/messages",
         method = "POST",
         body = buildJsonObject {
             put("id", messageId)
             put("text", text)
+            if (delivery == "steer" || delivery == "queue" || delivery == "question") {
+                put("delivery", delivery)
+            }
             // Main conversation thread MUST omit threadId — server validates threadId against created sub-threads.
             if (threadId.isNotBlank() && threadId != "main") {
                 put("threadId", threadId)

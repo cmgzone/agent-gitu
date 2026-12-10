@@ -117,6 +117,19 @@ class GituApiClientTest {
     }
 
     @Test
+    fun sendTeamMessageForwardsDeliveryChoiceOnlyWhenValid() = runTest {
+        server.enqueue(MockResponse().setResponseCode(202).setBody("""{"ok":true,"steered":true}"""))
+        server.enqueue(MockResponse().setResponseCode(202).setBody("""{"ok":true,"queued":true}"""))
+        val client = GituApiClient(server.url("").toString().trimEnd('/'))
+        client.sendTeamMessage("conv_1", "msg_1", "Steer this", delivery = "steer")
+        val steered = server.takeRequest().body.readUtf8()
+        assertTrue(steered.contains("\"delivery\":\"steer\""))
+        client.sendTeamMessage("conv_1", "msg_2", "Just chatting", delivery = "bogus")
+        val plain = server.takeRequest().body.readUtf8()
+        assertFalse(plain.contains("delivery"))
+    }
+
+    @Test
     fun voiceCallLifecycleEndpointsMatchServerProtocol() = runTest {
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(

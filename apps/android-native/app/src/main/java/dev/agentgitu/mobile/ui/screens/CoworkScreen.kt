@@ -946,6 +946,7 @@ private fun CoworkChatScreen(
     val view = state.activeTeamView
     val context = LocalContext.current
     var composer by remember { mutableStateOf("") }
+    var delivery by remember(convId) { mutableStateOf("steer") }
     var showNewThreadDialog by remember { mutableStateOf(false) }
     var showTagFolderDialog by remember { mutableStateOf(false) }
     var inlineMailAgentId by remember { mutableStateOf<String?>(null) }
@@ -1848,26 +1849,65 @@ private fun CoworkChatScreen(
                     shadowElevation = 6.dp,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (composer.isEmpty()) {
-                            Text(
-                                "What can I do for you?",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = s.onSurfaceVariant,
+                        // Delivery choice while the team is busy and you are typing (like Coding).
+                        if (view?.busy == true && composer.isNotBlank()) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                listOf(
+                                    "steer" to "Steer",
+                                    "queue" to "Queue",
+                                    "question" to "Ask",
+                                ).forEach { (value, label) ->
+                                    val active = delivery == value
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (active) s.primary else s.surfaceContainerLow,
+                                        border = if (active) null else androidx.compose.foundation.BorderStroke(1.dp, s.outlineVariant),
+                                        modifier = Modifier.stitchPressBounce(pressedScale = 0.94f) { delivery = value },
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (active) s.onPrimary else s.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Box {
+                            if (composer.isEmpty()) {
+                                Text(
+                                    text = if (view?.busy == true) {
+                                        when (delivery) {
+                                            "queue" -> "Queue a follow-up…"
+                                            "question" -> "Ask while the team works…"
+                                            else -> "Steer the team…"
+                                        }
+                                    } else {
+                                        "What can I do for you?"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = s.onSurfaceVariant,
+                                )
+                            }
+                            BasicTextField(
+                                value = composer,
+                                onValueChange = { composer = it },
+                                textStyle = MaterialTheme.typography.bodySmall.copy(color = s.onSurface),
+                                cursorBrush = SolidColor(s.primary),
+                                maxLines = 4,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        BasicTextField(
-                            value = composer,
-                            onValueChange = { composer = it },
-                            textStyle = MaterialTheme.typography.bodySmall.copy(color = s.onSurface),
-                            cursorBrush = SolidColor(s.primary),
-                            maxLines = 4,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                     }
                 }
                 // Animated Send <-> Stop morphing button
@@ -1892,7 +1932,7 @@ private fun CoworkChatScreen(
                                 if (stopping) {
                                     vm.stopTeamChat()
                                 } else if (canSend) {
-                                    vm.sendTeamMessage(composer)
+                                    vm.sendTeamMessage(composer, if (view?.busy == true) delivery else null)
                                     composer = ""
                                 }
                             },

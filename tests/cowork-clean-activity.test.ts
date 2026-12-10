@@ -10,7 +10,7 @@ function activity(withWorkingBubble = false) {
   const history = { open: false, scrollIntoView: vi.fn(), querySelector: () => summary };
   const elements: Record<string, any> = {
     cwCleanActivity: { hidden: true }, cwCleanStatus: { hidden: true },
-    cwCleanLabel: { textContent: '' }, cwCleanDetails: { hidden: true, textContent: '', onclick: null },
+    cwCleanLabel: { textContent: '' },
     cwMsgs: { querySelectorAll: () => [history], scrollHeight: 1000, scrollTop: 100, clientHeight: 500 },
   };
   if (withWorkingBubble) { elements.cwWorkingBubble = { hidden: true }; elements.cwWorkingLabel = { textContent: '' }; }
@@ -67,7 +67,6 @@ describe('Cowork clean activity', () => {
     u.context.cwRenderCleanActivity();
     expect(u.elements.cwCleanActivity.hidden).toBe(false);
     expect(u.elements.cwCleanLabel.textContent).toBe('Working on your request…');
-    expect(u.elements.cwCleanDetails.hidden).toBe(true);
     u.state.busy = false;
     u.context.cwRenderCleanActivity();
     expect(u.elements.cwCleanActivity.hidden).toBe(true);
@@ -86,19 +85,6 @@ describe('Cowork clean activity', () => {
     expect(u.context.cwCleanActivityText()).toBe('Waiting for your response');
     u.state.requests = [{ status: 'accepted' }];
     expect(u.context.cwCleanActivityText()).toBe('');
-  });
-
-  it('opens the latest work history on demand and keeps it available when work stops', () => {
-    const u = activity();
-    u.state.busy = false;
-    u.state.workHistory = [{}, {}];
-    u.context.cwRenderCleanActivity();
-    expect(u.elements.cwCleanStatus.hidden).toBe(true);
-    expect(u.elements.cwCleanDetails.textContent).toBe('Work details · 2');
-    expect(u.history.open).toBe(false);
-    u.elements.cwCleanDetails.onclick();
-    expect(u.history.open).toBe(true);
-    expect(u.summary.focus).toHaveBeenCalledOnce();
   });
 
   it('reports a failed step without claiming the task succeeded', () => {
@@ -139,7 +125,7 @@ describe('Cowork clean activity', () => {
       workHistory: [],
     };
     const elements: Record<string, any> = {
-      cwCleanActivity: { hidden: true }, cwCleanStatus: { hidden: true }, cwCleanLabel: { textContent: '' }, cwCleanDetails: { hidden: true, textContent: '', onclick: null },
+      cwCleanActivity: { hidden: true }, cwCleanStatus: { hidden: true }, cwCleanLabel: { textContent: '' },
       cwWorkingBubble: { hidden: true }, cwWorkingLabel: { textContent: '' },
       cwWorkingLead: { hidden: false, innerHTML: 'stale', _cwSig: 'stale' },
       cwWorkingStage: { hidden: true, innerHTML: '', _cwSig: '' },
@@ -210,7 +196,7 @@ describe('Cowork clean activity', () => {
 
     const state = { active: 'c1', activeThreadId: 'main', busy: true, progresses: [] as Record<string, unknown>[], requests: [], workHistory: [] };
     const elements: Record<string, any> = {
-      cwCleanActivity: { hidden: true }, cwCleanStatus: { hidden: true }, cwCleanLabel: { textContent: '' }, cwCleanDetails: { hidden: true, textContent: '', onclick: null },
+      cwCleanActivity: { hidden: true }, cwCleanStatus: { hidden: true }, cwCleanLabel: { textContent: '' },
       cwWorkingBubble: { hidden: true }, cwWorkingLabel: { textContent: '' },
       cwWorkingLead: { hidden: true, innerHTML: '', _cwSig: '' }, cwWorkingStage: { hidden: true, innerHTML: '', _cwSig: '' }, cwWorkingElapsed: { hidden: true, textContent: '' },
       cwTeamStrip: { hidden: true, innerHTML: '', _cwSig: '', onclick: null }, cwWorkReceipt: { hidden: true, innerHTML: '', _cwSig: '', onclick: null },
@@ -251,7 +237,7 @@ describe('Cowork clean activity', () => {
       workHistory: [],
     };
     const elements: Record<string, any> = {
-      cwCleanActivity: { hidden: true }, cwCleanStatus: { hidden: true }, cwCleanLabel: { textContent: '' }, cwCleanDetails: { hidden: true, textContent: '', onclick: null },
+      cwCleanActivity: { hidden: true }, cwCleanStatus: { hidden: true }, cwCleanLabel: { textContent: '' },
       cwWorkingBubble: { hidden: true }, cwWorkingLabel: { textContent: '' },
       cwWorkingLead: { hidden: true, innerHTML: '', _cwSig: '' }, cwWorkingStage: { hidden: true, innerHTML: '', _cwSig: '' }, cwWorkingElapsed: { hidden: true, textContent: '' },
       cwTeamStrip: { hidden: true, innerHTML: '', _cwSig: '', onclick: null }, cwWorkReceipt: { hidden: true, innerHTML: '', _cwSig: '', onclick: null },
@@ -311,7 +297,6 @@ describe('Cowork clean activity', () => {
       cwCleanStatus: { hidden: true },
       cwCleanIcon: { hidden: true, innerHTML: '' },
       cwCleanLabel: { textContent: '' },
-      cwCleanDetails: { hidden: true, textContent: '', onclick: null },
       cwWorkingBubble: { hidden: true },
       cwWorkingIcon: { hidden: true, innerHTML: '' },
       cwWorkingLabel: { textContent: '' },
@@ -441,7 +426,6 @@ describe('Cowork clean activity', () => {
       cwCleanStatus: { hidden: true },
       cwCleanIcon: { hidden: true, innerHTML: '' },
       cwCleanLabel: { textContent: '' },
-      cwCleanDetails: { hidden: true, textContent: '', onclick: null },
       cwWorkingBubble: { hidden: true },
       cwWorkingAvatar: workingAvatar,
       cwWorkingAvatarImg: workingAvatarImg,

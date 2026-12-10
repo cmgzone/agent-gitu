@@ -2061,7 +2061,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       '<div class="cw-composer-wrap" id="cwComposerWrap">' +
         '<div class="cw-slash-menu" id="cwSlashMenu" role="listbox" aria-label="Slash commands" hidden></div>' +
         '<div class="cw-context-bar" id="cwContextBar" hidden></div>' +
-        '<div class="cw-clean-activity" id="cwCleanActivity" hidden><span class="cw-clean-status" id="cwCleanStatus" role="status" aria-live="polite" aria-atomic="true"><span class="cw-clean-icon" id="cwCleanIcon" aria-hidden="true" hidden></span><span id="cwCleanLabel"></span></span><button type="button" id="cwCleanDetails" aria-label="View work details" hidden></button></div>' +
+        '<div class="cw-clean-activity" id="cwCleanActivity" hidden><span class="cw-clean-status" id="cwCleanStatus" role="status" aria-live="polite" aria-atomic="true"><span class="cw-clean-icon" id="cwCleanIcon" aria-hidden="true" hidden></span><span id="cwCleanLabel"></span></span></div>' +
         '<div class="cw-delivery" id="cwDelivery" aria-label="Message delivery" hidden><button type="button" data-cwdelivery="steer" aria-pressed="true" title="Guide the current task at its next safe step">' + cwIcon('bolt') + 'Steer</button><button type="button" data-cwdelivery="queue" aria-pressed="false" title="Start this request after the current task finishes">' + cwIcon('clock') + 'Queue</button><button type="button" data-cwdelivery="question" aria-pressed="false" title="Ask a question while work continues">' + cwIcon('chat') + 'Ask</button><span class="cw-delivery-note" id="cwDeliveryNote"></span></div>' +
         '<div class="cw-work" id="cwWork"></div>' +
         '<div class="cw-composer-folders" id="cwComposerFolders" aria-label="Tagged folders" hidden></div>' +
@@ -5020,7 +5020,8 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var queueMode = cw.busy && hasMessage;
     var delivery = cw.delivery || 'steer', deliveryWrap = $('cwDelivery');
     if (deliveryWrap) {
-      deliveryWrap.hidden = !cw.busy;
+      // Match the coding composer: offer Steer/Queue/Ask only while work continues and you are typing.
+      deliveryWrap.hidden = !(cw.busy && hasMessage);
       deliveryWrap.querySelectorAll('[data-cwdelivery]').forEach(function(button){button.setAttribute('aria-pressed',String(button.getAttribute('data-cwdelivery')===delivery));});
       $('cwDeliveryNote').textContent = cw.queued ? cw.queued + ' queued' : 'Work continues';
     }

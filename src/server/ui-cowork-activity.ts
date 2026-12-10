@@ -411,21 +411,9 @@ export const COWORK_CLEAN_ACTIVITY_JS = String.raw`
       if(atBottom)messages.scrollTop=messages.scrollHeight;
     }
     line.hidden=!((cw.workHistory||[]).length)&&(!text||inChat);
-    var status=$('cwCleanStatus'),cleanIcon=$('cwCleanIcon'),label=$('cwCleanLabel'),details=$('cwCleanDetails');
+    var status=$('cwCleanStatus'),cleanIcon=$('cwCleanIcon'),label=$('cwCleanLabel');
     status.hidden=!text||inChat;
     cwActSetIcon(cleanIcon,(!inChat&&text)?iconHtml:'');
     if(label.textContent!==text)label.textContent=text;
-    var count=(cw.workHistory||[]).length;
-    details.hidden=!count;
-    var detailText='Work details · '+count;
-    if(details.textContent!==detailText)details.textContent=detailText;
-    details.onclick=function(){
-      var messages=$('cwMsgs');if(!messages)return;
-      var groups=messages.querySelectorAll('details[data-cwworkhistory]'),latest=groups[groups.length-1];
-      if(!latest)return;
-      latest.open=true;
-      latest.scrollIntoView({block:'nearest',behavior:'instant'});
-      var summary=latest.querySelector('summary');if(summary)summary.focus({preventScroll:true});
-    };
   }
 `;

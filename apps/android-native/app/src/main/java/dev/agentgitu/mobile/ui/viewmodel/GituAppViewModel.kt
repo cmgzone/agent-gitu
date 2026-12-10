@@ -1333,7 +1333,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun sendTeamMessage(text: String) {
+    fun sendTeamMessage(text: String, delivery: String? = null) {
         val client = api ?: return
         val convId = _uiState.value.selectedConversationId ?: return
         val threadId = _uiState.value.selectedThreadId
@@ -1357,7 +1357,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(pendingAttachments = emptyList(), referencedMessageIds = emptyList()) }
         viewModelScope.launch {
             val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-            runCatching { client.sendTeamMessage(convId, msgId, cleanText, threadId, attachments, refs) }
+            runCatching { client.sendTeamMessage(convId, msgId, cleanText, threadId, attachments, refs, delivery) }
                 .onSuccess { refreshActiveConversationOnce() }
                 .onFailure {
                     _uiState.update { st -> st.copy(pendingAttachments = attachments, referencedMessageIds = refs) }

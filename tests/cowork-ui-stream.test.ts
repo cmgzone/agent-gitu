@@ -61,13 +61,14 @@ function desktopUi() {
   const controls: Record<string, any> = {};
   const screen: any = { hidden: true, src: '', contentWindow: { postMessage: vi.fn() }, focus: vi.fn(),
     getAttribute: () => screen.src, removeAttribute: vi.fn(() => { screen.src = ''; }) };
-  const modal = { setAttribute: vi.fn(), remove: vi.fn(), querySelector: (selector: string) => selector === '[data-desktop]' ? screen : (controls[selector] ??= { focus: vi.fn() }) };
+  const modal = { setAttribute: vi.fn(), remove: vi.fn(), style: { setProperty: vi.fn() }, querySelector: (selector: string) => selector === '[data-desktop]' ? screen : (controls[selector] ??= { focus: vi.fn(), style: {}, offsetHeight: 0, querySelector: () => null, setAttribute: vi.fn() }) };
   u.context.AbortController = AbortController;
   u.context.setTimeout = (fn: () => void, delay: number) => { timers.push({ fn, delay }); return timers.length; };
   u.context.clearTimeout = vi.fn();
   u.context.document.createElement = vi.fn(() => modal);
   u.context.document.addEventListener = vi.fn(); u.context.document.removeEventListener = vi.fn();
   u.context.window.removeEventListener = vi.fn(); u.context.window.location = { origin: 'https://gitu.example' };
+  u.context.window.innerWidth = 1280; u.context.window.innerHeight = 800;
   return { ...u, timers, controls, screen, modal };
 }
 
@@ -139,7 +140,7 @@ describe('Cowork UI live updates', () => {
       getAttribute: () => screen.src,
       removeAttribute: vi.fn(() => { screen.src = ''; }),
     };
-    const modal = { setAttribute: vi.fn(), remove: vi.fn(), querySelector: (selector: string) => selector === '[data-desktop]' ? screen : (controls[selector] ??= { focus: vi.fn() }) };
+    const modal = { setAttribute: vi.fn(), remove: vi.fn(), style: { setProperty: vi.fn() }, querySelector: (selector: string) => selector === '[data-desktop]' ? screen : (controls[selector] ??= { focus: vi.fn(), style: {}, offsetHeight: 0, querySelector: () => null, setAttribute: vi.fn() }) };
     u.context.AbortController = AbortController;
     u.context.setTimeout = (fn: () => void, delay: number) => { timers.push({ fn, delay }); return timers.length; };
     u.context.clearTimeout = vi.fn();
@@ -148,6 +149,7 @@ describe('Cowork UI live updates', () => {
     u.context.document.removeEventListener = vi.fn();
     u.context.window.removeEventListener = vi.fn();
     u.context.window.location = { origin: 'https://gitu.example' };
+    u.context.window.innerWidth = 1280; u.context.window.innerHeight = 800;
     let running = true;
     u.api.mockImplementation(async (_url: string, options?: { body?: string }) => {
       if (options?.body && JSON.parse(options.body).action === 'stop') running = false;
@@ -379,7 +381,7 @@ describe('Cowork UI live updates', () => {
     u.cw.workHistory = [{ id: 'edit', agentId: 'chief', tool: 'apply_edit', ok: true, ts: '2026-09-26T08:00:00Z' }];
     u.cw.msgs = [{ id: 'summary', role: 'system', agentId: 'chief', ts: '2026-09-26T08:01:00Z', checkpoint: { number: 2, accomplished: 'Updated the reconnect handler.', issues: 'The integration check found a connection problem.', next: 'Fix the connection and rerun the check.' } }];
     const html = u.context.cwTranscriptHtml() as string;
-    expect(html).toContain('<section class="cw-checkpoint-report"');
+    expect(html).toContain('<details class="cw-checkpoint-report');
     expect(html).toContain('Progress update');
     expect(html).toContain('Updated the reconnect handler.');
     expect(html).toContain('Needs attention:');
@@ -434,7 +436,8 @@ describe('Cowork UI live updates', () => {
     u.elements.cwSend = send;
     u.elements.cwStop = stop;
     const deliveries = ['queue', 'question'].map(mode => ({ getAttribute: () => mode, setAttribute: vi.fn(), onclick: undefined as undefined | (() => void) }));
-    u.elements.cwDelivery = { hidden: false, querySelectorAll: () => deliveries };
+    const deliveryRow = { hidden: false, querySelectorAll: () => deliveries };
+    u.elements.cwDelivery = deliveryRow;
     u.elements.cwDeliveryNote = { textContent: '' };
     u.context.cw = u.cw;
     const deliveryBinding = COWORK_JS.split('\n').find(line => line.includes("cw.delivery=button.getAttribute('data-cwdelivery')"))!;
@@ -442,6 +445,7 @@ describe('Cowork UI live updates', () => {
 
     u.cw.busy = true;
     u.context.cwRenderComposerAction();
+    expect(deliveryRow.hidden).toBe(false);
     expect(send.title).toContain('Steer');
     expect(classes.has('queue')).toBe(false);
     deliveries[0]!.onclick!();
@@ -454,6 +458,7 @@ describe('Cowork UI live updates', () => {
 
     u.input.value = '';
     u.context.cwRenderComposerAction();
+    expect(deliveryRow.hidden).toBe(true);
     expect(send.title).toBe('Stop the team');
     expect(classes.has('stop')).toBe(true);
     expect(stop.hidden).toBe(true);

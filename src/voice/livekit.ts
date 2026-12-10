@@ -45,10 +45,13 @@ export interface VoiceConfigSummary {
 }
 export interface VoiceCall {
   id: string; room: string; identity: string; target: VoiceTarget; name: string; expiresAt: number;
+  startedAt: number;
   mode: 'byok' | 'pikpam';
   pikpamToken?: string;
   responses: Map<string, Promise<Record<string, unknown>>>;
   history: LlmMessage[];
+  /** Final two-sided transcript captured by the voice client. */
+  transcript?: { role: 'user' | 'agent'; text: string }[];
   greeted?: boolean;
 }
 
@@ -221,7 +224,11 @@ export class GituVoiceCalls {
   private readonly calls = new Map<string, VoiceCall>();
   private pikpamStatusCache?: { key: string; fetchedAt: number; data: PikpamVoiceStatus };
 
-  constructor(private readonly fetcher: typeof fetch = fetch) {}
+  constructor(
+    private readonly fetcher: typeof fetch = fetch,
+    /** Called exactly once per call when it ends, before the room is torn down. */
+    private readonly onEnd?: (call: VoiceCall) => void,
+  ) {}
 
   async configure(input: Record<string, unknown>): Promise<void> {
     const config = validateLiveKitConfiguration(input);
@@ -335,7 +342,7 @@ export class GituVoiceCalls {
       try {
         // Job metadata carries no Gitu credentials, tools, paths or conversation text.
         await dispatch.createDispatch(room, config.agentName, { metadata: JSON.stringify({ participantIdentity: identity, callId: id }) });
-        this.calls.set(id, { id, room, identity, mode: 'byok', target: { ...target }, name, expiresAt: Date.now() + VOICE_CALL_TTL_MS, responses: new Map(), history: [] });
+        this.calls.set(id, { id, room, identity, mode: 'byok', target: { ...target }, name, startedAt: Date.now(), expiresAt: Date.now() + VOICE_CALL_TTL_MS, responses: new Map(), history: [] });
         return { callId: id, url: config.url, token: await token.toJwt(), name, mode: 'byok' };
       } catch {
         await rooms.deleteRoom(room).catch(() => undefined);
@@ -401,6 +408,7 @@ export class GituVoiceCalls {
       pikpamToken,
       target: { ...target },
       name,
+      startedAt: Date.now(),
       expiresAt: Date.now() + VOICE_CALL_TTL_MS,
       responses: new Map(),
       history: [],
@@ -417,6 +425,7 @@ export class GituVoiceCalls {
   async end(id: string): Promise<void> {
     const call = this.calls.get(id); this.calls.delete(id);
     if (!call) return;
+    try { this.onEnd?.(call); } catch { /* the transcript card must never block teardown */ }
     if (call.mode === 'pikpam') {
       const token = call.pikpamToken || resolvePikpamVoiceToken();
       if (!token) return;

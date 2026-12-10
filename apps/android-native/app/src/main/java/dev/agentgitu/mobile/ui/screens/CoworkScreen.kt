@@ -1855,8 +1855,8 @@ private fun CoworkChatScreen(
                             .padding(horizontal = 14.dp, vertical = 9.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        // Delivery choice while the team is busy and you are typing (like Coding).
-                        if (view?.busy == true && composer.isNotBlank()) {
+                        // Delivery choice appears as soon as you type; it only applies mid-run.
+                        if (composer.isNotBlank()) {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,

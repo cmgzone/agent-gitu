@@ -273,6 +273,20 @@ export const COWORK_CSS = String.raw`
   .cw-checkpoint-report p { margin: 7px 0 0; font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
   .cw-checkpoint-report .cw-checkpoint-next { color: var(--muted); }
   .cw-checkpoint-report .cw-checkpoint-issues { color: var(--warn, var(--text)); }
+  .cw-voice-call { width: calc(100% - 40px); max-width: 740px; margin-left: 40px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); box-sizing: border-box; }
+  .cw-voice-call summary { display: flex; align-items: center; gap: 8px; padding: 10px 14px; cursor: pointer; list-style: none; font-size: 12px; color: var(--muted); }
+  .cw-voice-call summary::-webkit-details-marker { display: none; }
+  .cw-voice-phone { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; border-radius: 7px; background: color-mix(in srgb, #159AF5 14%, transparent); color: #159AF5; }
+  .cw-voice-phone svg { width: 14px; height: 14px; }
+  .cw-voice-title { font-weight: 600; color: var(--text); font-size: 12.5px; }
+  .cw-voice-duration { font-variant-numeric: tabular-nums; }
+  .cw-voice-caret { margin-left: auto; width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid var(--muted); transition: transform .15s ease; }
+  .cw-voice-call[open] .cw-voice-caret { transform: rotate(180deg); }
+  .cw-voice-transcript { display: flex; flex-direction: column; gap: 8px; padding: 0 14px 12px; max-height: 320px; overflow: auto; }
+  .cw-voice-line { display: flex; gap: 8px; font-size: 12.5px; line-height: 1.5; }
+  .cw-voice-who { flex: none; min-width: 34px; font-weight: 600; color: var(--muted); }
+  .cw-voice-line.is-user .cw-voice-who { color: var(--accent, #159AF5); }
+  .cw-voice-text { min-width: 0; overflow-wrap: anywhere; }
   /* Clean, low-noise chat presentation */
   .cw-row.me .cw-meta { min-height: 0; margin-bottom: 2px; gap: 4px; }
   .cw-row.me .cw-meta .nm { display: none; }
@@ -3200,6 +3214,17 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     return '<details class="cw-checkpoint-report cw-checkpoint-compact" aria-label="Progress update"><summary><span class="cw-checkpoint-check" aria-hidden="true">✓</span><strong>Progress' + (who ? ' · ' + esc(who) : '') + '</strong>' + (preview ? '<span class="cw-cp-preview">' + esc(preview) + '</span>' : '') + '<time datetime="' + esc(message.ts) + '">' + esc(cwTime(message.ts)) + '</time></summary><p>' + esc(checkpoint.accomplished) + '</p>' + (checkpoint.issues ? '<p class="cw-checkpoint-issues"><strong>Needs attention:</strong> ' + esc(checkpoint.issues) + '</p>' : '') + (checkpoint.next ? '<p class="cw-checkpoint-next"><strong>Next:</strong> ' + esc(checkpoint.next) + '</p>' : '') + '</details>';
   }
 
+  function cwVoiceCallHtml(message) {
+    var call = message.voiceCall || {};
+    var seconds = Math.max(0, Math.round(Number(call.durationSec) || 0));
+    var duration = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+    var lines = (call.transcript || []).map(function (line) {
+      var user = line && line.role === 'user';
+      return '<div class="cw-voice-line' + (user ? ' is-user' : '') + '"><span class="cw-voice-who">' + esc(user ? 'You' : (message.agentName || 'Agent')) + '</span><span class="cw-voice-text">' + esc(String(line && line.text || '')) + '</span></div>';
+    }).join('');
+    return '<details class="cw-voice-call" data-cwscroll-key="' + esc(message.id || 'seq:' + message.seq) + '"><summary><span class="cw-voice-phone" aria-hidden="true">' + cwIcon('phone') + '</span><span class="cw-voice-title">Phone call</span><span class="cw-voice-duration">' + esc(duration) + '</span><span class="cw-voice-caret" aria-hidden="true"></span></summary><div class="cw-voice-transcript">' + (lines || '<div class="cw-voice-line"><span class="cw-voice-text">No speech captured.</span></div>') + '</div></details>';
+  }
+
   function cwHasAvailableCredits() {
     var cw = cwEnsure();
     if (cw && cw.usage && typeof cw.usage.creditsBalance === 'number' && cw.usage.creditsBalance > 0) return true;
@@ -3225,7 +3250,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
 
   function cwIsNoisySystemMessage(message) {
     if (!message || message.role !== 'system') return false;
-    if (message.checkpoint) return false;
+    if (message.checkpoint || message.voiceCall) return false;
     var text = String(message.text || '').trim();
     if (!text) return true;
     // Always preserve coding task handoffs and email arrival receipts.
@@ -3386,6 +3411,12 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       }
       if (entry.message && entry.message.role === 'system' && entry.message.checkpoint) {
         html.push(cwCheckpointReportHtml(entry.message));
+        prevSpeaker = null;
+        i++;
+        continue;
+      }
+      if (entry.message && entry.message.voiceCall) {
+        html.push(cwVoiceCallHtml(entry.message));
         prevSpeaker = null;
         i++;
         continue;
@@ -5020,8 +5051,8 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var queueMode = cw.busy && hasMessage;
     var delivery = cw.delivery || 'steer', deliveryWrap = $('cwDelivery');
     if (deliveryWrap) {
-      // Match the coding composer: offer Steer/Queue/Ask only while work continues and you are typing.
-      deliveryWrap.hidden = !(cw.busy && hasMessage);
+      // Offer Steer/Queue/Ask as soon as you are typing; the choice only applies mid-run.
+      deliveryWrap.hidden = !hasMessage;
       deliveryWrap.querySelectorAll('[data-cwdelivery]').forEach(function(button){button.setAttribute('aria-pressed',String(button.getAttribute('data-cwdelivery')===delivery));});
       $('cwDeliveryNote').textContent = cw.queued ? cw.queued + ' queued' : 'Work continues';
     }
@@ -5115,7 +5146,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     if (!text && !files.length) return;
     if (!cw.active) { toast('Open a chat first', true); return; }
     var id = crypto.randomUUID();
-    var payload = { id: id, text: text, files: files, threadId: cw.threadId || null, referencedMessageIds: cw.referencedMessageIds.slice(), delivery: cw.delivery || 'steer' };
+    var payload = { id: id, text: text, files: files, threadId: cw.threadId || null, referencedMessageIds: cw.referencedMessageIds.slice(), delivery: cw.busy ? (cw.delivery || 'steer') : undefined };
     if (cw.widgetRequest) payload.widgetRequest = cw.widgetRequest;
     if (cw.widgetRequest && cw.widgetRequest.mode === 'create') cw.widgetCreationPending = cw.active;
     var entry = { conversationId: cw.active, payload: payload, message: {
@@ -5142,7 +5173,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var cw = cwEnsure();
     if (!cw.active) { toast('Open a chat first', true); return false; }
     var id = crypto.randomUUID();
-    var payload = { id: id, text: text, files: [], threadId: cw.threadId || null, referencedMessageIds: [], delivery: cw.delivery || 'steer' };
+    var payload = { id: id, text: text, files: [], threadId: cw.threadId || null, referencedMessageIds: [], delivery: cw.busy ? (cw.delivery || 'steer') : undefined };
     var entry = { conversationId: cw.active, payload: payload, message: {
       id: id, text: text, role: 'user', via: 'web', ts: new Date().toISOString(),
       status: 'sending', revision: 0, attempt: 0, localOnly: true,

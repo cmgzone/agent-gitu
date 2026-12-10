@@ -98,6 +98,18 @@ describe('Live call lifecycle', () => {
     expect(u.api).toHaveBeenLastCalledWith('/api/voice/calls/call-1', { method: 'DELETE' });
   });
 
+  it('captures the final call transcript and records it in chat before ending the call', async () => {
+    const u = voiceUi();
+    await u.context.startGituVoice({ kind: 'cowork', conversationId: 'atlas' });
+    const handler = u.room.registerTextStreamHandler.mock.calls.find(([topic]: [string]) => topic === 'lk.transcription')![1];
+    const reader = { info: { attributes: { 'lk.transcription_final': 'true' } }, [Symbol.asyncIterator]: async function* () { yield 'Hello'; yield ' there'; } };
+    await handler(reader);
+    await u.context.voiceEnd();
+    const routes = u.api.mock.calls.map((call: any[]) => call[0]);
+    expect(routes).toContain('/api/voice/calls/call-1/transcript');
+    expect(routes.indexOf('/api/voice/calls/call-1/transcript')).toBeLessThan(routes.indexOf('/api/voice/calls/call-1'));
+  });
+
   it('cleans up and gives a concrete recovery message if the worker never joins', async () => {
     const u = voiceUi(false);
     await u.context.startGituVoice({ kind: 'cowork', conversationId: 'atlas' });

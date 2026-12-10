@@ -109,6 +109,8 @@ export interface CoworkMessage {
   tools?: { name: string; ok: boolean }[];
   /** Durable public outcome at a continuation checkpoint. */
   checkpoint?: { number: number; accomplished: string; issues?: string; next: string };
+  /** Finished voice call, rendered as an expandable phone-call transcript card. */
+  voiceCall?: { durationSec: number; transcript: { role: 'user' | 'agent'; text: string }[] };
   /** Files attached by the user or explicitly presented by an agent. */
   artifactIds?: string[];
   /** Thread this message belongs to; absent means the Main thread. */

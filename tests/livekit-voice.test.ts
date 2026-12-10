@@ -99,7 +99,11 @@ describe('LiveKit voice bridge', () => {
       expect(dispatched.data.text).toContain('queued');
       expect((await request(voiceRoute + '/reply', 'POST', task)).data).toEqual(dispatched.data);
       expect((await request(route)).data.messages.filter((message: CoworkMessage) => message.text === task.text)).toHaveLength(1);
+      await request(voiceRoute + '/transcript', 'POST', { transcript: [{ role: 'user', text: 'Hello' }, { role: 'agent', text: 'Hi there' }] });
       await request(voiceRoute, 'DELETE');
+      const callCard = (await request(route)).data.messages.find((message: CoworkMessage) => message.voiceCall);
+      expect(callCard.text).toMatch(/^Phone call · 0:/);
+      expect(callCard.voiceCall.transcript).toEqual([{ role: 'user', text: 'Hello' }, { role: 'agent', text: 'Hi there' }]);
       expect((await request(route)).data.busy).toBe(true);
       expect((await request(voiceRoute + '/reply', 'POST', payload)).status).toBe(404);
       release('Done.');

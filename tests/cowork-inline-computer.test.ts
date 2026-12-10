@@ -38,7 +38,8 @@ describe('side-docked computer',()=>{
     const f=fixture();f.context.cwRenderComputerActivity();
     expect(f.nodes.cwComputerBtn.hidden).toBe(false);expect(f.nodes.cwInlineComputer).toBeUndefined();
     expect(f.nodes.cwComputerBtn.attrs['aria-label']).toBe('Open Gitu computer');expect(f.nodes.cwComputerBtn.attrs['aria-controls']).toBeUndefined();
-    expect(f.context.cwOpenDesktop).not.toHaveBeenCalled();f.nodes.cwComputerBtn.onclick();expect(f.context.cwOpenDesktop).toHaveBeenCalledWith('gitu');
+    expect(f.context.cwOpenDesktop).not.toHaveBeenCalled();f.nodes.cwComputerBtn.onclick();expect(f.context.cwOpenDesktop).not.toHaveBeenCalled();expect(f.nodes.cwInlineComputer).toBeDefined();
+    f.nodes.cwComputerBtn.onclick();expect(f.nodes.cwInlineComputer).toBeUndefined();f.frames.length=0;
     f.cw.busy=true;f.cw.progresses=[{agentId:'gitu',phase:'reasoning'}];f.context.cwRenderComputerActivity();
     expect(f.nodes.cwComputerBtn.hidden).toBe(false);expect(f.nodes.cwInlineComputer).toBeUndefined();expect(f.frames).toHaveLength(0);expect(f.context.api).not.toHaveBeenCalled();
   });
@@ -56,11 +57,12 @@ describe('side-docked computer',()=>{
     expect(f.nodes.cwComputerBtn.hidden).toBe(false);expect(f.frames[0].src).toBe('/api/cowork/agents/gitu/computer/view?preview=1');expect(f.frames[0].tabIndex).toBe(-1);
     f.cw.progresses=[{agentId:'gitu',phase:'responding'}];f.context.cwRenderComputerActivity();
     expect(f.nodes.cwInlineComputer).toBe(card);expect(f.frames).toHaveLength(1);
-    f.nodes.cwComputerBtn.onclick();expect(f.context.cwOpenDesktop).toHaveBeenCalledWith('gitu');
+    f.nodes.cwComputerBtn.onclick();expect(f.context.cwOpenDesktop).not.toHaveBeenCalled();
+    f.nodes.cwComputerBtn.onclick();
     card.querySelector('[data-expand-computer]').onclick();expect(f.context.cwOpenDesktop).toHaveBeenCalledWith('gitu');
     f.cw.busy=false;f.context.cwRenderComputerActivity();
     expect(card.remove).toHaveBeenCalledOnce();expect(f.nodes.cwComputerBtn.hidden).toBe(false);expect(f.nodes.cwComputerBtn.attrs['aria-controls']).toBeUndefined();
-    f.nodes.cwComputerBtn.onclick();expect(f.context.cwOpenDesktop).toHaveBeenLastCalledWith('gitu');
+    f.nodes.cwComputerBtn.onclick();expect(f.context.cwOpenDesktop).toHaveBeenCalledOnce();
   });
   it('shows a handoff until resolved and never automatically expands or starts a desktop',()=>{
     const f=fixture();f.cw.requests=[{id:'handoff',agentId:'gitu',conversationId:'chat',desktopHandoff:true,status:'open',detail:'Please sign in.'}];
@@ -98,7 +100,7 @@ describe('side-docked computer',()=>{
     expect(card.querySelector('[data-computer-title]').textContent).toBe('Your turn · Gitu');expect(f.nodes.cwComputerBtn.attrs['aria-label']).toBe('Open Atlas computer');expect(f.nodes.cwComputerBtn.attrs['data-handoff']).toBe('false');
     f.nodes.cwComputerBtn.onclick();expect(f.context.cwOpenDesktop).toHaveBeenCalledWith('atlas');
     f.cw.selectedAgentId='gitu';f.context.cwRenderComputerActivity();expect(f.nodes.cwComputerBtn.attrs['data-handoff']).toBe('true');expect(f.nodes.cwComputerBtn.attrs['aria-controls']).toBe('cwInlineComputer');
-    f.nodes.cwComputerBtn.onclick();expect(f.context.cwOpenDesktop).toHaveBeenLastCalledWith('gitu');
+    f.nodes.cwComputerBtn.onclick();expect(f.context.cwOpenDesktop).toHaveBeenCalledOnce();expect(f.nodes.cwInlineComputer).toBeDefined();
   });
   it('hides the shortcut when the active conversation has no agent',()=>{
     const f=fixture();f.cw.convs[0].memberIds=[];f.context.cwRenderComputerActivity();

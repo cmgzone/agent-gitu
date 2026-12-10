@@ -658,7 +658,7 @@ export class GituServer {
   private coworkMemoryStore?: CoworkMemory;
   private readonly coworkRuns = new Map<string, { busy: boolean; working?: string; threadId?: string; abort: AbortController; queue: CoworkMessage[]; live?: CoworkLiveMailbox; progress?: CoworkProgress; progresses?: Record<string, CoworkProgress>; telegramError?: string; forceAgentId?: string; missionId?: string }>();
   private readonly coworkQuestions = new Map<string, Promise<void>>();
-  private readonly voiceCalls = new GituVoiceCalls();
+  private readonly voiceCalls = new GituVoiceCalls(fetch, (call) => this.recordVoiceCall(call));
   private readonly voiceWorker = new LiveKitCloudWorker();
   private readonly coworkPollers = new Map<string, TelegramPoller>();
   /** One Discord gateway per conversation (keyed by conversation id). */
@@ -9548,6 +9548,31 @@ export class GituServer {
     return recent;
   }
 
+  /** Persist a finished voice call as an expandable phone-call card in its chat. */
+  private recordVoiceCall(call: VoiceCall): void {
+    const conversationId = call.target.conversationId;
+    const transcript = (call.transcript ?? [])
+      .filter((line) => line && (line.role === 'user' || line.role === 'agent') && typeof line.text === 'string' && line.text.trim())
+      .map((line) => ({ role: line.role, text: line.text.trim().slice(0, 4000) }))
+      .slice(-200);
+    if (!conversationId || !transcript.length) return;
+    const store = this.cowork();
+    if (!store.getConversation(conversationId)) return;
+    const seconds = Math.max(1, Math.round((Date.now() - call.startedAt) / 1000));
+    try {
+      store.appendMessage(conversationId, {
+        role: 'system',
+        via: 'web',
+        text: 'Phone call · ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'),
+        voiceCall: { durationSec: seconds, transcript },
+        threadId: call.target.threadId,
+        agentId: call.target.agentId,
+        agentName: call.name,
+      });
+      this.publishCowork(conversationId);
+    } catch { /* a transcript card must never fail call teardown */ }
+  }
+
   private voiceContext(target: VoiceTarget): VoiceContext {
     if (target.kind === 'cowork') {
       const store = this.cowork(), conversation = store.getConversation(target.conversationId ?? '');
@@ -9733,11 +9758,21 @@ export class GituServer {
         if (config) await this.voiceWorker.ensure(config);
         this.sendJson(res, 201, await this.voiceCalls.start(target, context.name, { pikpamToken: headerPikpamToken })); return;
       }
-      const match = path.match(/^\/api\/voice\/calls\/([\w-]+)(?:\/(reply|end))?$/);
+      const match = path.match(/^\/api\/voice\/calls\/([\w-]+)(?:\/(reply|end|transcript))?$/);
       if (match) {
         const call = this.voiceCalls.get(match[1]!);
         if (!call) { this.sendJson(res, 404, { error: 'The call ended. Start another call to continue speaking.' }); return; }
         if (method === 'DELETE' && !match[2] || method === 'POST' && match[2] === 'end') { await this.voiceCalls.end(call.id); this.sendJson(res, 200, { ok: true }); return; }
+        if (method === 'POST' && match[2] === 'transcript') {
+          const body = await this.readBody(req);
+          const lines = Array.isArray(body.transcript) ? body.transcript : [];
+          call.transcript = lines
+            .filter((line): line is Record<string, unknown> => Boolean(line) && typeof line === 'object')
+            .map((line) => ({ role: line['role'] === 'user' ? 'user' as const : 'agent' as const, text: String(line['text'] ?? '').trim().slice(0, 4000) }))
+            .filter((line) => line.text)
+            .slice(-200);
+          this.sendJson(res, 200, { ok: true }); return;
+        }
         if (method === 'POST' && match[2]) {
           const body = await this.readBody(req), text = String(body.text ?? '').trim(), id = String(body.id ?? '');
           if (!/^[\w-]{1,80}$/.test(id)) { this.sendJson(res, 400, { error: 'A voice turn ID is required.' }); return; }

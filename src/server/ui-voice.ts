@@ -293,7 +293,7 @@ export const VOICE_JS = String.raw`
   var VOICE_MINIMIZE=VOICE_SVG+'<path d="M6 9l6 6 6-6"/></svg>';
   var VOICE_AURA_VS='attribute vec3 aVertexPosition;void main(void){gl_Position=vec4(aVertexPosition,1.0);}';
   var VOICE_AURA_FS_SHADER=${JSON.stringify(VOICE_AURA_FS)};
-  var voiceState={ generation:0, room:null, callId:null, target:null, starting:false, mic:null, muted:false, sdk:null, readyTimer:null, workerReady:false, replyError:null, phase:'idle', stageMinimized:false, caption:'', audioCtx:null, meterRaf:0, micAnalyser:null, agentAnalyser:null, aura:null };
+  var voiceState={ generation:0, room:null, callId:null, target:null, starting:false, mic:null, muted:false, sdk:null, readyTimer:null, workerReady:false, replyError:null, phase:'idle', stageMinimized:false, caption:'', transcript:[], audioCtx:null, meterRaf:0, micAnalyser:null, agentAnalyser:null, aura:null };
   function voicePhoneButton(id) { return '<button type="button" class="voice-phone" id="'+id+'" aria-label="Call this agent" title="Talk live" aria-pressed="false">'+VOICE_PHONE+'</button>'; }
   function voiceUpdateButtons() { document.querySelectorAll('.voice-phone').forEach(function(button){var target=voiceState.target,cw=S.cw,selected=Boolean(voiceState.callId&&target&&(button.id==='mainVoiceCall'?target.kind==='main'&&(target.runId||'home')===S.active:target.kind==='cowork'&&cw&&target.conversationId===cw.active&&(target.threadId||null)===(cw.threadId||null)));button.setAttribute('aria-pressed',String(selected));}); }
   function voiceAvatarMarkup(target) {
@@ -530,6 +530,26 @@ export const VOICE_JS = String.raw`
     var stageCaption=$('voiceStageCaption');
     if(stageCaption){stageCaption.textContent=stageText;stageCaption.hidden=!stageText;}
   }
+  // LiveKit publishes final transcription segments with the transcribed track SID:
+  // the local microphone is the user, everything else is the agent.
+  function voiceTranscriptRole(info) {
+    try {
+      var trackId=(info&&info.attributes||{})['lk.transcribed_track_id'];
+      var local=voiceState.room&&voiceState.room.localParticipant;
+      var publications=local&&local.trackPublications;
+      var publication=trackId&&publications?(typeof publications.get==='function'?publications.get(trackId):publications[trackId]):null;
+      return publication?'user':'agent';
+    } catch(_) { return 'agent'; }
+  }
+  function voiceAppendTranscript(role,text) {
+    var clean=String(text||'').replace(/\s+/g,' ').trim();
+    if(!clean)return;
+    var list=voiceState.transcript||(voiceState.transcript=[]);
+    var last=list[list.length-1];
+    if(last&&last.role===role)last.text=(last.text+' '+clean).slice(-4000);
+    else list.push({role:role,text:clean.slice(-4000)});
+    if(list.length>200)list.splice(0,list.length-200);
+  }
   function voiceSyncMuteUi() {
     var label=voiceState.muted?'Unmute microphone':'Mute microphone';
     [$('voiceMute'),$('voiceStageMute')].forEach(function(btn){
@@ -581,15 +601,20 @@ export const VOICE_JS = String.raw`
     voiceSyncStageVisibility();
   }
   async function voiceEnd() {
+    var target=voiceState.target,transcript=(voiceState.transcript||[]).slice();
     ++voiceState.generation;var room=voiceState.room,id=voiceState.callId,mic=voiceState.mic;
     clearTimeout(voiceState.readyTimer);voiceState.readyTimer=null;voiceState.workerReady=false;
     voiceStopMeters();
-    voiceState.room=null;voiceState.callId=null;voiceState.mic=null;voiceState.target=null;voiceState.starting=false;voiceState.muted=false;voiceState.replyError=null;voiceState.phase='idle';voiceState.caption='';voiceState.stageMinimized=false;
+    voiceState.room=null;voiceState.callId=null;voiceState.mic=null;voiceState.target=null;voiceState.starting=false;voiceState.muted=false;voiceState.replyError=null;voiceState.phase='idle';voiceState.caption='';voiceState.transcript=[];voiceState.stageMinimized=false;
     var bar=$('gituVoiceBar');if(bar)bar.remove();
     var stage=$('gituVoiceStage');if(stage&&typeof stage.remove==='function')stage.remove();
     voiceUpdateButtons();
     if(mic)mic.stop();if(room)await room.disconnect().catch(function(){});
     if(id)document.querySelectorAll('[data-gitu-voice-audio="'+id+'"]').forEach(function(audio){audio.remove();});
+    // Record the call in the chat as an expandable transcript before ending it.
+    if(id&&transcript.length&&target&&target.kind==='cowork'&&target.conversationId){
+      await api('/api/voice/calls/'+encodeURIComponent(id)+'/transcript',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({transcript:transcript})}).catch(function(){});
+    }
     if(id)await api('/api/voice/calls/'+encodeURIComponent(id),{method:'DELETE'}).catch(function(){});
   }
   function voiceLoadSdk() {
@@ -622,7 +647,7 @@ export const VOICE_JS = String.raw`
   async function startGituVoice(target) {
     if(voiceState.starting)return;
     if(voiceState.callId){var same=JSON.stringify(voiceState.target)===JSON.stringify(target);await voiceEnd();if(same)return;}
-    var generation=++voiceState.generation;voiceState.starting=true;voiceState.target=target;voiceState.stageMinimized=false;voiceState.caption='';
+    var generation=++voiceState.generation;voiceState.starting=true;voiceState.target=target;voiceState.stageMinimized=false;voiceState.caption='';voiceState.transcript=[];
     try{
       if(window.isSecureContext===false)throw new Error('Voice calls need a secure connection. Open your Gitu server using its HTTPS address, then try again.');
       var config=await api('/api/voice/config');if(generation!==voiceState.generation)return;
@@ -684,7 +709,7 @@ export const VOICE_JS = String.raw`
       room.on(sdk.RoomEvent.Reconnecting,function(){voiceSetPhase('reconnecting');});
       room.on(sdk.RoomEvent.Reconnected,function(){voiceSetPhase('listening');});
       room.on(sdk.RoomEvent.Disconnected,function(){if(voiceState.room===room){voiceEnd();toast('Call ended. Your task continues.');}document.querySelectorAll('[data-gitu-voice-audio="'+call.callId+'"]').forEach(function(audio){audio.remove();});});
-      room.registerTextStreamHandler('lk.transcription',async function(reader){var caption='';for await(var chunk of reader){caption=(caption+chunk).slice(-4000);if(voiceState.callId===call.callId)voiceSetCaption(caption);}});
+      room.registerTextStreamHandler('lk.transcription',async function(reader){var caption='';for await(var chunk of reader){caption=(caption+chunk).slice(-4000);if(voiceState.callId===call.callId)voiceSetCaption(caption);}var attrs=reader&&reader.info&&reader.info.attributes||{};if(String(attrs['lk.transcription_final'])==='true'&&voiceState.callId===call.callId)voiceAppendTranscript(voiceTranscriptRole(reader.info),caption);});
       await room.connect(call.url,call.token);
       if(generation!==voiceState.generation){await room.disconnect();return;}
       room.remoteParticipants.forEach(workerReady);

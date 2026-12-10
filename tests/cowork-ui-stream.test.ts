@@ -392,6 +392,17 @@ describe('Cowork UI live updates', () => {
     expect(html).not.toContain('checkpoints completed');
   });
 
+  it('renders a finished voice call as an expandable transcript card', () => {
+    const u = ui();
+    u.cw.msgs = [{ id: 'call-1', seq: 1, role: 'system', text: 'Phone call · 1:05', agentName: 'Atlas', ts: '2026-09-26T08:00:00Z', voiceCall: { durationSec: 65, transcript: [{ role: 'user', text: 'Hello' }, { role: 'agent', text: 'Hi, how can I help?' }] } }];
+    const html = u.context.cwTranscriptHtml() as string;
+    expect(html).toContain('<details class="cw-voice-call"');
+    expect(html).toContain('Phone call');
+    expect(html).toContain('1:05');
+    expect(html).toContain('Hello');
+    expect(html).toContain('Hi, how can I help?');
+  });
+
   it('keeps safe drafts separate by conversation and thread', () => {
     const u = ui();
     const values = new Map<string, string>();
@@ -467,6 +478,10 @@ describe('Cowork UI live updates', () => {
     u.context.cwRenderComposerAction();
     expect(send.disabled).toBe(true);
     expect(classes.size).toBe(0);
+    // The choice is offered while typing even when no run is active.
+    u.input.value = 'Typing while idle';
+    u.context.cwRenderComposerAction();
+    expect(deliveryRow.hidden).toBe(false);
   });
 
   it('includes the local/cloud computer selector, member picker, work cards and document previews', () => {

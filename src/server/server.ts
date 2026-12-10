@@ -8947,9 +8947,54 @@ export class GituServer {
    * inline bootstrap scripts receive the nonce; markup injected later through
    * innerHTML cannot execute because it cannot guess the nonce.
    */
+  /**
+   * Add the nonce to real script start tags only. An inline bundle can contain
+   * the literal text "<script>" (React keeps one for its innerHTML path for
+   * script elements), and rewriting that text breaks the bundle's own source
+   * with a syntax error, which leaves the page blank.
+   */
+  private withScriptNonce(html: string, nonce: string): string {
+    const tag = /<script\b[^>]*>|<\/script\s*>|<style\b[^>]*>|<\/style\s*>/gi;
+    let out = '';
+    let index = 0;
+    let inScript = false;
+    let inStyle = false;
+    for (;;) {
+      const match = tag.exec(html);
+      if (!match) break;
+      const text = match[0];
+      out += html.slice(index, match.index);
+      index = match.index + text.length;
+      const lower = text.toLowerCase();
+      if (inScript) {
+        out += text;
+        if (lower.startsWith('</script')) inScript = false;
+        continue;
+      }
+      if (inStyle) {
+        out += text;
+        if (lower.startsWith('</style')) inStyle = false;
+        continue;
+      }
+      if (lower.startsWith('</')) {
+        out += text;
+      } else if (lower.startsWith('<style')) {
+        out += text;
+        inStyle = true;
+      } else if (/\ssrc\s*=/i.test(text)) {
+        out += text;
+        inScript = true;
+      } else {
+        out += `<script nonce="${nonce}"` + text.slice('<script'.length);
+        inScript = true;
+      }
+    }
+    return out + html.slice(index);
+  }
+
   private sendHtml(res: http.ServerResponse, status: number, html: string, headers: Record<string, string> = {}, extraCsp = ''): void {
     const nonce = randomBytes(16).toString('base64');
-    const body = html.replace(/<script(?![^>]*\ssrc=)/gi, `<script nonce="${nonce}"`);
+    const body = this.withScriptNonce(html, nonce);
     res.writeHead(status, {
       'content-type': 'text/html; charset=utf-8',
       'x-frame-options': 'DENY',

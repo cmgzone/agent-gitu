@@ -33,6 +33,7 @@ import {
   Sun,
   X,
 } from '../components/AppIcons';
+import {SurfaceTopBar} from '../components/SurfaceTopBar';
 import {LocalLinkSection} from './LocalLinkSection';
 import {ScheduleCalendarSection} from './ScheduleCalendarSection';
 import {UsageSection} from './UsageSection';
@@ -597,48 +598,75 @@ export function SettingsConsoleView({
 
   return (
     <VStack
-      className="gitu-astryx-overlay gitu-settings-console"
+      className="gitu-astryx-overlay gitu-settings-console gitu-surface-shell"
       width="100%"
       height="100%"
       padding={0}
       aria-label="Console settings">
+      <VStack className="gitu-surface-canvas" width="100%" height="100%" padding={0}>
       <Layout
         height="fill"
         header={
           <LayoutHeader padding={isMobile ? 3 : 4}>
-            <HStack vAlign="center" hAlign="between" gap={2} width="100%">
-              <HStack gap={2} vAlign="center" className="gitu-settings-crumbs">
-                <AppIcon icon={Layers} size="sm" color="accent" />
-                <Text color="secondary">Console</Text>
-                <Text color="secondary">/</Text>
-                <Heading level={5}>
-                  {settingItems.find(item => item.id === activeSection)?.title ||
-                    sectionFallbackLabel(activeSection)}
-                </Heading>
-              </HStack>
+            <VStack gap={3} width="100%">
+              <SurfaceTopBar
+                active="cowork"
+                right={
+                  <>
+                    <IconButton
+                      className="gitu-surface-circle-btn"
+                      label={
+                        themeMode === 'dark'
+                          ? 'Switch to light theme'
+                          : 'Switch to dark theme'
+                      }
+                      tooltip={themeMode === 'dark' ? 'Light theme' : 'Dark theme'}
+                      variant="ghost"
+                      size="sm"
+                      icon={
+                        <AppIcon
+                          icon={themeMode === 'dark' ? Sun : Moon}
+                          size="sm"
+                        />
+                      }
+                      onClick={() => host?.toggleThemeMode()}
+                    />
+                    <IconButton
+                      className="gitu-surface-circle-btn"
+                      label="Back to Cowork"
+                      tooltip="Back to Cowork"
+                      variant="ghost"
+                      size="sm"
+                      icon={<AppIcon icon={X} size="sm" />}
+                      onClick={onClose}
+                    />
+                  </>
+                }
+                onCowork={onClose}
+                onCode={() => {
+                  onClose();
+                  getHostBridge()?.openHome?.();
+                }}
+                onInbox={() => {
+                  onClose();
+                  window.__gituAstryx?.openInbox();
+                }}
+              />
 
-              <HStack gap={2} vAlign="center" className="gitu-settings-actions">
-                <IconButton
-                  label={
-                    themeMode === 'dark'
-                      ? 'Switch to light theme'
-                      : 'Switch to dark theme'
-                  }
-                  tooltip={themeMode === 'dark' ? 'Light theme' : 'Dark theme'}
-                  variant="ghost"
-                  size="sm"
-                  icon={<AppIcon icon={themeMode === 'dark' ? Sun : Moon} />}
-                  onClick={() => host?.toggleThemeMode()}
-                />
-                <Button
-                  label={isMobile ? 'Back' : 'Back to Cowork'}
-                  variant="secondary"
-                  size="sm"
-                  icon={<AppIcon icon={X} />}
-                  onClick={onClose}
-                />
-              </HStack>
-            </HStack>
+              {/* The desktop rail already marks the section; the crumbs only
+                  fit on mobile, where the rail is hidden. */}
+              {isMobile ? (
+                <HStack gap={2} vAlign="center" className="gitu-settings-crumbs">
+                  <AppIcon icon={Layers} size="sm" color="accent" />
+                  <Text color="secondary">Console</Text>
+                  <Text color="secondary">/</Text>
+                  <Heading level={5}>
+                    {settingItems.find(item => item.id === activeSection)?.title ||
+                      sectionFallbackLabel(activeSection)}
+                  </Heading>
+                </HStack>
+              ) : null}
+            </VStack>
           </LayoutHeader>
         }
         start={
@@ -1265,6 +1293,7 @@ export function SettingsConsoleView({
           </LayoutContent>
         }
       />
+      </VStack>
     </VStack>
   );
 }

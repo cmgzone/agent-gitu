@@ -65,6 +65,115 @@ body:has(.gitu-astryx-dashboard-host) #mascotWrap {
   -webkit-app-region: no-drag;
 }
 
+/* ---- Shared Cowork-style pane chrome (Agent profile, Settings) ---- */
+.gitu-surface-shell {
+  background: var(--bg, var(--color-background-body));
+  padding: 10px;
+  box-sizing: border-box;
+}
+
+.gitu-surface-canvas {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  background: var(--card, var(--color-background-card));
+  border: 1px solid var(--border, var(--color-border));
+  border-radius: 24px;
+  box-shadow: var(--shadow, var(--shadow-low));
+  overflow: hidden;
+}
+
+.gitu-surface-topbar {
+  position: relative;
+  flex: none;
+  width: 100%;
+  height: 48px;
+}
+
+.gitu-surface-left-slot {
+  position: absolute;
+  left: 0;
+  top: 6px;
+  align-items: center;
+  gap: 8px;
+}
+
+.gitu-surface-right-slot {
+  position: absolute;
+  right: 0;
+  top: 6px;
+  align-items: center;
+  gap: 8px;
+}
+
+.gitu-surface-mode-wrap {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 200px);
+}
+
+.gitu-surface-mode-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--border, var(--color-border));
+  border-radius: var(--radius-full, 9999px);
+  background: var(--card2, var(--color-background-muted));
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.gitu-surface-mode-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.gitu-surface-mode-btn {
+  min-height: 34px !important;
+  padding: 0 14px !important;
+  border-radius: var(--radius-full, 9999px) !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--muted, var(--color-text-secondary)) !important;
+  font-size: 12.5px !important;
+  font-weight: 500 !important;
+  white-space: nowrap;
+}
+
+.gitu-surface-mode-btn:hover {
+  background: var(--hover, var(--color-overlay-hover)) !important;
+  color: var(--text, var(--color-text-primary)) !important;
+}
+
+.gitu-surface-mode-btn[aria-pressed='true'] {
+  background: var(--dark, var(--color-text-primary)) !important;
+  color: var(--bg, var(--color-background-body)) !important;
+  font-weight: 600 !important;
+}
+
+.gitu-surface-circle-btn {
+  width: 36px !important;
+  height: 36px !important;
+  min-width: 36px !important;
+  min-height: 36px !important;
+  padding: 0 !important;
+  border-radius: var(--radius-full, 9999px) !important;
+  border: 1px solid var(--border, var(--color-border)) !important;
+  background: var(--card, var(--color-background-card)) !important;
+  color: var(--muted, var(--color-text-secondary)) !important;
+  box-shadow: var(--shadow, var(--shadow-low)) !important;
+}
+
+.gitu-surface-circle-btn:hover {
+  background: var(--hover, var(--color-overlay-hover)) !important;
+  border-color: var(--border2, var(--color-border-emphasized)) !important;
+  color: var(--text, var(--color-text-primary)) !important;
+}
+
 /* ---- Unified Cowork-style Inbox shell ---- */
 .gitu-inbox-shell {
   background: var(--bg, var(--color-background-body));
@@ -443,6 +552,25 @@ body:has(.gitu-astryx-dashboard-host) #mascotWrap {
   }
 
   .gitu-inbox-mode-btn {
+    padding: 0 10px !important;
+    font-size: 12px !important;
+  }
+
+  .gitu-surface-shell {
+    padding: 0;
+  }
+
+  .gitu-surface-canvas {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .gitu-surface-mode-wrap {
+    max-width: calc(100% - 104px);
+  }
+
+  .gitu-surface-mode-btn {
     padding: 0 10px !important;
     font-size: 12px !important;
   }

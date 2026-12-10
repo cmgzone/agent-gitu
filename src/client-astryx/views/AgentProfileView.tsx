@@ -35,6 +35,7 @@ import {
 } from '../bridge';
 import {
   AppIcon,
+  ArrowLeft,
   Layers,
   Link2,
   Pencil,
@@ -46,6 +47,7 @@ import {
   X,
 } from '../components/AppIcons';
 import {PlushPortrait} from '../components/PlushPortrait';
+import {SurfaceTopBar} from '../components/SurfaceTopBar';
 
 type ProfileTab = 'personality' | 'roles' | 'skills' | 'memory' | 'connections';
 
@@ -421,16 +423,51 @@ export function AgentProfileView({
 
   return (
     <VStack
-      className="gitu-astryx-overlay"
+      className="gitu-astryx-overlay gitu-surface-shell"
       width="100%"
       height="100%"
       padding={0}
       aria-label={`${agent.name} profile`}>
+      <VStack className="gitu-surface-canvas" width="100%" height="100%" padding={0}>
       <Layout
         height="fill"
         header={
-          <LayoutHeader hasDivider padding={isMobile ? 3 : 4}>
+          <LayoutHeader padding={isMobile ? 3 : 4}>
             <VStack width="100%" maxWidth={1120} gap={3}>
+              <SurfaceTopBar
+                active="cowork"
+                left={
+                  <IconButton
+                    className="gitu-surface-circle-btn"
+                    label="Back to Cowork"
+                    tooltip="Back to Cowork"
+                    variant="ghost"
+                    size="sm"
+                    icon={<AppIcon icon={ArrowLeft} size="sm" />}
+                    onClick={onClose}
+                  />
+                }
+                right={
+                  <IconButton
+                    className="gitu-surface-circle-btn"
+                    label="Close profile"
+                    tooltip="Close profile"
+                    variant="ghost"
+                    size="sm"
+                    icon={<AppIcon icon={X} size="sm" />}
+                    onClick={onClose}
+                  />
+                }
+                onCowork={onClose}
+                onCode={() => {
+                  onClose();
+                  getHostBridge()?.openHome?.();
+                }}
+                onInbox={() => {
+                  onClose();
+                  window.__gituAstryx?.openInbox();
+                }}
+              />
               <HStack gap={3} vAlign="center" hAlign="between" wrap="wrap">
                 <HStack gap={3} vAlign="center">
                   <PlushPortrait
@@ -466,13 +503,6 @@ export function AgentProfileView({
                       onClose();
                       host?.openDm(agent.id);
                     }}
-                  />
-                  <IconButton
-                    label="Close profile"
-                    tooltip="Back to Cowork"
-                    variant="ghost"
-                    icon={<AppIcon icon={X} />}
-                    onClick={onClose}
                   />
                 </HStack>
               </HStack>
@@ -1083,6 +1113,7 @@ export function AgentProfileView({
           </LayoutContent>
         }
       />
+      </VStack>
     </VStack>
   );
 }

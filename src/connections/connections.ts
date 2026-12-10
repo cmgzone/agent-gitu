@@ -71,7 +71,7 @@ export interface ConnectionOperationProposal {
   reason: string;
 }
 
-export type ConnectionAuth = { type: 'bearer' } | { type: 'header'; header: string; prefix?: string } | StructuredConnectionAuth;
+export type ConnectionAuth = { type: 'bearer' } | { type: 'header'; header: string; prefix?: string } | { type: 'query'; param: string } | StructuredConnectionAuth;
 
 export interface ConnectionProfile {
   id: string;
@@ -449,9 +449,15 @@ export function normalizeConnectionAuth(value: unknown): ConnectionAuth | undefi
   if (value === undefined || value === null) return undefined;
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Choose Bearer authentication or a named API-key header.');
   const raw = value as Record<string, unknown>;
-  if (typeof raw['type'] === 'string' && !['basic', 'headers', 'oauth2', 'bearer', 'header'].includes(raw['type'])) throw new UnsupportedConnectionAuthError('authentication_scheme');
+  if (typeof raw['type'] === 'string' && !['basic', 'headers', 'oauth2', 'bearer', 'header', 'query'].includes(raw['type'])) throw new UnsupportedConnectionAuthError('authentication_scheme');
   if (['basic', 'headers', 'oauth2'].includes(String(raw['type']))) return normalizeStructuredAuth(raw);
   if (raw['type'] === 'bearer') return { type: 'bearer' };
+  if (raw['type'] === 'query') {
+    const param = typeof raw['param'] === 'string' ? raw['param'].trim() : '';
+    // A query name is not a header: letters, digits, dot, dash, underscore.
+    if (!/^[a-z][a-z0-9_.-]{0,79}$/i.test(param)) throw Error('Use a valid query parameter name, such as api_key or key.');
+    return { type: 'query', param };
+  }
   const header = typeof raw['header'] === 'string' ? raw['header'].trim() : '';
   const prefix = typeof raw['prefix'] === 'string' ? raw['prefix'].trim() : '';
   if (raw['type'] !== 'header' || !/^[a-z][a-z0-9-]{0,79}$/i.test(header) || /^(?:host|cookie|set-cookie|connection|content-type|content-length|transfer-encoding|accept|origin|referer|proxy-.*|sec-.*)$/i.test(header))
@@ -463,6 +469,7 @@ export function normalizeConnectionAuth(value: unknown): ConnectionAuth | undefi
 function credentialParts(profile: Pick<ConnectionProfile, 'provider' | 'auth'>): { header: string; prefix: string } {
   if (isStructuredAuth(profile.auth)) return { header: profile.auth.type === 'headers' ? profile.auth.fields.map(f=>f.header).join(', ') : 'authorization', prefix: profile.auth.type === 'basic' ? 'Basic' : profile.auth.type === 'oauth2' ? 'Bearer' : '' };
   if (profile.auth?.type === 'bearer') return { header: 'authorization', prefix: 'Bearer' };
+  if (profile.auth?.type === 'query') return { header: profile.auth.param, prefix: '' };
   if (profile.auth?.type === 'header') return { header: profile.auth.header, prefix: profile.auth.prefix ?? '' };
   const header = catalogProvider(profile.provider)?.credentialHeader;
   return header ? { header, prefix: '' } : { header: 'authorization', prefix: 'Bearer' };
@@ -484,6 +491,8 @@ function normalizeSavedCredential(value: string, profile: Pick<ConnectionProfile
 
 function connectionAuthHeaders(profile: ConnectionProfile, token: string, secrets: string[] = []): Record<string, string> | Promise<Record<string, string>> {
   if (isStructuredAuth(profile.auth)) return structuredAuthHeaders(profile.auth, token, profile.baseUrl, fetchWithApiTransport, secrets, connectionFile() + ':' + profile.id);
+  // Query authentication carries the credential in the URL instead of a header.
+  if (profile.auth?.type === 'query') return {};
   const { header, prefix } = credentialParts(profile);
   const value = normalizeSavedCredential(token, profile);
   return { [header]: prefix ? `${prefix} ${value}` : value };
@@ -1339,7 +1348,7 @@ export class ConnectionRegistry {
     }
 
     let authHeaders: Record<string,string>;
-    try { const prepared = connectionAuthHeaders(profile,token,secrets); authHeaders = prepared instanceof Promise ? await prepared : prepared; }
+    try { const prepared = connectionAuthHeaders(profile,token,secrets); authHeaders = prepared instanceof Promise ? await prepared : prepared; if (profile.auth?.type === 'query') url.searchParams.set(profile.auth.param, normalizeSavedCredential(token, profile)); }
     catch (error) {
       const failure = authenticationFailure(error);
       this.updateValidation(profile.id, 'failed', token);

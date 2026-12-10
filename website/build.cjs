@@ -1,4 +1,4 @@
-/* Build the static marketing pages. No framework or browser runtime dependencies. */
+﻿/* Build the static marketing pages. No framework or browser runtime dependencies. */
 const fs = require('node:fs');
 const path = require('node:path');
 const config = require('./site.config.json');
@@ -182,7 +182,7 @@ function header(current) {
   return `<a class="skip-link" href="#main">Skip to content</a><header class="site-header"><div class="wrap nav-inner"><a class="brand" href="index.html" aria-label="Agent Gitu home"><img src="assets/agent-gitu-mark.svg" width="34" height="34" alt=""><span>Agent Gitu<span class="brand-dot">.</span></span></a><button class="nav-toggle" type="button" aria-controls="main-navigation" aria-expanded="false" aria-label="Open navigation"><span></span><span></span></button><nav id="main-navigation" class="main-navigation" aria-label="Main navigation">${navigation.map(([url, label]) => `<a href="${url}"${current === url ? ' aria-current="page"' : ''}>${label}</a>`).join('')}<a class="nav-github" href="${config.repository}" aria-label="Agent Gitu on GitHub">${icon('github')}</a>${link('download.html', 'Get Gitu', 'nav')}</nav></div></header>`;
 }
 function footer() {
-  return `<footer class="site-footer wrap"><div class="footer-top"><div><a class="brand" href="index.html"><img src="assets/agent-gitu-mark.svg" width="34" height="34" alt=""><span>Agent Gitu<span class="brand-dot">.</span></span></a><p>A little spark.<br>A working idea.</p></div><div class="footer-column"><h2>Workspace</h2><a href="cowork.html">Cowork</a><a href="coding.html">Coding</a><a href="connections.html">Connected apps</a><a href="download.html">Download</a></div><div class="footer-column"><h2>Explore</h2><a href="docs.html">Documentation</a><a href="blog.html">Product notes</a><a href="security.html">Data &amp; control</a><a href="${config.repository}/issues">GitHub Issues</a></div><div class="footer-column"><h2>Build with us</h2><a href="${config.repository}">Source code ${icon('diagonal')}</a><a href="${config.repository}/releases">Releases ${icon('diagonal')}</a><span class="footer-license">Open source · MIT</span></div></div><div class="footer-bottom"><span>© ${config.updated.slice(0, 4)} Agent Gitu</span><span>Model and connected-service costs may apply.</span><a href="#main">Back to top ↑</a></div></footer>`;
+  return `<footer class="site-footer wrap"><div class="footer-top"><div><a class="brand" href="index.html"><img src="assets/agent-gitu-mark.svg" width="34" height="34" alt=""><span>Agent Gitu<span class="brand-dot">.</span></span></a><p>A little spark.<br>A working idea.</p></div><div class="footer-column"><h2>Workspace</h2><a href="cowork.html">Cowork</a><a href="coding.html">Coding</a><a href="connections.html">Connected apps</a><a href="download.html">Download</a></div><div class="footer-column"><h2>Explore</h2><a href="docs.html">Documentation</a><a href="blog.html">Product notes</a><a href="security.html">Data &amp; control</a><a href="${config.repository}/issues">GitHub Issues</a></div><div class="footer-column"><h2>Build with us</h2><a href="${config.repository}">Source code ${icon('diagonal')}</a><a href="${config.repository}/releases">Releases ${icon('diagonal')}</a><span class="footer-license">Open source · Apache 2.0</span></div></div><div class="footer-bottom"><span>© ${config.updated.slice(0, 4)} Agent Gitu</span><span>Model and connected-service costs may apply.</span><a href="#main">Back to top ↑</a></div></footer>`;
 }
 function document(p) {
   const preview = p.file === 'coding.html' ? 'gitu-coding' : p.file === 'connections.html' ? 'gitu-connections' : 'gitu-cowork';
@@ -217,7 +217,7 @@ function document(p) {
       operatingSystem: 'Windows',
       url: config.origin + '/',
       downloadUrl: config.origin + '/download.html',
-      license: 'https://opensource.org/license/mit',
+      license: 'https://www.apache.org/licenses/LICENSE-2.0',
       softwareVersion: pkg.version,
       description: p.description,
     });

@@ -284,7 +284,15 @@ function AstryxApp() {
     inboxOpen;
 
   if (!hasAnyOpen && !desktopCloudBridge && a2uiTargets.length === 0) {
-    return null;
+    // Keep the root Theme mounted even when nothing is open. Astryx removes
+    // data-theme from <html> when the root Theme unmounts, which painted the
+    // whole page dark after a Cowork overlay closed, even though the user's
+    // saved light choice was still in storage.
+    return (
+      <Theme theme={themes[defaultThemeSlug]} mode={themeMode}>
+        {null}
+      </Theme>
+    );
   }
 
   return (

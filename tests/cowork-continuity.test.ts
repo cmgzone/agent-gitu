@@ -210,6 +210,27 @@ describe('Cowork continuity across providers and restarts', () => {
     expect(result.messages[0]!.text).toBe('I’ll install it after you provide the account.');
   });
 
+  it('retries a failed route instead of accepting a waiting marker', async () => {
+    const s = setup();
+    const replies = [
+      '<tool>{"name":"read_file","params":{"path":"missing-route.txt"}}</tool>',
+      'The transfer route did not complete. Checking where the deployment stands now so I can resume.\n<cowork_state>waiting</cowork_state>',
+      '<tool>{"name":"list_files","params":{"path":"."}}</tool>',
+      'The deployment was verified through the remaining route.\n<cowork_state>done</cowork_state>',
+    ];
+    const complete = vi.fn(async () => replies.shift() ?? 'Done.');
+    const trigger = s.store.appendMessage(s.conversation.id, { role: 'user', text: 'Deploy the app', via: 'web' });
+    const result = await runConversationTurn({
+      conversation: s.conversation, trigger, history: [trigger],
+      deps: { agents: [s.agent], resolveLlm: () => withReview({ name: 'route-recovery', complete } as LlmClient), toolContext: () => s.ctx, memory: s.memory, store: s.store, autoLearn: false, requireCompletionState: true },
+      append: (message) => s.store.appendMessage(s.conversation.id, message),
+    });
+    expect(result.error).toBeUndefined();
+    expect(complete).toHaveBeenCalledTimes(4);
+    expect(result.messages.at(-1)?.text).toBe('The deployment was verified through the remaining route.');
+    expect(result.messages.at(-1)?.tools).toEqual([{ name: 'read_file', ok: false }, { name: 'list_files', ok: true }]);
+  });
+
   it('accepts an unmarked answer only after semantic completion review', async () => {
     const s = setup();
     const complete = vi.fn(async () => 'The sum of 18 and 24 is 42.');

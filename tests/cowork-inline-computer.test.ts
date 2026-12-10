@@ -125,13 +125,15 @@ describe('side-docked computer',()=>{
     expect(f.cw.computerDockDismissed).toBeTruthy();
     f.context.cwRenderComputerActivity();
     expect(f.nodes.cwInlineComputer).toBeUndefined();
-    expect(COWORK_COMPUTER_CSS).toContain('border-radius:24px');
-    expect(COWORK_COMPUTER_CSS).toContain('-webkit-line-clamp:2');
+    // Compact corner screen for both modes: one screen, animated color border, no frame chrome.
+    expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock { position:absolute; top:68px; right:20px; width:min(360px,32vw);');
+    expect(COWORK_COMPUTER_CSS).toContain('animation:cwComputerBorder 3.2s linear infinite');
+    expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock > header, .cw-computer-dock > .cw-computer-foot { display:none; }');
     expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock[data-modal-open=true]');
-    expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock.cw-browser-expanded { position:fixed; inset:12px;');
-    expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock[data-browser=true],.cw-computer-dock.cw-browser-expanded { position:absolute; inset:0; width:100%;');
-    expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock[data-browser=false] { position:absolute; top:68px; right:20px; width:min(410px,34vw); height:auto;');
-    expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock[data-browser=false] .cw-computer-preview { flex:none; display:block; width:100%; aspect-ratio:16/10; padding:0;');
+    // Controls appear only once expanded.
+    expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock.cw-browser-expanded { position:fixed; inset:20px;');
+    expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock.cw-browser-expanded > header { position:absolute;');
+    expect(COWORK_COMPUTER_CSS).toContain('.cw-computer-dock .cw-computer-preview iframe { width:100%; height:100%;');
   });
   it('marks the dock as modal-open when cw.desktopSession is active',()=>{
     const f=fixture();f.cw.busy=true;f.cw.progresses=[{agentId:'gitu',tool:'desktop_input'}];f.context.cwRenderComputerActivity();

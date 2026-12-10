@@ -640,3 +640,7 @@ still accepted for compatibility).
 
 API: `GET /api/project|models|tasks|runs`, `POST /api/runs`,
 `GET /api/runs/:id/stream` (SSE), `POST /api/approvals/:id`.
+
+## License
+
+Agent Gitu is open source under the [MIT License](LICENSE). Model usage, subscriptions, connected services, and hosting can have separate costs.

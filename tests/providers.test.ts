@@ -426,7 +426,7 @@ describe('isFreeModel', () => {
 
 describe('modelSupportsImages', () => {
   it('flags multimodal opencode models and keeps text-only ones clean', () => {
-    for (const vision of ['claude-sonnet-4-5', 'gemini-3-flash', 'gpt-5.2', 'grok-4.5', 'kimi-k3', 'glm-5.2', 'qwen3.8-max', 'deepseek-flash', 'deepseek-v4-flash']) {
+    for (const vision of ['claude-sonnet-4-5', 'gemini-3-flash', 'gpt-5.2', 'grok-4.5', 'kimi-k3', 'glm-5.2', 'qwen3.8-max', 'deepseek-flash', 'deepseek-v4-flash', 'subq-savant-1.4-free']) {
       expect(modelSupportsImages(vision)).toBe(true);
     }
     for (const textOnly of ['deepseek-v4-pro', 'gpt-5.3-codex', 'minimax-m3']) {

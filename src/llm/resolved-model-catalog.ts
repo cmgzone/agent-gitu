@@ -134,7 +134,7 @@ export async function resolveModelCatalog(deps: ResolveModelCatalogOptions = {})
         // an explicitly vision-named model may advertise the capability. This
         // mirrors resolveImageSupport(), which the runtime obeys.
         vision: spec.id === 'pikrouter'
-          ? /\bvl\b|vision/i.test(mi.id)
+          ? /\bvl\b|vision|subq/i.test(mi.id)
           : (mi.vision ?? resolveSupportedImages(catalog, spec.id, mi.id)),
         free: isFreeModel(mi.id),
         metadata,

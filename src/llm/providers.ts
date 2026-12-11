@@ -483,6 +483,9 @@ const VISION_PATTERNS: RegExp[] = [
   /gemini/,
   /grok/,
   /mimo/,
+  // SubQ (Subquadratic) models accept image input; the public catalog does
+  // not publish their modality, so the name is the only signal.
+  /subq/,
 ];
 
 const TEXT_ONLY_PATTERNS: RegExp[] = [/coder/, /codex/, /deepseek/];

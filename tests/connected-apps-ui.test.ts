@@ -155,6 +155,15 @@ describe('account and Connections UI', () => {
     expect(f.context.cwServiceSignInHtml('writer')).toContain('Continue sign-in');
     expect(f.context.cwServiceSignInHtml('other')).toBe('');
   });
+  it('opens the mailbox form for the native Mail app instead of starting an OAuth sign-in', async () => {
+    const f=fixture();f.cw.connectionsOpen=true;
+    const button={disabled:false,getAttribute:()=> 'mail',onclick:undefined as undefined|(()=>Promise<void>)};
+    f.context.cwBindServiceActions({querySelectorAll:(selector:string)=>selector==='[data-cwconnect]'?[button]:[]},'writer');
+    await button.onclick!();
+    expect(f.api.mock.calls.map((call: unknown[]) => call[0])).not.toContain('/api/connected-apps/connect');
+    expect(f.cw.mailFormOpen).toBe(true);
+    expect(f.context.openSettings).toHaveBeenCalledWith('connections');
+  });
   it('waits for the newly linked account rather than accepting a different active mailbox', async () => {
     const f=fixture();f.cw.connectionsOpen=true;
     const flow={agentId:'writer',service:'gmail',accountId:'new',url:'https://connect.composio.dev/fresh',expiresAt:Date.now()+600000};

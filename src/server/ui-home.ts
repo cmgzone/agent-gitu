@@ -87,6 +87,10 @@ export const HOME_CSS = String.raw`
   .home-sidebar .home-session-row { display:flex; align-items:center; gap:8px; width:100%; min-height:30px; padding:5px 10px; border-radius:999px; color:var(--muted); font-size:12px; font-weight:500; text-align:left; }
   .home-sidebar .home-session-row:hover { background:var(--hover); color:var(--text); }
   .home-sidebar .home-session-row.is-active { background:var(--selected); color:var(--text); font-weight:600; }
+  /* Automatic repair runs are nested under the task that spawned them. */
+  .home-session-item.is-recovery { padding-left:18px; }
+  .home-sidebar .home-session-row.is-recovery { min-height:26px; padding:4px 10px; font-size:11.5px; color:var(--faint); }
+  .home-sidebar .home-session-row.is-recovery:hover { color:var(--muted); }
   .home-session-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .home-session-empty { padding:4px 8px 6px; font-size:11.5px; color:var(--faint); margin:0; line-height:1.45; }
   .home-sidebar-foot { margin-top:auto; display:grid; gap:2px; padding:10px 10px 12px; border-top:1px solid var(--border); }
@@ -359,16 +363,43 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
       return true;
     }).slice().sort(function(a,b){return homeSessionStamp(b).localeCompare(homeSessionStamp(a));});
     if(count)count.textContent=runs.length?String(runs.length):'';
-    var runHtml=runs.map(function(run){
-      var status=homeRunStatus(run);
-      return '<div class="home-session-item"><button type="button" class="home-session-row'+(S.active===run.runId?' is-active':'')+'" data-home-session="'+esc(run.runId)+'" aria-current="'+(S.active===run.runId)+'" title="'+esc(run.goal||'Untitled task')+' · '+esc(status.label)+'"><span class="home-chat-dot '+status.kind+'" aria-hidden="true"></span><span class="home-session-label">'+esc(sessionTitle(run.goal)||'Untitled task')+'</span></button><button type="button" class="home-session-del" data-home-del-run="'+esc(run.runId)+'" aria-label="Delete session '+esc(sessionTitle(run.goal)||'Untitled task')+'" title="Delete session">&times;</button></div>';
+    // Automatic repair runs belong to the task that spawned them. Follow the
+    // recoveryRunId chain and render it nested under its root task instead of
+    // repeating near-identical top-level rows.
+    var byRunId={};
+    runs.forEach(function(run){if(run&&run.runId)byRunId[run.runId]=run;});
+    var recoveryParent={},claimed={};
+    runs.forEach(function(run){
+      var next=run&&run.coworkTask&&run.coworkTask.recoveryRunId;
+      while(next&&byRunId[next]&&!claimed[next]){
+        claimed[next]=true;recoveryParent[next]=run.runId;
+        next=byRunId[next].coworkTask&&byRunId[next].coworkTask.recoveryRunId;
+      }
+    });
+    var recoveryChildren={};
+    runs.forEach(function(run){var parent=recoveryParent[run.runId];if(parent)(recoveryChildren[parent]=recoveryChildren[parent]||[]).push(run);});
+    function latestStamp(run){var stamp=homeSessionStamp(run);(recoveryChildren[run.runId]||[]).forEach(function(child){var childStamp=latestStamp(child);if(childStamp>stamp)stamp=childStamp;});return stamp;}
+    var ordered=[];
+    function addRun(run,depth){
+      ordered.push({run:run,depth:depth});
+      (recoveryChildren[run.runId]||[]).slice().sort(function(a,b){return homeSessionStamp(a).localeCompare(homeSessionStamp(b));}).forEach(function(child){addRun(child,depth+1);});
+    }
+    runs.filter(function(run){return !recoveryParent[run.runId];}).sort(function(a,b){return latestStamp(b).localeCompare(latestStamp(a));}).forEach(function(run){addRun(run,0);});
+    var runHtml=ordered.map(function(entry){
+      var run=entry.run,status=homeRunStatus(run),label=sessionTitle(run.goal)||'Untitled task';
+      if(entry.depth>0){
+        var repaired=String(run.goal||'').replace(/^Repair the failed coding task [\w-]+:\s*/,'').split('\n')[0];
+        label='Repair '+entry.depth+' · '+(sessionTitle(repaired)||label);
+      }
+      var recovery=entry.depth>0?' is-recovery':'';
+      return '<div class="home-session-item'+recovery+'"><button type="button" class="home-session-row'+recovery+(S.active===run.runId?' is-active':'')+'" data-home-session="'+esc(run.runId)+'" aria-current="'+(S.active===run.runId)+'" title="'+esc(run.goal||'Untitled task')+' · '+esc(status.label)+'"><span class="home-chat-dot '+status.kind+'" aria-hidden="true"></span><span class="home-session-label">'+esc(label)+'</span></button><button type="button" class="home-session-del" data-home-del-run="'+esc(run.runId)+'" aria-label="Delete session '+esc(label)+'" title="Delete session">&times;</button></div>';
     }).join('');
     var html=runHtml||'<p class="home-session-empty">'+(q?'No matching sessions.':'No sessions yet. Start a task to see it here.')+'</p>';
     if(target._markup===html)return;
     target._markup=html;target.innerHTML=html;
     target.querySelectorAll('[data-home-session]').forEach(function(button){
       button.onclick=function(){
-        var run=runs.find(function(item){return item.runId===button.getAttribute('data-home-session');});
+        var run=byRunId[button.getAttribute('data-home-session')];
         if(!run)return;
         homeCloseNavigation();
         openRun(run.runId,{chatish:run.mode==='chat',mode:run.mode,projectPath:run.projectPath});

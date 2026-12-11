@@ -169,6 +169,24 @@ describe('Home projects', () => {
     }
   });
 
+  it('nests automatic repair runs under the task that spawned them', () => {
+    const f = fixture();
+    f.context.homeRenderSidebarSessions([
+      { runId: 'root', goal: 'Build the fees module', startedAt: '2026-11-10', status: 'failed', coworkTask: { recoveryRunId: 'repair-1' } },
+      { runId: 'repair-1', goal: 'Repair the failed coding task root: Build the fees module\nRecorded failure: lock', startedAt: '2026-11-11', status: 'failed', coworkTask: { recoveryRunId: 'repair-2' } },
+      { runId: 'repair-2', goal: 'Repair the failed coding task repair-1: Build the fees module\nRecorded failure: lock', startedAt: '2026-11-12', status: 'completed' },
+      { runId: 'other', goal: 'Review the docs', startedAt: '2026-11-09', status: 'completed' },
+    ]);
+    const html: string = f.elements.homeSessionList.innerHTML;
+    expect(html.indexOf('data-home-session="root"')).toBeLessThan(html.indexOf('data-home-session="repair-1"'));
+    expect(html.indexOf('data-home-session="repair-1"')).toBeLessThan(html.indexOf('data-home-session="repair-2"'));
+    expect(html).toContain('Repair 1 · Build the fees module');
+    expect(html).toContain('Repair 2 · Build the fees module');
+    expect(html).toContain('is-recovery');
+    expect(html).toContain('data-home-session="other"');
+    expect(f.elements.homeSessionCount.textContent).toBe('4');
+  });
+
   it('keeps coding tools in the Code sidebar and renders New project triggers', () => {
     expect(HOME_CSS).toContain('.home-sidebar-body { display:flex; flex-direction:column; flex:1; min-height:0; padding:0 10px 12px; overflow-y:auto; overflow-x:hidden; }');
     expect(HOME_CSS).toContain('.home-sidebar-scroll { flex:none; overflow:visible; margin-top:10px; }');

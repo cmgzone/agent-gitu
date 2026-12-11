@@ -4686,6 +4686,24 @@ export class GituServer {
     this.publishCowork(source.conversationId);
   }
 
+  /**
+   * A direct instruction from the owner is a new decision. Restart the
+   * automatic-repair budget so a later failure is not permanently escalated by
+   * the two-attempt cap, while never orphaning a repair that is still running.
+   */
+  private resetCodingRecoveryBudget(session: RunSession): void {
+    const source = session.coworkTask;
+    if (!source) return;
+    const used = source.recoveryAttempts ?? 0;
+    if (!used && !source.previousFailure && !source.recoveryRunId) return;
+    const repair = source.recoveryRunId ? this.sessions.get(source.recoveryRunId) : undefined;
+    source.recoveryAttempts = 0;
+    source.previousFailure = undefined;
+    if (!repair || !['running', 'waiting_for_model'].includes(repair.status)) source.recoveryRunId = undefined;
+    this.persistSession(session);
+    this.pushEvent(session, `recovery budget reset after your direct instruction${used ? ` (was ${used}/2 used)` : ''} — a later failure can be repaired again`);
+  }
+
   private async retryCodingTask(scope: DelegationScope, params: Record<string, unknown>): Promise<ToolResult> {
     try {
       const task = this.sessions.get(String(params['retryOf'] ?? '')), source = task?.coworkTask;
@@ -4749,6 +4767,7 @@ export class GituServer {
         if(!accepted.ok)throw Error(accepted.output);
         const task=JSON.parse(accepted.output) as {runId?:string};if(!task.runId)throw Error('The coding task could not be started.');receipt.runId=task.runId;
       }
+      this.resetCodingRecoveryBudget(session);
       this.noteDirectCodingMessage(session,safeText,id,artifactIds,receipt.runId);
       this.pushEvent(session, 'user-msg ' + safeText);
       this.pushEvent(session, 'Direct coding instruction accepted. '+agent.name+' has been informed.');
@@ -13344,7 +13363,10 @@ export class GituServer {
         this.sendJson(res, 200, { ok: true, credentialRequired: true, safeText: text });
         return;
       }
-      if (session.coworkTask) this.noteDirectCodingMessage(session, text, directMessageId);
+      if (session.coworkTask) {
+        this.resetCodingRecoveryBudget(session);
+        this.noteDirectCodingMessage(session, text, directMessageId);
+      }
       // A normal reply can supersede secure setup just like any other pending
       // question. Resolve it before continuing, so its old callback cannot run.
       if (!wasRunning && session.connection) this.releasePendingInput(session, text);

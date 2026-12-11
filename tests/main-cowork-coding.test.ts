@@ -262,6 +262,27 @@ it('returns a background handle immediately, reports failures while the teammate
   finish({ok:false,output:'Parser import missing'});
 });
 
+it('restarts the automatic repair budget after a direct owner instruction without orphaning a live repair', async () => {
+  const f = await fixture();
+  const pushed: string[] = [];
+  vi.spyOn(f.internals, 'pushEvent').mockImplementation((_s: any, text: string) => pushed.push(text));
+  const persist = vi.spyOn(f.internals, 'persistSession').mockImplementation(() => {});
+  const task: any = { runId: 'budget-fixture', status: 'failed', coworkTask: { agentId: f.agent.id, conversationId: f.conv.id, recoveryAttempts: 2, previousFailure: 'Parser import missing', recoveryRunId: 'finished-repair' } };
+  f.internals.sessions.set(task.runId, task);
+  f.internals.sessions.set('finished-repair', { runId: 'finished-repair', status: 'completed' });
+  f.internals.resetCodingRecoveryBudget(task);
+  expect(task.coworkTask).toMatchObject({ recoveryAttempts: 0, previousFailure: undefined, recoveryRunId: undefined });
+  expect(pushed.join('\n')).toContain('recovery budget reset');
+  expect(persist).toHaveBeenCalledWith(task);
+  // A repair that is still running is never detached by a fresh owner message.
+  const live: any = { runId: 'live-fixture', status: 'failed', coworkTask: { recoveryAttempts: 1, recoveryRunId: 'live-repair' } };
+  f.internals.sessions.set(live.runId, live);
+  f.internals.sessions.set('live-repair', { runId: 'live-repair', status: 'running' });
+  f.internals.resetCodingRecoveryBudget(live);
+  expect(live.coworkTask.recoveryRunId).toBe('live-repair');
+  expect(live.coworkTask.recoveryAttempts).toBe(0);
+});
+
 it('publishes the real main coding runtime, shares approvals, returns results to Cowork, and restores attribution', async () => {
   const f = await fixture();
   writeFileSync(path.join(f.root, 'parser.ts'), 'existing user code');

@@ -656,9 +656,80 @@ export function actionReplyFromTurn(turn: LlmTurnResult): string {
   }
 }
 
+/** Options from an ask_user markup block: a JSON array, bullet/numbered
+ *  lines, or a single label. Unknown shapes fall back to an empty list so the
+ *  question still reaches the user with a free-form answer field. */
+function parseAskUserOptions(raw: string | undefined): string[] {
+  const text = (raw ?? '').trim();
+  if (!text) return [];
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (Array.isArray(parsed)) return normalizeQuestionOptions(parsed);
+  } catch {
+    /* not JSON — fall through to line parsing */
+  }
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim())
+    .filter(Boolean);
+  return normalizeQuestionOptions(lines.length > 1 ? lines : [text]);
+}
+
+/**
+ * Some models emit the question as XML-ish markup instead of the canonical
+ * JSON action:
+ *
+ *   <ask_user>
+ *   <question>…</question><detail>…</detail>
+ *   <options>["a","b"]</options><recommended>a</recommended>
+ *   </ask_user>
+ *
+ * Left alone, the block is streamed to the user as raw text and the run never
+ * pauses for an answer. Treat it as the ask_user action it clearly means.
+ */
+export function parseAskUserMarkup(reply: string): ParsedAction | undefined {
+  const block = /<ask_user\b[^>]*>([\s\S]*?)(?:<\/ask_user\s*>|$)/i.exec(reply);
+  if (!block) return undefined;
+  const body = block[1] ?? '';
+  const tag = (name: string): string | undefined => {
+    const match = new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)<\\/${name}\\s*>`, 'i').exec(body);
+    return match && match[1] !== undefined ? match[1].trim() : undefined;
+  };
+  // A canonical JSON payload may also be wrapped in the tag.
+  try {
+    const parsed = JSON.parse(body.trim()) as unknown;
+    if (parsed && typeof parsed === 'object') {
+      const obj = parsed as Record<string, unknown>;
+      const questions = Array.isArray(obj['questions']) ? obj['questions'] : [obj];
+      const fromJson = parseAction({ action: { type: 'ask_user', ...obj, questions } });
+      if (fromJson) return fromJson;
+    }
+  } catch {
+    /* tag form below */
+  }
+  const question = tag('question');
+  if (!question) return undefined;
+  const recommended = tag('recommended');
+  const detail = [tag('detail'), recommended ? `Recommended: ${recommended}` : undefined].filter(Boolean).join(' ');
+  const header = tag('header');
+  return {
+    type: 'ask_user',
+    questions: [
+      {
+        question,
+        ...(header ? { header } : {}),
+        ...(detail ? { detail } : {}),
+        options: parseAskUserOptions(tag('options')),
+      },
+    ],
+  };
+}
+
 export function parseReplyAction(reply: string): ParsedAction | undefined {
   const fromJson = parseAction(extractJson(reply));
   if (fromJson) return fromJson;
+  const askUser = parseAskUserMarkup(reply);
+  if (askUser) return askUser;
   const xml = parseXmlFunctionCall(reply);
   if (!xml) return undefined;
   const type = String(xml['type'] ?? '');
@@ -743,13 +814,28 @@ export function logParseFailure(taskId: string, reply: string, reasoning?: strin
  *  truncate the user-facing streamed text. */
 export const ACTION_BRACE_RE = /\{\s*"(?:thought|action|type)"/;
 
+const ASK_USER_MARKER = '<ask_user';
+const ASK_USER_START_RE = /<\s*ask_user\b/i;
+
+/** Longest trailing prefix of `<ask_user` so a tag split across stream
+ *  chunks is held back instead of leaking to the user. */
+function askUserHoldBack(text: string): number {
+  const tail = text.slice(-ASK_USER_MARKER.length).toLowerCase();
+  for (let len = Math.min(tail.length, ASK_USER_MARKER.length - 1); len > 0; len--) {
+    if (ASK_USER_MARKER.startsWith(tail.slice(-len))) return len;
+  }
+  return 0;
+}
+
 export function proseCutIndex(text: string): number {
   const braceMatch = ACTION_BRACE_RE.exec(text);
-  const brace = braceMatch ? braceMatch.index : -1;
+  let cut = braceMatch ? braceMatch.index : -1;
   const xml = findXmlCallStart(text);
-  if (brace < 0) return xml;
-  if (xml < 0) return brace;
-  return Math.min(brace, xml);
+  if (xml >= 0 && (cut < 0 || xml < cut)) cut = xml;
+  // The ask_user markup is an action too: never stream it as prose.
+  const ask = text.search(ASK_USER_START_RE);
+  if (ask >= 0 && (cut < 0 || ask < cut)) cut = ask;
+  return cut;
 }
 
 export function createProseStreamer(emitDelta: (chunk: string) => void): (delta: string) => void {
@@ -765,7 +851,7 @@ export function createProseStreamer(emitDelta: (chunk: string) => void): (delta:
       stopped = true;
       upTo = cut;
     } else {
-      upTo = raw.length - xmlMarkerHoldBack(raw);
+      upTo = raw.length - Math.max(xmlMarkerHoldBack(raw), askUserHoldBack(raw));
     }
     if (upTo > emitted) {
       emitDelta(raw.slice(emitted, upTo));

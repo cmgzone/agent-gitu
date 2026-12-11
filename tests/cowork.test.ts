@@ -927,9 +927,38 @@ describe('cowork capability tools', () => {
     expect(new Set(hires.map(agent => agent.avatar.shape)).size).toBe(2);
     expect(new Set(hires.map(agent => agent.avatar.color)).size).toBe(2);
     expect(hires.every(agent => agent.avatar.color !== chief.avatar.color && agent.avatar.shape !== chief.avatar.shape)).toBe(true);
-    expect(teamStore.getConversation(conversation.id)!.memberIds).toEqual([chief.id, ...hires.map(agent => agent.id)]);
+    // A hire made from a 1-on-1 chat keeps that chat private: the teammate works
+    // in its own chat, not in the user's.
+    expect(teamStore.getConversation(conversation.id)!.memberIds).toEqual([chief.id]);
     teamStore.deleteAgent(hires[0]!.id);
-    expect(teamStore.getConversation(conversation.id)!.memberIds).toEqual([chief.id, hires[1]!.id]);
+    expect(teamStore.getConversation(conversation.id)!.memberIds).toEqual([chief.id]);
+  });
+
+  it('keeps a hired teammate private and sends the brief to its own chat when the current chat is not a group', async () => {
+    const teamStore = new CoworkStore(path.join(tempHome('private-hire'), 'cowork.json'));
+    const pa = teamStore.saveAgent(makeAgentInput('private-pa', { chiefOfStaff: true }));
+    const dm = teamStore.saveConversation({ kind: 'dm', memberIds: [pa.id] });
+    const perms = { allowShell: false, allowWrites: false, allowConfig: false, chief: true, browser: false };
+    const teamScope = { store: teamStore, agent: pa, memory: CoworkMemory.forWorkspace(), conversationId: dm.id };
+
+    const hired = await executeCoworkTool(noopCtx, 'team_manage', { action: 'create', name: 'private-scout' }, perms, teamScope);
+    expect(hired.ok).toBe(true);
+    expect(hired.output).toContain('private');
+    expect(teamStore.getConversation(dm.id)!.memberIds).toEqual([pa.id]);
+
+    // Even when the teammate is listed as a member, a 1-on-1 chat must not turn
+    // a private brief into a visible in-chat turn.
+    const scout = teamStore.listAgents().find(a => a.name === 'private-scout')!;
+    const summoned: string[] = [];
+    const mail = await executeCoworkTool(noopCtx, 'message_teammate', { to: 'private-scout', text: 'Draft the launch note' }, perms, {
+      ...teamScope,
+      groupMemberIds: [pa.id, scout.id],
+      summonInGroup: (agentId: string) => summoned.push(agentId),
+    });
+    expect(mail.ok).toBe(true);
+    expect(summoned).toEqual([]);
+    expect(teamStore.inboxFor(scout.id)).toHaveLength(1);
+    expect(teamStore.getConversation(dm.id)!.memberIds).toEqual([pa.id]);
   });
 
   it('folder_manage, widget_manage and chief groups/threads work end to end', async () => {

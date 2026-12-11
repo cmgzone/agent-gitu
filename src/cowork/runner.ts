@@ -457,7 +457,7 @@ function systemPrompt(agent: CoworkAgent, conversation: CoworkConversation, memb
     parts.push(
       `You are in a direct one-on-one chat with the user. Be helpful and keep replies as short as possible — state only what is important and what the user asked for, with no extra explanations.` +
         (agent.chiefOfStaff
-          ? ` As Chief of Staff, if the user asks you to create teammates and put them in a group to do work, call team_manage create (with addToCurrentChat:false or hire normally) and then team_manage create_group with brief:"<exact task for the team>" (or send_to_group) so the teammates work inside that new group rather than in this 1-on-1 chat. Do not summon them to work in this DM; tell the user they are working in the new group.` +
+          ? ` As Chief of Staff, teammates you hire work privately with you: a new teammate gets its own 1-on-1 chat, so brief it with message_teammate and report the result to the user here. Never add a teammate to this 1-on-1 chat and never have it work here. When the user asks for team or group work, call team_manage create_group with brief:"<exact task for the team>" (or send_to_group) so the teammates work inside that group.` +
             (agent.delegateOnly
               ? ` You are configured as a delegating chief: prefer hiring or briefing the specialist who owns the work over doing it yourself. When you hire or brief, set the tool permissions the task needs with team_manage configure (allowShell, allowWrites, allowConfig) — you can grant only what you hold yourself. Work alone only when no teammate can do that part, and say so.`
               : '')

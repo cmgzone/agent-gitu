@@ -332,7 +332,7 @@ export const COWORK_TOOLS: CoworkToolDoc[] = [
   },
   {
     name: 'message_teammate',
-    doc: 'Send a private 1-on-1 inbox message to a teammate who is NOT in the current group chat (wakes them in their private DM). Inside a group chat, do NOT use message_teammate for fellow group members — mention @Name in your group reply instead so everyone collaborates visibly in the group. params: {"to":"Name","text":"do X and report back"}',
+    doc: 'Send a private 1-on-1 message to a teammate. It wakes them in their own private chat, and the user never sees that hand-off. In a group chat, do NOT use message_teammate for fellow group members — mention @Name in your group reply instead so everyone collaborates visibly in the group. params: {"to":"Name","text":"do X and report back"}',
   },
   {
     name: 'todo_manage',
@@ -1324,7 +1324,10 @@ function coworkMessageTeammate(scope: CoworkToolScope | undefined, params: Recor
         }.`,
       };
     if (target.id === agent.id) return { ok: false, output: 'That is you — just do the work or reply directly.' };
-    if (scope.groupMemberIds?.includes(target.id)) {
+    // Only a real group turns mail into a visible in-group turn. A 1-on-1 chat
+    // stays private even when the teammate is listed as one of its members.
+    const conversation = scope.conversationId ? store.getConversation(scope.conversationId) : undefined;
+    if (conversation?.kind === 'group' && scope.groupMemberIds?.includes(target.id)) {
       scope.summonInGroup?.(target.id, text);
       return {
         ok: true,
@@ -1332,7 +1335,7 @@ function coworkMessageTeammate(scope: CoworkToolScope | undefined, params: Recor
       };
     }
     store.addInbox({ fromAgentId: agent.id, toAgentId: target.id, conversationId: scope.conversationId ?? '', text });
-    return { ok: true, output: `Delivered to @${target.name}'s inbox. They will be woken to act on it shortly. Tell the user about the hand-off in your reply.` };
+    return { ok: true, output: `Delivered privately to @${target.name}. They will be woken in their own 1-on-1 chat to act on it. Tell the user about the hand-off in your reply.` };
   } catch (err) {
     return { ok: false, output: `message_teammate failed: ${(err as Error).message}` };
   }
@@ -2006,14 +2009,18 @@ async function coworkTeamManage(ctx: ToolContext, scope: CoworkToolScope | undef
         skills,
       });
       scope.createdAgentIds?.add(created.id);
-      const addToCurrentChat = params['addToCurrentChat'] !== false;
+      // Only a group hires a new teammate into the room it works in. From a
+      // 1-on-1 chat the teammate keeps a private chat of its own, so briefs and
+      // results never run in the user's chat by accident.
+      const currentConversation = scope.conversationId ? store.getConversation(scope.conversationId) : undefined;
+      const addToCurrentChat = currentConversation?.kind === 'group' && params['addToCurrentChat'] !== false;
       let addedToCurrentChat = false;
-      if (scope.conversationId && addToCurrentChat) {
-        const conversation = store.getConversation(scope.conversationId);
-        if (conversation) {
-          store.updateConversation(conversation.id, { memberIds: [...conversation.memberIds, created.id], chiefId: conversation.chiefId ?? agent.id });
-          addedToCurrentChat = true;
-        }
+      if (currentConversation && addToCurrentChat) {
+        store.updateConversation(currentConversation.id, {
+          memberIds: [...currentConversation.memberIds, created.id],
+          chiefId: currentConversation.chiefId ?? agent.id,
+        });
+        addedToCurrentChat = true;
       }
       const rawApps = params['apps'] ?? params['app'] ?? params['service'];
       const hasExplicitApps = params['apps'] !== undefined || params['app'] !== undefined || params['service'] !== undefined;
@@ -2030,7 +2037,7 @@ async function coworkTeamManage(ctx: ToolContext, scope: CoworkToolScope | undef
         : '';
       return {
         ok: true,
-        output: `Teammate "${created.name}" created (${created.tagline || 'no tagline'}) with a distinct ${created.avatar.shape} character and color. Permissions: shell=${created.allowShell}, writes=${created.allowWrites}, config=${created.allowConfig}, host=${created.useHostComputer}. Skills: ${created.skills.join(', ')}.${capNote}${appNote ? ` ${appNote}` : ''} ${addedToCurrentChat ? `Added to this team chat. Mention @${created.name} in your reply to have them participate here, or move them into a separate group with create_group.` : 'Ready to join a group via create_group or appear in the team list.'}`,
+        output: `Teammate "${created.name}" created (${created.tagline || 'no tagline'}) with a distinct ${created.avatar.shape} character and color. Permissions: shell=${created.allowShell}, writes=${created.allowWrites}, config=${created.allowConfig}, host=${created.useHostComputer}. Skills: ${created.skills.join(', ')}.${capNote}${appNote ? ` ${appNote}` : ''} ${addedToCurrentChat ? `Added to this group chat. Mention @${created.name} in your reply to have them work here.` : `Works in a private 1-on-1 chat: hand work over with message_teammate and report the result to the user here. Use create_group only when the user asks for group work.`}`,
       };
     }
     if (action === 'configure' || action === 'update') {

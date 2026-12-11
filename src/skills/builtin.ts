@@ -283,7 +283,7 @@ export const TEAM_DESIGN_SKILL: ResolvedBuiltinSkill = def({
    - Or, for a simple 2–4 option choice, call \`ask_user\` (setting \`recommended\` on your top pick) or emit \`\`\`output suggestions\`\`\`.
    - Wait for the user's selection or feedback before calling \`team_manage create\` or \`create_group\`.
 4. Once the user confirms or adjusts their picks:
-   - Create ONLY the selected teammates via \`team_manage create\` (pass \`addToCurrentChat:false\` when creating a dedicated group, plus scoped permissions, \`skills\`, and \`apps\` for 1-click approval cards).
+   - Create ONLY the selected teammates via \`team_manage create\` (pass \`addToCurrentChat:false\` so a new teammate keeps its own private chat instead of joining your chat; add scoped permissions, \`skills\`, and \`apps\` for 1-click approval cards).
    - If a dedicated group was selected, call \`team_manage create_group\` with \`brief\` (or \`send_to_group\`) so the teammates start working inside that new group instead of your current chat.
 5. Never block routine delegation to existing teammates or internal \`spawn_sub_agent\` workers for an already-requested task.`,
 });

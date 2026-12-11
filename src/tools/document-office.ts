@@ -1,24 +1,8 @@
-import {
-  Document,
-  HeadingLevel,
-  Packer,
-  Paragraph,
-  TextRun,
-  ImageRun,
-  Table,
-  TableRow,
-  TableCell,
-  WidthType,
-  BorderStyle,
-  AlignmentType,
-  Footer,
-  Header,
-  PageNumber,
-  VerticalAlign,
-  type ParagraphChild,
-} from 'docx';
-import ExcelJS from 'exceljs';
-import PptxGenJS from 'pptxgenjs';
+// The document writers are large. They load on the first document task instead
+// of at engine start, so a plain chat session never pays for them.
+import type { ParagraphChild } from 'docx';
+import type * as ExcelJSTypes from 'exceljs';
+import type PptxGenJSInstance from 'pptxgenjs';
 import type { ToolContext } from './tools.js';
 import {
   type DocStyle,
@@ -34,27 +18,44 @@ import {
   loadDocumentImage,
   wrapText,
 } from './document-design.js';
-function runs(text: string, options: Record<string, unknown> = {}): TextRun[] {
-  return text
-    .split(/(\*\*[^*]+\*\*|\x60[^\x60]+\x60)/g)
-    .filter(Boolean)
-    .flatMap((part) =>
-      part.split('\n').map(
-        (line, index) =>
-          new TextRun({
-            ...options,
-            text: line.replace(/^\*\*|\*\*$/g, '').replace(/^\x60|\x60$/g, ''),
-            ...(index ? { break: 1 } : {}),
-            ...(part.startsWith('**') ? { bold: true } : {}),
-            ...(part.startsWith(String.fromCharCode(96)) ? { font: 'Courier New' } : {}),
-          }),
-      ),
-    );
-}
 export async function createWord(title: string, subtitle: string, sections: DocSection[], style: DocStyle, renderer: DocumentRenderer) {
-  const [width, height] = pageDimensions(style),
+  const {
+      Document,
+      HeadingLevel,
+      Packer,
+      Paragraph,
+      TextRun,
+      ImageRun,
+      Table,
+      TableRow,
+      TableCell,
+      WidthType,
+      BorderStyle,
+      AlignmentType,
+      Footer,
+      Header,
+      PageNumber,
+      VerticalAlign,
+    } = await import('docx'),
+    runs = (text: string, options: Record<string, unknown> = {}): InstanceType<typeof TextRun>[] =>
+      text
+        .split(/(\*\*[^*]+\*\*|\x60[^\x60]+\x60)/g)
+        .filter(Boolean)
+        .flatMap((part) =>
+          part.split('\n').map(
+            (line, index) =>
+              new TextRun({
+                ...options,
+                text: line.replace(/^\*\*|\*\*$/g, '').replace(/^\x60|\x60$/g, ''),
+                ...(index ? { break: 1 } : {}),
+                ...(part.startsWith('**') ? { bold: true } : {}),
+                ...(part.startsWith(String.fromCharCode(96)) ? { font: 'Courier New' } : {}),
+              }),
+          ),
+        ),
+    [width, height] = pageDimensions(style),
     usable = (width - 2 * style.margin - (style.columns === 2 ? 21 : 0)) / style.columns,
-    children: (Paragraph | Table)[] = [new Paragraph({ text: title, heading: HeadingLevel.TITLE, spacing: { after: subtitle ? 100 : 240 } })];
+    children: (InstanceType<typeof Paragraph> | InstanceType<typeof Table>)[] = [new Paragraph({ text: title, heading: HeadingLevel.TITLE, spacing: { after: subtitle ? 100 : 240 } })];
   if (subtitle) children.push(new Paragraph({ children: runs(subtitle, { color: '596273', size: 24 }), spacing: { after: 240 } }));
   for (const section of sections) {
     if (section.heading) {
@@ -192,7 +193,8 @@ interface SheetInput {
 export async function createWorkbook(ctx: ToolContext, params: Record<string, unknown>, title: string, style: DocStyle, warnings: string[]) {
   const inputs = (params['sheets'] ?? [{ name: 'Data', rows: params['rows'], columns: params['columns'], image: params['image'] }]) as SheetInput[];
   if (!Array.isArray(inputs) || !inputs.length || inputs.length > 20) throw Error('Provide 1–20 sheets.');
-  const workbook = new ExcelJS.Workbook();
+  const ExcelJS = (await import('exceljs')).default,
+    workbook = new ExcelJS.Workbook();
   workbook.creator = 'Agent Gitu';
   workbook.title = title;
   workbook.subject = String(params['subtitle'] ?? '');
@@ -214,7 +216,7 @@ export async function createWorkbook(ctx: ToolContext, params: Record<string, un
       properties: { defaultRowHeight: 23 },
       views: [{ state: 'frozen', ySplit: 3, showGridLines: false }],
       pageSetup: {
-        paperSize: (style.pageSize === 'Letter' ? 1 : style.pageSize === 'Legal' ? 5 : 9) as ExcelJS.PaperSize,
+        paperSize: (style.pageSize === 'Letter' ? 1 : style.pageSize === 'Legal' ? 5 : 9) as ExcelJSTypes.PaperSize,
         orientation: style.orientation === 'landscape' || columns > 5 ? 'landscape' : 'portrait',
         fitToPage: true,
         fitToWidth: 1,
@@ -241,7 +243,7 @@ export async function createWorkbook(ctx: ToolContext, params: Record<string, un
             cell.value = new Date(value.date);
             cell.numFmt = 'yyyy-mm-dd';
           } else {
-            cell.value = value as ExcelJS.CellFormulaValue;
+            cell.value = value as ExcelJSTypes.CellFormulaValue;
             if (value.result === undefined) formulaUncached = true;
           }
         } else cell.value = value;
@@ -307,7 +309,7 @@ export async function createWorkbook(ctx: ToolContext, params: Record<string, un
     const image = loadDocumentImage(ctx, input.image);
     if (image) {
       const scale = Math.min(500 / image.width, 220 / image.height, 1),
-        id = workbook.addImage({ buffer: image.data as unknown as ExcelJS.Buffer, extension: image.type });
+        id = workbook.addImage({ buffer: image.data as unknown as ExcelJSTypes.Buffer, extension: image.type });
       const start = rows.length + 4;
       sheet.addImage(id, { tl: { col: 0, row: start - 1 }, ext: { width: image.width * scale, height: image.height * scale } });
       endRow = start + Math.ceil((image.height * scale) / 20) + 1;
@@ -319,93 +321,5 @@ export async function createWorkbook(ctx: ToolContext, params: Record<string, un
   return { bytes: new Uint8Array(await workbook.xlsx.writeBuffer()), detail: workbook.worksheets.length + ' sheet(s), ' + cellCount + ' cells' };
 }
 export async function createSlides(title: string, subtitle: string, sections: DocSection[], style: DocStyle, renderer: DocumentRenderer) {
-  const Pptx = PptxGenJS as unknown as typeof PptxGenJS.default,
-    pptx = new Pptx();
-  pptx.layout = 'LAYOUT_WIDE';
-  pptx.title = title;
-  pptx.subject = subtitle;
-  pptx.author = 'Agent Gitu';
-  pptx.theme = { headFontFace: style.font, bodyFontFace: style.font };
-  pptx.defineSlideMaster({
-    title: 'GITU',
-    background: { color: style.background },
-    objects: [
-      { rect: { x: 0, y: 0, w: 13.333, h: 0.09, fill: { color: style.accent }, line: { color: style.accent } } },
-      { text: { text: title, options: { x: 0.65, y: 7.04, w: 10.9, h: 0.2, fontFace: style.font, fontSize: 9, color: '667085', margin: 0 } } },
-    ],
-    ...(style.footer ? { slideNumber: { x: 12, y: 7.02, w: 0.6, h: 0.25, fontFace: style.font, fontSize: 10, color: '667085' } } : {}),
-  });
-  for (const section of sections) {
-    const body = [section.body, ...section.bullets.map((item) => '• ' + item)].filter(Boolean).join('\n\n'),
-      width = section.image ? 7.1 : 12,
-      lines = wrapText(body, section.image ? 48 : 82),
-      hasText = body.trim().length > 0;
-    const chunks = hasText
-      ? Array.from({ length: Math.ceil(lines.length / 12) }, (_, index) => lines.slice(index * 12, index * 12 + 12))
-      : section.table && !section.image
-        ? []
-        : [[]];
-    for (const [chunkIndex, chunk] of chunks.entries()) {
-      const slide = pptx.addSlide('GITU');
-      if (section.icon) slide.addImage({ data: 'image/png;base64,' + (await renderer.icon(section.icon, style.accent)).toString('base64'), x: 0.65, y: 0.5, w: 0.35, h: 0.35 });
-      slide.addText(section.heading || title, {
-        x: section.icon ? 1.15 : 0.65,
-        y: 0.45,
-        w: section.icon ? 11.5 : 12,
-        h: 0.8,
-        fontFace: style.font,
-        fontSize: Math.min(36, style.headingSize + 10),
-        bold: true,
-        color: style.heading,
-        margin: 0,
-        fit: 'shrink',
-      });
-      if (chunk.length)
-        slide.addText(chunk.join('\n'), {
-          x: 0.7,
-          y: 1.55,
-          w: width,
-          h: 4.85,
-          fontFace: style.font,
-          fontSize: 22,
-          color: style.text,
-          breakLine: false,
-          valign: 'top',
-          margin: 0,
-          fit: 'shrink',
-        });
-      if (section.image && chunkIndex === 0) {
-        const image = section.image,
-          scale = Math.min(4 / image.width, 4 / image.height);
-        slide.addImage({ data: 'image/' + image.type + ';base64,' + image.data.toString('base64'), x: 8.55, y: 1.7, w: image.width * scale, h: image.height * scale });
-        if (image.caption) slide.addText(image.caption, { x: 8.55, y: 5.9, w: 4, h: 0.7, fontSize: 10, color: '667085', margin: 0, fit: 'shrink' });
-      }
-    }
-    if (section.table) {
-      const slide = pptx.addSlide('GITU');
-      slide.addText(section.heading || title, { x: 0.65, y: 0.45, w: 12, h: 0.8, fontSize: 28, bold: true, color: style.heading, margin: 0 });
-      slide.addTable(
-        [
-          section.table.headers.map((text) => ({ text, options: { bold: true, color: readableInk(style.accent), fill: { color: style.accent } } })),
-          ...section.table.rows.map((row, index) =>
-            row.map((value) => ({ text: cellText(value), options: { fill: { color: index % 2 ? surfaceTint(style) : style.background }, color: style.text } })),
-          ),
-        ],
-        {
-          x: 0.65,
-          y: 1.55,
-          w: 12,
-          fontFace: style.font,
-          fontSize: 14,
-          border: { type: 'solid', pt: 0.5, color: 'D9D9D9' },
-          margin: 0.1,
-          autoPage: true,
-          autoPageRepeatHeader: true,
-          autoPageSlideStartY: 1.55,
-          autoPageHeaderRows: 1,
-        },
-      );
-    }
-  }
-  return new Uint8Array((await pptx.write({ outputType: 'uint8array', compression: true })) as Uint8Array);
+  return (await import('./document-slides.js')).createSlides(title, subtitle, sections, style, renderer);
 }

@@ -48,7 +48,7 @@
     "appId": "dev.agentgitu.desktop",
     "productName": "Agent Gitu",
     "electronDist": "node_modules/electron/dist",
-    "asar": false,
+    "asar": true,
     "extraResources": [
       {
         "from": "voice-worker",
@@ -71,7 +71,25 @@
       "voice-worker/Dockerfile",
       "apps/mobile/dist/web/**/*",
       "node_modules/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/**/*.map",
+      "!node_modules/**/*.d.ts",
+      "!node_modules/**/*.md",
+      "!node_modules/**/test/**",
+      "!node_modules/**/tests/**",
+      "!node_modules/**/__tests__/**",
+      "!node_modules/**/example/**",
+      "!node_modules/**/examples/**",
+      "!node_modules/**/docs/**",
+      "!node_modules/@astryxdesign/**",
+      "!node_modules/three/examples/**",
+      "!node_modules/three/src/**",
+      "!node_modules/pdfjs-dist/legacy/web/**",
+      "!node_modules/pdfjs-dist/web/**",
+      "!node_modules/pdfjs-dist/types/**",
+      "!node_modules/pdfjs-dist/image_decoders/**",
+      "!node_modules/@earendil-works/pi-coding-agent/docs/**",
+      "!node_modules/@earendil-works/pi-coding-agent/examples/**"
     ],
     "directories": {
       "output": "release"
@@ -113,6 +131,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
+    "@astryxdesign/cli": "^0.7.16",
     "@types/mailparser": "^3.9.0",
     "@types/node": "^24.0.0",
     "@types/nodemailer": "^6.4.24",
@@ -134,7 +153,6 @@
     "@a2ui/web_core": "^0.15.0",
     "@ag-ui/client": "^1.0.3",
     "@ag-ui/core": "^1.0.3",
-    "@astryxdesign/cli": "^0.7.16",
     "@astryxdesign/core": "^0.7.16",
     "@astryxdesign/theme-neutral": "^0.7.16",
     "@aws-sdk/client-s3": "^3.1149.0",

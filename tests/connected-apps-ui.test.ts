@@ -44,6 +44,9 @@ function fixture() {
     cwProviderForm: { onsubmit: undefined as undefined | ((event: { preventDefault: () => void }) => Promise<void>), querySelector: () => providerButton },
     cwProviderKey: { value: 'fixture-provider-key' },
     cwProviderError: { hidden: true, textContent: '' },
+    cwMailForm: { hidden: true },
+    cwMailAdd: { hidden: false },
+    cwMailAddress: { focus: vi.fn() },
   };
   const cw = {
     connectionsOpen: false,
@@ -161,7 +164,10 @@ describe('account and Connections UI', () => {
     f.context.cwBindServiceActions({querySelectorAll:(selector:string)=>selector==='[data-cwconnect]'?[button]:[]},'writer');
     await button.onclick!();
     expect(f.api.mock.calls.map((call: unknown[]) => call[0])).not.toContain('/api/connected-apps/connect');
-    expect(f.cw.mailFormOpen).toBe(true);
+    expect(f.cw.mailFormOpen).toBe(false);
+    expect(f.elements.cwMailForm.hidden).toBe(false);
+    expect(f.elements.cwMailAdd.hidden).toBe(true);
+    expect(f.elements.cwMailAddress.focus).toHaveBeenCalled();
     expect(f.context.openSettings).toHaveBeenCalledWith('connections');
   });
   it('waits for the newly linked account rather than accepting a different active mailbox', async () => {
@@ -424,7 +430,7 @@ describe('account and Connections UI', () => {
     f.context.cwBindAppConnections({ querySelectorAll: (selector: string) => (selector === '[data-cwconnectrequest]' ? [button] : []) });
     await button.onclick!();
     expect(f.cw.connectionsOpen).toBe(true);
-    expect(f.cw.mailFormOpen).toBe(true);
+    expect(f.elements.cwMailForm.hidden).toBe(false);
     expect(f.api.mock.calls.some((call) => String(call[0]).includes('/api/connected-apps/connect'))).toBe(false);
   });
   it('shows real role suggestions once, filters the catalog, and switches views without a network call', async () => {

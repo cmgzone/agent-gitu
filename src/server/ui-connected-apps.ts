@@ -80,6 +80,14 @@ export const CONNECTED_APPS_JS = String.raw`
     openSettings('connections');
   }
   function cwCloseConnectionManager(){var cw=cwEnsure();cw.connectionsOpen=false;cw.connectionRevision=(cw.connectionRevision||0)+1;clearTimeout(cw.serviceSignInTimer);}
+  // A mailbox has no sign-in page. Open the IMAP/SMTP form in the Connections
+  // panel: flag it for the next render AND unhide it in place, because the
+  // panel may already be mounted and not re-render.
+  function cwOpenMailForm(agentId){
+    var cw=cwEnsure();cw.mailFormOpen=true;cwOpenConnections(agentId);
+    var form=$('cwMailForm');
+    if(form){form.hidden=false;cw.mailFormOpen=false;var add=$('cwMailAdd');if(add)add.hidden=true;var address=$('cwMailAddress');if(address&&typeof address.focus==='function')address.focus();}
+  }
   function cwMountConnections(root){
     var cw=cwEnsure();cw.connectionsOpen=true;cw.connectionRevision=(cw.connectionRevision||0)+1;
     cw.servicesTab='available';cw.servicesSearch='';cw.servicesData=null;
@@ -148,7 +156,7 @@ export const CONNECTED_APPS_JS = String.raw`
       var cw=cwEnsure(),request=(cw.requests||[]).find(function(item){return item.id===button.getAttribute('data-cwconnectrequest');});
       if(!request||!request.appConnection||button.disabled)return;button.disabled=true;
       // A mailbox has no sign-in page: the Connect button opens the mailbox form instead.
-      if(request.appConnection.service==='mail'){cwEnsure().mailFormOpen=true;cwOpenConnections(request.agentId);return;}
+      if(request.appConnection.service==='mail'){cwOpenMailForm(request.agentId);return;}
       var signIn=cwPrepareAppSignIn();
       try{
         var result=await api('/api/connected-apps/connect',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({agentId:request.agentId,service:request.appConnection.service,requestId:request.id})});
@@ -383,7 +391,7 @@ export const CONNECTED_APPS_JS = String.raw`
   }
   function cwBindServiceActions(content,agentId){
     content.querySelectorAll('[data-cwneedagent]').forEach(function(button){button.onclick=function(){var select=$('cwServicesAgent');if(select&&select.options&&select.options.length>1){toast('Select a teammate from the dropdown above first.');if(typeof select.focus==='function')select.focus();}else{toast('Create a Cowork teammate first to connect apps for them.');}};});
-    content.querySelectorAll('[data-cwconnect]').forEach(function(button){button.onclick=async function(){if(button.disabled)return;var service=button.getAttribute('data-cwconnect');if(service==='mail'){cwEnsure().mailFormOpen=true;cwOpenConnections(agentId);return;}button.disabled=true;var signIn=cwPrepareAppSignIn(),startedAt=Date.now();var cw=cwEnsure(),beforeIds=((cw.servicesData&&cw.servicesData.availableAccounts)||[]).map(function(a){return a.id;});try{var result=await api('/api/connected-apps/connect',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({agentId:agentId,service:service})});if(!cw.connectionsOpen||cw.connectionsAgentId!==agentId){signIn.cancel();return;}var authUrl=result.url||result.redirectUrl;if(!authUrl&&result.accountId){signIn.cancel();toast('Account connected for this teammate.');cwLoadServices(cw.servicesSearch||'',false);return;}var opened=await signIn.open(authUrl),url=new URL(authUrl);cw.serviceSignIn={agentId:agentId,service:service,accountId:result.accountId||'',beforeIds:beforeIds,url:url.href,expiresAt:startedAt+600000};cwRenderServices();cwWatchServiceSignIn();toast(opened?'Finish sign-in in your browser. This page updates automatically.':'Use Continue sign-in to open your browser.');}catch(e){signIn.cancel();cwAppSignInError(e,agentId);}finally{button.disabled=false;}};});
+    content.querySelectorAll('[data-cwconnect]').forEach(function(button){button.onclick=async function(){if(button.disabled)return;var service=button.getAttribute('data-cwconnect');if(service==='mail'){cwOpenMailForm(agentId);return;}button.disabled=true;var signIn=cwPrepareAppSignIn(),startedAt=Date.now();var cw=cwEnsure(),beforeIds=((cw.servicesData&&cw.servicesData.availableAccounts)||[]).map(function(a){return a.id;});try{var result=await api('/api/connected-apps/connect',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({agentId:agentId,service:service})});if(!cw.connectionsOpen||cw.connectionsAgentId!==agentId){signIn.cancel();return;}var authUrl=result.url||result.redirectUrl;if(!authUrl&&result.accountId){signIn.cancel();toast('Account connected for this teammate.');cwLoadServices(cw.servicesSearch||'',false);return;}var opened=await signIn.open(authUrl),url=new URL(authUrl);cw.serviceSignIn={agentId:agentId,service:service,accountId:result.accountId||'',beforeIds:beforeIds,url:url.href,expiresAt:startedAt+600000};cwRenderServices();cwWatchServiceSignIn();toast(opened?'Finish sign-in in your browser. This page updates automatically.':'Use Continue sign-in to open your browser.');}catch(e){signIn.cancel();cwAppSignInError(e,agentId);}finally{button.disabled=false;}};});
     content.querySelectorAll('[data-cwassignapp]').forEach(function(button){button.onclick=async function(){if(button.disabled)return;button.disabled=true;try{await api('/api/connected-apps/assign',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({agentId:agentId,accountId:button.getAttribute('data-cwassignapp')})});cwLoadServices(cwEnsure().servicesSearch||'',false);}catch(e){toast('Could not assign this account. Try again.',true);button.disabled=false;}};});
     content.querySelectorAll('[data-cwdisconnect]').forEach(function(button){button.onclick=async function(){if(button.disabled)return;button.disabled=true;try{await api('/api/connected-apps/disconnect',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({agentId:agentId,accountId:button.getAttribute('data-cwdisconnect')})});cwLoadServices(cwEnsure().servicesSearch||'',false);}catch(e){toast('Could not remove this teammate’s access. Try again.',true);button.disabled=false;}};});
   }

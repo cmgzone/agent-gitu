@@ -23,6 +23,7 @@ import {DesktopAgentBar} from './views/DesktopAgentBar';
 import {EditAgentDialog} from './views/EditAgentDialog';
 import {InboxView} from './views/InboxView';
 import {SettingsConsoleView} from './views/SettingsConsoleView';
+import {UpdatePrompt} from './components/UpdatePrompt';
 import {A2uiPortalHost, useA2uiPortalTargets} from './a2ui/A2uiPortalHost';
 
 export interface GituAstryxApi {
@@ -290,7 +291,9 @@ function AstryxApp() {
     // saved light choice was still in storage.
     return (
       <Theme theme={themes[defaultThemeSlug]} mode={themeMode}>
-        {null}
+        <LayerProvider>
+          <UpdatePrompt />
+        </LayerProvider>
       </Theme>
     );
   }
@@ -481,6 +484,7 @@ function AstryxApp() {
           />
         ) : null}
         <A2uiPortalHost targets={a2uiTargets} />
+        <UpdatePrompt />
       </LayerProvider>
     </Theme>
   );

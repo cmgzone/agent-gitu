@@ -6,6 +6,7 @@ import { connectedAppsRoutes } from './routes/connected-apps.js';
 import http from 'node:http';
 import { logger, errorMetadata } from './logger.js';
 import { healthRoute } from './routes/health.js';
+import { updateRoute } from './routes/update.js';
 import { executeCoworkTool } from '../cowork/tools.js';
 import { ServerBrowser, ServerBrowserUnavailableError, SERVER_BROWSER_SETUP } from '../browser/server-browser.js';
 import { serverBrowserView } from '../browser/server-view.js';
@@ -9836,6 +9837,8 @@ export class GituServer {
     if (await this.workspaceGit.route(req, res)) return;
 
     if (healthRoute(req, res, path)) return;
+
+    if (await updateRoute(req, res, url)) return;
 
     if (path === '/auth/google/callback' && method === 'GET') {
       const ok = await this.googleSignIn.callbackResult(url.searchParams);

@@ -72,6 +72,15 @@ function isLockHeld(lockPath) {
   }
 }
 
+/**
+ * An asar archive is a file, not a folder. Windows cannot start a process with
+ * its working folder inside app.asar and fails with ENOENT, so the engine starts
+ * from the real resources folder that holds the archive.
+ */
+function engineSpawnCwd(appRoot) {
+  return /[\\/]app\.asar$/.test(appRoot) ? path.dirname(appRoot) : appRoot;
+}
+
 function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
 }
@@ -124,10 +133,11 @@ async function connectEngine({ appRoot, executablePath = process.execPath, env =
     } else if (!launched) {
       fs.mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
       const output = fs.openSync(paths.log, 'a', 0o600);
+      const engineScript = path.join(appRoot, 'desktop', 'engine-host.cjs');
       let child;
       try {
-        child = spawn(executablePath, [path.join(appRoot, 'desktop', 'engine-host.cjs')], {
-          cwd: appRoot, detached: true, windowsHide: true,
+        child = spawn(executablePath, [engineScript], {
+          cwd: engineSpawnCwd(appRoot), detached: true, windowsHide: true,
           env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', output, output],
         });
       } finally { fs.closeSync(output); }
@@ -210,4 +220,4 @@ class EngineConnection {
   }
 }
 
-module.exports = { enginePaths, readDescriptor, controlRequest, connectEngine, EngineConnection, alive };
+module.exports = { enginePaths, engineSpawnCwd, readDescriptor, controlRequest, connectEngine, EngineConnection, alive };

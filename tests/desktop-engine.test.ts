@@ -3,11 +3,12 @@ import { createRequire } from 'node:module';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const { createEngineControl, PROTOCOL } = require('../desktop/engine-control.cjs');
-const { EngineConnection, connectEngine, controlRequest, enginePaths } = require('../desktop/engine-client.cjs');
+const { EngineConnection, connectEngine, controlRequest, enginePaths, engineSpawnCwd } = require('../desktop/engine-client.cjs');
 const controls: { close(): Promise<void> }[] = [];
 const connections: { disconnect(): void }[] = [];
 const directories: string[] = [];
@@ -30,6 +31,26 @@ async function fixture(onStop = vi.fn(async () => {})) {
 }
 
 describe('independent desktop engine boundary', () => {
+  it('starts the engine from the real resources folder, not from inside app.asar', async () => {
+    const resources = mkdtempSync(path.join(tmpdir(), 'gitu-asar-cwd-'));
+    directories.push(resources);
+    const asarRoot = path.join(resources, 'app.asar');
+    const script = path.join(asarRoot, 'desktop', 'engine-host.cjs');
+    mkdirSync(path.dirname(script), { recursive: true });
+    writeFileSync(script, 'process.exit(0);');
+
+    expect(engineSpawnCwd(asarRoot)).toBe(resources);
+    expect(engineSpawnCwd(path.join(resources, 'app'))).toBe(path.join(resources, 'app'));
+
+    // The chosen folder is a real folder, so Windows can start the engine there.
+    const code = await new Promise<number | null>((resolve, reject) => {
+      const child = spawn(process.execPath, [script], { cwd: engineSpawnCwd(asarRoot), stdio: 'ignore' });
+      child.once('error', reject);
+      child.once('exit', (exitCode) => resolve(exitCode));
+    });
+    expect(code).toBe(0);
+  });
+
   it('allows Quit after the engine has already exited without waiting for an unreachable shutdown endpoint', async () => {
     const f = await fixture();
     const kill = vi.spyOn(process, 'kill').mockImplementationOnce(() => { throw Object.assign(new Error('already exited'), { code: 'ESRCH' }); });

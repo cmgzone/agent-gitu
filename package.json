@@ -1,6 +1,6 @@
 {
   "name": "agent-gitu",
-  "version": "0.4.15",
+  "version": "0.4.16",
   "description": "Agent Gitu: an autonomous engineering agent with project guard, task ledger, evidence gates, specialist sub-agents, in-app browser and an animated voxel mascot",
   "type": "module",
   "main": "desktop/main.cjs",
@@ -47,7 +47,6 @@
   "build": {
     "appId": "dev.agentgitu.desktop",
     "productName": "Agent Gitu",
-    "electronDist": "node_modules/electron/dist",
     "asar": true,
     "extraResources": [
       {
@@ -111,6 +110,25 @@
           ]
         }
       ]
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "Development",
+      "icon": "assets/agent-gitu-icon.png",
+      "artifactName": "Agent-Gitu-${version}-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,

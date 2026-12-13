@@ -794,7 +794,12 @@ namespace GituHostDesktop {
             if (dev > 42.0) return false;
           }
           SendMouseButton(MOUSEEVENTF_WHEEL, stepV);
-          if (i + 1 < steps) Thread.Sleep(22);
+          if (i + 1 < steps) {
+            // Momentum-style cadence: notches fire quickly, then settle out,
+            // so the page glides instead of stepping at a constant rate.
+            double p = steps > 1 ? i / (double)(steps - 1) : 1.0;
+            Thread.Sleep(smooth ? (int)Math.Round(10.0 + 20.0 * p) : 22);
+          }
         }
         for (int j = 0; j < stepsX; j++) {
           if (smooth && (j > 0 || steps > 0)) {
@@ -804,7 +809,10 @@ namespace GituHostDesktop {
             if (dev > 42.0) return false;
           }
           SendMouseButton(MOUSEEVENTF_HWHEEL, stepH);
-          if (j + 1 < stepsX) Thread.Sleep(22);
+          if (j + 1 < stepsX) {
+            double p = stepsX > 1 ? j / (double)(stepsX - 1) : 1.0;
+            Thread.Sleep(smooth ? (int)Math.Round(10.0 + 20.0 * p) : 22);
+          }
         }
       } finally {
         timeEndPeriod(1);
@@ -866,6 +874,28 @@ namespace GituHostDesktop {
       }
     }
 
+    static INPUT VkInput(ushort vk, bool keyUp) {
+      return new INPUT {
+        type = INPUT_KEYBOARD,
+        u = new InputUnion {
+          ki = new KEYBDINPUT {
+            wVk = vk,
+            wScan = 0,
+            dwFlags = (keyUp ? KEYEVENTF_KEYUP : 0) | (IsExtendedVk(vk) ? KEYEVENTF_EXTENDEDKEY : 0),
+            time = 0,
+            dwExtraInfo = IntPtr.Zero
+          }
+        }
+      };
+    }
+
+    static void TapVk(ushort vk) {
+      INPUT[] pair = new INPUT[2];
+      pair[0] = VkInput(vk, false);
+      pair[1] = VkInput(vk, true);
+      SendInput(2, pair, Marshal.SizeOf(typeof(INPUT)));
+    }
+
     public static void SendKeyCombo(string combo) {
       if (string.IsNullOrWhiteSpace(combo)) throw new Exception("Key combination is required.");
       string[] parts = combo.Split(new char[] { '+' }, StringSplitOptions.RemoveEmptyEntries);
@@ -875,58 +905,71 @@ namespace GituHostDesktop {
         if (vk == 0) throw new Exception("Unsupported key token: " + part);
         vks.Add(vk);
       }
-      var inputs = new List<INPUT>();
-      foreach (ushort vk in vks) {
-        inputs.Add(new INPUT {
-          type = INPUT_KEYBOARD,
-          u = new InputUnion {
-            ki = new KEYBDINPUT {
-              wVk = vk, wScan = 0, dwFlags = IsExtendedVk(vk) ? KEYEVENTF_EXTENDEDKEY : 0, time = 0, dwExtraInfo = IntPtr.Zero
-            }
-          }
-        });
+      INPUT[] downs = new INPUT[vks.Count];
+      INPUT[] ups = new INPUT[vks.Count];
+      for (int i = 0; i < vks.Count; i++) {
+        downs[i] = VkInput(vks[i], false);
+        ups[vks.Count - 1 - i] = VkInput(vks[i], true);
       }
-      for (int i = vks.Count - 1; i >= 0; i--) {
-        ushort vk = vks[i];
-        inputs.Add(new INPUT {
-          type = INPUT_KEYBOARD,
-          u = new InputUnion {
-            ki = new KEYBDINPUT {
-              wVk = vk, wScan = 0, dwFlags = KEYEVENTF_KEYUP | (IsExtendedVk(vk) ? KEYEVENTF_EXTENDEDKEY : 0), time = 0, dwExtraInfo = IntPtr.Zero
-            }
-          }
-        });
-      }
-      SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+      // Hold the chord briefly so apps and games register the combination;
+      // an instantaneous down+up is often swallowed.
+      SendInput((uint)downs.Length, downs, Marshal.SizeOf(typeof(INPUT)));
+      Thread.Sleep(18);
+      SendInput((uint)ups.Length, ups, Marshal.SizeOf(typeof(INPUT)));
     }
 
     public static void TypeUnicodeText(string text) {
       if (string.IsNullOrEmpty(text)) return;
-      var list = new List<INPUT>();
-      for (int i = 0; i < text.Length; i++) {
-        char ch = text[i];
-        if (ch == '\r') continue;
-        if (ch == '\n') {
-          list.Add(new INPUT { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = 0x0D } } });
-          list.Add(new INPUT { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = 0x0D, dwFlags = KEYEVENTF_KEYUP } } });
-          continue;
+      // Visible, human-like typing: every character is its own SendInput with
+      // a short pause, so the user actually watches the text appear. The pause
+      // is budgeted: ~12 ms/char for short text, compressed for long text so a
+      // pasted paragraph never takes several seconds (total overhead <= ~1.5 s).
+      double budgetMs = Math.Min(1500.0, text.Length * 12.0);
+      double baseDelay = text.Length > 0 ? budgetMs / text.Length : 0.0;
+      Random rng = new Random();
+      timeBeginPeriod(1);
+      try {
+        for (int i = 0; i < text.Length; i++) {
+          char ch = text[i];
+          if (ch == '\r') continue;
+          int delay = (int)Math.Round(baseDelay * (0.7 + rng.NextDouble() * 0.6));
+          if (ch == '\n') {
+            TapVk(0x0D);
+            Thread.Sleep(delay + 30);
+            continue;
+          }
+          if (ch == '\t') {
+            TapVk(0x09);
+            Thread.Sleep(delay + 15);
+            continue;
+          }
+          // Keep surrogate pairs (emoji, rare scripts) in one event pair.
+          int units = (char.IsHighSurrogate(ch) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1])) ? 2 : 1;
+          INPUT[] pair = new INPUT[units * 2];
+          for (int u = 0; u < units; u++) {
+            char c = text[i + u];
+            pair[u * 2] = new INPUT {
+              type = INPUT_KEYBOARD,
+              u = new InputUnion {
+                ki = new KEYBDINPUT { wVk = 0, wScan = (ushort)c, dwFlags = KEYEVENTF_UNICODE, time = 0, dwExtraInfo = IntPtr.Zero }
+              }
+            };
+            pair[u * 2 + 1] = new INPUT {
+              type = INPUT_KEYBOARD,
+              u = new InputUnion {
+                ki = new KEYBDINPUT { wVk = 0, wScan = (ushort)c, dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, time = 0, dwExtraInfo = IntPtr.Zero }
+              }
+            };
+          }
+          SendInput((uint)pair.Length, pair, Marshal.SizeOf(typeof(INPUT)));
+          i += units - 1;
+          // Slightly longer beats after spaces and sentence punctuation.
+          if (ch == ' ') delay += rng.Next(4, 14);
+          else if (ch == '.' || ch == ',' || ch == ';' || ch == ':' || ch == '?' || ch == '!') delay += rng.Next(14, 34);
+          if (delay > 0) Thread.Sleep(delay);
         }
-        if (ch == '\t') {
-          list.Add(new INPUT { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = 0x09 } } });
-          list.Add(new INPUT { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = 0x09, dwFlags = KEYEVENTF_KEYUP } } });
-          continue;
-        }
-        list.Add(new INPUT {
-          type = INPUT_KEYBOARD,
-          u = new InputUnion { ki = new KEYBDINPUT { wVk = 0, wScan = (ushort)ch, dwFlags = KEYEVENTF_UNICODE } }
-        });
-        list.Add(new INPUT {
-          type = INPUT_KEYBOARD,
-          u = new InputUnion { ki = new KEYBDINPUT { wVk = 0, wScan = (ushort)ch, dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } }
-        });
-      }
-      if (list.Count > 0) {
-        SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+      } finally {
+        timeEndPeriod(1);
       }
     }
 

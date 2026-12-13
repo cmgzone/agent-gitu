@@ -490,15 +490,33 @@ const VISION_PATTERNS: RegExp[] = [
 
 const TEXT_ONLY_PATTERNS: RegExp[] = [/coder/, /codex/, /deepseek/];
 
+/**
+ * PikRouter serves plain-text models behind an OpenAI-compatible gateway that
+ * rejects image input, so image delivery there is opt-in per model family.
+ * These families are explicitly multimodal upstream (SubQ Savant accepts
+ * image/png, image/jpeg and image/webp). Matched case-insensitively against
+ * the model id; the picker, the run-time gate and the pi registration all use
+ * this one list so they can never disagree.
+ */
+const PIKROUTER_VISION_MODEL_RE = /\bvl\b|vision|subq/i;
+
+/** Whether a PikRouter-served model is explicitly multimodal by name. */
+export function pikRouterModelVision(model: string): boolean {
+  return PIKROUTER_VISION_MODEL_RE.test(model);
+}
+
 /** Live image-input capability from a models.dev-style model entry. */
 function catalogModelVision(model: Record<string, unknown>): boolean | undefined {
   if (model['visual'] === true) return true;
   const modality = isRecord(model['modality']) ? model['modality'] : {};
+  const modalities = isRecord(model['modalities']) ? model['modalities'] : {};
   const inputs = Array.isArray(modality['input'])
     ? modality['input']
-    : Array.isArray(model['input'])
-      ? model['input']
-      : [];
+    : Array.isArray(modalities['input'])
+      ? modalities['input']
+      : Array.isArray(model['input'])
+        ? model['input']
+        : [];
   const hasImage = inputs.some((v) => typeof v === 'string' && /image/i.test(v));
   if (hasImage) return true;
   // Explicitly text-only modality is authoritative too: a model whose input
@@ -702,6 +720,7 @@ function finiteNumber(value: unknown): number | undefined {
  * and future providers:
  *  - OpenRouter / OpenAI:  { architecture: { modality: "text+image->text" } }
  *  - OpenAI-compatible:    { input_modalities: ["text","image"] }
+ *  - OpenCode / OpenAI-ish:{ modalities: { input: ["text","image/png"] } }
  *  - models.dev:           { visual: true } or { modality: { input: [...] } }
  *  - DashScope/ChatGLM-ish:{ capabilities: { support_vision: true } }
  * Returns undefined when the entry publishes no usable modality signal.
@@ -733,13 +752,18 @@ export function modelVisionFromRaw(raw: Record<string, unknown>): boolean | unde
     if (inputSide) return false;
   }
 
-  // models.dev style: modality.input array.
+  // Catalog style: modality.input (models.dev) or modalities.input (OpenCode
+  // and OpenAI-style listings, whose entries are concrete MIME types such as
+  // "image/png"). Both describe what the model accepts as INPUT.
   const modality = isRecord(raw['modality']) ? raw['modality'] : {};
+  const modalities = isRecord(raw['modalities']) ? raw['modalities'] : {};
   const modalityInputs = Array.isArray(modality['input'])
     ? modality['input']
-    : Array.isArray(raw['input'])
-      ? raw['input']
-      : [];
+    : Array.isArray(modalities['input'])
+      ? modalities['input']
+      : Array.isArray(raw['input'])
+        ? raw['input']
+        : [];
   if (modalityInputs.length > 0) {
     const hasImage = modalityInputs.some((v) => typeof v === 'string' && /image/i.test(v));
     if (hasImage) return true;
@@ -952,12 +976,12 @@ export async function resolveImageSupport(opts: {
     if (vision !== undefined) return vision;
   }
   // PikRouter text endpoints/models (such as DeepSeek) do not accept image inputs.
-  // Only explicitly vision-capable models (e.g. with explicit catalog vision: true or /vl|vision/ in name) accept images.
+  // Only explicitly vision-capable models (e.g. with explicit catalog vision: true,
+  // a /vl|vision/ name, or the SubQ family) accept images.
   if (providerId === 'pikrouter' || (baseUrl && /pikrouter|pikprovider|(?:^|\/\/)(?:www\.)?pikpam\.com(?:\/|$)/i.test(baseUrl))) {
     const meta = modelMetadataFor(opts.catalog, providerId ?? 'pikrouter', opts.model ?? '');
     if (meta?.vision !== undefined) return meta.vision;
-    const m = (opts.model ?? '').toLowerCase();
-    return /\bvl\b/.test(m) || /vision/.test(m);
+    return pikRouterModelVision(opts.model ?? '');
   }
   return resolveSupportedImages(opts.catalog, providerId ?? '', opts.model ?? '');
 }
@@ -1018,7 +1042,7 @@ function piRuntimeFor(
       modelId: model,
       vision:
         providerId === 'pikrouter' || /pikrouter|pikprovider|(?:^|\/\/)(?:www\.)?pikpam\.com(?:\/|$)/i.test(baseUrl)
-          ? false
+          ? pikRouterModelVision(model)
           : resolveSupportedImages(
               peekModelCatalog(),
               providerId,

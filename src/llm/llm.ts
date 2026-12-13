@@ -767,9 +767,23 @@ export class OpenAiCompatClient implements LlmClient {
     const nativeResult = message.role === 'tool' && message.toolCallId && nativeCallIds.has(message.toolCallId);
     const callsAsText = message.toolCalls && !nativeCalls
       ? message.toolCalls.map(call => `<tool>${JSON.stringify({ name: call.name, params: call.arguments })}</tool>`).join('\n') : '';
+    const textContent = (content: LlmMessage['content']): string =>
+      typeof content === 'string' || content == null
+        ? (content ?? '')
+        : content.map(p => p.type === 'text' ? p.text : '').join('\n');
+    // Image parts must stay on the wire as OpenAI-style content arrays; flattening
+    // them to '' silently drops a screenshot the model was told to look at.
+    const wireContent = (): string | Record<string, unknown>[] => {
+      if (message.role !== 'user' || !Array.isArray(message.content)) return textContent(message.content);
+      const parts: Record<string, unknown>[] = message.content.map(p =>
+        p.type === 'text'
+          ? { type: 'text', text: p.text }
+          : { type: 'image_url', image_url: { url: p.image_url.url } });
+      return parts.some(p => p['type'] === 'image_url') ? parts : textContent(message.content);
+    };
     const wire: Record<string, unknown> = {
       role: message.role === 'tool' && !nativeResult ? 'user' : message.role,
-      content: callsAsText ? `${typeof (message.content ?? '') === 'string' ? (message.content ?? '') : Array.isArray(message.content) ? message.content.map(p => p.type === 'text' ? p.text : '').join('\n') : ''}\n${callsAsText}` : (Array.isArray(message.content) ? message.content.map(p => p.type === 'text' ? p.text : '').join('\n') : (message.content ?? '')),
+      content: callsAsText ? `${textContent(message.content)}\n${callsAsText}` : wireContent(),
     };
     if (nativeCalls) wire['tool_calls'] = message.toolCalls!.map(call => ({ id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.arguments) } }));
     if (nativeResult) wire['tool_call_id'] = message.toolCallId;

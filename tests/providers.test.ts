@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { PROVIDERS, ProviderError, cachedLiveModels, clearLiveModelsCache, modelCapabilityTier, fetchLiveModels, fetchModelCatalog, freeModelFallback, isFreeModel, liveModelVision, modelMetadataFor, modelSupportsImages, parseModelCatalog, resolveImageSupport, resolveLlm, resolveSupportedImages } from '../src/llm/providers.js';
+import { PROVIDERS, ProviderError, cachedLiveModels, clearLiveModelsCache, modelCapabilityTier, fetchLiveModels, fetchModelCatalog, freeModelFallback, isFreeModel, liveModelVision, modelMetadataFor, modelSupportsImages, modelVisionFromRaw, parseModelCatalog, resolveImageSupport, resolveLlm, resolveSupportedImages } from '../src/llm/providers.js';
 import { sanitizeCustomProviders } from '../src/workspace/home.js';
 
 const WS_URL = 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1';
@@ -459,6 +459,7 @@ describe('modelSupportsImages', () => {
       'future-provider-xyz': {
         models: {
           'by-modality': { limit: { context: 128000 }, modality: { input: ['text', 'image'], output: ['text'] } },
+          'by-modalities-mime': { limit: { context: 128000 }, modalities: { input: ['text', 'image/png', 'application/pdf'], output: ['text'] } },
           'by-visual-flag': { limit: { context: 128000 }, visual: true },
           'text-only': { limit: { context: 32000 }, modality: { input: ['text'], output: ['text'] } },
           'no-modality': { limit: { context: 32000 } },
@@ -467,9 +468,24 @@ describe('modelSupportsImages', () => {
     };
     const catalog = parseModelCatalog(raw);
     expect(catalog.get('future-provider-xyz')?.get('by-modality')?.vision).toBe(true);
+    expect(catalog.get('future-provider-xyz')?.get('by-modalities-mime')?.vision).toBe(true);
     expect(catalog.get('future-provider-xyz')?.get('by-visual-flag')?.vision).toBe(true);
     expect(catalog.get('future-provider-xyz')?.get('text-only')?.vision).toBe(false);
     expect(catalog.get('future-provider-xyz')?.get('no-modality')?.vision).toBeUndefined();
+  });
+
+  it('reads image input from the live OpenCode-style modalities field', () => {
+    // The opencode /models endpoint publishes concrete MIME types under
+    // modalities.input (plural) - the SubQ Savant entry lists image/png,
+    // image/jpeg and image/webp. That must count as vision input.
+    expect(
+      modelVisionFromRaw({
+        id: 'subq-savant-1.4-free',
+        modalities: { input: ['text', 'image/png', 'image/jpeg', 'image/webp', 'application/pdf'], output: ['text'] },
+      }),
+    ).toBe(true);
+    expect(modelVisionFromRaw({ id: 'text-only', modalities: { input: ['text'], output: ['text'] } })).toBe(false);
+    expect(modelVisionFromRaw({ id: 'no-modalities' })).toBeUndefined();
   });
 
   it('keeps vision-only catalog entries that carry no numeric limits or prices', () => {
@@ -566,6 +582,19 @@ describe('resolveImageSupport — run-time gate must match what the picker showe
         env: { HERMES_API_KEY: 'sk-x', HERMES_BASE_URL: 'https://custom.test/v1' },
       }),
     ).toBe(true);
+  });
+
+  it('lets SubQ through the PikRouter text-only gate but keeps text models out', async () => {
+    // PikRouter's gateway rejects images for plain text models; SubQ Savant is
+    // multimodal upstream. The run-time gate shares the picker's family list.
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ data: [{ id: 'subq-savant-1.4' }, { id: 'deepseek-v4-pro' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    const env = {};
+    expect(await resolveImageSupport({ providerId: 'pikrouter', model: 'subq-savant-1.4', env })).toBe(true);
+    expect(await resolveImageSupport({ providerId: 'pikrouter', model: 'deepseek-v4-pro', env })).toBe(false);
   });
 
   it('caches endpoint misses briefly so chat turns do not re-hit dead endpoints', async () => {

@@ -122,7 +122,7 @@ export function piProviderConfig(target: PiModelTarget): PiProviderConfig {
         id: target.modelId,
         name: target.modelId,
         reasoning: target.reasoning ?? true,
-        input: isPikRouter ? ['text'] : target.vision ? ['text', 'image'] : ['text'],
+        input: target.vision ? ['text', 'image'] : ['text'],
         ...(isDeepSeekStyle
           ? {
               thinkingLevelMap: {

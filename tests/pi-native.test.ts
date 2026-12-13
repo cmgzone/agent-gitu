@@ -359,6 +359,15 @@ describe('pi mapping helpers', () => {
     expect(piProviderConfig({ providerId: 'gitu-deepseek', baseUrl: 'https://api.deepseek.com', apiKey: 'k', modelId: 'm' }).models![0]!.input).toEqual(['text']);
   });
 
+  it('registers image input for a vision target even behind PikRouter', () => {
+    const base = { providerId: 'gitu-pikrouter', baseUrl: 'https://pikpam.com/api', apiKey: 'k' };
+    // SubQ Savant is multimodal upstream, so its target carries vision:true and
+    // pi must advertise image input instead of the blanket PikRouter text-only list.
+    expect(piProviderConfig({ ...base, modelId: 'subq-savant-1.4', vision: true }).models![0]!.input).toEqual(['text', 'image']);
+    // Plain text models behind the same gateway stay text-only.
+    expect(piProviderConfig({ ...base, modelId: 'deepseek-v4-pro', vision: false }).models![0]!.input).toEqual(['text']);
+  });
+
   it('converts a refused or image-bearing tool result without inventing content', () => {
     expect(toToolResult({ success: false, contentItems: [{ type: 'inputText', text: 'refused' }] })).toEqual({
       content: [{ type: 'text', text: 'refused' }],

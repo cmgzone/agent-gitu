@@ -1,7 +1,7 @@
 import { OpenAiCompatClient, type LlmClient } from './llm.js';
 import { mergedEnv, setStoredKey } from './keys.js';
 import { PiNativeRuntime, type PiModelTarget } from './pi-native.js';
-import { modelMetadataFor, peekCachedLiveModels, pickLiveDefaultModel, peekModelCatalog, PROVIDERS } from './providers.js';
+import { modelMetadataFor, peekCachedLiveModels, pickLiveDefaultModel, peekModelCatalog, pikRouterModelVision, PROVIDERS } from './providers.js';
 import { selectedRuntime } from './runtime-mode.js';
 import { ensureGituHome } from '../workspace/home.js';
 
@@ -221,7 +221,9 @@ export function pikRouterPiTarget(
     baseUrl,
     apiKey,
     modelId: model,
-    vision: false,
+    // SubQ Savant (and other explicitly multimodal families) accept images even
+    // through PikRouter; plain text models stay text-only.
+    vision: pikRouterModelVision(model),
     contextWindow: opts.contextWindow ?? modelMetadataFor(peekModelCatalog(), 'pikrouter', model)?.contextTokens,
   };
 }

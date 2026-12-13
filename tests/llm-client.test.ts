@@ -38,6 +38,26 @@ describe('OpenAiCompatClient retry behavior', () => {
   const client = () => new OpenAiCompatClient({ apiKey: 'sk-x', baseUrl: 'https://example.test/v1', model: 'm' });
   const msg = [{ role: 'user' as const, content: 'hi' }];
 
+  it('keeps user image parts on the wire instead of flattening them to empty text', async () => {
+    mockFetch(async (_url, init) => {
+      const messages = JSON.parse(String(init?.body)).messages;
+      expect(messages[0].content).toEqual([
+        { type: 'text', text: 'What is in this screenshot?' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+      ]);
+      return jsonResponse({ choices: [{ message: { content: 'A cat.' } }] });
+    });
+    await client().complete([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'What is in this screenshot?' },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+        ],
+      },
+    ]);
+  });
+
   it('replays native tool calls and matching results with their IDs and reasoning', async () => {
     mockFetch(async (_url, init) => {
       expect(JSON.parse(String(init?.body)).messages).toEqual([

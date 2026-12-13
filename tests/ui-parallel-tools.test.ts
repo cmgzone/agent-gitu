@@ -55,6 +55,7 @@ class Element {
     if (name === 'class') this.className = value;
   }
   getAttribute(name: string) { return this.attributes[name] || null; }
+  removeAttribute(name: string) { delete this.attributes[name]; }
   addEventListener(event: string, listener: () => void) { this.listeners[event] = listener; }
   appendChild(child: Element) {
     if (child.parent) child.parent.children = child.parent.children.filter(existing => existing !== child);
@@ -110,7 +111,7 @@ function renderer() {
     esc: (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
   });
   const functions = ['toolKind', 'humanToolSummary', 'splitSummary', 'splitReason', 'publicThinkingStatus', 'workingTextFor', 'syncWorkingActivity',
-    'toolActivityGroupForRow', 'toolActivityHint', 'refreshToolActivityGroup', 'sealToolActivityGroup',
+    'toolActivityGroupForRow', 'toolActivityHint', 'toolActivityChangeStats', 'refreshToolActivityGroup', 'sealToolActivityGroup',
     'createToolActivityGroup', 'ensureToolActivityGroup', 'followActiveToolActivity', 'toolActivityBoundary', 'appendEvent',
     'normalizeToolKey', 'activeToolRows', 'findToolRow',
     // Tool-lifecycle matching was hoisted out of appendEvent so the typed

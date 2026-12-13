@@ -1,10 +1,13 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   HostDesktopManager,
+  assertHostWorkerPath,
   detectMouseHijack,
+  hostDesktopWorkerPath,
   isPointInBounds,
   isSensitiveWindow,
   mapImagePointToScreen,
@@ -508,5 +511,31 @@ describe('HostDesktop helpers & safety manager', () => {
     expect(html).toContain('data-embed="dock-voice"');
     expect(html).toContain('/vendor/livekit-client.js');
     expect(html).toContain('/api/voice/calls');
+  });
+
+  it('resolves the desktop worker outside app.asar when packaged, with a dev fallback', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'host-worker-path-'));
+    const importMetaUrl = pathToFileURL(path.join(root, 'app', 'dist', 'cowork', 'host-desktop.js')).href;
+    const resources = path.join(root, 'resources');
+    const packagedWorker = path.join(resources, 'host-desktop', 'win-worker.ps1');
+
+    // Dev (or unpacked copy absent): fall back to the source-tree asset next to the module.
+    expect(hostDesktopWorkerPath(importMetaUrl, resources)).toBe(
+      path.join(root, 'app', 'assets', 'host-desktop', 'win-worker.ps1'),
+    );
+
+    // Packaged: prefer the extraResources copy that PowerShell can actually execute.
+    mkdirSync(path.dirname(packagedWorker), { recursive: true });
+    writeFileSync(packagedWorker, '# worker');
+    expect(hostDesktopWorkerPath(importMetaUrl, resources)).toBe(packagedWorker);
+  });
+
+  it('rejects asar-packed or missing desktop worker scripts with a clear error', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'host-worker-guard-'));
+    const real = path.join(dir, 'win-worker.ps1');
+    writeFileSync(real, '# worker');
+    expect(assertHostWorkerPath(real)).toBe(real);
+    expect(() => assertHostWorkerPath('C:\\app\\resources\\app.asar\\assets\\host-desktop\\win-worker.ps1')).toThrow(/asar archive/);
+    expect(() => assertHostWorkerPath(path.join(dir, 'missing.ps1'))).toThrow(/script missing/);
   });
 });

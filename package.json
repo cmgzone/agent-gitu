@@ -58,6 +58,13 @@
           "package-lock.json",
           "agent.mjs"
         ]
+      },
+      {
+        "from": "assets/host-desktop",
+        "to": "host-desktop",
+        "filter": [
+          "win-worker.ps1"
+        ]
       }
     ],
     "files": [

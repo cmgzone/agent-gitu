@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ComputerStatus } from './computer.js';
 import type { ToolResult } from '../types.js';
@@ -156,7 +157,33 @@ export interface HostDesktopBackend {
   dispose(): Promise<void>;
 }
 
-const DEFAULT_WORKER_PATH = fileURLToPath(new URL('../../assets/host-desktop/win-worker.ps1', import.meta.url));
+/**
+ * Resolve the PowerShell desktop worker, preferring the copy shipped outside app.asar.
+ * PowerShell cannot execute a script that lives inside an asar archive, so the packaged
+ * build ships assets/host-desktop via electron-builder extraResources (see package.json)
+ * and we resolve it through process.resourcesPath, mirroring voiceWorkerRoot.
+ */
+export function hostDesktopWorkerPath(
+  importMetaUrl: string = import.meta.url,
+  resourcesPath: string | undefined = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath,
+): string {
+  const source = fileURLToPath(new URL('../../assets/host-desktop/win-worker.ps1', importMetaUrl));
+  const bundled = resourcesPath ? path.join(resourcesPath, 'host-desktop', 'win-worker.ps1') : '';
+  return bundled && existsSync(bundled) ? bundled : source;
+}
+
+const DEFAULT_WORKER_PATH = hostDesktopWorkerPath();
+
+/** Reject worker paths PowerShell cannot launch: asar-packed scripts, or genuinely missing files. */
+export function assertHostWorkerPath(workerPath: string): string {
+  if (/\.asar([\\/]|$)/i.test(workerPath)) {
+    throw new Error(`Windows desktop helper script is inside an asar archive and cannot be executed by PowerShell: ${workerPath}`);
+  }
+  if (!existsSync(workerPath)) {
+    throw new Error(`Windows desktop helper script missing: ${workerPath}`);
+  }
+  return workerPath;
+}
 const SENSITIVE_PROCESS_RE = /^(consent|credentialuibroker|logonui|lockapp|1password|bitwarden|keepass|keepassxc|dashlane|lastpass|nordpass|enpass|roboform)$/i;
 const SENSITIVE_TITLE_RE = /(windows security|user account control|credential manager|enter network credentials|unlock vault|master password|security key)/i;
 
@@ -292,7 +319,7 @@ export class WindowsHostDesktopBackend implements HostDesktopBackend {
     if (this.disposed) throw new Error('Host desktop backend has been stopped.');
     if (!this.supported) throw new Error('Native laptop screen control requires Windows on this host.');
     if (this.child && !this.child.killed && this.child.exitCode === null) return this.child;
-    if (!existsSync(this.workerPath)) throw new Error(`Windows desktop helper script missing: ${this.workerPath}`);
+    assertHostWorkerPath(this.workerPath);
 
     const child = spawn(
       'powershell.exe',

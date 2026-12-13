@@ -225,6 +225,12 @@ describe('PikRouter integration', () => {
     );
     expect(target.providerId).toBe('gitu-pikrouter');
     expect(target.contextWindow).toBe(1_048_576);
+    // Plain text models stay text-only behind the PikRouter gateway...
+    expect(target.vision).toBe(false);
+    // ...but SubQ Savant is multimodal upstream and advertises image input.
+    const subq = pikRouterPiTarget({ contextWindow: 1_048_576 }, 'subq-savant-1.4', DEFAULT_PIKROUTER_BASE_URL, 'test-token');
+    expect(subq.vision).toBe(true);
+    expect(piProviderConfig(subq).models?.[0]?.input).toEqual(['text', 'image']);
     // The advertised 1M window is clamped to the budget pi must compact within.
     expect(piProviderConfig(target).models?.[0]?.contextWindow).toBe(PLATFORM_SAFETY_MAX_TOKENS);
   });
@@ -249,7 +255,19 @@ describe('PikRouter integration', () => {
       vision: true,
     });
     const model = piConfig.models?.[0];
-    expect(model?.input).toEqual(['text']);
+    // The PikRouter vision policy is decided when the target is built (plain
+    // text models resolve text-only, SubQ-style families resolve vision), so
+    // the registration trusts it: an image-capable target keeps image input.
+    expect(model?.input).toEqual(['text', 'image']);
+    expect(
+      piProviderConfig({
+        providerId: 'gitu-pikrouter',
+        baseUrl: DEFAULT_PIKROUTER_BASE_URL,
+        apiKey: 'test-token',
+        modelId: 'deepseek-chat',
+        vision: false,
+      }).models?.[0]?.input,
+    ).toEqual(['text']);
     expect(model?.thinkingLevelMap).toMatchObject({
       medium: 'high',
       high: 'high',

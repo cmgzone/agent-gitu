@@ -10,10 +10,18 @@ export function patchPiAi() {
 
   // 1. Ensure user content without images is sent as a string rather than an array of {type:"text", text}
   const needleUser = `params.push({\n                    role: "user",\n                    content,\n                });`;
+  // Any earlier patch form, with or without the reasoning-compat guard.
+  const oldPatchedUser = /const hasImages = (?:!compat\.requiresReasoningContentOnAssistantMessages && )?content\.some\(\(item\) => item\.type === "image_url"\);/;
+  // Image parts always stay on the wire. The reasoning-compat flag is set for
+  // DeepSeek-style gateways (including PikRouter) that also serve vision models;
+  // text-only models never carry image parts, so they still get a plain string.
   const replacementUser = `const hasImages = content.some((item) => item.type === "image_url");\n                params.push({\n                    role: "user",\n                    content: hasImages\n                        ? content\n                        : content.map((item) => item.text).join("\\n"),\n                });`;
 
   if (code.includes(needleUser)) {
     code = code.replace(needleUser, replacementUser);
+    modified = true;
+  } else if (oldPatchedUser.test(code)) {
+    code = code.replace(oldPatchedUser, `const hasImages = content.some((item) => item.type === "image_url");`);
     modified = true;
   }
 

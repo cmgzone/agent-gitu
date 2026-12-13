@@ -187,15 +187,20 @@ export function patchPiAiStringCompatibility(): void {
       let code = readFileSync(targetPath, 'utf8');
       let modified = false;
       const userUnpatchedRe = /params\.push\(\{\r?\n\s*role:\s*"user",\r?\n\s*content,\r?\n\s*\}\);/;
-      const userOldPatchedRe = /const hasImages = content\.some\(\(item\) => item\.type === "image_url"\);/;
-      const replacementUser = `const hasImages = !compat.requiresReasoningContentOnAssistantMessages && content.some((item) => item.type === "image_url");\n                params.push({\n                    role: "user",\n                    content: hasImages ? content : content.map((item) => item.text || "").filter(Boolean).join("\\n"),\n                });`;
+      // Any earlier patch form, with or without the reasoning-compat guard.
+      const userOldPatchedRe = /const hasImages = (?:!compat\.requiresReasoningContentOnAssistantMessages && )?content\.some\(\(item\) => item\.type === "image_url"\);/;
+      // Preserve image parts whenever they are present. The reasoning-compat flag
+      // must NOT flatten them: it is set for DeepSeek-style gateways (including
+      // PikRouter), which also serve vision models such as SubQ Savant. Text-only
+      // models never carry image parts, so their content stays a plain string.
+      const replacementUser = `const hasImages = content.some((item) => item.type === "image_url");\n                params.push({\n                    role: "user",\n                    content: hasImages ? content : content.map((item) => item.text || "").filter(Boolean).join("\\n"),\n                });`;
       if (userUnpatchedRe.test(code)) {
         code = code.replace(userUnpatchedRe, replacementUser);
         modified = true;
       } else if (userOldPatchedRe.test(code)) {
         code = code.replace(
           userOldPatchedRe,
-          `const hasImages = !compat.requiresReasoningContentOnAssistantMessages && content.some((item) => item.type === "image_url");`,
+          `const hasImages = content.some((item) => item.type === "image_url");`,
         );
         modified = true;
       }

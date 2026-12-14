@@ -445,9 +445,11 @@ describe('task ledger hardening — concurrent resume guard', () => {
   it('refuses a second holder, then succeeds once the lock is stale', () => {
     const dir = makeProject('lock-unit');
     const started = 1_000_000;
-    const first = acquireTaskLock({ repoRoot: dir, taskId: 'task-lock', runId: 'run-a', pid: 111, now: started });
+    // A real live PID: a made-up one may not exist on this machine, and the
+    // lock correctly treats a dead holder as abandoned.
+    const first = acquireTaskLock({ repoRoot: dir, taskId: 'task-lock', runId: 'run-a', pid: process.pid, now: started });
     expect(first.ok).toBe(true);
-    expect(readTaskLock(dir, 'task-lock')).toMatchObject({ runId: 'run-a', pid: 111 });
+    expect(readTaskLock(dir, 'task-lock')).toMatchObject({ runId: 'run-a', pid: process.pid });
 
     // A second resume, one minute later, is refused with an actionable message.
     const second = acquireTaskLock({ repoRoot: dir, taskId: 'task-lock', runId: 'run-b', pid: 222, now: started + 60_000 });
@@ -455,7 +457,7 @@ describe('task ledger hardening — concurrent resume guard', () => {
     if (!second.ok) {
       expect(second.refusal.held.runId).toBe('run-a');
       expect(second.refusal.message).toContain('already being resumed by run run-a');
-      expect(second.refusal.message).toContain('pid 111');
+      expect(second.refusal.message).toContain(`pid ${process.pid}`);
       expect(second.refusal.message).toContain('retry');
     }
     // The refused attempt did not touch the holder's lock.
@@ -486,7 +488,7 @@ describe('task ledger hardening — concurrent resume guard', () => {
     const taskId = ledger.data.taskId;
 
     // Another live run already holds this task.
-    const holder = acquireTaskLock({ repoRoot: path.resolve(dir), taskId, runId: 'run-holder', pid: 4321 });
+    const holder = acquireTaskLock({ repoRoot: path.resolve(dir), taskId, runId: 'run-holder', pid: process.pid });
     expect(holder.ok).toBe(true);
 
     new SessionStore().upsertSession({
@@ -509,7 +511,7 @@ describe('task ledger hardening — concurrent resume guard', () => {
     expect(blocked.status).toBe(409);
     const blockedBody = (await blocked.json()) as { error: string; taskLock: { runId: string; pid: number } };
     expect(blockedBody.error).toContain('already being resumed by run run-holder');
-    expect(blockedBody.taskLock).toMatchObject({ runId: 'run-holder', pid: 4321 });
+    expect(blockedBody.taskLock).toMatchObject({ runId: 'run-holder', pid: process.pid });
     // Nothing ran, and the ledger was not rewritten by the refused attempt.
     expect(TaskLedger.load(path.resolve(dir), taskId)?.data.status).toBe('intake');
     expect(readTaskLock(path.resolve(dir), taskId)?.runId).toBe('run-holder');
@@ -518,7 +520,7 @@ describe('task ledger hardening — concurrent resume guard', () => {
     const stale = Date.now() - TASK_LOCK_STALE_MS - 60_000;
     writeFileSync(
       taskLockPath(path.resolve(dir), taskId),
-      JSON.stringify({ taskId, runId: 'run-holder', pid: 4321, startedAt: new Date(stale).toISOString(), startedAtMs: stale, staleAfterMs: TASK_LOCK_STALE_MS }, null, 2),
+      JSON.stringify({ taskId, runId: 'run-holder', pid: process.pid, startedAt: new Date(stale).toISOString(), startedAtMs: stale, staleAfterMs: TASK_LOCK_STALE_MS }, null, 2),
     );
     const allowed = await fetch(`${base}/api/runs/run-contender/message`, {
       method: 'POST',

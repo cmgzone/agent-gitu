@@ -1501,18 +1501,6 @@ export class GituServer {
     }
   }
 
-  private loadRegistry() {
-    return this.db()
-      .listSessions()
-      .map((s) => ({
-        ...s,
-        // Hide legacy duplicates already persisted by older compaction runs;
-        // the source rows remain recoverable in the session database.
-        events: dedupeMemoryPatternEvents(this.db().eventsFor(s.runId)),
-        files: this.db().filesFor(s.runId),
-      }));
-  }
-
   private saveRegistry(): void {
     for (const s of this.sessions.values()) {
       if (!s.runId) continue;
@@ -1780,7 +1768,7 @@ export class GituServer {
     // checks for minutes on a large registry. Normal requests detect afresh.
     const startupRoots = new Map<string, string | undefined>([[this.config.cwd, root]]);
     if (root) startupRoots.set(root, root);
-    this.restoreSessions(startupRoots);
+    await this.restoreSessions(startupRoots);
     return (server.address() as AddressInfo).port;
   }
 
@@ -1788,10 +1776,23 @@ export class GituServer {
    * Rehydrate the in-memory run registry from the active space's session
    * database. Shared by startup and space switches: switching a space is
    * exactly "forget this space's runs, load the other space's document".
+   *
+   * A large history takes long enough to notice, so the loop yields to the
+   * event loop between batches: the health probe and the UI stay answerable
+   * while the registry loads instead of timing out behind one long block.
    */
-  private restoreSessions(startupRoots?: Map<string, string | undefined>): void {
+  private async restoreSessions(startupRoots?: Map<string, string | undefined>): Promise<void> {
     const roots = startupRoots ?? new Map<string, string | undefined>([[this.config.cwd, this.projectRoot()]]);
-    for (const entry of this.loadRegistry()) {
+    const summaries = this.db().listSessions();
+    for (let index = 0; index < summaries.length; index += 1) {
+      const summary = summaries[index]!;
+      const entry = {
+        ...summary,
+        // Hide legacy duplicates already persisted by older compaction runs;
+        // the source rows remain recoverable in the session database.
+        events: dedupeMemoryPatternEvents(this.db().eventsFor(summary.runId)),
+        files: this.db().filesFor(summary.runId),
+      };
       const existing = this.sessions.get(entry.runId);
       if (existing) {
         if (existing.status === 'waiting_for_model' && existing.modelRecovery) this.scheduleModelRecovery(existing);
@@ -1868,6 +1869,7 @@ export class GituServer {
       this.sessions.set(entry.runId, session);
       if (interrupted) this.pushEvent(session, 'application restarted — run paused; send a message to resume');
       if (recoverable) this.scheduleModelRecovery(session);
+      if (index % 8 === 7) await new Promise<void>((resolve) => setImmediate(resolve));
     }
   }
 
@@ -2292,7 +2294,7 @@ export class GituServer {
    * the session registry. Every cached per-space instance is dropped and the
    * new space's document is reloaded. Call it AFTER switching the store.
    */
-  private clearCoworkSpaceState(): void {
+  private async clearCoworkSpaceState(): Promise<void> {
     for (const tools of this.coworkTools.values()) {
       try { tools.mcp?.killAll(); } catch { /* best effort */ }
     }
@@ -2322,7 +2324,7 @@ export class GituServer {
     for (const timer of this.modelRecoveryTimers.values()) clearTimeout(timer);
     this.modelRecoveryTimers.clear();
     // Reload the new space: history, chat integrations and learning jobs.
-    this.restoreSessions();
+    await this.restoreSessions();
     for (const conv of this.cowork().listConversations()) this.startCoworkPoller(conv);
     this.startCoworkLearning();
   }
@@ -7536,7 +7538,7 @@ export class GituServer {
             }
             copiedAgentIds.push(created.id);
           }
-          this.clearCoworkSpaceState();
+          await this.clearCoworkSpaceState();
           this.sendJson(res, 201, { ok: true, space, spaces: store.listSpaces(), activeSpaceId: space.id, copiedAgentIds });
         } catch (error) {
           this.sendJson(res, 400, { error: (error as Error).message });
@@ -7552,7 +7554,7 @@ export class GituServer {
         try {
           const id = String(body['id'] ?? '');
           const active = store.deleteSpace(id);
-          this.clearCoworkSpaceState();
+          await this.clearCoworkSpaceState();
           this.removeCoworkRecallSpace(id);
           this.sendJson(res, 200, { ok: true, spaces: store.listSpaces(), activeSpaceId: active.id });
         } catch (error) {
@@ -7571,7 +7573,7 @@ export class GituServer {
         const id = String(body['id'] ?? '');
         if (!id) { this.sendJson(res, 400, { error: 'Choose a space.' }); return true; }
         const space = store.switchSpace(id);
-        this.clearCoworkSpaceState();
+        await this.clearCoworkSpaceState();
         this.sendJson(res, 200, { ok: true, space, spaces: store.listSpaces(), activeSpaceId: space.id });
       } catch (error) {
         this.sendJson(res, 400, { error: (error as Error).message });

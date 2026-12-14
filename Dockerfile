@@ -41,6 +41,6 @@ COPY deploy/verify-contabo-connection.mjs ./deploy/verify-contabo-connection.mjs
 COPY deploy/company-container-smoke.mjs ./deploy/company-container-smoke.mjs
 RUN chmod +x /usr/local/bin/start-gitu && mkdir -p /data && chown node:node /data
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=5 CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["/usr/local/bin/start-gitu"]

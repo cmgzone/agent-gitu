@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GituServer } from '../src/server/server.js';
+import { SessionStore } from '../src/server/session-store.js';
 import { ScriptedMockLlm } from '../src/llm/llm.js';
 
 const servers: GituServer[] = [],
@@ -46,5 +47,28 @@ describe('public liveness probe', () => {
     expect(post.status).toBe(405);
     expect(post.headers.get('allow')).toBe('GET, HEAD');
     expect((await fetch(base + '/api/auth/status').then((response) => response.json())).configured).toBe(false);
+  });
+
+  it('yields to the event loop while restoring a large session registry', async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'gitu-health-'));
+    homes.push(home);
+    vi.stubEnv('AGENT_GITU_HOME', home);
+    const seed = new SessionStore(path.join(home, 'Sessions', 'hermes.db'));
+    for (let i = 0; i < 40; i += 1) {
+      seed.upsertSession({ runId: `run-${i}`, goal: `Task ${i}`, startedAt: new Date().toISOString(), status: 'completed' });
+    }
+    seed.close();
+    const server = new GituServer({ cwd: home, port: 0, llm: new ScriptedMockLlm([]), mailInboxWatching: false });
+    servers.push(server);
+    let ticks = 0;
+    const timer = setInterval(() => { ticks += 1; }, 0);
+    try {
+      await server.start();
+    } finally {
+      clearInterval(timer);
+    }
+    // A blocking restore would starve the loop until start() resolves, so no
+    // timer could ever run before this point.
+    expect(ticks).toBeGreaterThan(0);
   });
 });

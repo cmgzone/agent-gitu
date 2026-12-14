@@ -20,7 +20,7 @@ afterEach(async () => {
     await vi.waitFor(() => expect((server as any).checkpointOperations?.size ?? 0).toBe(0), { timeout: 5000 });
   }
   vi.restoreAllMocks();
-  for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
+  for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   if (oldHome === undefined) delete process.env.AGENT_GITU_HOME;
   else process.env.AGENT_GITU_HOME = oldHome;
 });

@@ -2423,7 +2423,10 @@ export function stripToolMarkers(text: string, streaming = false): string {
   const spacedHold = visible.match(SPACED_MARKER_TAIL_RE)?.[0].length ?? 0;
   const hold = Math.max(xmlMarkerHoldBack(visible), spacedHold);
   const stable = hold > 0 ? visible.slice(0, visible.length - hold) : visible;
-  return stable.replace(/<\/?(?:t(?:o(?:o(?:l)?)?)?)?$/i, '');
+  const cleaned = stable.replace(/<\/?(?:t(?:o(?:o(?:l)?)?)?)?$/i, '');
+  // A cut or held-back marker is markup, not prose: drop the whitespace that
+  // separated it from the visible text so users never see a blank trailing line.
+  return cut >= 0 || hold > 0 ? cleaned.trimEnd() : cleaned;
 }
 
 /**

@@ -35,7 +35,9 @@ describe('user-controlled product limits', () => {
     expect(mailbox.take(agent.id)).toHaveLength(0);
     const profile = sanitizeAgentProfile({ roles: Array.from({ length: 20 }, (_, i) => ({ id: `role-${i}`, name: `Role ${i}`, responsibilities: 'Full instructions '.repeat(100) })) });
     expect(profile.roles).toHaveLength(20);
-    expect(profile.roles?.[19]?.responsibilities).toBe('Full instructions '.repeat(100).trim());
+    // The roles COUNT cap is gone, but each field is still sanitized to its
+    // documented 1000-character maximum.
+    expect(profile.roles?.[19]?.responsibilities).toBe('Full instructions '.repeat(100).trim().slice(0, 1000));
     const recall = new CoworkRecall(path.join(root, 'recall.db'), store);
     try {
       expect(await recall.search('recallmarker')).toHaveLength(60);

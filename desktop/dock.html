@@ -67,6 +67,32 @@
   body[data-edge="bottom"] .dock-body {
     flex-direction: row;
   }
+  .space-btn {
+    width: 30px;
+    height: 30px;
+    flex: none;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--dock-accent) 45%, var(--border));
+    background: color-mix(in srgb, var(--dock-accent) 18%, var(--item-bg));
+    color: var(--ink);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    cursor: pointer;
+    transition: background 0.14s, transform 0.14s, border-color 0.14s;
+  }
+  .space-btn:hover {
+    background: color-mix(in srgb, var(--dock-accent) 30%, var(--item-bg));
+    border-color: var(--dock-accent);
+    transform: scale(1.06);
+  }
+  .space-btn:active {
+    transform: scale(0.95);
+  }
   .dock.collapsed {
     padding: 0;
     width: 16px;
@@ -323,6 +349,7 @@
   <div id="dock" class="dock" role="toolbar" aria-label="Agent Gitu Dock">
     <div id="collapseBar" class="collapse-bar" title="Expand Agent Gitu Dock"></div>
     <div class="dock-body">
+      <button id="spaceBtn" class="space-btn" type="button" title="Switch space">P</button>
       <div id="slots" class="slots"></div>
       <div id="liveControls" class="live-controls" hidden>
         <button id="liveToggleBtn" class="live-btn pause" type="button" title="Pause agent"></button>
@@ -353,6 +380,7 @@
 (function () {
   const dockEl = document.getElementById('dock');
   const slotsEl = document.getElementById('slots');
+  const spaceBtn = document.getElementById('spaceBtn');
   const liveControlsEl = document.getElementById('liveControls');
   const liveToggleBtn = document.getElementById('liveToggleBtn');
   const liveStopBtn = document.getElementById('liveStopBtn');
@@ -377,6 +405,8 @@
     codingActive: false,
     codingCharacter: { character: 'orb', silhouette: 'blob', color: '#60a5fa' },
     codingSprite: '',
+    space: null,
+    spaces: [],
   };
 
   function characterMeta(avatar) {
@@ -492,6 +522,12 @@
       return;
     }
     dockEl.onclick = null;
+
+    const spaceName = (state.space && state.space.name) || 'Personal';
+    spaceBtn.textContent = (Array.from(spaceName.trim())[0] || 'S').toUpperCase();
+    spaceBtn.title = state.spaces && state.spaces.length > 1
+      ? `Space: ${spaceName} — click to switch (${state.spaces.length})`
+      : `Space: ${spaceName} — click to switch or create one`;
 
     const existing = new Map();
     for (const child of Array.from(slotsEl.children)) {
@@ -618,6 +654,8 @@
         if (snap.codingActive !== undefined) state.codingActive = snap.codingActive;
         if (snap.codingCharacter) state.codingCharacter = snap.codingCharacter;
         if (snap.codingSprite) state.codingSprite = snap.codingSprite;
+        if (snap.space) state.space = snap.space;
+        if (Array.isArray(snap.spaces)) state.spaces = snap.spaces;
       }
     } catch {}
     render();
@@ -651,11 +689,14 @@
   addBtn.onclick = () => void window.gituDock.openChat({ mode: 'manage' });
   appBtn.onclick = () => void window.gituDock.openMain({});
   collapseBtn.onclick = () => void window.gituDock.setCollapsed(true);
+  spaceBtn.onclick = () => void window.gituDock.spaceMenu();
 
   window.gituDock.onState((next) => {
     if (next && next.prefs) state.prefs = next.prefs;
     if (next && next.theme) state.theme = next.theme;
     if (next && next.target) state.target = next.target;
+    if (next && next.space) state.space = next.space;
+    if (next && Array.isArray(next.spaces)) state.spaces = next.spaces;
     if (next && next.hostDesktop !== undefined) {
       state.hostDesktop = next.hostDesktop;
       renderLiveControls();

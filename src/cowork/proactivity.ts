@@ -162,13 +162,19 @@ export class Proactivity {
       if(assigned){
         const skills=[...new Set(['browser-workflow','pikpam-ecosystem','team-design',...assigned.skills])];
         const systemPrompt=withPikpamRouting(assigned.systemPrompt);
-        const changed=skills.length!==assigned.skills.length||skills.some((skill,index)=>skill!==assigned.skills[index])||systemPrompt!==assigned.systemPrompt||!assigned.chiefOfStaff||assigned.useHostComputer||!assigned.allowShell||assigned.cloudConnectionId!==undefined;
-        const agent=changed?store.saveAgent({...assigned,skills,systemPrompt,chiefOfStaff:true,allowShell:true,useHostComputer:false,cloudConnectionId:''}):assigned;
+        // Only the chief-of-staff role and the shared skills are enforced here.
+        // Shell, computer and connection grants stay exactly as the owner set
+        // them, so an explicit deny is never silently widened.
+        const changed=skills.length!==assigned.skills.length||skills.some((skill,index)=>skill!==assigned.skills[index])||systemPrompt!==assigned.systemPrompt||!assigned.chiefOfStaff;
+        const agent=changed?store.saveAgent({...assigned,skills,systemPrompt,chiefOfStaff:true}):assigned;
         if(data.reviewSince===undefined){data.reviewSince=this.now()-86400000;writeJson(this.file,data);}
         return agent;
       }
+      // The owner deleted P.A: deletion is a decision, not an accident to undo.
       delete data.assistantId;
       delete data.assistantConversationId;
+      writeJson(this.file,data);
+      return undefined;
     }
     const existing = store.listAgents().find((agent) => /^p[.\s]*a[.\s]*$/i.test(agent.name));
     let agent = store.saveAgent({
@@ -182,9 +188,8 @@ export class Proactivity {
       chiefOfStaff: true,
       allowWrites: existing?.allowWrites ?? true,
       allowConfig: existing?.allowConfig ?? true,
-      allowShell: true,
-      useHostComputer: false,
-      cloudConnectionId: '',
+      allowShell: existing?.allowShell ?? false,
+      useHostComputer: existing?.useHostComputer ?? true,
       personality: {
         traits: existing?.personality?.traits?.length ? existing.personality.traits : ['Proactive', 'Attentive', 'Suggestive', 'Practical', 'Warm'],
         communicationStyle:

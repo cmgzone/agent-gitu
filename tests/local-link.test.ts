@@ -159,7 +159,9 @@ function makeCloudToolHarness(cloud: TestNode): {
     localLink: hub.asBridge(),
   };
   const perms: CoworkToolPerms = {
-    allowShell: false,
+    // Local PC commands need the same shell grant as workspace commands; the
+    // Local PC policy still gates allowCommands on the peer.
+    allowShell: true,
     allowWrites: true,
     allowConfig: false,
     chief: false,

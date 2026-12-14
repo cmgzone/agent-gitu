@@ -124,6 +124,7 @@ import type { LlmClient, LlmMessage, LlmUsage } from '../llm/llm.js';
 import { LlmError, UsageTrackingClient, extractLastJsonObject } from '../llm/llm.js';
 import { CoworkStore, MAX_ARTIFACT_BYTES, type CoworkBudgetData, type CoworkConversation, type CoworkMessage, type CoworkAgent, type CoworkWidgetKind, type CoworkMission, type CoworkRequest, type SubAgentInstance } from '../cowork/store.js';
 import { CoworkMemory } from '../cowork/memory.js';
+import { DEFAULT_SPACE_ID } from '../cowork/spaces.js';
 import type { AgentPersonality, AgentRole } from '../cowork/profile-config.js';
 import { runConversationTurn, runMissionSession, answerCoworkQuestion, reviewCoworkLearning, mentionNames, renderReferencedMessages, subAgentBridgeFor, type CoworkProgress, type CoworkTriggerMedia } from '../cowork/runner.js';
 import { GituVoiceCalls, VoiceProviderError, liveKitConfiguration, resolvePikpamVoiceToken, decideVoiceTurn, type VoiceCall, type VoiceTarget, type VoiceContext } from '../voice/livekit.js';
@@ -654,6 +655,8 @@ export class GituServer {
   private scheduler?: CronScheduler;
   private cronStore?: CronStore;
   private store?: SessionStore;
+  /** Space the cached SessionStore belongs to; a mismatch reopens it. */
+  private storeSpaceId?: string;
 
   /** Cowork mode: team profiles + conversations, one in-flight turn per chat. */
   private coworkStore?: CoworkStore;
@@ -669,6 +672,8 @@ export class GituServer {
   private coworkLearningScheduler?: CronScheduler;
   private coworkLastReviewAt?: number;
   private coworkRecall?: CoworkRecall;
+  private coworkRecallSpaceId?: string;
+  private proactivitySpaceId?: string;
   private coworkTimer?: ReturnType<typeof setInterval>;
   private readonly coworkTools = new Map<string, ToolContext>();
   private readonly coworkToolTargets = new Map<string, string>();
@@ -785,8 +790,37 @@ export class GituServer {
     };
   }
 
+  /**
+   * Id of the space this server is serving right now. Every piece of state
+   * that belongs to a space resolves its path through spacePath(), so the
+   * active space is the one and only switch.
+   */
+  private activeSpaceId(): string {
+    return this.cowork().activeSpace()?.id ?? DEFAULT_SPACE_ID;
+  }
+
+  /**
+   * Path for per-space state. The default space keeps every legacy path, so
+   * upgrading never moves existing data; every other space lives beside it
+   * under `spaces/<id>`, the same layout as its cowork document.
+   */
+  private spacePath(base: string, ...parts: string[]): string {
+    const id = this.activeSpaceId();
+    return id === DEFAULT_SPACE_ID
+      ? nodePath.join(base, ...parts)
+      : nodePath.join(base, 'spaces', id, ...parts);
+  }
+
   private db(): SessionStore {
-    if (!this.store) this.store = new SessionStore();
+    const spaceId = this.activeSpaceId();
+    if (this.store && this.storeSpaceId === spaceId) return this.store;
+    // Release the previous space's SQLite handle before opening the next one;
+    // on Windows an open handle would also block temp-home cleanup.
+    this.store?.close();
+    this.store = spaceId === DEFAULT_SPACE_ID
+      ? new SessionStore()
+      : new SessionStore(this.spacePath(ensureGituHome().sessions, 'hermes.db'));
+    this.storeSpaceId = spaceId;
     return this.store;
   }
 
@@ -1746,6 +1780,17 @@ export class GituServer {
     // checks for minutes on a large registry. Normal requests detect afresh.
     const startupRoots = new Map<string, string | undefined>([[this.config.cwd, root]]);
     if (root) startupRoots.set(root, root);
+    this.restoreSessions(startupRoots);
+    return (server.address() as AddressInfo).port;
+  }
+
+  /**
+   * Rehydrate the in-memory run registry from the active space's session
+   * database. Shared by startup and space switches: switching a space is
+   * exactly "forget this space's runs, load the other space's document".
+   */
+  private restoreSessions(startupRoots?: Map<string, string | undefined>): void {
+    const roots = startupRoots ?? new Map<string, string | undefined>([[this.config.cwd, this.projectRoot()]]);
     for (const entry of this.loadRegistry()) {
       const existing = this.sessions.get(entry.runId);
       if (existing) {
@@ -1765,7 +1810,7 @@ export class GituServer {
       let worktreePath = entry.worktreePath;
       let pausedForDiscussion = false;
       if (entry.taskId && (!mode || !report || !finishedAt || !branch || !worktreePath)) {
-        const root = this.resolveTaskRoot(entry.taskId, entry.projectPath, startupRoots);
+        const root = this.resolveTaskRoot(entry.taskId, entry.projectPath, roots);
         const ledger = root ? TaskLedger.load(root, entry.taskId) : undefined;
         pausedForDiscussion = Boolean(ledger?.data.blockers.includes('Paused for discussion with the user.'));
         mode ??= ledger?.data.mode;
@@ -1824,7 +1869,6 @@ export class GituServer {
       if (interrupted) this.pushEvent(session, 'application restarted — run paused; send a message to resume');
       if (recoverable) this.scheduleModelRecovery(session);
     }
-    return (server.address() as AddressInfo).port;
   }
 
   async stop(): Promise<void> {
@@ -2096,7 +2140,14 @@ export class GituServer {
   private cowork(): CoworkStore {
     if (!this.coworkStore) this.coworkStore = new CoworkStore(this.config.coworkStorePath, () => {
       for (const id of this.coworkSubscribers.keys()) this.publishCowork(id);
-    }, { maxFileBytes: () => workspaceFileLimit(), onNotification: id => this.publishCowork(id) });
+    }, {
+      maxFileBytes: () => workspaceFileLimit(),
+      onNotification: id => this.publishCowork(id),
+      // One isolated cowork document per space, beside the original file.
+      spacesRegistryPath: this.config.coworkStorePath
+        ? nodePath.join(nodePath.dirname(this.config.coworkStorePath), 'spaces.json')
+        : nodePath.join(ensureGituHome().root, 'Cowork', 'spaces.json'),
+    });
     return this.coworkStore;
   }
 
@@ -2227,6 +2278,64 @@ export class GituServer {
     } catch { logger.warn({ subsystem: 'push' }, 'Conversation notification unavailable'); }
   }
 
+  private coworkSpaceBusy(): boolean {
+    if (this.coworkAgentLocks.size > 0) return true;
+    if ([...this.coworkRuns.values()].some((run) => Boolean(run?.busy))) return true;
+    // Coding runs are live work too. Switching would close their session
+    // store and drop their in-memory execution, so they hold the space.
+    return [...this.sessions.values()].some((session) => session.status === 'running' || session.status === 'waiting_for_model');
+  }
+
+  /**
+   * Forget everything that belonged to the previous space: live runs, tool
+   * sessions, chat integrations, the proactivity ledger, learning jobs and
+   * the session registry. Every cached per-space instance is dropped and the
+   * new space's document is reloaded. Call it AFTER switching the store.
+   */
+  private clearCoworkSpaceState(): void {
+    for (const tools of this.coworkTools.values()) {
+      try { tools.mcp?.killAll(); } catch { /* best effort */ }
+    }
+    this.coworkTools.clear();
+    this.coworkRuns.clear();
+    this.coworkCodingActivitySignatures.clear();
+    this.codingReviewContext.clear();
+    for (const poller of this.coworkPollers.values()) poller.stop();
+    this.coworkPollers.clear();
+    for (const gateway of this.coworkDiscords.values()) gateway.stop();
+    this.coworkDiscords.clear();
+    void Promise.allSettled([...this.coworkComputers.values()].map((computer) => computer.stop()));
+    this.coworkComputers.clear();
+    this.coworkRecall?.close();
+    this.coworkRecall = undefined;
+    this.coworkRecallSpaceId = undefined;
+    this.coworkMemoryStore = undefined;
+    this.personalProactivity = undefined;
+    this.proactivitySpaceId = undefined;
+    this.coworkLearningScheduler?.stop();
+    this.coworkLearningScheduler = undefined;
+    // The run registry and its recovery timers belong to the old space.
+    this.store?.close();
+    this.store = undefined;
+    this.storeSpaceId = undefined;
+    this.sessions.clear();
+    for (const timer of this.modelRecoveryTimers.values()) clearTimeout(timer);
+    this.modelRecoveryTimers.clear();
+    // Reload the new space: history, chat integrations and learning jobs.
+    this.restoreSessions();
+    for (const conv of this.cowork().listConversations()) this.startCoworkPoller(conv);
+    this.startCoworkLearning();
+  }
+
+  /** Drop the recall database that belonged to a deleted space. */
+  private removeCoworkRecallSpace(spaceId: string): void {
+    if (!spaceId || spaceId === DEFAULT_SPACE_ID) return;
+    const file = nodePath.join(ensureGituHome().cache, `cowork-recall-${spaceId}.db`);
+    for (const suffix of ['', '-wal', '-shm']) {
+      try { rmSync(`${file}${suffix}`, { force: true }); } catch { /* best effort */ }
+    }
+  }
+
   private coworkProgressView(conversationId: string, threadId: string | null) {
     const run = this.coworkRuns.get(conversationId);
     const active = Boolean(run?.busy && (run.threadId ?? null) === threadId);
@@ -2309,12 +2418,16 @@ export class GituServer {
       requests: store.requests(conversationId),
       rosterRevision: store.rosterRevision,
       roster: rosterRevision !== store.rosterRevision ? { agents: store.listAgents(), conversations: store.listConversations().map((conversation) => this.coworkConversationView(conversation)) } : undefined,
+      space: store.activeSpace() ?? null,
+      spaces: store.listSpaces(),
       deleted: !store.getConversation(conversationId),
     };
   }
 
   /** Shared MemoryStore facade: cowork agents use the SAME memory
-   *  architecture as the main agent (typed, lifecycle, visibility-isolated). */
+   *  architecture as the main agent (typed, lifecycle, visibility-isolated).
+   *  Each space gets its own scope and agent namespace so equal agent names in
+   *  different spaces can never see each other's private notes. */
   private coworkMemory(): CoworkMemory {
     if (!this.coworkMemoryStore) {
       this.coworkMemoryStore = CoworkMemory.forWorkspace(this.config.localLinkWorkspaceDir);
@@ -2326,7 +2439,10 @@ export class GituServer {
         /* best-effort migration */
       }
     }
-    return this.coworkMemoryStore;
+    const space = this.cowork().activeSpace();
+    return space && space.id !== DEFAULT_SPACE_ID
+      ? this.coworkMemoryStore.scopedFor(space.id)
+      : this.coworkMemoryStore;
   }
 
   private cloudComputer(connectionId: string): CloudComputerTransport {
@@ -5054,7 +5170,6 @@ export class GituServer {
         return Array.from(new Set(paths.filter(Boolean)));
       };
       context.guard.setTaggedReadFolders(getRepoPaths);
-      context.guard.setTaggedWriteFolders(getRepoPaths);
     }
     return context;
   }
@@ -5348,7 +5463,16 @@ export class GituServer {
       ledger.enqueue({ kind: 'coding_review', sourceId: task.runId, completedAt: task.finishedAt, conversationId: status.conversationId, agentId: agent.id, instruction }, 'review:' + task.runId + ':' + task.finishedAt);
     }
   }
-  private proactivity(): Proactivity { return this.personalProactivity ??= new Proactivity(nodePath.join(ensureGituHome().settings, 'proactivity.json')); }
+  private proactivity(): Proactivity {
+    const spaceId = this.activeSpaceId();
+    if (!this.personalProactivity || this.proactivitySpaceId !== spaceId) {
+      // The ledger holds jobs and reviews that point at this space's agents,
+      // so each space keeps its own.
+      this.personalProactivity = new Proactivity(this.spacePath(ensureGituHome().settings, 'proactivity.json'));
+      this.proactivitySpaceId = spaceId;
+    }
+    return this.personalProactivity;
+  }
   private preparePersonalAssistant(): void {
     const store = this.cowork();
     const assistant = this.proactivity();
@@ -5566,7 +5690,7 @@ export class GituServer {
     const mode = settings.mode;
     const reviewEnabled = mode ? mode === 'proactive' : settings.review === true;
     const consolidateEnabled = mode === 'off' ? false : settings.consolidate !== false;
-    const store = CronStore.forProject(ensureGituHome().workspace);
+    const store = CronStore.forProject(this.spacePath(ensureGituHome().workspace));
     // CronStore.add() always generates its own id, so a stable learning-job id
     // must be applied by renaming the freshly added entry in place — otherwise
     // a second, unreachable job would be appended on every server start.
@@ -5774,6 +5898,7 @@ export class GituServer {
     // would block the temp-home cleanup that follows stop().
     this.coworkRecall?.close();
     this.coworkRecall = undefined;
+    this.coworkRecallSpaceId = undefined;
     for (const gateway of this.coworkDiscords.values()) gateway.stop();
     this.coworkDiscords.clear();
     for (const poller of this.coworkPollers.values()) poller.stop();
@@ -6537,10 +6662,17 @@ export class GituServer {
   }
 
   /** Hybrid cross-session recall index (SQLite FTS5 + embeddings). One per
-   *  server; built lazily so a server that never searches pays nothing. */
+   *  space; rebuilt lazily and closed when the active space changes. */
   private coworkRecallIndex(): CoworkRecall {
-    if (!this.coworkRecall) {
-      this.coworkRecall = CoworkRecall.forWorkspace(this.cowork(), resolveEmbedder());
+    const spaceId = this.cowork().activeSpace()?.id ?? DEFAULT_SPACE_ID;
+    if (!this.coworkRecall || this.coworkRecallSpaceId !== spaceId) {
+      this.coworkRecall?.close();
+      this.coworkRecall = CoworkRecall.forWorkspace(
+        this.cowork(),
+        resolveEmbedder(),
+        spaceId === DEFAULT_SPACE_ID ? undefined : spaceId,
+      );
+      this.coworkRecallSpaceId = spaceId;
     }
     return this.coworkRecall;
   }
@@ -7359,13 +7491,90 @@ export class GituServer {
     return true;
   }
 
+  /**
+   * Spaces route the whole cowork document, but they do not live under
+   * /api/cowork/, so they get their own dispatcher entry.
+   */
+  private async spaceRoutes(req: http.IncomingMessage, res: http.ServerResponse, path: string, method: string): Promise<boolean> {
+    const store = this.cowork();
+    const spaceSummary = () => ({ spaces: store.listSpaces(), activeSpaceId: store.activeSpace()?.id ?? null });
+
+    if (path === '/api/spaces') {
+      if (method === 'GET') {
+        this.sendJson(res, 200, spaceSummary());
+        return true;
+      }
+      if (method === 'POST') {
+        const body = await this.readBody(req);
+        if (this.coworkSpaceBusy()) {
+          this.sendJson(res, 409, { error: 'Finish or stop active cowork work before creating or switching spaces.' });
+          return true;
+        }
+        try {
+          const space = store.createSpace(body['name']);
+          store.switchSpace(space.id);
+          this.clearCoworkSpaceState();
+          this.sendJson(res, 201, { ok: true, space, spaces: store.listSpaces(), activeSpaceId: space.id });
+        } catch (error) {
+          this.sendJson(res, 400, { error: (error as Error).message });
+        }
+        return true;
+      }
+      if (method === 'DELETE') {
+        const body = await this.readBody(req);
+        if (this.coworkSpaceBusy()) {
+          this.sendJson(res, 409, { error: 'Finish or stop active cowork work before deleting a space.' });
+          return true;
+        }
+        try {
+          const id = String(body['id'] ?? '');
+          const active = store.deleteSpace(id);
+          this.clearCoworkSpaceState();
+          this.removeCoworkRecallSpace(id);
+          this.sendJson(res, 200, { ok: true, spaces: store.listSpaces(), activeSpaceId: active.id });
+        } catch (error) {
+          this.sendJson(res, 400, { error: (error as Error).message });
+        }
+        return true;
+      }
+    }
+    if (path === '/api/spaces/activate' && method === 'POST') {
+      const body = await this.readBody(req);
+      if (this.coworkSpaceBusy()) {
+        this.sendJson(res, 409, { error: 'Finish or stop active cowork work before switching spaces.' });
+        return true;
+      }
+      try {
+        const id = String(body['id'] ?? '');
+        if (!id) { this.sendJson(res, 400, { error: 'Choose a space.' }); return true; }
+        const space = store.switchSpace(id);
+        this.clearCoworkSpaceState();
+        this.sendJson(res, 200, { ok: true, space, spaces: store.listSpaces(), activeSpaceId: space.id });
+      } catch (error) {
+        this.sendJson(res, 400, { error: (error as Error).message });
+      }
+      return true;
+    }
+    if (path === '/api/spaces/rename' && method === 'POST') {
+      const body = await this.readBody(req);
+      try {
+        const space = store.renameSpace(String(body['id'] ?? ''), body['name']);
+        this.sendJson(res, 200, { ok: true, space, spaces: store.listSpaces(), activeSpaceId: store.activeSpace()?.id ?? null });
+      } catch (error) {
+        this.sendJson(res, 400, { error: (error as Error).message });
+      }
+      return true;
+    }
+    return false;
+  }
+
   /** All /api/cowork/* routes. Returns true when the request was handled. */
   private async coworkRoutes(req: http.IncomingMessage, res: http.ServerResponse, path: string, method: string): Promise<boolean> {
     const store = this.cowork();
 
     if (path === '/api/cowork/proactivity') {
       if (method === 'POST') { try { const body = await this.readBody(req); if (typeof body['retryJobId'] === 'string') this.proactivity().retry(body['retryJobId']); else this.proactivity().configure(body); this.startCoworkLearning(); } catch (error) { this.sendJson(res, 400, { error: (error as Error).message }); return true; } }
-      if (method === 'GET' || method === 'POST') { this.sendJson(res, 200, { ...this.proactivity().status(), maintenance: CronStore.forProject(ensureGituHome().workspace).jobs().filter(job => job.id.startsWith('cowork_learn_')), reviews: store.listAgents().filter(agent => agent.personality?.proactivity && agent.personality.proactivity !== 'reactive').map(agent => ({ agentId: agent.id, agentName: agent.name, ...store.appReviewState(agent.id) })), delivery: 'Updates are saved in P.A chat while your Gitu server is running. Missed changes are checked when it restarts.' }); return true; }
+      if (method === 'GET' || method === 'POST') { this.sendJson(res, 200, { ...this.proactivity().status(), maintenance: CronStore.forProject(this.spacePath(ensureGituHome().workspace)).jobs().filter(job => job.id.startsWith('cowork_learn_')), reviews: store.listAgents().filter(agent => agent.personality?.proactivity && agent.personality.proactivity !== 'reactive').map(agent => ({ agentId: agent.id, agentName: agent.name, ...store.appReviewState(agent.id) })), delivery: 'Updates are saved in P.A chat while your Gitu server is running. Missed changes are checked when it restarts.' }); return true; }
       this.sendJson(res, 405, { error: 'method not allowed' }); return true;
     }
 
@@ -7478,6 +7687,8 @@ export class GituServer {
           busyAgentIds: [...busyAgentSet],
           waitingAgentIds: [...waitingAgentSet],
           codingActive,
+          space: store.activeSpace(),
+          spaces: store.listSpaces(),
         });
         return true;
       }
@@ -10985,7 +11196,7 @@ export class GituServer {
       if (method === 'GET') {
         const settings = loadWorkspaceSettings().coworkLearning ?? {};
         const mode = this.coworkLearningMode();
-        const jobs = CronStore.forProject(ensureGituHome().workspace).jobs().filter((j) => j.id.startsWith('cowork_learn_'));
+        const jobs = CronStore.forProject(this.spacePath(ensureGituHome().workspace)).jobs().filter((j) => j.id.startsWith('cowork_learn_'));
         this.sendJson(res, 200, {
           mode,
           consolidate: settings.consolidate !== false,
@@ -12075,6 +12286,10 @@ export class GituServer {
 
     if (path.startsWith('/api/local-link/')) {
       if (await this.handleLocalLinkRoutes(req, res, path, method)) return;
+    }
+
+    if (path.startsWith('/api/spaces')) {
+      if (await this.spaceRoutes(req, res, path, method)) return;
     }
 
     if (path.startsWith('/api/cowork/')) {

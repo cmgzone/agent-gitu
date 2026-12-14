@@ -643,8 +643,11 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
       }
       const localReadActions = new Set<LocalLinkAction>(['status', 'list_files', 'read_file', 'search_files', 'pull_file']);
       const localWriteActions = new Set<LocalLinkAction>(['write_file', 'drop_file']);
-      if (localWriteActions.has(action) && !perms.allowWrites) return blocked(tool);
-      if (!localReadActions.has(action) && !perms.allowShell) return blocked(tool);
+      if (localWriteActions.has(action)) {
+        if (!perms.allowWrites) return blocked(tool);
+      } else if (!localReadActions.has(action) && !perms.allowShell) {
+        return blocked(tool);
+      }
       const peer = typeof params['peer'] === 'string' && params['peer'].trim() ? params['peer'].trim() : undefined;
       const res = await scope.localLink.request(action, params, {
         ...(peer ? { peer } : {}),

@@ -25,6 +25,8 @@ export class CoworkMemory {
   constructor(
     private readonly memory: MemoryStore,
     private readonly scope: string,
+    /** Non-default spaces namespace their agents so equal names never share private memory. */
+    private readonly agentPrefix = '',
   ) {}
 
   static forWorkspace(selectedWorkspace?: string): CoworkMemory {
@@ -32,10 +34,16 @@ export class CoworkMemory {
     return new CoworkMemory(MemoryStore.forProject(workspace), path.basename(workspace));
   }
 
+  /** A view of the same store narrowed to one space's scope and agent namespace. */
+  scopedFor(spaceId: string): CoworkMemory {
+    return new CoworkMemory(this.memory, `${this.scope}::space:${spaceId}`, `${spaceId}:`);
+  }
+
   private ctx(agent: CoworkAgent): MemoryRetrievalContext {
     return { requestingAgentId: this.identity(agent), projectId: this.scope };
   }
-  private identity(agent: CoworkAgent): string { return agent.name; }
+  private identity(agent: CoworkAgent): string { return this.agentPrefix + agent.name; }
+  private identityForName(name: string): string { return this.agentPrefix + name; }
 
   remember(agent: CoworkAgent, text: string): number {
     const claim = text.trim();
@@ -122,7 +130,8 @@ export class CoworkMemory {
   }
 
   async renameAgent(previousName: string, nextName: string): Promise<void> {
-    await this.memory.withLock(() => this.memory.reassignAgent(previousName, nextName));
+    await this.memory.withLock(() =>
+      this.memory.reassignAgent(this.identityForName(previousName), this.identityForName(nextName)));
   }
 
   clear(agent: CoworkAgent): number {

@@ -1,4 +1,4 @@
-const { BrowserWindow, screen, clipboard, globalShortcut, nativeTheme } = require('electron');
+const { BrowserWindow, Menu, dialog, screen, clipboard, globalShortcut, nativeTheme } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath, pathToFileURL } = require('node:url');
@@ -101,6 +101,26 @@ function normalizePrefs(raw) {
   };
 }
 
+/**
+ * Single source of truth for how many slots the dock needs. Previously this
+ * math was duplicated in six call sites with slightly different defaults.
+ */
+function computeSlotCount(prefs, knownAgentIds = [], liveSlots = 0) {
+  const p = normalizePrefs(prefs);
+  const known = Array.isArray(knownAgentIds) ? knownAgentIds : [];
+  let pinned;
+  if (p.pinnedAgentIds === null) {
+    pinned = Math.min(5, known.length || 4);
+  } else if (known.length) {
+    const knownSet = new Set(known);
+    pinned = p.pinnedAgentIds.filter((id) => knownSet.has(id)).length;
+  } else {
+    pinned = p.pinnedAgentIds.length;
+  }
+  const live = Math.max(0, Math.min(2, Number(liveSlots) || 0));
+  return pinned + (p.includeCodingShortcut ? 1 : 0) + live;
+}
+
 function loadDockPrefs(prefsPath) {
   if (!prefsPath || typeof prefsPath !== 'string') return normalizePrefs(null);
   try {
@@ -200,8 +220,8 @@ function resolveAgentCharacter(agent, index = 0, allAgents = []) {
 
 function computeDockBounds(workArea, edge, itemCount, collapsed) {
   const count = Math.max(2, Math.min(14, Number(itemCount) || 4));
-  // Each slot ~48px + padding + add/open controls
-  const length = collapsed ? 92 : Math.min(edge === 'bottom' ? workArea.width - 64 : workArea.height - 64, count * 52 + 128);
+  // Each slot ~48px + padding + space button + add/open controls
+  const length = collapsed ? 92 : Math.min(edge === 'bottom' ? workArea.width - 64 : workArea.height - 64, count * 52 + 166);
   const thick = collapsed ? DOCK_COLLAPSED_THICKNESS : DOCK_THICKNESS;
   if (edge === 'bottom') {
     const width = Math.max(220, length);
@@ -232,6 +252,27 @@ function computeDockBounds(workArea, edge, itemCount, collapsed) {
     width,
     height,
   };
+}
+
+/**
+ * Work area of the display that best matches `preferredBounds` (usually the
+ * main app window), falling back to the primary display and then to a
+ * conservative default. Kept pure so it can be unit-tested without Electron.
+ */
+function workAreaFor(screenApi, preferredBounds) {
+  try {
+    if (screenApi && typeof screenApi.getPrimaryDisplay === 'function') {
+      let display = null;
+      if (preferredBounds && typeof screenApi.getDisplayMatching === 'function') {
+        display = screenApi.getDisplayMatching(preferredBounds);
+      }
+      if (!display) display = screenApi.getPrimaryDisplay();
+      if (display && display.workArea) return display.workArea;
+    }
+  } catch {
+    /* fall through to the default work area */
+  }
+  return { x: 0, y: 0, width: 1440, height: 900 };
 }
 
 function computeChatBounds(workArea, dockBounds, edge) {
@@ -274,6 +315,7 @@ function resolveSpriteDataUrl(assetsDir, shape, cache) {
 function createDockManager(options = {}) {
   const getActiveOrigin = typeof options.getActiveOrigin === 'function' ? options.getActiveOrigin : () => '';
   const getPrefsPath = typeof options.getPrefsPath === 'function' ? options.getPrefsPath : () => '';
+  const getAnchorWindow = typeof options.getAnchorWindow === 'function' ? options.getAnchorWindow : () => null;
   const getSessionFetch = typeof options.getSessionFetch === 'function'
     ? options.getSessionFetch
     : () => (...args) => globalThis.fetch(...args);
@@ -281,6 +323,7 @@ function createDockManager(options = {}) {
   const openAgentInMainApp = typeof options.openAgentInMainApp === 'function' ? options.openAgentInMainApp : () => {};
   const isTrustedMainOrigin = typeof options.isTrustedMainOrigin === 'function' ? options.isTrustedMainOrigin : () => false;
   const onChange = typeof options.onChange === 'function' ? options.onChange : () => {};
+  const onSpaceChanged = typeof options.onSpaceChanged === 'function' ? options.onSpaceChanged : () => {};
   const assetsDir = options.assetsDir || path.join(__dirname, '..', 'assets');
   const iconPath = options.iconPath || path.join(assetsDir, 'agent-gitu-icon.png');
   const log = typeof options.log === 'function' ? options.log : () => {};
@@ -296,11 +339,15 @@ function createDockManager(options = {}) {
   let shortcutRegistered = false;
   let hostDesktopStatus = null;
   let hostDesktopFingerprint = '';
+  let cachedSpace = null;
+  let cachedSpaces = [];
   let hostPollTimer = null;
   let liveShortcutRegistered = false;
   let wasHostActive = false;
+  let displayListenersAttached = false;
 
   const EMERGENCY_SHORTCUT = 'CommandOrControl+Shift+Escape';
+  const DISPLAY_EVENTS = ['display-metrics-changed', 'display-added', 'display-removed'];
 
   const dockFileUrl = pathToFileURL(path.join(__dirname, 'dock.html')).href;
   const chatFileUrl = pathToFileURL(path.join(__dirname, 'quick-chat.html')).href;
@@ -328,12 +375,17 @@ function createDockManager(options = {}) {
   }
 
   function getWorkArea() {
+    // Follow the display that hosts the main app window (or the dock itself),
+    // so the dock is not stuck on the primary monitor in multi-display setups.
+    let preferredBounds = null;
     try {
-      if (screen && typeof screen.getPrimaryDisplay === 'function') {
-        return screen.getPrimaryDisplay().workArea;
-      }
+      const anchor = getAnchorWindow();
+      if (anchor && !anchor.isDestroyed()) preferredBounds = anchor.getBounds();
     } catch {}
-    return { x: 0, y: 0, width: 1440, height: 900 };
+    if (!preferredBounds && dockWin && !dockWin.isDestroyed()) {
+      try { preferredBounds = dockWin.getBounds(); } catch {}
+    }
+    return workAreaFor(screen, preferredBounds);
   }
 
   function getStatus() {
@@ -387,6 +439,75 @@ function createDockManager(options = {}) {
     } catch (err) {
       return { ok: false, status: 0, error: err && err.message ? err.message : 'Network error', data: {} };
     }
+  }
+
+  function reportSpaceError(message) {
+    if (!message) return;
+    log(`space error: ${message}`);
+    if (!dialog || typeof dialog.showMessageBox !== 'function') return;
+    const options = { type: 'warning', message, buttons: ['OK'] };
+    const parent = dockWin && !dockWin.isDestroyed() ? dockWin : undefined;
+    try {
+      const pending = parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options);
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+    } catch {}
+  }
+
+  async function afterSpaceChange() {
+    // The quick chat still points at an agent from the previous space.
+    closeQuickChat();
+    activeChatTarget = { mode: 'manage', agentId: '' };
+    await fetchAgentsSnapshot();
+    broadcastState();
+    onSpaceChanged();
+  }
+
+  async function switchSpace(id) {
+    if (!id) return { ok: false, error: 'Choose a space.' };
+    const res = await apiRequest('/api/spaces/activate', { method: 'POST', body: { id } });
+    if (res.ok) await afterSpaceChange();
+    else reportSpaceError(res.error);
+    return res;
+  }
+
+  async function createSpace(name) {
+    const res = await apiRequest('/api/spaces', { method: 'POST', body: name ? { name } : {} });
+    if (res.ok) await afterSpaceChange();
+    else reportSpaceError(res.error);
+    return res;
+  }
+
+  async function showSpaceMenu() {
+    // Always refresh: spaces can be created from the web UI while this runs.
+    const res = await apiRequest('/api/spaces');
+    if (res.ok) {
+      cachedSpaces = Array.isArray(res.data?.spaces) ? res.data.spaces.filter((space) => space && typeof space.id === 'string') : [];
+      const active = cachedSpaces.find((space) => space.id === res.data?.activeSpaceId);
+      cachedSpace = active || cachedSpace;
+      broadcastState();
+    } else if (!cachedSpaces.length) {
+      reportSpaceError(res.error);
+      return res;
+    }
+    const activeId = cachedSpace?.id || '';
+    const items = cachedSpaces.map((space) => ({
+      label: space.name,
+      type: 'radio',
+      checked: space.id === activeId,
+      click: () => { void switchSpace(space.id); },
+    }));
+    if (items.length) items.push({ type: 'separator' });
+    items.push({
+      label: 'New space',
+      click: () => { void createSpace(`Space ${cachedSpaces.length + 1}`); },
+    });
+    const target = dockWin && !dockWin.isDestroyed() ? dockWin : chatWin && !chatWin.isDestroyed() ? chatWin : null;
+    try {
+      Menu.buildFromTemplate(items).popup(target ? { window: target } : undefined);
+    } catch {
+      return { ok: false, error: 'Could not open the space menu.' };
+    }
+    return { ok: true, spaces: cachedSpaces, activeSpaceId: activeId };
   }
 
   async function decorateAgent(agent, index, allAgents, activityState = {}) {
@@ -468,8 +589,9 @@ function createDockManager(options = {}) {
     const pinnedAgents = pinnedIds
       .map((id) => cachedAgents.find((a) => a.id === id))
       .filter(Boolean);
-    const liveSlots = hostDesktopStatus && (hostDesktopStatus.active || hostDesktopStatus.control === 'user') ? 2 : 0;
-    resizeDockToFit(pinnedAgents.length + (p.includeCodingShortcut ? 1 : 0) + liveSlots);
+    resizeDockToFit(dockSlotCount(p));
+    cachedSpace = res.data?.space && typeof res.data.space === 'object' ? res.data.space : null;
+    cachedSpaces = Array.isArray(res.data?.spaces) ? res.data.spaces.filter((space) => space && typeof space.id === 'string') : [];
     return {
       ok: true,
       status: 200,
@@ -484,6 +606,8 @@ function createDockManager(options = {}) {
       codingActive: cachedCodingActive,
       codingCharacter: CODING_CHARACTER,
       codingSprite: resolveSpriteDataUrl(assetsDir, CODING_CHARACTER.character, spriteCache),
+      space: cachedSpace,
+      spaces: cachedSpaces,
     };
   }
 
@@ -492,15 +616,19 @@ function createDockManager(options = {}) {
     const p = readPrefs();
     const bounds = computeDockBounds(getWorkArea(), p.edge, shortcutCount, p.collapsed);
     try {
+      const current = dockWin.getBounds();
+      if (current.x === bounds.x && current.y === bounds.y && current.width === bounds.width && current.height === bounds.height) return;
       dockWin.setBounds(bounds, false);
     } catch {}
   }
 
-  function currentDockSlotCount() {
-    const p = readPrefs();
-    const base = (p.pinnedAgentIds ? p.pinnedAgentIds.length : Math.min(5, cachedAgents.length || 4)) + (p.includeCodingShortcut ? 1 : 0);
-    const liveSlots = hostDesktopStatus && (hostDesktopStatus.active || hostDesktopStatus.control === 'user') ? 2 : 0;
-    return base + liveSlots;
+  function liveSlotCount() {
+    return hostDesktopStatus && (hostDesktopStatus.active || hostDesktopStatus.control === 'user') ? 2 : 0;
+  }
+
+  function dockSlotCount(prefsOverride) {
+    const p = prefsOverride || readPrefs();
+    return computeSlotCount(p, cachedAgents.map((agent) => agent.id), liveSlotCount());
   }
 
   function broadcastState() {
@@ -512,12 +640,36 @@ function createDockManager(options = {}) {
       hostDesktop: hostDesktopStatus,
       codingActive: cachedCodingActive,
       codingCharacter: CODING_CHARACTER,
+      space: cachedSpace,
+      spaces: cachedSpaces,
     };
     if (dockWin && !dockWin.isDestroyed()) {
       try { dockWin.webContents.send('gitu:dock:state', payload); } catch {}
     }
     if (chatWin && !chatWin.isDestroyed()) {
       try { chatWin.webContents.send('gitu:dock:state', payload); } catch {}
+    }
+  }
+
+  function onDisplayLayoutChanged() {
+    resizeDockToFit(dockSlotCount());
+    repositionChatWindow();
+  }
+
+  function syncDisplayListeners() {
+    if (displayListenersAttached || !screen || typeof screen.on !== 'function') return;
+    displayListenersAttached = true;
+    for (const name of DISPLAY_EVENTS) {
+      try { screen.on(name, onDisplayLayoutChanged); } catch {}
+    }
+  }
+
+  function detachDisplayListeners() {
+    if (!displayListenersAttached) return;
+    displayListenersAttached = false;
+    if (!screen || typeof screen.removeListener !== 'function') return;
+    for (const name of DISPLAY_EVENTS) {
+      try { screen.removeListener(name, onDisplayLayoutChanged); } catch {}
     }
   }
 
@@ -576,7 +728,7 @@ function createDockManager(options = {}) {
 
     if (fp !== hostDesktopFingerprint) {
       hostDesktopFingerprint = fp;
-      resizeDockToFit(currentDockSlotCount());
+      resizeDockToFit(dockSlotCount());
       broadcastState();
     }
     return hostDesktopStatus;
@@ -674,15 +826,13 @@ function createDockManager(options = {}) {
     handle('gitu:dock:set-collapsed', (collapsed) => {
       writePrefs({ collapsed: Boolean(collapsed) });
       const p = readPrefs();
-      const count = (p.pinnedAgentIds ? p.pinnedAgentIds.length : Math.min(5, cachedAgents.length)) + (p.includeCodingShortcut ? 1 : 0);
-      resizeDockToFit(count);
+      resizeDockToFit(dockSlotCount(p));
       return { ok: true, prefs: p };
     });
     handle('gitu:dock:set-edge', (edge) => {
       if (!ALLOWED_EDGES.has(edge)) return { ok: false, error: 'Invalid dock edge.' };
       const next = writePrefs({ edge });
-      const count = (next.pinnedAgentIds ? next.pinnedAgentIds.length : Math.min(5, cachedAgents.length)) + (next.includeCodingShortcut ? 1 : 0);
-      resizeDockToFit(count);
+      resizeDockToFit(dockSlotCount(next));
       repositionChatWindow();
       return { ok: true, prefs: next };
     });
@@ -691,13 +841,12 @@ function createDockManager(options = {}) {
         ? [...new Set(ids.map((id) => String(id || '').trim()).filter(Boolean))].slice(0, 12)
         : [];
       const next = writePrefs({ pinnedAgentIds: clean });
-      resizeDockToFit(clean.length + (next.includeCodingShortcut ? 1 : 0));
+      resizeDockToFit(dockSlotCount(next));
       return { ok: true, prefs: next };
     });
     handle('gitu:dock:set-coding-shortcut', (include) => {
       const next = writePrefs({ includeCodingShortcut: Boolean(include) });
-      const count = (next.pinnedAgentIds ? next.pinnedAgentIds.length : Math.min(5, cachedAgents.length)) + (next.includeCodingShortcut ? 1 : 0);
-      resizeDockToFit(count);
+      resizeDockToFit(dockSlotCount(next));
       return { ok: true, prefs: next };
     });
     handle('gitu:dock:set-chat-pinned', (alwaysOnTopChat) => {
@@ -707,6 +856,9 @@ function createDockManager(options = {}) {
       }
       return { ok: true, prefs: next };
     });
+    handle('gitu:dock:space-menu', () => showSpaceMenu());
+    handle('gitu:dock:activate-space', (id) => switchSpace(typeof id === 'string' ? id : ''));
+    handle('gitu:dock:create-space', (name) => createSpace(typeof name === 'string' && name.trim() ? name.trim() : undefined));
     handle('gitu:dock:open-main', (payload) => {
       showMainApp();
       if (payload && typeof payload.agentId === 'string' && payload.agentId) {
@@ -754,8 +906,7 @@ function createDockManager(options = {}) {
   function ensureDockWindow() {
     if (dockWin && !dockWin.isDestroyed()) return dockWin;
     const p = readPrefs();
-    const initialCount = (p.pinnedAgentIds ? p.pinnedAgentIds.length : 4) + (p.includeCodingShortcut ? 1 : 0);
-    const bounds = computeDockBounds(getWorkArea(), p.edge, initialCount, p.collapsed);
+    const bounds = computeDockBounds(getWorkArea(), p.edge, dockSlotCount(p), p.collapsed);
     dockWin = new BrowserWindow({
       ...bounds,
       frame: false,
@@ -935,8 +1086,7 @@ function createDockManager(options = {}) {
   function setEdge(edge) {
     if (!ALLOWED_EDGES.has(edge)) return getStatus();
     const next = writePrefs({ edge });
-    const count = (next.pinnedAgentIds ? next.pinnedAgentIds.length : Math.min(5, cachedAgents.length)) + (next.includeCodingShortcut ? 1 : 0);
-    resizeDockToFit(count);
+    resizeDockToFit(dockSlotCount(next));
     repositionChatWindow();
     return getStatus();
   }
@@ -1002,6 +1152,7 @@ function createDockManager(options = {}) {
   }
 
   function start() {
+    syncDisplayListeners();
     const p = readPrefs();
     if (p.enabled) {
       ensureDockWindow();
@@ -1032,6 +1183,7 @@ function createDockManager(options = {}) {
   }
 
   function destroy() {
+    detachDisplayListeners();
     if (hostPollTimer) {
       clearInterval(hostPollTimer);
       hostPollTimer = null;
@@ -1103,6 +1255,8 @@ module.exports = {
   CHARACTER_DEFAULT_COLORS,
   MASCOT_BY_NAME,
   normalizePrefs,
+  computeSlotCount,
+  workAreaFor,
   loadDockPrefs,
   saveDockPrefs,
   spriteNameFromShape,

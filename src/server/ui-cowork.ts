@@ -92,6 +92,7 @@ export const COWORK_CSS = String.raw`
   @media (max-width: 720px) { .cw-learn span:last-child { display: none; } .cw-learn { padding: 3px 6px; } }
   .cw-rail-scroll { flex: 1; overflow-y: auto; padding: 4px 8px 12px; }
   .cw-sec { font-size: 10.5px; font-weight: 700; letter-spacing: .12em; color: var(--faint); margin: 14px 6px 6px; }
+  .cw-space-select { width: 100%; margin: 2px 0 4px; padding: 7px 9px; border-radius: 9px; border: 1px solid var(--border); background: var(--card); color: var(--text); font: inherit; font-size: 12px; }
   .cw-sec:first-child { margin-top: 4px; }
   .cw-item { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; background: transparent; border: 1px solid transparent; border-radius: 10px; padding: 7px 8px; color: var(--text); margin-bottom: 2px; }
   .cw-item:hover { background: var(--hover); }
@@ -1572,6 +1573,75 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       .catch(function (e) { toast(e.message, true); });
   }
 
+  /** Create a space by name. Electron has no window.prompt, so use the app modal. */
+  function cwCreateSpaceModal() {
+    var modal = document.createElement('div');
+    modal.className = 'modal cw-modal';
+    modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');modal.setAttribute('aria-labelledby','cwSpaceTitle');
+    modal.innerHTML =
+      '<div class="box"><div class="bar"><span id="cwSpaceTitle">New space</span><span style="flex:1"></span><button class="btn ghost" id="cwSpaceCancel">Cancel</button></div>' +
+      '<div class="cw-body">' +
+        '<label for="cwSpaceName">Space name</label><input type="text" id="cwSpaceName" placeholder="Work">' +
+        '<div class="cw-note">Each space keeps its own agents, conversations and threads. Switching spaces hides the others until you switch back.</div>' +
+      '</div>' +
+      '<div class="cw-foot"><span style="flex:1"></span><button class="btn dark" id="cwSpaceCreate">Create space</button></div></div>';
+    document.body.appendChild(modal);
+    var closeDialog = cwBindDialog(modal, '#cwSpaceName');
+    var input = modal.querySelector('#cwSpaceName');
+    var create = modal.querySelector('#cwSpaceCreate');
+    modal.querySelector('#cwSpaceCancel').onclick = closeDialog;
+    create.onclick = function () {
+      if (create.disabled) return;
+      var name = input.value.trim();
+      if (!name) { toast('Give the space a name', true); return; }
+      create.disabled = true;
+      api('/api/spaces', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: name }) })
+        .then(function () { closeDialog(); return cwResetForSpace(); })
+        .catch(function (e) { create.disabled = false; toast(e.message, true); });
+    };
+    input.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); create.click(); }
+    });
+  }
+
+  /**
+   * A space swap changes every agent, conversation and thread id. Drop all
+   * view state bound to the previous space before loading the new document.
+   * Roster and space lists are deliberately kept until the reload arrives.
+   */
+  function cwResetView() {
+    var cw = cwEnsure();
+    cwStopPoll();
+    cw.active = null;
+    cw.msgs = [];
+    cw.lastSeq = 0;
+    cw.lastChange = 0;
+    cw.transcriptLoaded = false;
+    cw.referencedMessageIds = [];
+    cw.busy = false;
+    cw.working = null;
+    cw.progress = null;
+    cw.progresses = [];
+    cw.queued = 0;
+    cw.threadId = null;
+    cw.threads = [];
+    cw.missions = [];
+    cw.artifacts = [];
+    cw.todos = [];
+    cw.requests = [];
+    cw.widgets = [];
+    cw.folders = [];
+    cw.usage = null;
+    cw.searchQuery = '';
+    cw.searchHits = [];
+    cwSetSelectedAgent(null);
+  }
+
+  function cwResetForSpace() {
+    cwResetView();
+    return cwLoad(true);
+  }
+
   function cwLoad(openFirst) {
     var cw = cwEnsure();
     cwStartComputerStream();
@@ -1580,12 +1650,15 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     return Promise.all([api('/api/cowork/agents'), api('/api/cowork/conversations')]).then(function (results) {
       if (S.active !== 'cowork' || cw.loadRevision !== revision) return;
       var d = results[0];
+      if (d.space && cw.space && cw.space.id !== d.space.id) cwResetView();
       cw.agents = d.agents || [];
       cw.skills = d.availableSkills || [];
       cw.memoryCounts = d.memoryCounts || {};
       if ((cw.computerRevision || 0) === computerRevision) cw.computers = (d.computers || []).filter(Boolean);
       cw.cloudServers = d.cloudServers || [];
       cw.profile = d.profile || {};
+      cw.space = d.space || null;
+      cw.spaces = Array.isArray(d.spaces) ? d.spaces : [];
       cw.convs = results[1].conversations || [];
       cwPersistOfflineRoster();
       cwRenderRail();
@@ -1669,7 +1742,17 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     }
     var active = cwActiveConv();
     var selectedAgentId = cw.selectedAgentId || (active && (active.kind === 'dm' ? active.memberIds[0] : active.chiefId || active.memberIds[0]));
-    var html = '<div class="cw-rail-sec-row"><div class="cw-sec" style="padding:0;">AGENTS</div><div class="cw-rail-sec-actions">' +
+    var spaces = cwUniqueById(cw.spaces || []);
+    var space = cw.space || null;
+    var spaceHtml = spaces.length
+      ? '<div class="cw-rail-sec-row"><div class="cw-sec" style="padding:0;">SPACE</div></div>' +
+        '<select id="cwSpaceSelect" class="cw-space-select" aria-label="Switch space">' +
+        spaces.map(function (entry) {
+          return '<option value="' + esc(entry.id) + '"' + (space && space.id === entry.id ? ' selected' : '') + '>' + esc(entry.name) + '</option>';
+        }).join('') +
+        '<option value="__new__">+ New space</option></select>'
+      : '';
+    var html = spaceHtml + '<div class="cw-rail-sec-row"><div class="cw-sec" style="padding:0;">AGENTS</div><div class="cw-rail-sec-actions">' +
       (agents.length > 0 ? '<button type="button" class="cw-rail-del-all" id="cwRailDeleteAllAgents" title="Delete all agents (click twice to confirm)" aria-label="Delete all agents">' + cwIcon('trash') + '</button>' : '') +
       '<button type="button" class="cw-rail-add" id="cwRailNewAgent" title="Create new teammate" aria-label="Create new teammate">' + cwIcon('plus') + '</button></div></div>';
     if (agents.length === 0) html += '<div class="cw-empty-note">No teammates yet. Create the first profile — pick a name, a character and instructions.</div>';
@@ -1719,6 +1802,23 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     });
     html += '<button class="cw-item" id="cwNewWidget" style="opacity:.85">' + cwIcon('plus') + '<span class="cw-item-main"><span class="cw-item-name">New widget</span><span class="cw-item-sub">a live card for the active chat</span></span></button>';
     el.innerHTML = html;
+    var spaceSelect = $('cwSpaceSelect');
+    if (spaceSelect) {
+      spaceSelect.onchange = function () {
+        var id = spaceSelect.value;
+        if (!id) return;
+        if (id === '__new__') {
+          // Restore the visible value first; the modal owns the naming step.
+          if (cw.space) spaceSelect.value = cw.space.id;
+          cwCreateSpaceModal();
+          return;
+        }
+        spaceSelect.disabled = true;
+        api('/api/spaces/activate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: id }) })
+          .then(function () { return cwResetForSpace(); })
+          .catch(function (e) { toast(e.message, true); cwRenderRail(); });
+      };
+    }
     el.querySelectorAll('[data-agent]').forEach(function (b) {
       b.onclick = function () { cwOpenDm(b.getAttribute('data-agent')); };
     });
@@ -4937,6 +5037,24 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     }
     if (typeof d.messageChangeSeq === 'number' && d.messageChangeSeq < cw.lastChange) return;
     var rosterChanged = false;
+    var spaceChanged = false;
+    var switchedSpace = false;
+    if (d.space) {
+      switchedSpace = Boolean(cw.space && cw.space.id !== d.space.id);
+      spaceChanged = !cw.space || cw.space.id !== d.space.id || cw.space.name !== d.space.name;
+      cw.space = d.space;
+    }
+    if (Array.isArray(d.spaces)) {
+      spaceChanged = spaceChanged || JSON.stringify(cw.spaces || []) !== JSON.stringify(d.spaces);
+      cw.spaces = d.spaces;
+    }
+    // Another client (the desktop dock) switched spaces: every id in the
+    // payload belongs to a new document, so reload instead of merging.
+    if (switchedSpace) {
+      toast('Switched to ' + (d.space && d.space.name ? d.space.name : 'another space') + '.');
+      void cwLoad(true);
+      return;
+    }
     if (d.roster) {
       rosterChanged = JSON.stringify(cw.agents) !== JSON.stringify(d.roster.agents) || JSON.stringify(cw.convs) !== JSON.stringify(d.roster.conversations);
       cw.agents = d.roster.agents || [];
@@ -4998,7 +5116,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     }
     if (cw.threadId && d.threads && !cw.threads.some(function (thread) { return thread.id === cw.threadId; })) { cwSwitchThread(null); return; }
     if (rosterChanged) cwApplyCharacterTheme();
-    if (rosterChanged || widgetsChanged || threadsChanged || codingChanged) cwRenderRail();
+    if (rosterChanged || spaceChanged || widgetsChanged || threadsChanged || codingChanged) cwRenderRail();
     if (codingChanged && typeof cwSyncCodingWorkbenchStatus === 'function') cwSyncCodingWorkbenchStatus(cw.codingTasks);
     if (rosterChanged || threadsChanged) cwRenderMembers();
     if (cw.galleryOpen && typeof cwRenderGallery === 'function') cwRenderGallery();

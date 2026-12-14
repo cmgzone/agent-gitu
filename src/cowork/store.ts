@@ -13,6 +13,7 @@ import {
   sanitizeCalendarFields,
   type CalendarScheduleFields,
 } from '../cron/calendar-schedule.js';
+import { DEFAULT_SPACE_ID, SpaceRegistry, spaceDocumentPath, type CoworkSpace } from './spaces.js';
 
 /**
  * Cowork mode: a small team of named agent profiles the user chats with
@@ -730,9 +731,89 @@ export class CoworkStore {
   private localRosterRevision = 0;
   get rosterRevision(): number { return this.localRosterRevision; }
 
-  constructor(private readonly filePath?: string, private readonly onRosterChange?: () => void, private readonly options?: { persistence?: { read(): string | undefined; write(data: string): void }; maxFileBytes?: () => number | null; missionSessions?: () => number; onNotification?: (conversationId: string) => void }) {}
+  constructor(private readonly filePath?: string, private readonly onRosterChange?: () => void, private readonly options?: { persistence?: { read(): string | undefined; write(data: string): void }; maxFileBytes?: () => number | null; missionSessions?: () => number; onNotification?: (conversationId: string) => void; spacesRegistryPath?: string }) {}
+
+  private spaceRegistryInstance: SpaceRegistry | null = null;
+
+  /** Spaces need real files; an injected persistence object keeps the legacy single-document mode. */
+  private spaceRegistry(): SpaceRegistry | undefined {
+    if (!this.options?.spacesRegistryPath || this.options.persistence) return undefined;
+    this.spaceRegistryInstance ??= new SpaceRegistry(this.options.spacesRegistryPath);
+    return this.spaceRegistryInstance;
+  }
+
+  /** Every space owns a whole cowork document (agents, threads, missions, …). */
+  listSpaces(): CoworkSpace[] {
+    return this.spaceRegistry()?.list() ?? [];
+  }
+
+  activeSpace(): CoworkSpace | undefined {
+    return this.spaceRegistry()?.active();
+  }
+
+  createSpace(name?: unknown): CoworkSpace {
+    const registry = this.spaceRegistry();
+    if (!registry) throw new Error('Spaces are unavailable for this store.');
+    return registry.create(name);
+  }
+
+  renameSpace(id: string, name: unknown): CoworkSpace {
+    const registry = this.spaceRegistry();
+    if (!registry) throw new Error('Spaces are unavailable for this store.');
+    return registry.rename(id, name);
+  }
+
+  /**
+   * Point the store at another space. Unsaved data is flushed first, then the
+   * in-memory document and change cursors are reset so every read comes from
+   * the new space's file.
+   */
+  switchSpace(id: string): CoworkSpace {
+    const registry = this.spaceRegistry();
+    if (!registry) throw new Error('Spaces are unavailable for this store.');
+    const space = registry.get(id);
+    if (!space) throw new Error('Space not found.');
+    if (registry.active().id === id && this.loaded) return space;
+    if (this.loaded) this.save();
+    this.loaded = false;
+    this.data = emptyCoworkData();
+    this.changeSeqs.clear();
+    registry.setActive(id);
+    this.localRosterRevision += 1;
+    this.onRosterChange?.();
+    return space;
+  }
+
+  /** Delete a space and its document; the active space moves to the first survivor. */
+  deleteSpace(id: string): CoworkSpace {
+    const registry = this.spaceRegistry();
+    if (!registry) throw new Error('Spaces are unavailable for this store.');
+    const target = registry.get(id);
+    if (!target) throw new Error('Space not found.');
+    const wasActive = registry.active().id === id;
+    if (id === DEFAULT_SPACE_ID) throw new Error('The original space cannot be deleted.');
+    if (registry.list().length <= 1) throw new Error('Keep at least one space.');
+    if (wasActive) this.switchSpace(registry.list().find((space) => space.id !== id)!.id);
+    registry.remove(id);
+    try {
+      rmSync(path.dirname(spaceDocumentPath(this.baseDir(), id)), { recursive: true, force: true });
+    } catch {
+      /* a locked file can be cleaned up by the next install */
+    }
+    return registry.active();
+  }
+
+  private baseDir(): string {
+    return this.filePath ? path.dirname(this.filePath) : path.join(ensureGituHome().root, 'Cowork');
+  }
 
   private file(): string {
+    const registry = this.spaceRegistry();
+    if (registry) {
+      const active = registry.active().id;
+      if (active === DEFAULT_SPACE_ID && this.filePath) return this.filePath;
+      return spaceDocumentPath(this.baseDir(), active);
+    }
     if (this.filePath) return this.filePath;
     return path.join(ensureGituHome().root, 'Cowork', 'cowork.json');
   }

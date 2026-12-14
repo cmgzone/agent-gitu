@@ -101,6 +101,56 @@ describe('desktop floating agent dock manager', () => {
     });
   });
 
+  it('counts dock slots from one shared rule', () => {
+    const base = {
+      enabled: true,
+      edge: 'right',
+      collapsed: false,
+      includeCodingShortcut: true,
+      pinnedAgentIds: null,
+      alwaysOnTopChat: true,
+    };
+    // No agents known yet: default preview of four agent slots + coding.
+    expect(dock.computeSlotCount(base)).toBe(5);
+    expect(dock.computeSlotCount(base, ['a', 'b', 'c'])).toBe(4);
+    // Auto-pin is capped at five agents.
+    expect(dock.computeSlotCount(base, ['a', 'b', 'c', 'd', 'e', 'f', 'g'])).toBe(6);
+
+    // Explicit pins are intersected with known agents once a snapshot exists,
+    // but trusted as-is before the first fetch.
+    const pinned = { ...base, pinnedAgentIds: ['a', 'b', 'gone'] };
+    expect(dock.computeSlotCount(pinned, ['a', 'b', 'c'])).toBe(3);
+    expect(dock.computeSlotCount(pinned)).toBe(4);
+
+    // Live controls add at most two slots; the coding shortcut is optional.
+    const noCoding = { ...base, includeCodingShortcut: false };
+    expect(dock.computeSlotCount(noCoding, [], 1)).toBe(5);
+    expect(dock.computeSlotCount(noCoding, [], 9)).toBe(6);
+    expect(dock.computeSlotCount({ ...noCoding, pinnedAgentIds: [] }, [])).toBe(0);
+  });
+
+  it('picks the work area of the display holding the main app window', () => {
+    const primary = { workArea: { x: 0, y: 0, width: 1920, height: 1040 } };
+    const secondary = { workArea: { x: 1920, y: 0, width: 1280, height: 984 } };
+    const screenApi = {
+      getPrimaryDisplay: () => primary,
+      getDisplayMatching: (bounds: { x: number }) => (bounds.x >= 1920 ? secondary : primary),
+    };
+
+    expect(dock.workAreaFor(screenApi, { x: 0, y: 0, width: 800, height: 600 })).toEqual(primary.workArea);
+    expect(dock.workAreaFor(screenApi, { x: 2000, y: 100, width: 800, height: 600 })).toEqual(secondary.workArea);
+    // No anchor window: keep the primary display.
+    expect(dock.workAreaFor(screenApi, null)).toEqual(primary.workArea);
+    // A broken screen API must never crash the dock.
+    expect(dock.workAreaFor({ getPrimaryDisplay: () => { throw new Error('boom'); } }, null)).toEqual({
+      x: 0,
+      y: 0,
+      width: 1440,
+      height: 900,
+    });
+    expect(dock.workAreaFor(null, null)).toEqual({ x: 0, y: 0, width: 1440, height: 900 });
+  });
+
   it('ships valid dock & quick-chat HTML synced with the main <agent-avatar> component', () => {
     const srcAvatar = readFileSync(path.resolve('src/server/ui-assets/scripts/agent-avatar.js'), 'utf8');
     const dockAvatar = readFileSync(path.resolve('desktop/agent-avatar.js'), 'utf8');

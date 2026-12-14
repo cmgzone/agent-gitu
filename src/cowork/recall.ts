@@ -89,9 +89,11 @@ export class CoworkRecall {
   }
 
   /** Index for the current workspace, stored under the Gitu cache (one SQLite
-   *  file, so growth is indexed rather than a full JSON rescan). */
-  static forWorkspace(store: CoworkStore, embedder?: Embedder): CoworkRecall {
-    return new CoworkRecall(path.join(ensureGituHome().cache, 'cowork-recall.db'), store, embedder);
+   *  file, so growth is indexed rather than a full JSON rescan). Non-default
+   *  spaces get their own file so recall can never surface another space. */
+  static forWorkspace(store: CoworkStore, embedder?: Embedder, spaceId?: string): CoworkRecall {
+    const file = spaceId ? `cowork-recall-${spaceId}.db` : 'cowork-recall.db';
+    return new CoworkRecall(path.join(ensureGituHome().cache, file), store, embedder);
   }
 
   /** Generic durable cursor (used by the distillation pass). */

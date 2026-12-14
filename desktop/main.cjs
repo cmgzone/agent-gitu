@@ -73,6 +73,7 @@ const dockManager = createDockManager({
     return boundPort ? `http://127.0.0.1:${boundPort}` : '';
   },
   getPrefsPath: () => (engine && engine.paths && engine.paths.dir ? path.join(engine.paths.dir, 'desktop-dock.json') : ''),
+  getAnchorWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
   getSessionFetch: () => {
     const ses = mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && mainWindow.webContents.session
       ? mainWindow.webContents.session
@@ -101,6 +102,17 @@ const dockManager = createDockManager({
   },
   isTrustedMainOrigin: (origin) => cloudAgentManager.isTrustedOrigin(origin),
   onChange: () => updateRuntimeTray(),
+  onSpaceChanged: () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    void mainWindow.webContents.executeJavaScript(
+      `(function(){
+        try {
+          if (window.__gituHost && typeof window.__gituHost.refreshCowork === 'function') window.__gituHost.refreshCowork(true);
+        } catch {}
+      })()`,
+      true,
+    ).catch(() => {});
+  },
   iconPath: APP_ICON_PATH,
   log,
 });

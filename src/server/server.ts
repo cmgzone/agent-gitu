@@ -7511,10 +7511,33 @@ export class GituServer {
           return true;
         }
         try {
+          // Selected teammates are copied into the new space before the
+          // document is forgotten. Without a selection the space starts blank.
+          const copyIds = Array.isArray(body['copyAgentIds'])
+            ? body['copyAgentIds'].filter((id): id is string => typeof id === 'string')
+            : [];
+          const copies = copyIds
+            .map((id) => store.getAgent(id))
+            .filter((agent): agent is CoworkAgent => Boolean(agent))
+            .map((agent) => ({ agent, avatarFile: store.agentAvatarFile(agent.id) }));
           const space = store.createSpace(body['name']);
           store.switchSpace(space.id);
+          const copiedAgentIds: string[] = [];
+          for (const { agent, avatarFile } of copies) {
+            const { id: _id, createdAt: _createdAt, avatar: _avatar, ...profile } = agent;
+            const created = store.saveAgent({
+              ...profile,
+              avatar: { shape: agent.avatar?.shape, color: agent.avatar?.color },
+            });
+            if (avatarFile) {
+              try {
+                store.saveAgentAvatar(created.id, readFileSync(avatarFile.filePath), avatarFile.mime as 'image/png' | 'image/jpeg' | 'image/webp');
+              } catch { /* a missing portrait must not fail the copy */ }
+            }
+            copiedAgentIds.push(created.id);
+          }
           this.clearCoworkSpaceState();
-          this.sendJson(res, 201, { ok: true, space, spaces: store.listSpaces(), activeSpaceId: space.id });
+          this.sendJson(res, 201, { ok: true, space, spaces: store.listSpaces(), activeSpaceId: space.id, copiedAgentIds });
         } catch (error) {
           this.sendJson(res, 400, { error: (error as Error).message });
         }
@@ -7576,6 +7599,38 @@ export class GituServer {
       if (method === 'POST') { try { const body = await this.readBody(req); if (typeof body['retryJobId'] === 'string') this.proactivity().retry(body['retryJobId']); else this.proactivity().configure(body); this.startCoworkLearning(); } catch (error) { this.sendJson(res, 400, { error: (error as Error).message }); return true; } }
       if (method === 'GET' || method === 'POST') { this.sendJson(res, 200, { ...this.proactivity().status(), maintenance: CronStore.forProject(this.spacePath(ensureGituHome().workspace)).jobs().filter(job => job.id.startsWith('cowork_learn_')), reviews: store.listAgents().filter(agent => agent.personality?.proactivity && agent.personality.proactivity !== 'reactive').map(agent => ({ agentId: agent.id, agentName: agent.name, ...store.appReviewState(agent.id) })), delivery: 'Updates are saved in P.A chat while your Gitu server is running. Missed changes are checked when it restarts.' }); return true; }
       this.sendJson(res, 405, { error: 'method not allowed' }); return true;
+    }
+
+    // A small helper that tightens a draft before it is sent or saved: the
+    // chat message the user is writing, or a teammate's instructions.
+    if (path === '/api/cowork/refine' && method === 'POST') {
+      const body = await this.readBody(req);
+      const text = String(body['text'] ?? '').trim().slice(0, 8000);
+      if (!text) {
+        this.sendJson(res, 400, { error: 'Write something to refine first.' });
+        return true;
+      }
+      const instruction = body['kind'] === 'instruction';
+      const system = instruction
+        ? 'You rewrite the instructions of an AI teammate. Keep every fact, constraint and preference the author wrote; make the role, goal, working steps, boundaries and what a good result looks like explicit. Never invent requirements. Reply with the rewritten instruction only: no preamble, quotes or code fences.'
+        : 'You rewrite a message from a user to an AI assistant so it is clear and actionable. Keep the intent, language and tone; add only details already implied. Never invent requirements. Reply with the rewritten message only: no preamble, quotes or code fences.';
+      try {
+        const llm = this.config.llm ?? resolveLlm({ workingDirectory: this.projectRoot() ?? this.config.cwd }).client;
+        const reply = await llm.complete(
+          [{ role: 'system', content: system }, { role: 'user', content: text }],
+          { temperature: 0.2, effort: 'low', outputBudgetTokens: 900 },
+        );
+        const refined = reply
+          .trim()
+          .replace(/^```[\w-]*\s*/, '')
+          .replace(/\s*```$/, '')
+          .replace(/^"([\s\S]*)"$/, '$1')
+          .trim();
+        this.sendJson(res, 200, { ok: true, text: refined || text });
+      } catch (error) {
+        this.sendJson(res, 502, { error: (error as Error).message || 'The helper could not refine that.' });
+      }
+      return true;
     }
 
     if (path === '/api/cowork/computers/stream' && method === 'GET') {

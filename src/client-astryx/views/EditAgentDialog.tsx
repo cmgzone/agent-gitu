@@ -84,6 +84,7 @@ export function EditAgentDialog({
   const [cloudConnectionId, setCloudConnectionId] = useState('');
   const [skills, setSkills] = useState<string[]>(['browser-workflow']);
   const [saving, setSaving] = useState(false);
+  const [refining, setRefining] = useState(false);
   const [creatingTeam, setCreatingTeam] = useState(false);
   const [catalogTick, setCatalogTick] = useState(0);
 
@@ -172,6 +173,25 @@ export function EditAgentDialog({
     setChiefOfStaff(Boolean(tpl.chiefOfStaff));
     setDelegateOnly(Boolean(tpl.delegateOnly));
     if (Array.isArray(tpl.skills)) setSkills([...tpl.skills]);
+  };
+
+  /** Ask the small helper to tighten the instructions without changing intent. */
+  const refinePrompt = async () => {
+    const text = systemPrompt.trim();
+    if (!host || !text || refining) return;
+    setRefining(true);
+    try {
+      const result = await host.api<{text: string}>('/api/cowork/refine', {
+        method: 'POST',
+        headers: {'content-type': 'application/json'},
+        body: JSON.stringify({text, kind: 'instruction'}),
+      });
+      if (result?.text) setSystemPrompt(result.text);
+    } catch {
+      host.toast('The helper could not refine that.', true);
+    } finally {
+      setRefining(false);
+    }
   };
 
   const handleCreateAllPikpam = async () => {
@@ -446,14 +466,26 @@ export function EditAgentDialog({
                     />
                   </GridSpan>
                   <GridSpan columns={isMobile ? 1 : 2}>
-                    <TextArea
-                      label="System prompt"
-                      value={systemPrompt}
-                      onChange={setSystemPrompt}
-                      rows={4}
-                      placeholder="Who is this agent, and how does it think and answer?"
-                      width="100%"
-                    />
+                    <VStack gap={2}>
+                      <TextArea
+                        label="System prompt"
+                        value={systemPrompt}
+                        onChange={setSystemPrompt}
+                        rows={4}
+                        placeholder="Who is this agent, and how does it think and answer?"
+                        width="100%"
+                      />
+                      <HStack gap={2} hAlign="end">
+                        <Button
+                          label="Refine with helper"
+                          variant="ghost"
+                          size="sm"
+                          isLoading={refining}
+                          icon={<AppIcon icon={Sparkles} />}
+                          onClick={() => void refinePrompt()}
+                        />
+                      </HStack>
+                    </VStack>
                   </GridSpan>
                 </Grid>
               </VStack>

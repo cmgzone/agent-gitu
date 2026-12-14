@@ -400,6 +400,15 @@ export const COWORK_CSS = String.raw`
   .cw-composer .cw-stop-secondary svg { width: 14px; height: 14px; }
   .cw-attach { width: 32px; height: 32px; flex: none; border: 1px solid var(--border2); background: transparent; color: var(--muted); border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; }
   .cw-attach:hover { color: var(--text); border-color: var(--accent); }
+  .cw-refine { width: 32px; height: 32px; flex: none; border: 1px solid transparent; background: transparent; color: var(--muted); border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; }
+  .cw-refine:hover { color: var(--accent); border-color: var(--accent); }
+  .cw-refine:disabled { opacity: .45; cursor: default; }
+  .cw-space-agent-list { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; padding: 6px; margin: 4px 0 10px; }
+  .cw-space-agent { display: flex; align-items: center; gap: 8px; padding: 5px 7px; border-radius: 8px; cursor: pointer; }
+  .cw-space-agent:hover { background: var(--hover); }
+  .cw-space-agent input { margin: 0; }
+  .cw-space-agent-name { font-size: 12.5px; font-weight: 600; color: var(--text); }
+  .cw-space-agent-sub { font-size: 11px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cw-pending { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
   .cw-delivery { display:flex; align-items:center; gap:6px; padding:0 10px 8px; flex-wrap:wrap; }
   .cw-delivery[hidden] { display:none; }
@@ -831,6 +840,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     ,mail: CW_SVG_OPEN + '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>'
     ,calendar: CW_SVG_OPEN + '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>'
     ,dots: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg>'
+    ,refine: CW_SVG_OPEN + '<path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.7 1.8L21.5 17.5l-1.8.7L19 20l-.7-1.8L16.5 17.5l1.8-.7z"/></svg>'
   };
   function cwIcon(name) { return CW_ICONS[name] || ''; }
 
@@ -1575,6 +1585,8 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
 
   /** Create a space by name. Electron has no window.prompt, so use the app modal. */
   function cwCreateSpaceModal() {
+    var cw = cwEnsure();
+    var candidates = cwUniqueById(cw.agents || []);
     var modal = document.createElement('div');
     modal.className = 'modal cw-modal';
     modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');modal.setAttribute('aria-labelledby','cwSpaceTitle');
@@ -1582,7 +1594,16 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       '<div class="box"><div class="bar"><span id="cwSpaceTitle">New space</span><span style="flex:1"></span><button class="btn ghost" id="cwSpaceCancel">Cancel</button></div>' +
       '<div class="cw-body">' +
         '<label for="cwSpaceName">Space name</label><input type="text" id="cwSpaceName" placeholder="Work">' +
-        '<div class="cw-note">Each space keeps its own agents, conversations and threads. Switching spaces hides the others until you switch back.</div>' +
+        '<label style="margin-top:14px">Bring teammates</label>' +
+        (candidates.length
+          ? '<div class="cw-space-agent-list" role="group" aria-label="Teammates to copy">' +
+            candidates.map(function (agent) {
+              return '<label class="cw-space-agent"><input type="checkbox" value="' + esc(agent.id) + '">' +
+                '<span class="cw-space-agent-name">' + esc(agent.name) + '</span>' +
+                '<span class="cw-space-agent-sub">' + esc(agent.tagline || '') + '</span></label>';
+            }).join('') + '</div>'
+          : '<div class="cw-note">No teammates in this space yet. You can create one right after switching.</div>') +
+        '<div class="cw-note">Each space keeps its own agents, conversations and threads. Selected teammates are copied into the new space; the originals stay here. Leave all unchecked to start empty and create a new teammate.</div>' +
       '</div>' +
       '<div class="cw-foot"><span style="flex:1"></span><button class="btn dark" id="cwSpaceCreate">Create space</button></div></div>';
     document.body.appendChild(modal);
@@ -1594,9 +1615,19 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       if (create.disabled) return;
       var name = input.value.trim();
       if (!name) { toast('Give the space a name', true); return; }
+      var picked = Array.prototype.slice.call(modal.querySelectorAll('.cw-space-agent input:checked')).map(function (box) { return box.value; });
       create.disabled = true;
-      api('/api/spaces', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: name }) })
-        .then(function () { closeDialog(); return cwResetForSpace(); })
+      api('/api/spaces', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: name, copyAgentIds: picked }) })
+        .then(function (d) {
+          closeDialog();
+          return cwResetForSpace().then(function () {
+            var copied = d && Array.isArray(d.copiedAgentIds) ? d.copiedAgentIds : [];
+            // Land the user somewhere useful: the first copied teammate's chat,
+            // or the new-teammate editor when the space starts empty.
+            if (copied.length) cwOpenDm(copied[0]);
+            else cwAgentModal(null);
+          });
+        })
         .catch(function (e) { create.disabled = false; toast(e.message, true); });
     };
     input.addEventListener('keydown', function (event) {
@@ -2189,6 +2220,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         '</div>' +
         '<div class="cw-composer"><input type="file" id="cwFile" multiple hidden>' +
         '<button class="cw-attach" id="cwPlus" title="Files, mission, folder or schedule" aria-label="Add files, mission, folder or schedule" popovertarget="cwPlusMenu">' + cwIcon('plus') + '</button>' +
+        '<button class="cw-refine" id="cwRefine" title="Refine this message with the helper" aria-label="Refine message">' + cwIcon('refine') + '</button>' +
         '<textarea id="cwInput" rows="1" placeholder="' + (conv.memberIds.length > 1 ? 'Message the team — @Name targets one teammate' : 'Message ' + esc(conv.title)) + (activeThread ? ' — ' + esc(activeThread.title) : '') + '"></textarea>' +
         '<button type="button" class="voice-phone" id="cwVoiceCall" aria-label="Call this teammate" title="Talk live" aria-pressed="false">' + cwIcon('phone') + '</button>' +
         '<button class="cw-stop-secondary" id="cwStop" title="Stop the team" aria-label="Stop the team" hidden>' + cwIcon('stop') + '</button>' +
@@ -2276,6 +2308,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     $('cwFile').onchange = function () { cwAddFiles(Array.prototype.slice.call($('cwFile').files || [])); $('cwFile').value = ''; };showFileLimitNear($('cwFile'));
     $('cwSend').onclick = cwSend;
     $('cwStop').onclick = cwStopRun;
+    if ($('cwRefine')) $('cwRefine').onclick = cwRefineDraft;
     // "+" menu: Mission / Tag folder / Schedule. The popover toggles natively
     // via popovertarget; we only position it above the composer like the
     // per-message action menus.
@@ -5301,6 +5334,25 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     cw.msgs.push(entry.message);
     (typeof modelSelectionQueue!=='undefined'?modelSelectionQueue:Promise.resolve()).then(function(){return cwPostLocal(entry);});
     return true;
+  }
+
+  /** Tighten the draft with the helper before it is sent. */
+  function cwRefineDraft() {
+    var input = $('cwInput'), btn = $('cwRefine');
+    if (!input) return;
+    var text = input.value.trim();
+    if (!text) { toast('Write the message first, then refine it', true); return; }
+    if (btn) btn.disabled = true;
+    api('/api/cowork/refine', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: text, kind: 'prompt' }) })
+      .then(function (d) {
+        if (!d || typeof d.text !== 'string' || !d.text.trim()) return;
+        input.value = d.text;
+        input.dispatchEvent(new Event('input'));
+        input.focus();
+        toast('Refined — review it before sending.');
+      })
+      .catch(function (e) { toast(e.message, true); })
+      .then(function () { if (btn) btn.disabled = false; });
   }
 
   // Mutation responses are scoped to their original view; late responses must

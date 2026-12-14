@@ -175,4 +175,47 @@ describe('spaces over HTTP', () => {
       body: JSON.stringify({ id: workId }),
     });
   });
+
+  it('copies chosen teammates into a new space and leaves the originals alone', async () => {
+    const personal = await json<{ agents: { id: string; name: string; systemPrompt: string }[] }>('/api/cowork/agents');
+    const maya = personal.body.agents.find((agent) => agent.name === 'Maya');
+    expect(maya).toBeTruthy();
+
+    const created = await post<{ space: SpaceSummary; copiedAgentIds: string[] }>('/api/spaces', {
+      name: 'Copies',
+      copyAgentIds: [maya!.id],
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.copiedAgentIds).toHaveLength(1);
+    expect(created.body.copiedAgentIds[0]).not.toBe(maya!.id);
+
+    const copied = await json<{ agents: { id: string; name: string; systemPrompt: string }[] }>('/api/cowork/agents');
+    expect(copied.body.agents.map((agent) => agent.name)).toEqual(['Maya']);
+    expect(copied.body.agents[0]!.id).toBe(created.body.copiedAgentIds[0]);
+    expect(copied.body.agents[0]!.systemPrompt).toBe(maya!.systemPrompt);
+
+    // The source space still owns the original teammate.
+    await post('/api/spaces/activate', { id: DEFAULT_SPACE_ID });
+    const back = await json<{ agents: { id: string }[] }>('/api/cowork/agents');
+    expect(back.body.agents.map((agent) => agent.id)).toContain(maya!.id);
+
+    await json('/api/spaces', {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: created.body.space.id }),
+    });
+  });
+
+  it('refines a draft through the helper and rejects an empty draft', async () => {
+    const empty = await post<{ error: string }>('/api/cowork/refine', { text: '   ' });
+    expect(empty.status).toBe(400);
+
+    const refined = await post<{ ok: boolean; text: string }>('/api/cowork/refine', {
+      text: 'fix the thing',
+      kind: 'prompt',
+    });
+    expect(refined.status).toBe(200);
+    expect(refined.body.ok).toBe(true);
+    expect(refined.body.text).toBe('Not needed for this test.');
+  });
 });

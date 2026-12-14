@@ -86,6 +86,7 @@ export function AgentProfileView({
 
   const [tab, setTab] = useState<ProfileTab>(() => normalizeTab(initialSection));
   const [saving, setSaving] = useState(false);
+  const [refining, setRefining] = useState(false);
 
   // Personality & Identity fields
   const [name, setName] = useState('');
@@ -281,6 +282,25 @@ export function AgentProfileView({
       },
       'Profile saved',
     );
+  };
+
+  /** Ask the small helper to tighten the core instructions. */
+  const refinePrompt = async () => {
+    const text = systemPrompt.trim();
+    if (!host || !text || refining) return;
+    setRefining(true);
+    try {
+      const result = await host.api<{text: string}>('/api/cowork/refine', {
+        method: 'POST',
+        headers: {'content-type': 'application/json'},
+        body: JSON.stringify({text, kind: 'instruction'}),
+      });
+      if (result?.text) setSystemPrompt(result.text);
+    } catch {
+      host.toast('The helper could not refine that.', true);
+    } finally {
+      setRefining(false);
+    }
   };
 
   const handleAddRole = () => {
@@ -624,6 +644,16 @@ export function AgentProfileView({
                       placeholder="Describe how this teammate works, thinks, and communicates."
                       width="100%"
                     />
+                    <HStack gap={2} hAlign="end">
+                      <Button
+                        label="Refine with helper"
+                        variant="ghost"
+                        size="sm"
+                        isLoading={refining}
+                        icon={<AppIcon icon={Sparkles} />}
+                        onClick={() => void refinePrompt()}
+                      />
+                    </HStack>
                   </VStack>
                 </Card>
 

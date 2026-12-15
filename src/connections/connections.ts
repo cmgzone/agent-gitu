@@ -10,7 +10,7 @@ import type { Capability, ConnectionSetupHint, MissingPrerequisite } from '../ty
 import { nowIso, sha256 } from '../util.js';
 import { ensureGituHome } from '../workspace/home.js';
 import { readConnectionResponse } from './response-data.js';
-import { searchApi, SearchApiError } from './web-search.js';
+import { searchApi, SearchApiError, type SearchApiOptions } from './web-search.js';
 import { catalogCapabilityDeclared, catalogOperation, catalogOperationFor, catalogProvider } from './catalog.js';
 const connectionDispatcher = new EnvHttpProxyAgent({connect:{timeout:30_000}});
 /** Use the configured proxy and connection timeout for API calls and their documentation. */
@@ -897,16 +897,20 @@ export class ConnectionRegistry {
     return fetchWithApiTransport(`https://github.com/${repository}.git/${suffix}`, { ...init, headers, redirect: 'manual' });
   }
 
-  async webSearch(id: string, query: string, count = 8, signal?: AbortSignal) {
+  async webSearch(id: string, query: string, count = 8, signal?: AbortSignal, options?: SearchApiOptions) {
     const profile = this.get(id);
     if (!profile) throw new Error('Search connection is not available in this workspace.');
     const token = loadStoredKeys()[keyRef(profile.id)] ?? '';
     let result: Awaited<ReturnType<typeof searchApi>>;
     try {
-      result = await searchApi(profile, token, query, count, signal);
+      result = await searchApi(profile, token, query, count, signal, options);
     } catch (error) {
-      this.updateValidation(profile.id, 'failed', token);
-      if (error instanceof SearchApiError && error.status === 401) this.recordAuth(profile.id, 'invalid', 'Search API rejected authentication (HTTP 401).', token);
+      if (error instanceof SearchApiError && error.status === 401) {
+        this.updateValidation(profile.id, 'failed', token);
+        this.recordAuth(profile.id, 'invalid', 'Search API rejected authentication (HTTP 401).', token);
+      } else if (profile.provider !== 'pikpam') {
+        this.updateValidation(profile.id, 'failed', token);
+      }
       throw error;
     }
     this.recordAuth(profile.id, 'valid', undefined, token);
@@ -1287,7 +1291,7 @@ export class ConnectionRegistry {
   ): Promise<ConnectionInvocationResult> {
     const profile = this.get(id);
     if (!profile) throw new ConnectionInvocationError('not-run', 'Saved connection not found.', 'CONFIG_INVALID');
-    if (['brave', 'tavily'].includes(profile.provider) && operation.capability === 'web.search') {
+    if (['brave', 'tavily', 'pikpam'].includes(profile.provider) && operation.capability === 'web.search') {
       if (operation.method !== 'GET' || operation.risk !== 'read' || body !== undefined)
         throw new ConnectionInvocationError('not-run', 'Search connections expose read-only API research. Use web_search.', 'CONFIG_INVALID');
       const text = query?.['q'] ?? query?.['query'];

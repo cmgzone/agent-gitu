@@ -201,13 +201,16 @@ const TOOLS: ToolDescriptor[] = [
   },
   {
     id: 'web_search',
-    description: 'Research the public web through a saved search API.',
+    description: 'Research the public web through Pikpam built-in search or a saved search API.',
     schema: {
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Search query.' },
         count: { type: 'number', description: 'Maximum results to return.' },
         connectionId: { type: 'string', description: 'Saved search connection ID.' },
+        country: { type: 'string', description: 'Optional two-letter country code (e.g. "us").' },
+        language: { type: 'string', description: 'Optional language code (e.g. "en").' },
+        page: { type: 'number', description: 'Optional 1-based results page.' },
       },
       required: ['query'],
     },

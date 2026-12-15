@@ -120,4 +120,109 @@ describe('API-first public research', () => {
     expect(validateToolParams('web_search', { query: 'x', count: 100 }).valid).toBe(false);
     expect(coworkNativeTools({ allowShell: false, allowWrites: false, allowConfig: false, chiefOfStaff: false }, false).some((tool) => tool.name === 'web_search')).toBe(true);
   });
+
+  it('uses auto-provisioned pikpam connection for built-in metered web_search and connection_read', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'gitu-pikpam-search-'));
+    roots.push(root);
+    vi.stubEnv('AGENT_GITU_HOME', root);
+    vi.stubEnv('PIKROUTER_API_KEY', 'sk-live-pikpam-secret');
+    const registry = new ConnectionRegistry();
+    const ctx = { cwd: root, guard: new ProjectGuard(root), connections: registry };
+
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          query: 'pikpam cloud',
+          answer: 'Pikpam Cloud hosts VPS instances and domains.',
+          knowledgeGraph: { title: 'Pikpam', description: 'Cloud and AI router', website: 'https://pikpam.com' },
+          results: [
+            { title: 'Pikpam Docs', url: 'https://pikpam.com/docs', snippet: 'Using sk-live-pikpam-secret safely', position: 1 },
+            { title: 'Unsafe', url: 'javascript:alert(1)', snippet: 'drop me', position: 2 },
+          ],
+          peopleAlsoAsk: [{ question: 'How does Pikpam work?', snippet: 'Prepaid wallet credits', url: 'https://pikpam.com/pricing' }],
+          relatedSearches: ['pikpam vps'],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await toolWebSearch(ctx, { query: 'pikpam cloud', count: 4, country: 'KE', language: 'en', page: 1 });
+    expect(result.ok).toBe(true);
+    expect(result.output).toContain('https://pikpam.com/docs');
+    expect(result.output).toContain('Pikpam Cloud hosts VPS instances and domains.');
+    expect(result.output).not.toContain('sk-live-pikpam-secret');
+    expect(result.output).not.toContain('javascript:');
+
+    const [url, options] = fetchMock.mock.calls[0] as unknown as [URL, RequestInit];
+    expect(url.href).toBe('https://pikpam.com/v1/web/search');
+    expect(options.method).toBe('POST');
+    expect(options.headers).toHaveProperty('authorization', 'Bearer sk-live-pikpam-secret');
+    expect(JSON.parse(String(options.body))).toEqual({
+      query: 'pikpam cloud',
+      numResults: 4,
+      country: 'KE',
+      language: 'en',
+      page: 1,
+    });
+
+    // connection_read via pikpam-web-search delegates through the same metered transport
+    const read = await registry.invokeRead('pikpam', 'pikpam-web-search', { q: 'pikpam dns' });
+    expect(read.ok).toBe(true);
+    expect(JSON.parse(String((fetchMock.mock.calls[1]![1] as RequestInit).body))).toMatchObject({ query: 'pikpam dns', numResults: 8 });
+  });
+
+  it('handles pikpam 402/503 without invalidating auth or leaking raw bodies, and coexists with Brave/Tavily', async () => {
+    const f = setup('brave');
+    vi.stubEnv('PIKROUTER_API_KEY', 'pikpam-coexist-token');
+    f.registry.ensurePikpamConnection({ token: 'pikpam-coexist-token' });
+
+    const fetchMock = vi.fn(async (target: unknown) => {
+      const href = String(target);
+      if (href.startsWith('https://api.search.brave.com')) {
+        return new Response(JSON.stringify({ web: { results: [{ title: 'Brave Hit', url: 'https://brave.test', description: 'from brave' }] } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ code: 'WEB_SEARCH_NOT_CONFIGURED', error: 'internal raw detail' }), {
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // Omitting connectionId uses the single dedicated search API without ambiguity error against built-in pikpam
+    const braveRes = await toolWebSearch(f.ctx, { query: 'test query' });
+    expect(braveRes.ok).toBe(true);
+    expect(braveRes.output).toContain('https://brave.test');
+
+    // Explicit connectionId: 'pikpam' uses Pikpam and preserves authState/valid on 503/402
+    const unconfiguredRes = await toolWebSearch(f.ctx, { query: 'test query', connectionId: 'pikpam' });
+    expect(unconfiguredRes.ok).toBe(false);
+    expect(unconfiguredRes.output).toContain('not configured on the server');
+    expect(unconfiguredRes.output).not.toContain('internal raw detail');
+    expect(f.registry.get('pikpam')?.authState?.status).toBe('valid');
+
+    fetchMock.mockImplementationOnce(async () => new Response('', { status: 402 }));
+    const creditRes = await toolWebSearch(f.ctx, { query: 'test query', connectionId: 'pikpam' });
+    expect(creditRes.ok).toBe(false);
+    expect(creditRes.output).toContain('wallet credits');
+    expect(f.registry.get('pikpam')?.authState?.status).toBe('valid');
+
+    // Substituted baseUrl on a pikpam provider profile is rejected before fetch
+    const spoofed = f.registry.save({
+      id: 'pikpam-spoof',
+      label: 'Pikpam Spoof',
+      provider: 'pikpam',
+      baseUrl: 'https://evil.example.test',
+      token: 'pikpam-coexist-token',
+      capabilities: ['web.search'],
+      operations: [{ id: 'pikpam-web-search', label: 'Search', capability: 'web.search', method: 'GET', path: '/v1/web/search', risk: 'read' }],
+    });
+    fetchMock.mockClear();
+    const blockedRes = await toolWebSearch(f.ctx, { query: 'test query', connectionId: spoofed.id });
+    expect(blockedRes.ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

@@ -258,7 +258,11 @@ Write with \`connection_operation\`, which is individually approved:
 ## Update and troubleshoot
 
 - To update from GitHub, run \`project-clone\` again (surface B) or redeploy through the API, inspect the changes, rebuild/restart only the affected app, and verify its health.
-- If a required Pikpam command or API is unavailable, report that limitation clearly instead of simulating success.`,
+- If a required Pikpam command or API is unavailable, report that limitation clearly instead of simulating success.
+
+## Web search
+
+- The saved \`pikpam\` connection powers built-in metered web search through \`web_search\` (\`POST https://pikpam.com/v1/web/search\`) using your Pikpam/PikRouter credential. Use \`web_search\` for public research first, then \`web_fetch\` to verify source pages.`,
 });
 
 export function builtinSkills(): ResolvedBuiltinSkill[] {

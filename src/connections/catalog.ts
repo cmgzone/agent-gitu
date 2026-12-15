@@ -1487,8 +1487,18 @@ export const CONNECTION_CATALOG: CatalogProvider[] = [
       { id: 'pikpam.storage.order', riskClass: 'destructive' },
       { id: 'pikpam.email.read', riskClass: 'read' },
       { id: 'pikpam.email.write', riskClass: 'reversible-write' },
+      { id: 'web.search', riskClass: 'read' },
     ],
     operations: [
+      {
+        id: 'pikpam-web-search',
+        label: 'Search the web via Pikpam Web Search API',
+        capability: 'web.search',
+        method: 'GET',
+        path: '/v1/web/search',
+        risk: 'read',
+        memoryPolicy: { promotable: false, stability: 'volatile' },
+      },
       {
         id: 'pikpam-vps-instances',
         label: 'List my VPS instances',

@@ -75,7 +75,7 @@ const schemas: Record<string, { fields: Fields; required?: string[] }> = {
   },
   conversation_history: { fields: { query: text, limit: number } },
   search_history: { fields: { query: text, limit: number }, required: ['query'] },
-  web_search: { fields: { query: text, count: number, connectionId: text }, required: ['query'] },
+  web_search: { fields: { query: text, count: number, connectionId: text, country: text, language: text, page: number }, required: ['query'] },
   web_fetch: { fields: { url: text }, required: ['url'] },
   agent_memory: { fields: { action: text, text, query: text }, required: ['action'] },
   user_profile: { fields: { action: text, name: text, about: text, preferences: text }, required: ['action'] },

@@ -375,9 +375,15 @@ export function validateToolParams(tool: string, params: unknown): ToolValidatio
     }
     case 'web_search': {
       const error = checkNonEmptyString('query');
-      if (error) return { valid: false, error, schema: 'web_search({query:string,count?:number,connectionId?:string})' };
+      if (error) return { valid: false, error, schema: 'web_search({query:string,count?:number,connectionId?:string,country?:string,language?:string,page?:number})' };
       if (p['count'] !== undefined && (!Number.isInteger(p['count']) || Number(p['count']) < 1 || Number(p['count']) > 20))
         return { valid: false, error: 'count must be an integer from 1 to 20.' };
+      if (p['page'] !== undefined && (!Number.isInteger(p['page']) || Number(p['page']) < 1))
+        return { valid: false, error: 'page must be a positive integer.' };
+      if (p['country'] !== undefined && typeof p['country'] !== 'string')
+        return { valid: false, error: 'country must be a string (e.g. "us" or "ke").' };
+      if (p['language'] !== undefined && typeof p['language'] !== 'string')
+        return { valid: false, error: 'language must be a string (e.g. "en").' };
       return { valid: true };
     }
     case 'web_fetch': {
@@ -2189,16 +2195,30 @@ export async function toolWebSearch(ctx: ToolContext, params: Record<string, unk
     const registry = ctx.connections ?? new ConnectionRegistry();
     let id = typeof params['connectionId'] === 'string' ? params['connectionId'] : '';
     if (!id) {
-      const choices = registry.list().filter((c) => ['brave', 'tavily'].includes(c.provider) && c.capabilities.includes('web.search') && c.hasCredential);
+      const allSearch = registry
+        .list()
+        .filter((c) => ['brave', 'tavily', 'pikpam'].includes(c.provider) && c.capabilities.includes('web.search') && c.hasCredential);
+      const dedicated = allSearch.filter((c) => c.provider === 'brave' || c.provider === 'tavily');
+      const choices = dedicated.length > 0 ? dedicated : allSearch;
       if (choices.length !== 1)
         return fail(
           choices.length
             ? 'Multiple search APIs are available. Use list_connections and choose an exact connectionId for web_search.'
-            : 'Connect a Brave or Tavily Search API in Connections → Custom APIs, or use an already-granted API/MCP search tool. A browser is not required for API research.',
+            : 'Sign in to Pikpam / PikRouter for built-in web search, or connect a Brave or Tavily Search API in Connections → Custom APIs, or use an already-granted API/MCP search tool. A browser is not required for API research.',
         );
       id = choices[0]!.id;
     }
-    const result = await registry.webSearch(id, String(params['query'] ?? ''), params['count'] === undefined ? 8 : Number(params['count']), ctx.signal);
+    const result = await registry.webSearch(
+      id,
+      String(params['query'] ?? ''),
+      params['count'] === undefined ? 8 : Number(params['count']),
+      ctx.signal,
+      {
+        ...(typeof params['country'] === 'string' && params['country'].trim() ? { country: params['country'].trim() } : {}),
+        ...(typeof params['language'] === 'string' && params['language'].trim() ? { language: params['language'].trim() } : {}),
+        ...(typeof params['page'] === 'number' && Number.isInteger(params['page']) ? { page: params['page'] } : {}),
+      },
+    );
     return { ok: true, output: JSON.stringify(result) };
   } catch (error) {
     return fail(error instanceof Error ? error.message : 'Search API failed. Check its connection.');

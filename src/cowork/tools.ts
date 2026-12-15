@@ -276,7 +276,7 @@ export const COWORK_TOOLS: CoworkToolDoc[] = [
   },
   {
     name: 'web_search',
-    doc: 'Research the public web through a saved search API, without a browser or private computer. params: {"query":"...","count":8,"connectionId":"optional exact search connection id"}. Prefer this for ordinary research, then web_fetch to verify the sources. Only granted search connections are available.',
+    doc: 'Research the public web through Pikpam built-in web search or a saved Brave/Tavily search API, without a browser or private computer. params: {"query":"...","count":8,"connectionId":"optional exact search connection id","country":"us","language":"en","page":1}. Prefer this for ordinary research, then web_fetch to verify the sources. Only granted search connections are available.',
   },
   { name: 'web_fetch', doc: 'Fetch a public URL and return readable text. params: {"url":"https://example.com"}' },
   {

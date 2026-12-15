@@ -34,6 +34,7 @@ export interface NativeTaskInput {
   signal: AbortSignal;
   tools?: NativeRecord[];
   images?: string[];
+  supportsImages?: boolean;
   onThread: (id: string) => void;
   onTurn: (id: string) => void;
   onSettings?: (settings: { model: string; requestedEffort?: string; effectiveEffort?: string }) => void;

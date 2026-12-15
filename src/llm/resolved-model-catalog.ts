@@ -134,9 +134,11 @@ export async function resolveModelCatalog(deps: ResolveModelCatalogOptions = {})
         // when a third-party catalog lists the family as vision-capable, so only
         // an explicitly vision-named model may advertise the capability. This
         // mirrors resolveImageSupport(), which the runtime obeys.
-        vision: spec.id === 'pikrouter'
-          ? pikRouterModelVision(mi.id)
-          : (mi.vision ?? resolveSupportedImages(catalog, spec.id, mi.id)),
+        vision: mi.vision ?? (
+          spec.id === 'pikrouter'
+            ? (catalogMeta?.vision ?? pikRouterModelVision(mi.id))
+            : resolveSupportedImages(catalog, spec.id, mi.id)
+        ),
         free: isFreeModel(mi.id),
         metadata,
       };

@@ -1,10 +1,11 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SubAgentRunner } from '../src/agent/subagent.js';
 import { gitExec } from '../src/git/git.js';
 import type { LlmClient, LlmMessage, LlmOptions } from '../src/llm/llm.js';
+import type { NativeTaskInput, NativeTaskRuntime } from '../src/llm/native-task.js';
 
 function makeProject(): string {
   const dir = mkdtempSync(path.join(tmpdir(), 'hermes-subagents-'));
@@ -36,6 +37,36 @@ async function initGitRepo(dir: string): Promise<void> {
 }
 
 describe('SubAgentRunner', () => {
+  it('links ignored node_modules into the specialist worktree and removes only the link', async () => {
+    const dir = makeProject();
+    writeFileSync(path.join(dir, '.gitignore'), 'node_modules/\n');
+    await initGitRepo(dir);
+    mkdirSync(path.join(dir, 'node_modules', 'dep'), { recursive: true });
+    writeFileSync(path.join(dir, 'node_modules', 'dep', 'index.js'), 'module.exports = 1;');
+    const events: string[] = [];
+    let sawDependency = false;
+    const llm: LlmClient = {
+      name: 'test-worker',
+      async complete(): Promise<string> {
+        const line = events.find((event) => event.includes('isolated in git worktree'));
+        const root = line?.match(/isolated in git worktree (.+) \(branch /)?.[1];
+        sawDependency = Boolean(root && existsSync(path.join(root, 'node_modules', 'dep', 'index.js')));
+        return JSON.stringify({ action: { type: 'answer', summary: 'checked dependencies' } });
+      },
+      async completeStream(messages: LlmMessage[], opts: LlmOptions, onDelta: (delta: string) => void): Promise<string> {
+        const reply = await this.complete(messages, opts);
+        onDelta(reply);
+        return reply;
+      },
+    };
+    const runner = new SubAgentRunner({ cwd: dir, resolveLlm: () => llm, agentRole: () => 'tester', onEvent: (event) => events.push(event) });
+    const [result] = await runner.runMany([{ agent: 'deps', task: 'check installed dependencies' }]);
+    expect(result!.ok).toBe(true);
+    expect(sawDependency).toBe(true);
+    // Worktree removal must never delete through the link into the main checkout.
+    expect(readFileSync(path.join(dir, 'node_modules', 'dep', 'index.js'), 'utf8')).toBe('module.exports = 1;');
+  });
+
   it('queues background agents, limits concurrent workers, and retains their results', async () => {
     const dir = makeProject();
     const events: string[] = [];
@@ -481,5 +512,94 @@ describe('SubAgentRunner', () => {
     const log = await gitExec(dir, ['log', '--oneline']);
     expect(log).toContain('honest-specialist');
   }, 90000);
+
+  it('passes role, handoff, effort, and fullAccess to native specialists and disposes cleanly', async () => {
+    const dir = makeProject();
+    let seenInput: NativeTaskInput | undefined;
+    const runtime: NativeTaskRuntime = {
+      mode: 'pi-native',
+      async runTurn(input: NativeTaskInput) {
+        seenInput = input;
+        input.onThread('nat-thread-1');
+        input.onTurn('nat-turn-1');
+        await input.onRequest('item/tool/call', {
+          threadId: 'nat-thread-1',
+          turnId: 'nat-turn-1',
+          callId: 'nat-call-1',
+          tool: 'gitu_list_files',
+          arguments: { path: '.' },
+        });
+        await input.onEvent('item/completed', {
+          turnId: 'nat-turn-1',
+          item: { id: 'msg-1', type: 'agentMessage', phase: 'final_answer', text: 'Native specialist completed.' },
+        });
+        return { threadId: 'nat-thread-1', turnId: 'nat-turn-1', status: 'completed' };
+      },
+      async steer() {},
+    };
+    const nativeLlm: LlmClient = {
+      name: 'native-specialist',
+      nativeTask: runtime,
+      async complete() { return ''; },
+      async completeStream() { return ''; },
+    };
+    const runner = new SubAgentRunner({
+      cwd: dir,
+      resolveLlm: () => nativeLlm,
+      agentRole: () => 'Backend security auditor',
+      agentEffort: () => 'high',
+      fullAccess: () => true,
+    });
+
+    const [result] = await runner.runMany([{
+      agent: 'auditor',
+      task: 'Audit token parser',
+      handoff: {
+        parentGoal: 'Harden auth',
+        startingFiles: [{ path: 'src/auth.ts', role: 'primary', score: 1 }],
+        excerpts: [],
+        planSteps: [],
+        verificationTargets: [],
+      },
+    }]);
+
+    expect(result!.ok).toBe(true);
+    expect(seenInput?.effort).toBe('high');
+    expect(seenInput?.text).toContain('Backend security auditor');
+    expect(seenInput?.text).toContain('src/auth.ts');
+    expect(seenInput?.instructions).toContain('owner enabled full coding access');
+    expect(() => runner.dispose()).not.toThrow();
+  });
+
+  it('commits and merges specialist worktree even when repo pre-commit hook fails', async () => {
+    const dir = makeProject();
+    await initGitRepo(dir);
+    const hook = path.join(dir, '.git', 'hooks', 'pre-commit');
+    writeFileSync(hook, '#!/bin/sh\necho "hook rejected" >&2\nexit 1\n');
+    chmodSync(hook, 0o755);
+
+    const llm = scriptedLlm([
+      () => JSON.stringify({
+        action: {
+          type: 'tool_call',
+          tool: 'write_file',
+          params: { path: 'src/hook-safe.ts', content: 'export const ok = true;\n' },
+          reason: 'write file despite failing hook',
+          expected: 'file written and merged',
+        },
+      }),
+      () => JSON.stringify({ action: { type: 'answer', summary: 'done' } }),
+    ]);
+
+    const runner = new SubAgentRunner({
+      cwd: dir,
+      resolveLlm: () => llm,
+      agentRole: () => 'backend',
+    });
+    const [result] = await runner.runMany([{ agent: 'backend', task: 'write hook-safe file' }]);
+    runner.dispose();
+    expect(result!.ok).toBe(true);
+    expect(readFileSync(path.join(dir, 'src', 'hook-safe.ts'), 'utf8')).toContain('export const ok = true;');
+  }, 45000);
 });
 

@@ -520,6 +520,7 @@ export class PersonalVaultStore {
       updatedAt: now,
     };
     this.vault.save(id, item);
+    this.secretValuesCache = undefined;
     return summarizeItem(item);
   }
 
@@ -614,6 +615,7 @@ export class PersonalVaultStore {
       updatedAt: new Date().toISOString(),
     };
     this.vault.save(key, updated);
+    this.secretValuesCache = undefined;
     return summarizeItem(updated);
   }
 
@@ -621,6 +623,7 @@ export class PersonalVaultStore {
     const key = this.assertValidId(id);
     if (!this.vault.read(key)) return false;
     this.vault.remove(key);
+    this.secretValuesCache = undefined;
     return true;
   }
 
@@ -722,7 +725,10 @@ export class PersonalVaultStore {
     return undefined;
   }
 
+  private secretValuesCache?: string[];
+
   collectSecretValues(): string[] {
+    if (this.secretValuesCache !== undefined) return this.secretValuesCache;
     const ids = this.vault.list().filter((id) => id.startsWith('pv-'));
     const secrets = new Set<string>();
     for (const id of ids) {
@@ -745,7 +751,9 @@ export class PersonalVaultStore {
         // Ignore unreadable entry
       }
     }
-    return [...secrets].sort((a, b) => b.length - a.length);
+    const sorted = [...secrets].sort((a, b) => b.length - a.length);
+    this.secretValuesCache = sorted;
+    return sorted;
   }
 
   redact(text: string): string {

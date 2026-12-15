@@ -218,4 +218,27 @@ describe('spaces over HTTP', () => {
     expect(refined.body.ok).toBe(true);
     expect(refined.body.text).toBe('Not needed for this test.');
   });
+
+  it('clears delegation and coding notice caches when switching spaces', async () => {
+    const internals = server as unknown as SpaceInternals & {
+      delegationServices: Map<string, unknown>;
+      codingOutcomeNotices: Map<string, string>;
+      delegation: () => unknown;
+    };
+    internals.delegation();
+    internals.codingOutcomeNotices.set('run-stale', 'outcome');
+    expect(internals.delegationServices.size).toBeGreaterThan(0);
+
+    const work = await post<{ space: SpaceSummary }>('/api/spaces', { name: 'CleanCache' });
+    expect(work.status).toBe(201);
+    expect(internals.delegationServices.size).toBe(0);
+    expect(internals.codingOutcomeNotices.size).toBe(0);
+
+    await post('/api/spaces/activate', { id: DEFAULT_SPACE_ID });
+    await json('/api/spaces', {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: work.body.space.id }),
+    });
+  });
 });

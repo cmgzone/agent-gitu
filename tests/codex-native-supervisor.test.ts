@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runNativeCodexTask } from '../src/coding/native-codex-supervisor.js';
+import { SubAgentRunner } from '../src/agent/subagent.js';
 import { nativeCodexPermissions } from '../src/coding/native-codex-permissions.js';
 import { ProjectGuard } from '../src/guard/project-guard.js';
 import { TaskLedger } from '../src/ledger/task-ledger.js';
@@ -626,5 +627,55 @@ describe('Gitu supervises the native loop', () => {
     expect(turn).toBe(2);
     expect(result.report.status).toBe('aborted');
     expect(f.ledger.data.status).toBe('aborted');
+  });
+
+  it('includes specialist roster in native instructions, records delegated filesChanged, and accepts case-only Windows cwd resume', async () => {
+    let capturedInstructions = '';
+    const f = fixture(async (input) => {
+      capturedInstructions = input.instructions;
+      await call(input, 'gitu_service', {
+        tool: 'delegate',
+        params: { agent: 'backend', task: 'implement token helper' },
+      });
+      await call(input, 'gitu_run_command', { command: 'node --version' });
+      await answer(input, 'Delegated backend change verified.');
+    }, { goal: 'Add backend helper via specialist' });
+
+    const fakeRunner = {
+      runMany: vi.fn(async () => [{
+        agent: 'backend',
+        task: 'implement token helper',
+        ok: true,
+        status: 'SUCCESS' as const,
+        summary: 'Implemented src/styles/helper.ts',
+        turnsUsed: 1,
+        turnsBudgeted: 10,
+        filesInspected: [],
+        filesChanged: ['src/styles/helper.ts'],
+        evidenceIds: [],
+      }]),
+      startMany: vi.fn(() => []),
+      status: vi.fn(() => []),
+    };
+    f.config.subagents = fakeRunner as unknown as SubAgentRunner;
+    f.config.agentsSection = 'AVAILABLE SPECIALISTS:\n- backend: Backend implementation specialist.';
+    writeFileSync(path.join(f.root, 'package.json'), JSON.stringify({ name: 'native-test', version: '1.0.0', scripts: { test: 'node --version' } }));
+    const reloadedGuard = ProjectGuard.detect(f.root);
+    f.ledger.data.project = reloadedGuard.lock;
+    f.ledger.data.execution = {
+      mode: 'codex-native',
+      native: {
+        threadId: 'thread-prev',
+        cwd: process.platform === 'win32' ? f.root.toUpperCase() : path.join(f.root, '.'),
+        toolExecution: 'gitu-guarded',
+        phaseId: f.ledger.activeWorkPhase()!.id,
+      },
+    };
+    f.ledger.save();
+
+    const result = await f.run('Proceed with delegation');
+    expect(capturedInstructions).toContain('AVAILABLE SPECIALISTS:');
+    expect(result.report.status, f.ledger.data.blockers.join('; ')).toBe('complete');
+    expect(f.ledger.data.filesChanged).toContain('src/styles/helper.ts');
   });
 });

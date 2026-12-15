@@ -13,7 +13,7 @@
  * admission, narration and usage reporting all keep working unchanged — and so
  * do cron and channel runs, which drive the same runners.
  */
-import { mkdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { AgentToolResult, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { LlmError, PLATFORM_SAFETY_MAX_CHARS, PLATFORM_SAFETY_MAX_TOKENS, type LlmUsage } from './llm.js';
@@ -72,6 +72,8 @@ export interface PiModelTarget {
   /** Wire protocol; Gitu's providers all speak OpenAI-compatible chat completions. */
   api?: string;
   vision?: boolean;
+  /** Optional dynamic resolver called at turn start to reflect warm live /models metadata. */
+  resolveVision?: () => boolean;
   reasoning?: boolean;
   contextWindow?: number;
   maxTokens?: number;
@@ -106,8 +108,11 @@ function transcriptChars(file: string): number {
 export function piProviderConfig(target: PiModelTarget): PiProviderConfig {
   const lowerProvider = target.providerId.toLowerCase();
   const lowerUrl = target.baseUrl.toLowerCase();
+  const lowerModel = target.modelId.toLowerCase();
   const isDirectOpenAi = lowerProvider === 'openai' || lowerProvider === 'gitu-openai' || lowerUrl.includes('api.openai.com');
   const isOpenRouter = lowerProvider.includes('openrouter') || lowerUrl.includes('openrouter.ai');
+  const isAnthropicGateway = lowerProvider.includes('anthropic') || lowerUrl.includes('anthropic.com');
+  const isClaudeModel = lowerModel.startsWith('anthropic/') || lowerModel.includes('claude');
   const isPikRouter = lowerProvider.includes('pikrouter') || lowerProvider.includes('pikprovider') || lowerUrl.includes('pikrouter') || lowerUrl.includes('pikprovider') || /(?:^|\/\/)(?:www\.)?pikpam\.com(?:\/|$)/.test(lowerUrl);
   const isDeepSeekStyle = lowerProvider.includes('deepseek') || lowerUrl.includes('deepseek.com') || isPikRouter;
   const supportsDeveloperRole = target.compat?.supportsDeveloperRole ?? (isDirectOpenAi && !isOpenRouter && !isDeepSeekStyle);
@@ -138,7 +143,13 @@ export function piProviderConfig(target: PiModelTarget): PiProviderConfig {
           : {}),
         compat: {
           supportsDeveloperRole,
-          ...(isOpenRouter ? { thinkingFormat: 'openrouter' as const } : {}),
+          ...(isOpenRouter ? {
+            thinkingFormat: 'openrouter' as const,
+            sendSessionAffinityHeaders: true,
+            sessionAffinityFormat: 'openrouter' as const,
+            ...(isClaudeModel ? { cacheControlFormat: 'anthropic' as const } : {}),
+          } : {}),
+          ...(!isOpenRouter && isAnthropicGateway ? { cacheControlFormat: 'anthropic' as const } : {}),
           ...(isDeepSeekStyle ? {
             thinkingFormat: 'deepseek' as const,
             requiresReasoningContentOnAssistantMessages: true,
@@ -173,9 +184,14 @@ export function thinkingLevelFor(effort: string | undefined): PiThinkingLevel {
 
 function toImage(url: string): PiImage | undefined {
   const match = /^data:([^;,]+);base64,(.*)$/s.exec(url);
-  if (match?.[1] && match[2] !== undefined) return { type: 'image', mimeType: match[1], data: match[2] };
+  if (match?.[1] && match[2] !== undefined) {
+    const cleaned = match[2].replace(/\s+/g, '');
+    return cleaned ? { type: 'image', mimeType: match[1], data: cleaned } : undefined;
+  }
+  const trimmed = url.trim();
+  if (!trimmed || /^https?:\/\//i.test(trimmed)) return undefined;
   // A bare base64 payload with no declared type is still usable as an image.
-  return url ? { type: 'image', mimeType: 'image/png', data: url } : undefined;
+  return { type: 'image', mimeType: 'image/png', data: trimmed };
 }
 
 function toImages(urls: string[]): PiImage[] {
@@ -312,7 +328,7 @@ export interface PiRuntimeOptions {
   compactFn?: PiCompactionExtensionOptions['compactFn'];
 }
 
-/** Pure read/inspection tools that have no side effects and can run concurrently in one batch. */
+/** Pure read/inspection and parallelizable delegation tools that can run concurrently in one batch. */
 const PARALLEL_SAFE_TOOLS: ReadonlySet<string> = new Set([
   'read_file',
   'list_files',
@@ -320,6 +336,15 @@ const PARALLEL_SAFE_TOOLS: ReadonlySet<string> = new Set([
   'gitu_read_file',
   'gitu_list_files',
   'gitu_search_files',
+  'gitu_lsp_definition',
+  'gitu_lsp_references',
+  'gitu_lsp_hover',
+  'gitu_lsp_symbols',
+  'gitu_lsp_diagnostics',
+  'spawn_sub_agent',
+  'conversation_history',
+  'computer_status',
+  'use_skill',
   'web_search',
   'web_fetch',
   'list_skills',
@@ -332,6 +357,20 @@ const PARALLEL_SAFE_TOOLS: ReadonlySet<string> = new Set([
   'inspect_connection_response',
   'use_skill_reference',
 ]);
+
+const MAX_SESSION_FILE_CACHE = 256;
+const sessionFileCache = new Map<string, string>();
+
+function rememberSessionFile(sessionsDir: string, sessionId: string, file: string | undefined): void {
+  if (!file) return;
+  const key = `${sessionsDir}\0${sessionId}`;
+  sessionFileCache.delete(key);
+  sessionFileCache.set(key, file);
+  if (sessionFileCache.size > MAX_SESSION_FILE_CACHE) {
+    const oldest = sessionFileCache.keys().next().value;
+    if (oldest !== undefined) sessionFileCache.delete(oldest);
+  }
+}
 
 /** One pi `AgentSession` owns every model and tool round of a turn. */
 export class PiNativeRuntime implements NativeTaskRuntime {
@@ -377,6 +416,7 @@ export class PiNativeRuntime implements NativeTaskRuntime {
           modelsPath: null,
           refreshOnCreate: false,
         });
+        const dynamicVision = input.supportsImages ?? this.options.target.resolveVision?.() ?? this.options.target.vision;
         if (this.options.target.builtin) {
           // A pi-owned provider (the ChatGPT subscription) brings its own models
           // and sign-in; registering Gitu's catalog over it would replace both.
@@ -385,7 +425,7 @@ export class PiNativeRuntime implements NativeTaskRuntime {
             throw new LlmError('Sign in to ChatGPT in Settings → Providers to use your subscription.', { kind: 'auth' });
           }
         } else {
-          modelRuntime.registerProvider(this.options.target.providerId, piProviderConfig(this.options.target));
+          modelRuntime.registerProvider(this.options.target.providerId, piProviderConfig({ ...this.options.target, vision: dynamicVision }));
         }
         const model = modelRuntime.getModel(this.options.target.providerId, this.options.target.modelId);
         if (!model) {
@@ -398,6 +438,7 @@ export class PiNativeRuntime implements NativeTaskRuntime {
         const resumed = input.threadId ? this.resumeSession(sdk, input.threadId, input.cwd, sessionsDir) : undefined;
         const sessionManager = resumed?.manager ?? sdk.SessionManager.create(input.cwd, sessionsDir);
         const sessionId = sessionManager.getSessionId();
+        rememberSessionFile(sessionsDir, sessionId, sessionManager.getSessionFile());
         input.onThread(sessionId);
 
         // The allowlist is exact: only tools this task declared are exposed.
@@ -413,7 +454,7 @@ export class PiNativeRuntime implements NativeTaskRuntime {
           events = events.then(() => input.onEvent(method, params)).catch(() => undefined);
         };
 
-        const allowImages = this.options.target.vision !== false;
+        const allowImages = dynamicVision !== false;
         const customTools: ToolDefinition[] = declared.map((tool) => ({
           name: tool.name,
           label: tool.name,
@@ -452,6 +493,7 @@ export class PiNativeRuntime implements NativeTaskRuntime {
           settingsManager,
           // Gitu keeps building the prompt; this applies it as the session's own.
           systemPrompt: input.instructions,
+          noExtensions: true,
           noSkills: true,
           noPromptTemplates: true,
           noThemes: true,
@@ -635,7 +677,14 @@ export class PiNativeRuntime implements NativeTaskRuntime {
     cwd: string,
     sessionsDir: string,
   ): { manager: PiSessionManager; droppedChars?: number } {
-    const file = sdk.SessionManager.findById(cwd, threadId, sessionsDir);
+    const cacheKey = `${sessionsDir}\0${threadId}`;
+    const cached = sessionFileCache.get(cacheKey);
+    let file = cached && existsSync(cached) ? cached : undefined;
+    if (!file) {
+      if (cached) sessionFileCache.delete(cacheKey);
+      file = sdk.SessionManager.findById(cwd, threadId, sessionsDir);
+      if (file) rememberSessionFile(sessionsDir, threadId, file);
+    }
     if (!file) {
       throw new LlmError('The saved session for this task no longer exists. Start an explicit new task.', { kind: 'protocol_error' });
     }

@@ -14,27 +14,34 @@ const aliases: [RegExp, string][] = [[/\bgmail\b/i, 'gmail'], [/\boutlook\b/i, '
 const cache = new WeakMap<ConnectedAppsProvider, { at: number; accounts: ConnectedAppAccount[]; incomplete?: boolean }>();
 const refreshes = new WeakMap<ConnectedAppsProvider, Promise<{ at: number; accounts: ConnectedAppAccount[]; incomplete?: boolean }>>();
 
-export async function appAwareness(apps: ConnectedAppsProvider | undefined, store: CoworkStore, agentId: string, waitMs = 1200): Promise<AppAwareness> {
+export async function appAwareness(apps: ConnectedAppsProvider | undefined, store: CoworkStore, agentId: string, waitMs = 1200, allowStale = false): Promise<AppAwareness> {
   const assigned = store.appConnections(agentId);
   if (!assigned.length) return { accounts: [], verified: true, context: 'APP ACCESS: No app accounts are assigned to you. You cannot access accounts assigned to another teammate. Offer a Connect card when the task needs an app.' };
-  let current = apps && cache.get(apps), verified = Boolean(current && Date.now() - current.at < 30_000 && assigned.every(connection => current!.accounts.some(account => account.id === connection.accountId)));
-  if (apps?.configured && !verified) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      let pending = refreshes.get(apps);
-      if (!pending) {
-        const provider = apps;
-        const request = provider.accounts().then(accounts => {
-          const state = { at: Date.now(), accounts, incomplete: provider.accountStatusIncomplete };
-          cache.set(provider, state);
-          return state;
-        }).finally(() => { if (refreshes.get(provider) === request) refreshes.delete(provider); });
-        pending = request; refreshes.set(provider, pending);
-      }
-      current = await Promise.race([pending, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Connection status timed out')), waitMs); })]);
+  let current = apps && cache.get(apps);
+  const freshHit = Boolean(current && Date.now() - current.at < 30_000 && assigned.every(connection => current!.accounts.some(account => account.id === connection.accountId)));
+  let verified = freshHit;
+  if (apps?.configured && !freshHit) {
+    let pending = refreshes.get(apps);
+    if (!pending) {
+      const provider = apps;
+      const request = provider.accounts().then(accounts => {
+        const state = { at: Date.now(), accounts, incomplete: provider.accountStatusIncomplete };
+        cache.set(provider, state);
+        return state;
+      }).finally(() => { if (refreshes.get(provider) === request) refreshes.delete(provider); });
+      pending = request; refreshes.set(provider, pending);
+    }
+    if (allowStale && current && assigned.every(connection => current!.accounts.some(account => account.id === connection.accountId))) {
+      void pending.catch(() => {});
       verified = true;
-    } catch { /* Report uncertainty instead of inventing a disconnection. */ }
-    finally { if (timer) clearTimeout(timer); }
+    } else {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        current = await Promise.race([pending, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Connection status timed out')), waitMs); })]);
+        verified = true;
+      } catch { /* Report uncertainty instead of inventing a disconnection. */ }
+      finally { if (timer) clearTimeout(timer); }
+    }
   }
   const accounts = verified && current ? current.accounts.filter(account => store.appAccountAssigned(agentId, account.toolkit, account.id)) : assigned.map(account => ({ id: account.accountId, toolkit: account.service, status: 'UNKNOWN', disabled: false }));
   if (verified && current?.incomplete) for (const connection of assigned) {

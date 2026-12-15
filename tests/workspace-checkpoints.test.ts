@@ -130,4 +130,35 @@ it('incrementally reuses prior hashes for unchanged files and degrades gracefull
   await workspaceCheckpoint('seal', { ...options, id: first.checkpoint!.id });
   await workspaceCheckpoint('restore', { ...options, id: first.checkpoint!.id });
   expect(readFileSync(path.join(options.root, 'evolving.ts'), 'utf8')).toBe('const b = 1;');
+
+  // Cross-session key reuses unchanged hashes from prior keys and still captures/restores cleanly
+  writeFileSync(path.join(options.root, 'stable.ts'), 'const a = 99;');
+  const nextSession = await workspaceCheckpoint('create', { ...options, key: 'run_next_session', label: 'Cross-session' });
+  expect(nextSession.checkpoint?.files).toBe(2);
+  writeFileSync(path.join(options.root, 'stable.ts'), 'const a = 123;');
+  await workspaceCheckpoint('seal', { ...options, key: 'run_next_session', id: nextSession.checkpoint!.id });
+  await workspaceCheckpoint('restore', { ...options, key: 'run_next_session', id: nextSession.checkpoint!.id });
+  expect(readFileSync(path.join(options.root, 'stable.ts'), 'utf8')).toBe('const a = 99;');
+});
+
+it('stages identical concurrent files race-free without leaving temp blobs', async () => {
+  const options = fixture();
+  const payload = 'identical-content-'.repeat(64);
+  for (let i = 0; i < 20; i++) {
+    writeFileSync(path.join(options.root, `dup_${i}.txt`), payload);
+  }
+  const { checkpoint } = await workspaceCheckpoint('create', options);
+  expect(checkpoint!.files).toBe(20);
+
+  const blobsDir = path.join(options.storage, readdirSync(options.storage)[0]!, 'blobs');
+  expect(readdirSync(blobsDir).filter((name) => name.startsWith('.tmp_'))).toEqual([]);
+
+  for (let i = 0; i < 5; i++) {
+    writeFileSync(path.join(options.root, `dup_${i}.txt`), `changed_${i}`);
+  }
+  await workspaceCheckpoint('seal', { ...options, id: checkpoint!.id });
+  await workspaceCheckpoint('restore', { ...options, id: checkpoint!.id });
+  for (let i = 0; i < 5; i++) {
+    expect(readFileSync(path.join(options.root, `dup_${i}.txt`), 'utf8')).toBe(payload);
+  }
 });

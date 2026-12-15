@@ -7,7 +7,7 @@ import { ProjectGuard } from '../src/guard/project-guard.js';
 import { TaskLedger } from '../src/ledger/task-ledger.js';
 import { LoopDetector } from '../src/loop/loop-detector.js';
 import { PolicyEngine } from '../src/policy/policy.js';
-import { formatToolValidationError, toolSearchFiles, validateToolParams } from '../src/tools/tools.js';
+import { formatToolValidationError, toolListFiles, toolSearchFiles, validateToolParams } from '../src/tools/tools.js';
 
 function makeProject(): string {
   const dir = mkdtempSync(path.join(tmpdir(), 'hermes-rtools-'));
@@ -513,5 +513,26 @@ describe('toolSearchFiles — language-agnostic search engine', async () => {
       expect(heartbeats).toBeGreaterThan(5);
       expect(performance.now() - start).toBeLessThan(3000);
     } finally { clearInterval(pulse); clearTimeout(cancel); }
+  });
+
+  it('honors list_files recursive/limit and search_files limit/caseSensitive parameters', async () => {
+    const dir = searchProject();
+    mkdirSync(path.join(dir, 'nested', 'deep'), { recursive: true });
+    writeFileSync(path.join(dir, 'nested', 'deep', 'child.ts'), 'export const CamelCase = 1;\n');
+    const guard = ProjectGuard.detect(dir);
+
+    const flat = toolListFiles({ guard } as unknown as Parameters<typeof toolListFiles>[0], { path: '.', recursive: false });
+    expect(flat.ok).toBe(true);
+    expect(flat.output).toContain('nested/');
+    expect(flat.output).not.toContain('child.ts');
+
+    const cappedList = toolListFiles({ guard } as unknown as Parameters<typeof toolListFiles>[0], { path: '.', limit: 2 });
+    expect(cappedList.output.split('\n')).toHaveLength(2);
+
+    const csMiss = await search(dir, { pattern: 'camelcase', mode: 'literal', caseSensitive: true });
+    expect(csMiss.output).toContain('matches=0');
+    const csHit = await search(dir, { pattern: 'CamelCase', mode: 'literal', caseSensitive: true, limit: 1 });
+    expect(csHit.output).toContain('child.ts:1:');
+    expect(csHit.output).toContain('matches=1');
   });
 });

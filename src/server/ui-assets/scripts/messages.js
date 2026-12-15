@@ -12,8 +12,30 @@
     // sender and send time, then the bubble itself. All styling lives in
     // .usermsg/.ub so the two chats render identically.
     div.innerHTML = '<div class="ub"><div class="umeta"><span class="nm">You</span><span class="tg">' + esc(hhmm(ts || new Date().toISOString())) + '</span></div>' + esc(text) +
-      '<div class="ubtns"><button class="ubtn" title="edit and resend" data-ub="edit">' + icon('pencil') + '</button>' +
-      '<button class="ubtn" title="retry" data-ub="retry">' + icon('retry') + '</button>' + '</div></div>';
+      '<div class="ubtns"><button class="ubtn" title="copy" aria-label="Copy message" data-ub="copy">' + icon('copy') + '</button>' +
+      '<button class="ubtn" title="edit and resend" aria-label="Edit message" data-ub="edit">' + icon('pencil') + '</button>' +
+      '<button class="ubtn" title="retry" aria-label="Retry message" data-ub="retry">' + icon('retry') + '</button>' + '</div></div>';
+    var copyBtn = div.querySelector('[data-ub="copy"]');
+    if (copyBtn) {
+      copyBtn.onclick = function () {
+        if (typeof navigator === 'undefined' || !navigator.clipboard) {
+          if (typeof toast === 'function') toast('Clipboard unavailable in this browser', true);
+          return;
+        }
+        navigator.clipboard.writeText(text).then(function () {
+          copyBtn.classList.add('is-copied');
+          copyBtn.innerHTML = icon('check');
+          setTimeout(function () {
+            if (!copyBtn.isConnected) return;
+            copyBtn.classList.remove('is-copied');
+            copyBtn.innerHTML = icon('copy');
+          }, 1400);
+          if (typeof toast === 'function') toast('Copied');
+        }).catch(function (err) {
+          if (typeof toast === 'function') toast((err && err.message) || 'Copy failed', true);
+        });
+      };
+    }
     div.querySelector('[data-ub="edit"]').onclick = function () {
       var f = $('follow') || $('goal');
       if (f) { f.value = text; f.focus(); }

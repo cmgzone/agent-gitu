@@ -522,6 +522,7 @@ export class GituSessionRuntime {
     /** The engine for the run in flight. Built per run and cleared when it
      *  settles, which is what lets `cancel()` and steering target the right one. */
     let currentEngine: Gitu | undefined;
+    const pendingSteer: string[] = [];
     let attempt = 0;
 
     let status: CodingSessionStatus = 'running';
@@ -631,6 +632,7 @@ export class GituSessionRuntime {
       const options: GituFactoryOptions = { ...base, workspaceRoot, llm: accounted(base.llm) };
       const engine = this.createEngine(request, options, sinks);
       currentEngine = engine;
+      for (const queued of pendingSteer.splice(0)) engine.queueMessage(queued);
       try {
         const result = await engine.run(goal);
         taskId = result.ledger.data.taskId;
@@ -696,13 +698,15 @@ export class GituSessionRuntime {
         // A live run is steered; a settled session resumes its task with the
         // message, which is what the engine's own ledger makes possible.
         if (status === 'running') {
-          currentEngine?.queueMessage(message);
+          if (currentEngine) currentEngine.queueMessage(message);
+          else pendingSteer.push(message);
           return { sessionId: id, status };
         }
         return execute(message);
       },
       cancel: async (reason) => {
         const note = reason ?? 'cancelled';
+        pendingSteer.length = 0;
         // Release first: a stopped run must never leave a gate hanging until its
         // timeout. Approvals and plan reviews deny; questions proceed on defaults.
         releaseGates(note);

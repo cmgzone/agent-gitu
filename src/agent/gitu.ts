@@ -686,7 +686,7 @@ export class Gitu {
         const queued = this.inbox.splice(0);
         for (const message of queued) this.admitNativeSteering(message.text);
         const buffered = queued.map(message => [message.text, message.attachmentContext].filter(Boolean).join('\n\n')).join('\n\n');
-        return await runNativeCodexTask({ config: { ...this.config, images: effectiveImages, providerCache: this.providerCache, universalRegistry: this.universalRegistry }, guard, ledger, memory, policy, signal: this.abortController.signal, goal: ledger.ensureTaskAuthority().currentGoal, message: [intakeMessage, buffered].filter(Boolean).join('\n\n'), conversationControl: () => this.nativeConversationControl });
+        return await runNativeCodexTask({ config: { ...this.config, images: effectiveImages, providerCache: this.providerCache, universalRegistry: this.universalRegistry }, guard, ledger, memory, policy, signal: this.abortController.signal, goal: ledger.ensureTaskAuthority().currentGoal, message: [intakeMessage, buffered].filter(Boolean).join('\n\n'), initialGit, conversationControl: () => this.nativeConversationControl });
       } finally { this.nativeRunning = false; this.admitNativeSteering = undefined; this.nativeConversationControl = undefined; }
     }
     if (isNativeExecutionMode(ledger.data.execution?.mode) && !this.config.resume) throw new Error('Changing a native task runner requires an explicit continuation.');

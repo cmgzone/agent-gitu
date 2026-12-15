@@ -1,6 +1,11 @@
 export const COWORK_COLORS_CSS = String.raw`
-  body.cowork[data-character-color] #cw .cw-row.me .cw-bubble { background:var(--cw-message-color)!important; color:var(--cw-user-ink,#111)!important; border-color:var(--cw-message-color)!important; }
-  body.cowork[data-character-color] #cw .cw-row.me .cw-bubble :is(p,li,span,strong,a,.cw-meta) { color:inherit; }
+  body.cowork[data-character-color] #cw .cw-row.me .cw-bubble { background:linear-gradient(180deg, color-mix(in srgb, var(--cw-message-color) 88%, #ffffff) 0%, var(--cw-message-color) 52%, color-mix(in srgb, var(--cw-message-color) 90%, #000000) 100%)!important; color:var(--cw-user-ink,#111)!important; border-color:color-mix(in srgb, var(--cw-message-color) 76%, rgba(0,0,0,.18))!important; box-shadow:0 2px 6px color-mix(in srgb, var(--cw-message-color) 20%, rgba(0,0,0,.18)), 0 10px 22px -8px color-mix(in srgb, var(--cw-message-color) 38%, transparent), inset 0 1px 0 rgba(255,255,255,.32)!important; }
+  body.cowork[data-character-color] #cw .cw-row.me .cw-bubble:hover { box-shadow:0 4px 10px color-mix(in srgb, var(--cw-message-color) 24%, rgba(0,0,0,.22)), 0 14px 28px -8px color-mix(in srgb, var(--cw-message-color) 46%, transparent), inset 0 1px 0 rgba(255,255,255,.38)!important; }
+  body.cowork[data-character-color] #cw .cw-row.me .cw-bubble :is(p,li,span,strong,a) { color:inherit; }
+  body.cowork[data-character-color] #cw .cw-row.me .cw-bubble .cw-meta.has-via { color:inherit; opacity:.85; }
+  body.cowork[data-character-color] #cw .cw-row.me .cw-bubble .cw-meta:not(.has-via) { color:var(--faint)!important; }
+  body.cowork[data-character-color] #cw .cw-row.me .cw-bubble code { background:color-mix(in srgb, var(--cw-user-ink, #111) 13%, transparent); border-color:color-mix(in srgb, var(--cw-user-ink, #111) 18%, transparent); color:inherit; }
+  body.cowork[data-character-color] #cw .cw-row.me .cw-bubble .cw-message-refs { background:color-mix(in srgb, var(--cw-user-ink, #111) 10%, transparent); border-left-color:color-mix(in srgb, var(--cw-user-ink, #111) 42%, transparent); color:inherit; opacity:.88; }
 
   .cw-chat[data-character-color] { background:color-mix(in srgb,var(--character-color) 4%,var(--bg)); }
   .cw-info[data-character-color] { background:color-mix(in srgb,var(--character-color) 2%,var(--bg)); }

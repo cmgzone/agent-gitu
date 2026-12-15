@@ -359,6 +359,27 @@ describe('Cowork message actions', () => {
     expect(COWORK_CLEAN_ACTIVITY_CSS).toMatch(/@media\(max-width:720px\) \{[^\n]*\.cw-msgs \.cw-work-lead[^\n]*\{ display:none; \}/);
   });
 
+  it('renders a tactile quick-action pill bar, safely injects per-agent bubble color tokens, and keeps grouped corner CSS', () => {
+    const u = fixture();
+    u.context.cwAva = () => '<div class="cw-ava"></div>';
+    const localHtml = u.context.cwMessageActionsHtml(message({ localOnly: true }));
+    expect(localHtml).toContain('class="cw-action-bar"');
+    expect(localHtml).toContain('class="cw-quick-act" type="button" data-cwmessage="m1" data-cwaction="copy"');
+    expect(localHtml).toContain('data-cwaction="reference" aria-label="Reference message" title="Reference" disabled');
+
+    const tintedReply = u.context.cwReplyHtml({ name: 'Atlas', avatar: { shape: 'dot-block', color: '#4C7DF0' } }, '10:00', '<p>Hi</p>', '', 'a1');
+    expect(tintedReply).toContain('<div class="cw-row" data-cwentrance="a1" style="--cw-agent-color:#4c7df0">');
+
+    const unsafeReply = u.context.cwReplyHtml({ name: 'Mallory', avatar: { shape: 'dot-block', color: '#123456;background:red" onclick="alert(1)' } }, '10:00', '<p>Hi</p>', '', 'a2');
+    expect(unsafeReply).toContain('style="--cw-agent-color:#4c7df0"');
+    expect(unsafeReply).not.toContain('background:red');
+    expect(unsafeReply).not.toContain('onclick');
+
+    expect(COWORK_CSS).toContain('.cw-action-bar { display: inline-flex;');
+    expect(COWORK_CSS).toContain('.cw-row.cw-grouped:not(.me) > .cw-bubble');
+    expect(COWORK_CSS).toContain('.cw-row.me.cw-grouped > .cw-bubble');
+  });
+
   it('removes tool metadata and leaked protocol from replies but preserves user text and code examples', () => {
     const u = fixture();
     u.context.cwAva = () => '';

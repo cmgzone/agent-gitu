@@ -69,7 +69,14 @@ function healPaths(d: DatabaseSync, legacy: string, root: string): void {
   }
 }
 
+const ensuredHomes = new Map<string, GituHome>();
+
 export function ensureGituHome(): GituHome {
+  const initialRoot = path.resolve(gituHomeRoot());
+  const cached = ensuredHomes.get(initialRoot);
+  if (cached && existsSync(path.join(cached.workspace, 'package.json'))) {
+    return cached;
+  }
   let root = gituHomeRoot();
   if (!homeEnvOverride()) {
     const legacies = [path.join(os.homedir(), 'Hermes'), process.env['HERMES_HOME']].filter(
@@ -123,20 +130,24 @@ export function ensureGituHome(): GituHome {
   const marker = path.join(home.workspace, 'package.json');
   const fresh = !existsSync(marker);
   const existing = fresh ? undefined : readJson<Record<string, unknown>>(marker);
+  let migrated = false;
   const pkg = existing
     ? (() => {
         if (existing['name'] === 'hermes-workspace') {
           existing['name'] = 'agent-gitu-workspace';
           existing['description'] = 'Default Agent Gitu scratch project';
+          migrated = true;
         }
         return existing;
       })()
     : { name: 'agent-gitu-workspace', version: '0.1.0', private: true, description: 'Default Agent Gitu scratch project', scripts: { test: 'node --version' } };
-  if (fresh || pkg['name'] === 'agent-gitu-workspace') {
+  if (fresh || migrated) {
     // Hardened writer: this file is the project guard's detection marker, so a
     // torn write here silently disables project detection for the workspace.
     writeJson(marker, pkg);
   }
+  ensuredHomes.set(initialRoot, home);
+  ensuredHomes.set(path.resolve(home.root), home);
   return home;
 }
 

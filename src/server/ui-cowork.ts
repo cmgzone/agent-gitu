@@ -57,7 +57,7 @@ export const COWORK_CSS = String.raw`
   .cw-desktop-handoff b { margin-right: 10px; }
   .cw-desktop-dialog .box:fullscreen { width: 100vw; height: 100dvh; max-height: none; border-radius: 0; }
   @media(max-width:720px),(pointer:coarse) { .cw-desktop-dialog { padding:0;align-items:stretch; }.cw-desktop-dialog .box { width:100%;height:var(--desktop-visible-height,100dvh);max-height:var(--desktop-visible-height,100dvh);max-width:none;margin:0;border:0;border-radius:0; }.cw-desktop-dialog .bar { padding:6px max(8px,env(safe-area-inset-right)) 6px max(8px,env(safe-area-inset-left));gap:6px; }.cw-desktop-dialog .bar b { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px; }.cw-desktop-dialog .btn { min-height:44px;min-width:44px;font-size:13px;touch-action:manipulation; }.cw-desktop-toolbar { flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding:6px 8px max(6px,env(safe-area-inset-bottom)); }.cw-desktop-toolbar::-webkit-scrollbar{display:none}.cw-desktop-toolbar > * { flex:none;white-space:nowrap; }.cw-desktop-status { min-width:0;max-width:180px;overflow:hidden;text-overflow:ellipsis; }.cw-desktop-dialog .chip { display:none; }.cw-desktop-handoff { font-size:12px;padding:6px 10px;max-height:64px;overflow:auto; } }
-  .cw-message-refs { margin-top: 6px; overflow-wrap: anywhere; }
+  .cw-message-refs { margin-top: 8px; padding: 5px 9px; border-radius: 8px; border-left: 2px solid var(--cw-agent-color, var(--accent)); background: color-mix(in srgb, var(--card2) 72%, transparent); overflow-wrap: anywhere; }
   .cw-references > span { max-width: 280px; }
 
   /* ---- Cowork mode ---- */
@@ -91,8 +91,10 @@ export const COWORK_CSS = String.raw`
   .cw-hit .cw-hit-snippet { font-size: 11px; color: var(--muted); margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   @media (max-width: 720px) { .cw-learn span:last-child { display: none; } .cw-learn { padding: 3px 6px; } }
   .cw-rail-scroll { flex: 1; overflow-y: auto; padding: 4px 8px 12px; }
-  .cw-sec { font-size: 10.5px; font-weight: 700; letter-spacing: .12em; color: var(--faint); margin: 14px 6px 6px; }
-  .cw-space-select { width: 100%; margin: 2px 0 4px; padding: 7px 9px; border-radius: 9px; border: 1px solid var(--border); background: var(--card); color: var(--text); font: inherit; font-size: 12px; }
+  .cw-sec { font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); margin: 14px 8px 4px; }
+  .cw-space-select { width: 100%; min-height: 34px; margin: 2px 0 4px; padding: 6px 28px 6px 10px; border-radius: 10px; border: 1px solid var(--border); background-color: var(--card); color: var(--text); font: inherit; font-size: 12.5px; font-weight: 550; appearance: none; -webkit-appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2385858f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 9px center; cursor: pointer; transition: border-color .15s ease, box-shadow .15s ease; }
+  .cw-space-select:hover { border-color: var(--border2); }
+  .cw-space-select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent); outline: none; }
   .cw-sec:first-child { margin-top: 4px; }
   .cw-item { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; background: transparent; border: 1px solid transparent; border-radius: 10px; padding: 7px 8px; color: var(--text); margin-bottom: 2px; }
   .cw-item:hover { background: var(--hover); }
@@ -113,7 +115,7 @@ export const COWORK_CSS = String.raw`
   .cw-ava svg { width: 100%; height: 100%; display: block; }
   .cw-row > .cw-ava { width: 46px; height: 46px; }
   .report-flat .cw-row > .cw-ava { width: 64px; height: 64px; }
-  .cw-msgs .cw-row > .cw-ava { display: inline-flex; width: 40px; height: 40px; flex: none; margin-top: 2px; border-radius: 0; background: transparent; border: 0; padding: 0; box-sizing: border-box; box-shadow: none; overflow: visible; }
+  .cw-msgs .cw-row > .cw-ava { display: inline-flex; width: 40px; height: 40px; flex: none; margin-top: 2px; border-radius: 0; background: transparent; border: 0; padding: 0; box-sizing: border-box; box-shadow: none; overflow: visible; filter: drop-shadow(0 3px 8px rgba(0,0,0,.18)); }
   .cw-msgs .cw-row > .cw-ava:has(img.cw-custom-avatar) { border-radius: 12px; overflow: hidden; }
   .cw-chat-head .cw-ava { width: 76px; height: 76px; }
   .cw-item .cw-flag { flex: none; color: var(--muted); display: inline-flex; }
@@ -165,7 +167,7 @@ export const COWORK_CSS = String.raw`
   .cw-chat-glyph { width: 40px; height: 40px; flex: none; border-radius: 13px; background: var(--card2); color: var(--muted); display: inline-flex; align-items: center; justify-content: center; }
   .cw-chat-glyph svg { width: 17px; height: 17px; }
   .cw-item.cur .cw-chat-glyph { color: var(--accent); background: var(--selected); }
-  .cw-thread-row { display: flex; align-items: center; gap: 2px; padding-left: 12px; }
+  .cw-thread-row { display: flex; align-items: center; gap: 2px; margin-left: 14px; padding-left: 8px; border-left: 1px solid var(--border); }
   .cw-thread-row .cw-item { width: auto; min-width: 0; flex: 1; }
   .cw-thread-del { width: 24px; height: 28px; flex: none; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; padding: 5px; display: inline-flex; align-items: center; justify-content: center; }
   .cw-thread-del:hover { color: var(--err); background: var(--hover); }
@@ -183,7 +185,7 @@ export const COWORK_CSS = String.raw`
   .cw-agent-del:hover { color: var(--err); background: color-mix(in srgb, var(--err) 10%, transparent); }
   .cw-agent-del.armed { color: #fff; background: var(--err); padding: 0 7px; }
   .cw-agent-del svg { width: 13px; height: 13px; flex: none; }
-  .cw-chat-new { width: calc(100% - 12px); margin-left: 12px; color: var(--muted); }
+  .cw-chat-new { width: calc(100% - 14px); margin-left: 14px; padding-left: 8px; color: var(--muted); }
   .cw-chat-new svg { width: 17px; height: 17px; flex: none; }
   .cw-widget-ico { background: var(--selected); color: var(--accent); }
   .cw-widget-ico svg { width: 15px; height: 15px; }
@@ -205,18 +207,26 @@ export const COWORK_CSS = String.raw`
   .cw-row:has(> .cw-bubble) > .cw-bubble { grid-column: 1; grid-row: 1; max-width: 100%; }
   .cw-row:has(> .cw-ava):has(> .cw-bubble) > .cw-bubble { grid-column: 2; }
   .cw-row.me { align-self: flex-end; flex-direction: row-reverse; justify-items: end; max-width: min(74%, 680px); }
-  /* Chat bubbles: one solid surface from the theme, a tight corner on the
-     speaker side, and a readable prose rhythm inside. */
-  .cw-bubble { position: relative; min-width: 0; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.62; text-wrap: pretty;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 18px; border-top-left-radius: 6px; padding: 12px 16px;
-    box-shadow: var(--shadow);
-    transition: border-color .18s ease; }
-  .cw-bubble:hover { border-color: color-mix(in srgb, var(--border2) 70%, transparent); }
+  /* Chat bubbles: tactile sculpted surfaces with layered depth, subtle
+     sheen, per-agent tints, connected grouped corners, and prose rhythm. */
+  .cw-bubble { position: relative; min-width: 0; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.64; letter-spacing: -.005em; text-wrap: pretty;
+    background: var(--cw-bubble-bg, var(--card));
+    border: 1px solid var(--cw-bubble-border, var(--border));
+    border-radius: 6px 20px 20px 20px; padding: 13px 17px;
+    box-shadow: var(--cw-bubble-shadow, var(--shadow));
+    transition: border-color .18s ease, box-shadow .22s ease, background .18s ease; }
+  .cw-bubble:hover { border-color: var(--cw-bubble-hover-border, color-mix(in srgb, var(--border2) 85%, transparent)); box-shadow: var(--cw-bubble-hover-shadow, var(--shadow)); }
+  .cw-row[style*="--cw-agent-color"]:not(.me) > .cw-bubble:not(.cw-result-bubble):not(:has(>.chat-question)) {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--cw-agent-color) 6.5%, var(--cw-bubble-top, var(--card))) 0%, color-mix(in srgb, var(--cw-agent-color) 2.5%, var(--cw-bubble-bot, var(--card))) 100%);
+    border-color: color-mix(in srgb, var(--cw-agent-color) 20%, var(--border));
+  }
+  .cw-row[style*="--cw-agent-color"]:not(.me) > .cw-bubble:not(.cw-result-bubble):not(:has(>.chat-question)):hover {
+    border-color: color-mix(in srgb, var(--cw-agent-color) 36%, var(--border2));
+  }
   .cw-row.me .cw-bubble { background: var(--chat-user-surface);
-    border-color: var(--border); box-shadow: none;
-    border-radius: 18px; border-top-left-radius: 18px; border-bottom-right-radius: 6px; padding: 11px 15px; }
+    border-color: var(--chat-user-border, var(--border)); box-shadow: var(--chat-user-shadow);
+    border-radius: 20px 20px 6px 20px; padding: 11px 16px; }
+  .cw-row.me .cw-bubble:hover { border-color: var(--chat-user-hover-border, var(--border2)); box-shadow: var(--chat-user-hover-shadow, var(--chat-user-shadow)); }
   /* Rich reply content: one rhythm for headings, lists, quotes and code so a
      long agent answer reads like prose instead of a wall of text. */
   .cw-bubble .cw-h { margin: 12px 0 6px; }
@@ -226,19 +236,21 @@ export const COWORK_CSS = String.raw`
   .cw-bubble ul, .cw-bubble ol { margin: 6px 0 8px; padding-left: 20px; }
   .cw-bubble li { margin: 2px 0; }
   .cw-bubble li::marker { color: var(--muted); }
-  .cw-bubble blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid var(--border2); color: var(--muted); }
+  .cw-bubble blockquote { margin: 10px 0; padding: 8px 13px; border-left: 3px solid var(--cw-agent-color, var(--accent)); border-radius: 0 10px 10px 0; background: color-mix(in srgb, var(--cw-agent-color, var(--accent)) 6%, var(--card2)); color: var(--text); }
   .cw-bubble b, .cw-bubble strong { font-weight: 600; }
   .cw-row > .cw-message-actions { grid-column: 1; grid-row: 2; justify-self: start; flex: none; display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 0 2px; }
   .cw-row:has(> .cw-ava):has(> .cw-bubble) > .cw-message-actions { grid-column: 2; }
   .cw-row.me > .cw-message-actions { flex-direction: row-reverse; justify-self: end; align-items: center; margin: 0 2px 0 0; }
-  .cw-row > .cw-message-actions .cw-message-more { position: static; flex: none; display: inline-flex; align-items: center; justify-content: center; padding: 0; width: 28px; height: 26px; font-size: 19px; transition: opacity .15s ease, color .15s ease, background-color .15s ease; }
+  .cw-row > .cw-message-actions .cw-message-more { position: static; flex: none; display: inline-flex; align-items: center; justify-content: center; padding: 0; width: 26px; height: 24px; font-size: 16px; border-radius: 999px; transition: opacity .15s ease, color .15s ease, background-color .15s ease; }
   .cw-row > .cw-message-actions .cw-message-status { max-width: none; line-height: 1.25; }
   .cw-row.me > .cw-message-actions .cw-message-status { text-align: right; }
-  .cw-bubble > .cw-message-refs { margin-top: 6px; }
+  .cw-bubble > .cw-message-refs { margin-top: 8px; }
   .cw-bubble .cw-meta { display: flex; align-items: center; gap: 8px; min-height: 20px; font-size: 11px; color: var(--muted); margin-bottom: 6px; }
   .cw-row.me .cw-meta { justify-content: flex-end; }
   .cw-bubble .cw-meta .nm { font-weight: 600; color: var(--text); }
-  .cw-bubble .cw-meta .tg { color: var(--faint); font-size: 10.5px; }
+  .cw-row:not(.me) .cw-bubble .cw-meta .nm { display: inline-flex; align-items: center; gap: 7px; }
+  .cw-row:not(.me) .cw-bubble .cw-meta .nm::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--cw-agent-color, var(--cw-control-color, var(--accent))); box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--cw-agent-color, var(--cw-control-color, var(--accent))) 18%, transparent); flex: none; }
+  .cw-bubble .cw-meta .tg { margin-left: auto; color: var(--faint); font-size: 10.5px; font-variant-numeric: tabular-nums; }
   .cw-sys { align-self: center; text-align: left; font-size: 12px; line-height: 1.6; color: var(--muted); background: transparent; border: 0; padding: 4px 12px; max-width: 90%; overflow-wrap: anywhere; }
   .cw-sys summary { cursor: pointer; font-weight: 600; }
   .cw-sys .cw-sys-detail { white-space: pre-wrap; margin-top: 8px; max-height: 280px; overflow: auto; }
@@ -288,21 +300,30 @@ export const COWORK_CSS = String.raw`
   .cw-voice-who { flex: none; min-width: 34px; font-weight: 600; color: var(--muted); }
   .cw-voice-line.is-user .cw-voice-who { color: var(--accent, #159AF5); }
   .cw-voice-text { min-width: 0; overflow-wrap: anywhere; }
-  /* Clean, low-noise chat presentation */
+  /* Clean, low-noise chat presentation & floating action bar */
   .cw-row.me .cw-meta { min-height: 0; margin-bottom: 2px; gap: 4px; }
   .cw-row.me .cw-meta .nm { display: none; }
-  .cw-row.me .cw-meta:not(.has-via) { position: absolute; top: 6px; right: 12px; margin: 0; pointer-events: none; }
+  .cw-row.me .cw-meta:not(.has-via) { position: absolute; top: -19px; right: 6px; margin: 0; pointer-events: none; color: var(--faint); }
   .cw-bubble .cw-meta .tg { opacity: 0; transition: opacity .15s ease; }
   .cw-row:hover .cw-meta .tg, .cw-row:focus-within .cw-meta .tg { opacity: 1; }
-  .cw-row > .cw-message-actions { min-height: 0; margin-top: 2px; }
-  .cw-row > .cw-message-actions .cw-message-more { opacity: 0; height: 22px; width: 26px; }
+  .cw-row > .cw-message-actions { min-height: 0; margin-top: 3px; }
+  .cw-action-bar { display: inline-flex; align-items: center; gap: 1px; padding: 2px; border-radius: 999px; border: 1px solid var(--border); background: color-mix(in srgb, var(--card) 90%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); box-shadow: 0 2px 8px rgba(0,0,0,.14), inset 0 1px 0 rgba(255,255,255,.06); opacity: 0; transform: translateY(-2px); pointer-events: none; transition: opacity .15s ease, transform .15s ease; }
+  .cw-quick-act { width: 26px; height: 24px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; padding: 0; cursor: pointer; transition: background-color .14s ease, color .14s ease; }
+  .cw-quick-act svg { width: 13px; height: 13px; }
+  .cw-quick-act:disabled { opacity: .4; cursor: not-allowed; }
+  .cw-row:hover > .cw-message-actions .cw-action-bar, .cw-row:focus-within > .cw-message-actions .cw-action-bar, .cw-row:has(.cw-message-menu:popover-open) > .cw-message-actions .cw-action-bar { opacity: 1; transform: translateY(0); pointer-events: auto; }
+  .cw-row > .cw-message-actions .cw-message-more { opacity: 1; height: 24px; width: 26px; }
   .cw-row:hover > .cw-message-actions .cw-message-more, .cw-row:focus-within > .cw-message-actions .cw-message-more, .cw-row:has(.cw-message-menu:popover-open) > .cw-message-actions .cw-message-more { opacity: 1; }
-  @media (hover: none) { .cw-bubble .cw-meta .tg { opacity: .65; } .cw-row > .cw-message-actions .cw-message-more { opacity: .7; } }
-  .cw-row.cw-grouped { margin-top: -10px; }
+  @media (hover: none) { .cw-bubble .cw-meta .tg { opacity: .65; } .cw-action-bar { opacity: .85; transform: none; pointer-events: auto; } .cw-row > .cw-message-actions .cw-message-more { opacity: 1; } }
+  .cw-row.cw-grouped { margin-top: -8px; }
   .cw-row.cw-grouped > .cw-ava { visibility: hidden; height: 0; overflow: hidden; }
   .cw-row.cw-grouped .cw-meta { display: none; }
-  .cw-row.cw-grouped .cw-bubble { border-top-left-radius: 14px; }
-  .cw-row.me.cw-grouped .cw-bubble { border-top-right-radius: 14px; }
+  .cw-row:not(.me):not(.cw-grouped):has(+ .cw-row.cw-grouped:not(.me)) > .cw-bubble { border-radius: 6px 20px 20px 6px; }
+  .cw-row.cw-grouped:not(.me) > .cw-bubble { border-radius: 6px 20px 20px 20px; }
+  .cw-row.cw-grouped:not(.me):has(+ .cw-row.cw-grouped:not(.me)) > .cw-bubble { border-radius: 6px 20px 20px 6px; }
+  .cw-row.me:not(.cw-grouped):has(+ .cw-row.me.cw-grouped) > .cw-bubble { border-radius: 20px 20px 6px 20px; }
+  .cw-row.me.cw-grouped > .cw-bubble { border-radius: 20px 6px 18px 20px; }
+  .cw-row.me.cw-grouped:has(+ .cw-row.me.cw-grouped) > .cw-bubble { border-radius: 20px 6px 6px 20px; }
   .cw-resolved-pill { align-self: center; display: inline-flex; align-items: center; gap: 6px; max-width: min(92%, 620px); padding: 4px 11px; border-radius: 999px; font-size: 11.5px; line-height: 1.4; color: var(--muted); background: color-mix(in srgb, var(--card2) 65%, transparent); border: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
   .cw-resolved-pill .cw-rp-icon { font-weight: 700; color: var(--ok); flex: none; }
   .cw-resolved-pill.is-denied .cw-rp-icon { color: var(--err); }
@@ -316,15 +337,15 @@ export const COWORK_CSS = String.raw`
   .cw-checkpoint-compact > summary .cw-cp-preview { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cw-checkpoint-compact > summary time { color: var(--faint); font-size: 10.5px; flex: none; }
   .cw-checkpoint-compact[open] > summary { margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
-  .cw-code { display: block; background: var(--card2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-family: var(--mono); font-size: 12px; overflow-x: auto; white-space: pre; margin: 6px 0; }
+  .cw-code { display: block; background: var(--card2); border: 1px solid var(--border); border-radius: 12px; padding: 11px 13px; box-shadow: inset 0 1px 2px rgba(0,0,0,.14); font-family: var(--mono); font-size: 12px; line-height: 1.58; overflow-x: auto; white-space: pre; margin: 8px 0; }
   /* Diff rows inside a code block: an edit rendered as plain text hides which
      lines were REMOVED, which is the half of the change the user needs most. */
   .cw-code .cw-dl.add { color: var(--ok); background: var(--ok-dim); display: inline-block; width: 100%; }
   .cw-code .cw-dl.remove { color: var(--err); background: var(--err-dim); display: inline-block; width: 100%; }
-  .cw-bubble code { font-family: var(--mono); font-size: 12px; background: var(--card2); border-radius: 4px; padding: 1px 4px; }
-  .cw-bubble .cw-mention { color: var(--accent); font-weight: 600; }
+  .cw-bubble code { font-family: var(--mono); font-size: 12.5px; background: color-mix(in srgb, var(--card2) 86%, transparent); border: 1px solid color-mix(in srgb, var(--border) 90%, transparent); border-radius: 6px; padding: 2px 6px; }
+  .cw-bubble .cw-mention { color: var(--accent); font-weight: 600; padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 13%, transparent); }
   .cw-bubble a { color: var(--run); }
-  .cw-table { border-collapse: collapse; margin: 8px 0; font-size: 12.5px; display: block; overflow-x: auto; max-width: 100%; }
+  .cw-table { border-collapse: collapse; margin: 8px 0; font-size: 12.5px; display: block; overflow-x: auto; max-width: 100%; border-radius: 10px; border: 1px solid var(--border); }
   .cw-table th, .cw-table td { border: 1px solid var(--border2); padding: 5px 10px; text-align: left; vertical-align: top; }
   .cw-table th { background: var(--card2); font-weight: 600; }
   .cw-table tbody tr:nth-child(even) { background: var(--card2); }
@@ -340,9 +361,9 @@ export const COWORK_CSS = String.raw`
   #cwLive { display: flex; flex-direction: column; gap: 10px; }
   #cwLive[hidden] { display: none; }
   .cw-live-row { width: 100%; max-width: min(94%, 820px); }
-  .cw-live-bubble { border-color: var(--run-border); border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--run-dim) 58%, var(--card)); box-shadow: none; }
-  .cw-live-bubble:hover { transform: none; box-shadow: none; border-color: var(--run-border); }
-  .cw-live-bubble.has-tool { background: color-mix(in srgb, var(--selected) 72%, var(--card)); border-left-color: var(--evidence); }
+  .cw-live-bubble { border-color: color-mix(in srgb, var(--cw-control-color, var(--accent)) 32%, var(--border)); border-left: 3px solid var(--cw-control-color, var(--accent)); background: linear-gradient(180deg, color-mix(in srgb, var(--cw-control-color, var(--accent)) 9%, var(--card)) 0%, color-mix(in srgb, var(--cw-control-color, var(--accent)) 4%, var(--card)) 100%); box-shadow: 0 2px 10px rgba(0,0,0,.16), 0 8px 24px -8px color-mix(in srgb, var(--cw-control-color, var(--accent)) 30%, transparent), inset 0 1px 0 rgba(255,255,255,.08); }
+  .cw-live-bubble:hover { transform: none; box-shadow: 0 2px 10px rgba(0,0,0,.16), 0 8px 24px -8px color-mix(in srgb, var(--cw-control-color, var(--accent)) 30%, transparent), inset 0 1px 0 rgba(255,255,255,.08); border-color: color-mix(in srgb, var(--cw-control-color, var(--accent)) 42%, var(--border)); }
+  .cw-live-bubble.has-tool { background: linear-gradient(180deg, color-mix(in srgb, var(--evidence) 10%, var(--card)) 0%, color-mix(in srgb, var(--evidence) 4%, var(--card)) 100%); border-left-color: var(--evidence); border-color: color-mix(in srgb, var(--evidence) 32%, var(--border)); }
   .cw-live-bubble { flex: 1; }
   .cw-live-bubble .cw-meta { margin-bottom: 2px; padding-right: 0; flex-wrap: wrap; gap: 3px 10px; }
   .cw-live-bubble .cw-meta .nm { min-width: 0; overflow-wrap: anywhere; }
@@ -840,6 +861,8 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     ,mail: CW_SVG_OPEN + '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>'
     ,calendar: CW_SVG_OPEN + '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>'
     ,dots: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg>'
+    ,copy: CW_SVG_OPEN + '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>'
+    ,quote: CW_SVG_OPEN + '<path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z"/></svg>'
     ,refine: CW_SVG_OPEN + '<path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.7 1.8L21.5 17.5l-1.8.7L19 20l-.7-1.8L16.5 17.5l1.8-.7z"/></svg>'
   };
   function cwIcon(name) { return CW_ICONS[name] || ''; }
@@ -1166,6 +1189,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     if (cw.stream) { cw.stream.close(); cw.stream = null; }
     if (cw.computerStream) { cw.computerStream.close(); cw.computerStream = null; }
     cw.streamOpen = false;
+    cw.streamStartedAt = 0;
     cw.pollPromise = null;
   }
 
@@ -1330,12 +1354,12 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       '</nav>' +
       '<div class="cw-rail cw-sidebar" id="cwSidebar" role="navigation" aria-label="Cowork sidebar">' +
         '<div class="cw-rail-head">' +
-          '<span class="cw-rail-brand">' + cwIcon('users') + '<span>Cowork</span></span>' +
+          '<span class="cw-rail-brand"><img class="cw-rail-brand-mark" src="/brand/agent-gitu-mark.svg" alt=""><span class="cw-rail-brand-copy"><span class="cw-rail-brand-title">Agent Gitu</span><span class="cw-rail-brand-sub">Cowork</span></span></span>' +
           '<button type="button" class="iconbtn" id="cwSidebarNewSession" title="New session" aria-label="New session">' + cwIcon('plus') + '</button>' +
           '<button type="button" class="iconbtn cw-rail-collapse" id="cwCollapseRail" title="Collapse sidebar" aria-label="Collapse sidebar">' + cwIcon('panel') + '</button>' +
           '<button type="button" class="iconbtn cw-panel-close" id="cwRailClose" title="Close sidebar" aria-label="Close sidebar">' + cwIcon('close') + '</button>' +
         '</div>' +
-        '<div class="cw-rail-search"><input type="search" id="cwSearch" placeholder="Search agents &amp; sessions…" autocomplete="off" aria-label="Search agents and sessions"></div>' +
+        '<div class="cw-rail-search"><label class="cw-rail-search-field" for="cwSearch">' + cwIcon('search') + '<input type="search" id="cwSearch" placeholder="Search agents &amp; sessions…" autocomplete="off" aria-label="Search agents and sessions"></label></div>' +
         '<div class="cw-rail-scroll" id="cwRail"></div>' +
         '<div class="cw-rail-foot">' +
           '<button type="button" class="cw-rail-foot-icon" id="cwSidebarConn" title="Connections" aria-label="Connections">' + cwIcon('link') + '</button>' +
@@ -1665,6 +1689,14 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     cw.usage = null;
     cw.searchQuery = '';
     cw.searchHits = [];
+    cw.codingTasks = [];
+    if (typeof cwStopCodingStream === 'function') cwStopCodingStream();
+    if (cw.workbench) {
+      cw.workbench.open = false;
+      cw.workbench.items = [];
+      cw.workbench.activeIndex = 0;
+    }
+    if (typeof cwRenderWorkbench === 'function') cwRenderWorkbench();
     cwSetSelectedAgent(null);
   }
 
@@ -1752,6 +1784,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     if (cwRoot) cwRoot.classList.toggle('cw-empty', agents.length === 0);
     if (typeof cwSyncProfileBadges === 'function') cwSyncProfileBadges();
     if (!el) return;
+    var prevScroll = el.scrollTop || 0;
     // Active search: show cross-session recall results instead of the roster.
     if (cw.searchQuery) {
       var hits = cw.searchHits || [];
@@ -1945,6 +1978,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         if (typeof newProject === 'function') newProject();
       };
     }
+    if (typeof prevScroll === 'number' && prevScroll > 0) el.scrollTop = prevScroll;
   }
 
   function cwQuickDeleteAgent(agentId, agentName) {
@@ -2024,6 +2058,10 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     cwStopPoll();
     cw.active = id;
     cw.codingTasks = [];
+    if (cw.workbench && cw.workbench.open && cw.workbench.items && cw.workbench.items[cw.workbench.activeIndex] && cw.workbench.items[cw.workbench.activeIndex].runId) {
+      cw.workbench.open = false;
+      if (typeof cwRenderWorkbench === 'function') cwRenderWorkbench();
+    }
     var conversation = cw.convs.find(function (item) { return item.id === id; });
     if (conversation) {
       if (conversation.kind === 'dm') cwSetSelectedAgent(conversation.memberIds[0]);
@@ -2944,7 +2982,9 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     function button(action, label, disabled) { return '<button data-cwmessage="' + esc(m.id) + '" data-cwaction="' + action + '"' + (disabled ? ' disabled' : '') + '>' + label + '</button>'; }
     var html = opts && opts.omitRefs ? '' : cwMessageRefsHtml(m);
     var menuId = 'cw-message-menu-' + m.id;
-    html += '<div class="cw-message-actions"><button class="cw-message-more" type="button" popovertarget="' + esc(menuId) + '" aria-label="Message actions" title="Message actions">…</button><div class="cw-message-menu" id="' + esc(menuId) + '" popover="auto" aria-label="Message actions">' + button('copy', 'Copy', false);
+    var quickCopy = '<button class="cw-quick-act" type="button" data-cwmessage="' + esc(m.id) + '" data-cwaction="copy" aria-label="Copy message" title="Copy">' + (typeof cwIcon === 'function' ? cwIcon('copy') : 'Copy') + '</button>';
+    var quickRef = '<button class="cw-quick-act" type="button" data-cwmessage="' + esc(m.id) + '" data-cwaction="reference" aria-label="Reference message" title="Reference"' + (m.localOnly ? ' disabled' : '') + '>' + (typeof cwIcon === 'function' ? cwIcon('quote') : 'Ref') + '</button>';
+    html += '<div class="cw-message-actions"><span class="cw-action-bar">' + quickCopy + quickRef + '<button class="cw-message-more" type="button" popovertarget="' + esc(menuId) + '" aria-label="Message actions" title="Message actions">…</button></span><div class="cw-message-menu" id="' + esc(menuId) + '" popover="auto" aria-label="Message actions">' + button('copy', 'Copy', false);
     if (m.role !== 'user') {
       html += button('workbench', 'Open in Workbench', false);
     }
@@ -3022,7 +3062,9 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var resultOnly = /^<div class="out-card(?: |")/.test(body);
     var isCreditsErr = /(?:no credits|insufficient balance|insufficient credits|out of credits|purchase more credits|\b402\b)/i.test(body || '');
     var topupCta = isCreditsErr ? '<div style="margin-top:8px"><button type="button" class="btn dark" style="font-size:12px;padding:4px 10px;display:inline-flex;align-items:center;gap:6px" onclick="if(typeof openPikRouterTopup===\'function\')openPikRouterTopup();">Top Up PikRouter Credits</button></div>' : '';
-    return '<div class="cw-row"' + (messageId ? ' data-cwentrance="' + esc(messageId) + '"' : '') + '>' + cwAva(agent) + '<div class="cw-bubble' + (resultOnly ? ' cw-result-bubble' : '') + '"><div class="cw-meta"><span class="nm">' + esc(agent.name) + '</span><span class="tg">' + esc(meta) + '</span></div>' + body + topupCta + '</div>' + (actions || '') + '</div>';
+    var rawAgentColor = typeof cwCharacterColor === 'function' ? cwCharacterColor(typeof cwEffectiveAvatar === 'function' ? cwEffectiveAvatar(agent) : agent && agent.avatar) : (agent && agent.avatar && agent.avatar.color);
+    var agentStyle = /^#[0-9a-f]{6}$/i.test(rawAgentColor || '') ? ' style="--cw-agent-color:' + rawAgentColor.toLowerCase() + '"' : '';
+    return '<div class="cw-row"' + (messageId ? ' data-cwentrance="' + esc(messageId) + '"' : '') + agentStyle + '>' + cwAva(agent) + '<div class="cw-bubble' + (resultOnly ? ' cw-result-bubble' : '') + '"><div class="cw-meta"><span class="nm">' + esc(agent.name) + '</span><span class="tg">' + esc(meta) + '</span></div>' + body + topupCta + '</div>' + (actions || '') + '</div>';
   }
 
   // Older stored replies can contain raw tool protocol text. Hide that display
@@ -3685,7 +3727,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     wrap.querySelectorAll('[data-cwaction]').forEach(function (b) { b.onclick = function () {
       var menu = b.closest('.cw-message-menu');
       if (menu) menu.hidePopover();
-      cwMessageAction(b.getAttribute('data-cwaction'), b.getAttribute('data-cwmessage'));
+      cwMessageAction(b.getAttribute('data-cwaction'), b.getAttribute('data-cwmessage'), b);
     }; });
     wrap.onscroll = function () {
       wrap.querySelectorAll('.cw-message-menu:popover-open').forEach(function (menu) { menu.hidePopover(); });
@@ -5046,13 +5088,14 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var generation = cw.generation;
     var stream = new EventSource('/api/cowork/conversations/' + encodeURIComponent(convId) + '/stream?after=' + cw.lastSeq + '&change=' + (cw.lastChange || 0) + '&thread=' + encodeURIComponent(cw.threadId || 'main') + '&compact=1');
     cw.stream = stream;
+    cw.streamStartedAt = Date.now();
     function current() { return S.active === 'cowork' && cw.active === convId && cw.generation === generation && cw.stream === stream; }
     stream.onopen = function () { if (current()) cw.streamOpen = true; };
     stream.onmessage = function (event) {
       if (!current()) return;
-      try { cwApplySnapshot(JSON.parse(event.data)); } catch (e) { cw.streamOpen = false; cwPoll(); }
+      try { cwApplySnapshot(JSON.parse(event.data)); } catch (e) { cw.streamOpen = false; cw.streamStartedAt = 0; cwPoll(); }
     };
-    stream.onerror = function () { if (current()) { cw.streamOpen = false; cwPoll(); } };
+    stream.onerror = function () { if (current()) { cw.streamOpen = false; cw.streamStartedAt = 0; cwPoll(); } };
   }
 
   function cwApplySnapshot(d) {
@@ -5149,7 +5192,8 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     }
     if (cw.threadId && d.threads && !cw.threads.some(function (thread) { return thread.id === cw.threadId; })) { cwSwitchThread(null); return; }
     if (rosterChanged) cwApplyCharacterTheme();
-    if (rosterChanged || spaceChanged || widgetsChanged || threadsChanged || codingChanged) cwRenderRail();
+    if (rosterChanged || spaceChanged || widgetsChanged || threadsChanged) cwRenderRail();
+    else if (codingChanged && typeof cwRenderRailCoding === 'function') cwRenderRailCoding();
     if (codingChanged && typeof cwSyncCodingWorkbenchStatus === 'function') cwSyncCodingWorkbenchStatus(cw.codingTasks);
     if (rosterChanged || threadsChanged) cwRenderMembers();
     if (cw.galleryOpen && typeof cwRenderGallery === 'function') cwRenderGallery();
@@ -5163,7 +5207,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     if (rosterChanged || foldersChanged || (wasBusy && !cw.busy)) cwRenderInfo();
     cwRenderNow();
     cwShowDesktopHandoffs();
-    cwPersistOfflineChat();
+    if (added || rosterChanged || spaceChanged) cwPersistOfflineChat();
   }
 
   function cwPoll() {
@@ -5173,7 +5217,8 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     if (typeof cwPollAppConnections === 'function') cwPollAppConnections();
     var convId = conv.id;
     var generation = cw.generation;
-      if (!cw.computersChecked || Date.now() - cw.computersChecked > 5000) {
+      var hasComputerStream = Boolean(cw.computerStream && cw.computerStream.readyState === 1);
+      if (!hasComputerStream && (!cw.computersChecked || Date.now() - cw.computersChecked > 5000)) {
         cw.computersChecked = Date.now();
         var computerRevision = cw.computerRevision || 0;
         Promise.all(cwConvMembers(conv).map(function (a) {
@@ -5184,7 +5229,8 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
           if (JSON.stringify(cw.computers) !== JSON.stringify(clean)) { cw.computers = clean; cwRenderInfo(); }
         }).catch(function () {});
       }
-    if (cw.streamOpen) return Promise.resolve();
+    var connectingStream = Boolean(cw.stream && cw.stream.readyState === 0 && cw.streamStartedAt && Date.now() - cw.streamStartedAt < 1500);
+    if (cw.streamOpen || connectingStream) return Promise.resolve();
     if (cw.pollPromise) return cw.pollPromise;
     var request = api('/api/cowork/conversations/' + encodeURIComponent(convId) + '/messages?after=' + cw.lastSeq + '&change=' + (cw.lastChange || 0) + '&rosterRevision=' + (cw.rosterRevision === undefined ? -1 : cw.rosterRevision) + '&thread=' + encodeURIComponent(cw.threadId || 'main')).then(function (d) {
       if (cw.active !== convId || cw.generation !== generation || S.active !== 'cowork' || cw.streamOpen) return;
@@ -5389,12 +5435,23 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     });
   }
 
-  function cwMessageAction(action, id) {
+  function cwMessageAction(action, id, trigger) {
     var cw = cwEnsure(), m = cwMessage(id);
     if (!m) return;
     if (action === 'copy') {
       if (typeof navigator === 'undefined' || !navigator.clipboard) { toast('Clipboard unavailable in this browser', true); return; }
-      return navigator.clipboard.writeText(m.text || '').then(function () { toast('Copied'); }).catch(function (e) { toast(e.message, true); });
+      return navigator.clipboard.writeText(m.text || '').then(function () {
+        if (trigger && trigger.classList && trigger.classList.contains('cw-quick-act')) {
+          trigger.classList.add('is-copied');
+          if (typeof cwIcon === 'function') trigger.innerHTML = cwIcon('check');
+          setTimeout(function () {
+            if (!trigger.isConnected) return;
+            trigger.classList.remove('is-copied');
+            if (typeof cwIcon === 'function') trigger.innerHTML = cwIcon('copy');
+          }, 1400);
+        }
+        toast('Copied');
+      }).catch(function (e) { toast(e.message, true); });
     }
     if (action === 'workbench') {
       if (typeof cwOpenWorkbench === 'function') {

@@ -404,4 +404,163 @@ describe('In-Cowork project & behind-the-scenes inspector', () => {
     expect(elements.cwWorkbench.hidden).toBe(true);
     expect(streams[0].closed).toBe(true);
   });
+
+  it('deduplicates initial goal & file_read, clears stream caret on finish, resolves plan/question gates inline, and handles 404 stop', async () => {
+    const cwState: Record<string, any> = {
+      active: 'chat',
+      convs: [],
+      msgs: [],
+      codingTasks: [{ runId: 'run-77', status: 'running', goal: 'Refactor auth middleware', project: 'demo-app' }],
+    };
+    const streams: any[] = [];
+    class MockEventSource {
+      onmessage: ((e: any) => void) | null = null;
+      onerror: (() => void) | null = null;
+      listeners: Record<string, Array<() => void>> = {};
+      closed = false;
+      constructor() {
+        streams.push(this);
+      }
+      addEventListener(type: string, fn: () => void) {
+        (this.listeners[type] ||= []).push(fn);
+      }
+      close() {
+        this.closed = true;
+      }
+      emit(payload: unknown) {
+        this.onmessage?.({ data: JSON.stringify(payload) });
+      }
+    }
+
+    const planBtnClicks: Array<() => void> = [];
+    const qOptClicks: Array<() => void> = [];
+    const elements: Record<string, any> = {
+      cwWorkbench: { hidden: true, innerHTML: '' },
+      cwWbTitle: { textContent: '' },
+      cwWbStop: { hidden: false, disabled: false, onclick: null },
+      cwWbInstruction: { value: '', placeholder: '', onkeydown: null },
+      cwWbAsk: { textContent: 'Steer agent', onclick: null },
+      cwWbClose: { onclick: null },
+      cwWbMeta: { innerHTML: '' },
+      cwWbFeed: {
+        innerHTML: '',
+        scrollTop: 0,
+        scrollHeight: 200,
+        clientHeight: 200,
+        querySelectorAll: (sel: string) => {
+          if (sel === '[data-cw-plan]') {
+            return [
+              {
+                getAttribute: (k: string) => (k === 'data-cw-plan' ? 'pr-1' : k === 'data-cw-plan-ok' ? '1' : ''),
+                disabled: false,
+                set onclick(fn: () => void) {
+                  planBtnClicks.push(fn);
+                },
+              },
+            ];
+          }
+          if (sel === '[data-cw-qopt]') {
+            return [
+              {
+                getAttribute: (k: string) => (k === 'data-cw-qid' ? 'q-1' : k === 'data-cw-qopt' ? 'PostgreSQL' : ''),
+                disabled: false,
+                set onclick(fn: () => void) {
+                  qOptClicks.push(fn);
+                },
+              },
+            ];
+          }
+          return [];
+        },
+        querySelector: () => null,
+      },
+      cwWbStreamTxt: { innerHTML: '' },
+      cwRailCoding: { innerHTML: '', querySelectorAll: () => [] },
+    };
+
+    let return404 = false;
+    const api = vi.fn(async (url: string) => {
+      if (url === '/api/runs/run-77') {
+        if (return404) throw new Error('run not found (404)');
+        return {
+          runId: 'run-77',
+          status: 'running',
+          project: 'demo-app',
+          goal: 'Refactor auth middleware',
+          files: [],
+        };
+      }
+      return { ok: true };
+    });
+
+    const esc = (v: unknown) =>
+      String(v ?? '')
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;');
+
+    const context = createContext({
+      S: { active: 'cowork', settings: { projectPath: '' }, cw: cwState },
+      cwEnsure: () => cwState,
+      cwActiveConv: () => ({ id: 'chat', kind: 'dm', memberIds: ['gitu'], title: 'Gitu' }),
+      $: (id: string) => elements[id] || null,
+      esc,
+      cwIcon: (name: string) => `[${name}]`,
+      toast: vi.fn(),
+      updateProjChip: vi.fn(),
+      api,
+      EventSource: MockEventSource,
+      openRun: vi.fn(),
+    });
+    new Script(COWORK_WORKBENCH_JS).runInContext(context);
+
+    await context.cwInspectCodingTask('run-77');
+    // Initial goal user-msg is not duplicated in feed
+    streams[0].emit({ i: 0, text: 'user-msg Refactor auth middleware' });
+    const entry = cwState.workbench.items[cwState.workbench.activeIndex];
+    expect(entry.feedItems).toHaveLength(0);
+
+    // file_read following run read does not duplicate the step
+    streams[0].emit({ i: 1, text: 'run read src/auth.ts' });
+    streams[0].emit({ typed: { type: 'file_read', path: 'src/auth.ts' } });
+    expect(entry.feedItems.filter((it: any) => it.kind === 'step')).toHaveLength(1);
+
+    // Inline plan review & question gates render and resolve through runtime endpoints
+    streams[0].emit({ typed: { type: 'plan_review_requested', requestId: 'pr-1', criteria: ['Tests pass'], steps: [{ description: 'Update guard', verification: 'npm test' }] } });
+    expect(elements.cwWbFeed.innerHTML).toContain('Plan ready for review');
+    expect(elements.cwWbFeed.innerHTML).toContain('Update guard');
+    planBtnClicks[0]?.();
+    await Promise.resolve();
+    expect(api).toHaveBeenCalledWith('/api/plan-review/pr-1', expect.objectContaining({ method: 'POST', body: JSON.stringify({ approved: true }) }));
+
+    streams[0].emit({ typed: { type: 'questions_requested', requestId: 'q-1', details: [{ question: 'Which DB?', options: ['PostgreSQL', 'SQLite'] }] } });
+    expect(elements.cwWbFeed.innerHTML).toContain('Which DB?');
+    expect(elements.cwWbFeed.innerHTML).toContain('PostgreSQL');
+    qOptClicks[0]?.();
+    await Promise.resolve();
+    expect(api).toHaveBeenCalledWith('/api/answers/q-1', expect.objectContaining({ method: 'POST', body: JSON.stringify({ answer: 'PostgreSQL' }) }));
+
+    // Streaming delta clears cleanly when terminal event arrives and updates header controls
+    streams[0].emit({ i: 2, text: 'tdelta Working on final check' });
+    expect(entry.streamText).toBe('Working on final check');
+    streams[0].emit({ i: 3, text: 'run finished: completed' });
+    expect(entry.streamText).toBe('');
+    expect(elements.cwWbStop.hidden).toBe(true);
+    expect(elements.cwWbAsk.textContent).toBe('Continue');
+
+    // 404 on refresh stops the stream cleanly
+    return404 = true;
+    entry.status = 'running';
+    entry._fetchingSummary = false;
+    await context.cwRefreshCodingRunDetails(entry);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(entry.status).toBe('stopped');
+    expect(entry.error).toContain('no longer available');
+    expect(streams[0].closed).toBe(true);
+
+    // Unified brand header and icon-prefixed search field exist in Cowork sidebar
+    expect(COWORK_JS).toContain('class="cw-rail-brand-mark"');
+    expect(COWORK_JS).toContain('class="cw-rail-search-field"');
+  });
 });

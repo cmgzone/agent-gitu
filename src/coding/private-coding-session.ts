@@ -147,8 +147,9 @@ export function privateCodingSession(
     id,getState:()=>({...state}),events:since=>log.events(since),subscribe:listener=>log.subscribe(listener),
     async run(){if(started)throw Error('This private coding task has already started.');started=true;if(abort.signal.aborted)return result();return run(goal);},
     async continue(message){
-      if(started&&state.status==='running'){pending.push(message);log.publishLegacy(`user-msg ${message}`);log.publishLegacy('note     Direct owner instruction queued for the coding worker.');return result();}
-      started=true;abort=new AbortController();log.publishLegacy(`user-msg ${message}`);return run(goal+'\n\nDirect owner follow-up:\n'+message);
+      const internalFollowup = message.startsWith('Coding follow-up for Main Agent Gitu task ');
+      if(started&&state.status==='running'){pending.push(message);if(!internalFollowup)log.publishLegacy(`user-msg ${message}`);log.publishLegacy('note     Direct owner instruction queued for the coding worker.');return result();}
+      started=true;abort=new AbortController();if(!internalFollowup)log.publishLegacy(`user-msg ${message}`);return run(goal+'\n\nDirect owner follow-up:\n'+message);
     },
     async cancel(reason='Stopped by user.'){
       if(state.finishedAt)return;

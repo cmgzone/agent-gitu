@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, rmdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EvidenceEngine, classifyEvidenceKind } from '../evidence/evidence.js';
@@ -350,6 +350,7 @@ export class SubAgentRunner {
   private running = 0;
   private nextJob = 1;
   private readonly checkpointStores = new Map<string, SpecialistCheckpointStore>();
+  private disposed = false;
   /** Jobs protected by the file-backed recovery path in this runner. */
   private readonly emergencyRecoveries = new Set<string>();
 
@@ -494,6 +495,24 @@ export class SubAgentRunner {
       job.abortController.abort(new Error(reason));
       emitSafe(this.deps.onEvent, `subagent ${job.agent} [running] ${job.id} — cancellation requested`);
     }
+  }
+
+  private closeCheckpointStoresIfIdle(): void {
+    if (this.running > 0 || this.queue.length > 0) return;
+    for (const store of this.checkpointStores.values()) {
+      try {
+        store.close();
+      } catch {
+        /* best effort close */
+      }
+    }
+    this.checkpointStores.clear();
+  }
+
+  /** Close open SQLite checkpoint store handles once all jobs have drained. */
+  dispose(): void {
+    this.disposed = true;
+    this.closeCheckpointStoresIfIdle();
   }
 
   private concurrency(): number {
@@ -777,6 +796,7 @@ export class SubAgentRunner {
         .finally(() => {
           this.running = Math.max(0, this.running - 1);
           this.drain();
+          if (this.disposed) this.closeCheckpointStoresIfIdle();
         });
     }
   }
@@ -799,7 +819,9 @@ export class SubAgentRunner {
       },
     });
 
-    const repoRoot = ProjectGuard.detect(this.deps.cwd).lock.repoRoot;
+    // Same access options as enqueue/status: an explicitly selected unmarked
+    // folder must not crash the specialist before its first turn.
+    const repoRoot = ProjectGuard.detect(this.deps.cwd, this.projectAccess()).lock.repoRoot;
     const logicalJobId = job.logicalJobId ?? job.id;
     const checkpointStore = this.checkpointStore(repoRoot);
     const specialistSkillContext = {
@@ -1156,24 +1178,23 @@ export class SubAgentRunner {
       if (knowledgeBlock) {
         messages.push({ role: 'user', content: knowledgeBlock });
       }
+      let resumeBriefing: string | undefined;
       if (resumedFrom) {
         // Wake-where-it-left-off briefing so the specialist does not redo or
         // clobber the earlier attempt's committed work.
         const priorFiles = resumedFrom.filesChanged.length
           ? resumedFrom.filesChanged.map((f) => `  - ${f}`).join('\n')
           : '  (none recorded)';
-        messages.push({
-          role: 'user',
-          content:
-            (resumeState === 'RESUME_WITH_CHANGES'
-              ? `RESUME MODE: Git verified that a previous attempt's edits are present on the current branch.\nPreviously changed files:\n${priorFiles}\n`
-              : resumeState === 'RESUME_WITH_UNCHECKPOINTED_CHANGES'
-                ? `RESUME MODE: Git found edits written after the last checkpoint. They are durable in this isolated worktree but were not previously recorded; inspect them before continuing.\nDiscovered files:\n${priorFiles}\n`
+        resumeBriefing =
+          (resumeState === 'RESUME_WITH_CHANGES'
+            ? `RESUME MODE: Git verified that a previous attempt's edits are present on the current branch.\nPreviously changed files:\n${priorFiles}\n`
+            : resumeState === 'RESUME_WITH_UNCHECKPOINTED_CHANGES'
+              ? `RESUME MODE: Git found edits written after the last checkpoint. They are durable in this isolated worktree but were not previously recorded; inspect them before continuing.\nDiscovered files:\n${priorFiles}\n`
               : `RESUME MODE: the previous attempt has durable task context, but Git verified NO edited files to recover. Do not claim otherwise.\n`) +
-            `Previous attempt's last status:\n${resumedFrom.summary.slice(0, 1200)}\n` +
-            (job.spec.resume?.note ? `Orchestrator note: ${job.spec.resume.note}\n` : '') +
-            `First inspect current state, then CONTINUE from where it stopped toward completing the task and its criteria. Do not claim recovered edits unless they are listed above.`,
-        });
+          `Previous attempt's last status:\n${resumedFrom.summary.slice(0, 1200)}\n` +
+          (job.spec.resume?.note ? `Orchestrator note: ${job.spec.resume.note}\n` : '') +
+          `First inspect current state, then CONTINUE from where it stopped toward completing the task and its criteria. Do not claim recovered edits unless they are listed above.`;
+        messages.push({ role: 'user', content: resumeBriefing });
       }
       // Mid-run checkpoints: commit accumulated product changes on the branch
       // after every turn that touched new files, so even a hard stop leaves a
@@ -1297,7 +1318,37 @@ export class SubAgentRunner {
       if (llm.nativeTask) {
         ledger.ensureInitialWorkPhase(task);
         turnsUsed = 1; job.turn = 1;
-        const native = await runNativeCodexTask({ config: { cwd: workRoot, llm, mode: 'fast', requirePlanReview: false, autoLearn: false, skills: specialistSkills, criteria: EvidenceEngine.normalizeCriteria(rawCriteria ?? []), memoryRetrieval: { requestingAgentId: name, missionId: this.deps.missionId, projectId: projectScope }, onEvent: line => { emit(`subagent ${name}: ${line}`); this.publishJob(job, 'working', line); } }, guard, ledger, memory: this.deps.memory ?? MemoryStore.forProject(workRoot), policy, signal: job.abortController.signal, goal: task, message: job.spec.resume?.note ?? task });
+        const nativeMessage = [
+          `Specialist role ("${name}"): ${role}`,
+          wt ? 'You are working in an ISOLATED git worktree copy of the project; your changes will be committed and merged back on completion.' : '',
+          handoff ? renderSpecialistHandoff(handoff) : '',
+          resumeBriefing ?? '',
+          `TASK: ${task}`,
+          !resumeBriefing && job.spec.resume?.note ? `Orchestrator note: ${job.spec.resume.note}` : '',
+        ].filter(Boolean).join('\n\n');
+        const effort = this.deps.agentEffort?.(name);
+        const native = await runNativeCodexTask({
+          config: {
+            cwd: workRoot,
+            llm,
+            mode: 'fast',
+            ...(effort ? { effort } : {}),
+            fullAccess: () => fullAccess(),
+            requirePlanReview: false,
+            autoLearn: false,
+            skills: specialistSkills,
+            criteria: EvidenceEngine.normalizeCriteria(rawCriteria ?? []),
+            memoryRetrieval: { requestingAgentId: name, missionId: this.deps.missionId, projectId: projectScope },
+            onEvent: line => { emit(`subagent ${name}: ${line}`); this.publishJob(job, 'working', line); },
+          },
+          guard,
+          ledger,
+          memory: this.deps.memory ?? MemoryStore.forProject(workRoot),
+          policy,
+          signal: job.abortController.signal,
+          goal: task,
+          message: nativeMessage,
+        });
         summary = native.report.summary;
         ok = native.report.status === 'complete';
         status = ok ? 'SUCCESS' : native.report.status === 'aborted' ? 'CANCELLED' : 'PARTIAL_SUCCESS';
@@ -1909,6 +1960,7 @@ export class SubAgentRunner {
       const branch = `hermes-sub-${job.id.replace(/[^\w-]/g, '')}`;
       const root = path.join(os.tmpdir(), 'hermes-subagent-wt', `${job.id}-${Date.now().toString(36)}`);
       await gitExec(repoRoot, ['worktree', 'add', '-b', branch, root, 'HEAD']);
+      await this.linkDependencies(repoRoot, root);
       return { branch, root };
     } catch (err) {
       (this.deps.onEvent ?? (() => {}))(
@@ -1946,7 +1998,7 @@ export class SubAgentRunner {
       // it upfront and use a neutral author so the work is never lost.
       const ident = await this.identityArgs(repoRoot);
       if (staged.trim()) {
-        await gitExec(wt.root, [...ident, 'commit', '-m', commitMsg]);
+        await gitExec(wt.root, [...ident, 'commit', '-m', commitMsg, '--no-verify']);
       } else {
         emit(`subagent ${name} — product work found in checkpoint commits, proceeding to merge`);
       }
@@ -2095,7 +2147,43 @@ export class SubAgentRunner {
     }
   }
 
+  /**
+   * A fresh worktree has no installed dependencies, so verification commands
+   * (npm test, tsc, lint) fail there. Link the main checkout's node_modules
+   * only when Git ignores it, so the link can never be staged or merged.
+   */
+  private async linkDependencies(repoRoot: string, wtRoot: string): Promise<void> {
+    const source = path.join(repoRoot, 'node_modules');
+    const target = path.join(wtRoot, 'node_modules');
+    if (!existsSync(source) || existsSync(target)) return;
+    const ignored = await gitExec(repoRoot, ['check-ignore', '-q', 'node_modules/__gitu_probe__']).then(() => true, () => false);
+    if (!ignored) return;
+    try {
+      symlinkSync(source, target, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      /* best effort: the specialist can still install or report the missing prerequisite */
+    }
+  }
+
+  /** Remove a linked dependency folder as a link only, never through it. */
+  private unlinkDependencies(wtRoot: string): void {
+    const target = path.join(wtRoot, 'node_modules');
+    try {
+      if (!lstatSync(target).isSymbolicLink()) return;
+    } catch {
+      return;
+    }
+    try {
+      unlinkSync(target);
+    } catch {
+      try { rmdirSync(target); } catch { /* best effort */ }
+    }
+  }
+
   private async removeWorktree(wt: Worktree, repoRoot: string): Promise<void> {
+    // Drop the dependency link first so neither git nor rmSync can follow it
+    // into the main checkout's node_modules.
+    this.unlinkDependencies(wt.root);
     try {
       await gitExec(repoRoot, ['worktree', 'remove', '--force', wt.root]);
     } catch {

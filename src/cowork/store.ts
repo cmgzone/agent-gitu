@@ -924,14 +924,15 @@ export class CoworkStore {
     const file = this.file();
     mkdirSync(path.dirname(file), { recursive: true });
     // Write-then-rename so a crash mid-write cannot truncate the document.
+    const payload = JSON.stringify(this.data);
     const temporary = `${file}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify(this.data, null, 2), 'utf8');
+    writeFileSync(temporary, payload, 'utf8');
     try {
       renameSync(temporary, file);
     } catch {
       // Windows can refuse the rename while another handle holds the file;
       // fall back to a direct overwrite rather than losing the update.
-      writeFileSync(file, JSON.stringify(this.data, null, 2), 'utf8');
+      writeFileSync(file, payload, 'utf8');
       try {
         rmSync(temporary, { force: true });
       } catch {
@@ -2012,7 +2013,20 @@ export class CoworkStore {
 
   recordWork(input: Omit<CoworkWorkEntry, 'ts'>): void {
     const data = this.load();
-    data.workLog.push({ ...input, output: input.output, ts: new Date().toISOString() });
+    const output = input.output.length > 16_000 ? `${input.output.slice(0, 16_000)}\n…[truncated]` : input.output;
+    data.workLog.push({ ...input, output, ts: new Date().toISOString() });
+    let total = 0;
+    for (const entry of data.workLog) {
+      if (entry.conversationId === input.conversationId) total++;
+    }
+    if (total > 200) {
+      let drop = total - 200;
+      data.workLog = data.workLog.filter((entry) => {
+        if (entry.conversationId !== input.conversationId || drop <= 0) return true;
+        drop--;
+        return false;
+      });
+    }
     this.save();
   }
 

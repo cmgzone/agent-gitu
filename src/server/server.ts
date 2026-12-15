@@ -33,7 +33,7 @@ import { InboxArrivalJournal, MailInboxMonitor, type InboxArrival } from '../con
 import { ConnectionsHub, MAIL_SERVICE_SLUG, isNativeMailRead } from '../connections/provider.js';
 import { COMPANION_DIR, companionAsset } from './mobile-companion.js';
 import os from 'node:os';
-import { appendFileSync, copyFileSync, cpSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, cpSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import nodePath from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
@@ -142,10 +142,10 @@ import { readOnboarding, saveOnboarding, saveOnboardingTheme } from './onboardin
 import { evaluateChiefAuthority, type ChiefAuthorityPolicy, type ChiefResolverContext } from '../cowork/chief-resolver.js';
 import type { ToolContext } from '../tools/tools.js';
 import { chatgptSubscriptionInfo, chatgptLoginPending, chatgptLogout, startChatgptLogin, type ChatgptLoginStart, type ChatgptSubscriptionInfo } from '../llm/pi-chatgpt.js';
-import { PROVIDERS, ProviderError, allProviderSpecs, fetchModelCatalog, freeModelFallback, isFreeModel, modelCapabilityTier, modelMetadataFor, peekCachedLiveModels, peekModelCatalog, pickLiveDefaultModel, providerKey, resolveImageSupport, resolveLlm, usageCostUsd } from '../llm/providers.js';
+import { PROVIDERS, ProviderError, allProviderSpecs, fetchModelCatalog, freeModelFallback, isFreeModel, modelCapabilityTier, modelMetadataFor, peekCachedLiveModels, peekModelCatalog, pickLiveDefaultModel, providerKey, resolveCachedImageSupport, resolveImageSupport, resolveLlm, usageCostUsd } from '../llm/providers.js';
 import { resolveModelCatalog } from '../llm/resolved-model-catalog.js';
 import { resolveEmbedder } from '../llm/providers.js';
-import { removeStoredKey, setStoredKey, storedKeyVars } from '../llm/keys.js';
+import { mergedEnv, removeStoredKey, setStoredKey, storedKeyVars } from '../llm/keys.js';
 import { DEFAULT_PIKROUTER_CREDITS_URL, loginPikRouter, registerPikRouter, fetchPikRouterCredits, usdToPikRouterCredits, formatPikRouterCredits, buildPikRouterTopupUrl, type PikRouterCreditsResponse } from '../llm/pikrouter.js';
 import { getVault } from '../vault/vault.js';
 import { getPersonalVault, type PersonalVaultCategory, type PersonalVaultFields } from '../vault/personal-vault.js';
@@ -959,6 +959,49 @@ export class GituServer {
     }
   }
 
+  /** Delete an isolated session worktree under `<GituHome>/sessions/worktrees` once
+   *  no remaining session points to it, unlinking junctions first so deletion never
+   *  follows them into the main repo's `.hermes` or `node_modules`. */
+  private async cleanupSessionWorktree(session: RunSession): Promise<void> {
+    if (!session.worktreePath) return;
+    const fold = (p: string): string => {
+      const resolved = nodePath.resolve(p);
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+    const resolvedWt = nodePath.resolve(session.worktreePath);
+    const targetKey = fold(resolvedWt);
+    for (const other of this.sessions.values()) {
+      if (other !== session && other.worktreePath && fold(other.worktreePath) === targetKey) return;
+    }
+    const worktreesRoot = fold(nodePath.join(ensureGituHome().sessions, 'worktrees'));
+    if (!targetKey.startsWith(worktreesRoot + nodePath.sep)) return;
+    for (const entry of ['.hermes', 'node_modules']) {
+      const linkPath = nodePath.join(resolvedWt, entry);
+      try {
+        if (!lstatSync(linkPath).isSymbolicLink()) continue;
+        try {
+          unlinkSync(linkPath);
+        } catch {
+          try { rmdirSync(linkPath); } catch { /* best effort */ }
+        }
+      } catch {
+        /* entry absent */
+      }
+    }
+    const repoRoot = session.projectPath ? nodePath.resolve(session.projectPath) : undefined;
+    if (repoRoot && existsSync(repoRoot) && isGitRepo(repoRoot)) {
+      await gitExec(repoRoot, ['worktree', 'remove', '--force', resolvedWt]).catch(() => {});
+      await gitExec(repoRoot, ['worktree', 'prune']).catch(() => {});
+    }
+    if (existsSync(resolvedWt)) {
+      try {
+        rmSync(resolvedWt, { recursive: true, force: true });
+      } catch {
+        /* best effort */
+      }
+    }
+  }
+
   constructor(config: GituServerConfig) {
     this.config = config;
     for (const connection of this.connections.list()) if (connection.hasCredential) {
@@ -1244,6 +1287,14 @@ export class GituServer {
    * .hermes metadata is linked in. This keeps integration Git-object based
    * rather than dependent on an ignored parent directory.
    */
+  /** Keep native runtime session cwd synchronized when the host moves a task
+   *  into or out of a dedicated session worktree. */
+  private rebindNativeWorkspace(ledger: TaskLedger, nextRoot: string): void {
+    if (ledger.data.execution?.native) {
+      ledger.data.execution.native.cwd = nodePath.resolve(nextRoot);
+    }
+  }
+
   private async ensureSessionWorktree(repoRoot: string, taskId: string, branch: string): Promise<string | undefined> {
     return this.recoverSessionWorktree(repoRoot, taskId, branch);
   }
@@ -2316,6 +2367,18 @@ export class GituServer {
     this.proactivitySpaceId = undefined;
     this.coworkLearningScheduler?.stop();
     this.coworkLearningScheduler = undefined;
+    for (const release of this.delegatedSessionResources.values()) {
+      try { release(); } catch { /* best effort */ }
+    }
+    this.delegatedSessionResources.clear();
+    this.delegationServices.clear();
+    this.delegationPools.clear();
+    this.missionAccounts.clear();
+    this.budgetsPersisted.clear();
+    this.codingFollowupCards.clear();
+    this.codingOutcomeNotices.clear();
+    this.coworkUsage.clear();
+    this.coworkToolTargets.clear();
     // The run registry and its recovery timers belong to the old space.
     this.store?.close();
     this.store = undefined;
@@ -2386,6 +2449,7 @@ export class GituServer {
     // Edits, retries, status changes and deletions arrive as updates on the
     // existing rows, so a live client never renders a second copy of a message.
     const changes = store.messageChanges(conversationId, after, sinceChange, threadId);
+    const subAgents = this.subAgents().tree({ conversationId, threadId });
     return {
       messages: store.messages(conversationId, after, threadId),
       messageUpdates: changes.updates,
@@ -2407,14 +2471,20 @@ export class GituServer {
       codingTasks: [...this.sessions.values()]
         .filter(task => task.coworkTask?.conversationId === conversationId)
         .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
-        .map(task => ({ runId: task.runId, goal: task.goal.replace(/\s+/g, ' ').slice(0, 240), status: task.status, startedAt: task.startedAt,
-          needsAttention: task.status === 'running' && Boolean(task.approvals.size || task.planReview || task.questions) })),
+        .map(task => ({
+          runId: task.runId,
+          goal: task.goal.replace(/\s+/g, ' ').slice(0, 240),
+          ...(task.project ? { project: task.project } : {}),
+          status: task.status,
+          startedAt: task.startedAt,
+          needsAttention: (task.status === 'running' || task.status === 'waiting_for_model') && Boolean(task.approvals.size || task.planReview || task.questions),
+        })),
       queued: run?.queue.length ?? 0,
       telegramError: run?.telegramError ?? null,
       missions: [...activeMissions, ...recentMissions].map((mission) => this.coworkMissionView(mission)),
       // Workers belong to the same thread as their host-bound parent turn.
-      subAgents: this.subAgents().tree({ conversationId, threadId }),
-      usage: this.coworkUsageView(conversationId, threadId),
+      subAgents,
+      usage: this.coworkUsageView(conversationId, threadId, subAgents),
       artifacts: store.artifacts(conversationId),
       todos: store.todos(conversationId),
       requests: store.requests(conversationId),
@@ -4017,9 +4087,10 @@ export class GituServer {
   private availableSubAgentModelsSummary(): string | undefined {
     const specs = allProviderSpecs();
     const selected = readRuntimeSelection();
+    const env = mergedEnv();
     const rows: string[] = [];
     for (const spec of Object.values(specs)) {
-      const configured = Boolean(providerKey(spec)) || (selected.provider !== undefined && spec.id === selected.provider);
+      const configured = Boolean(providerKey(spec, env)) || (selected.provider !== undefined && spec.id === selected.provider);
       if (!configured) continue;
       const models = [...new Set([spec.defaultModel, ...spec.models].filter(Boolean))].slice(0, 6);
       if (models.length === 0) continue;
@@ -4650,7 +4721,10 @@ export class GituServer {
         };
       },
     });
-    this.delegatedSessionResources.set(session.id, () => mcp.killAll());
+    this.delegatedSessionResources.set(session.id, () => {
+      mcp.killAll();
+      subagents?.dispose();
+    });
     return session;
   }
 
@@ -4681,7 +4755,8 @@ export class GituServer {
     this.persistSession(task);
     this.pushEvent(task, `user-msg ${input.goal}`);
     this.pushEvent(task, `Main Agent Gitu accepted this coding task from ${scope.agent.name}. The result returns to that teammate for reporting.`);
-    const sync = (): void => {
+    let lastPersistedSig = '';
+    const sync = (forcePersist = false): void => {
       if (this.sessions.get(runtime.id) !== task || task.status === 'aborted' || hostFailure) return;
       const state = runtime.getState();
       task.status = state.status;
@@ -4695,7 +4770,15 @@ export class GituServer {
       if (state.pendingApproval) task.approvals.set(state.pendingApproval.id, { ...state.pendingApproval, summary: state.pendingApproval.summary ?? '' });
       task.planReview = state.pendingPlanReview;
       task.questions = state.pendingQuestions;
-      this.persistSession(task);
+      const sig = [
+        task.status, task.taskId ?? '', task.branch ?? '', task.error ?? '',
+        state.pendingApproval?.id ?? '', state.pendingPlanReview?.id ?? '', state.pendingQuestions?.id ?? '',
+        task.report ? 1 : 0, task.usage?.inputTokens ?? 0, task.usage?.outputTokens ?? 0,
+      ].join('|');
+      if (forcePersist || sig !== lastPersistedSig) {
+        lastPersistedSig = sig;
+        this.persistSession(task);
+      }
     };
     const unsubscribe = runtime.subscribe(event => {
       if (this.sessions.get(runtime.id) !== task || task.runtime !== runtime) return;
@@ -4711,13 +4794,12 @@ export class GituServer {
     });
     const release = this.delegatedSessionResources.get(runtime.id);
     this.delegatedSessionResources.set(runtime.id, () => {
-      sync(); unsubscribe(); release?.();
+      sync(true); unsubscribe(); release?.();
       if (task.runtime === runtime) task.runtime = undefined;
       if (this.sessions.get(runtime.id) === task) this.pushEvent(task, `run finished: ${task.status}`);
     });
     if (scope.conversationId) {
       scope.store.appendMessage(scope.conversationId, { role: 'system', via: 'agent', text: `Main Agent Gitu is handling the coding task from ${scope.agent.name}: [View task](#run=${runtime.id}).` });
-      this.publishCowork(scope.conversationId);
     }
   }
 
@@ -4731,7 +4813,7 @@ export class GituServer {
     run.progresses ??= {};
     run.progresses[agentId] = progress;
     run.progress = progress;
-    this.publishCowork(conversationId);
+    this.publishCowork(conversationId, true);
   }
 
   private coworkRuntimeKey(agentId: string): string { return agentId; }
@@ -4791,9 +4873,16 @@ export class GituServer {
     const failed = ['failed', 'stalled', 'blocked'].includes(task.status), attempts = source.recoveryAttempts ?? 0;
     const needsOwner = failed && (attempts >= 2 || Boolean(source.previousFailure && source.previousFailure === task.error) || /\b(?:401|402|403)\b|invalid.api.key|insufficient.(?:balance|quota)|billing|account.*(?:disabled|suspended)|permission denied|requires.*approval/i.test(task.error ?? ''));
     if (needsOwner && !store.requests(source.conversationId).some(request => request.status === 'open' && request.title === 'Coding needs your help' && request.detail.includes(runId))) store.addRequest({ conversationId: source.conversationId, agentId: source.agentId, kind: 'question', title: 'Coding needs your help', detail: 'Main Agent Gitu task ' + runId + ' needs your decision.\n' + (task.error ?? detail ?? 'The repair could not be completed.') + '\nRecovery attempts: ' + attempts + '. Work and checkpoints are preserved.', options: ['Review task', 'Keep paused'] });
-    const instruction = task.status === 'aborted' ? 'The user stopped this coding task. Report it and do not resume it automatically.' : needsOwner ? 'Escalate this coding blocker to the user now with the exact issue and the next decision. The user-action card is already saved. Do not start another recovery attempt.' : failed
-      ? 'Coding failed. Diagnose the recorded error and try a concrete repair with gitu_task {retryOf:"' + runId + '",goal:"specific diagnosis and repair instruction"}. At most two recovery attempts are allowed; ' + attempts + ' already used. Keep the user-selected model, project and permissions. Missing credentials, approvals, billing/access, a repeated identical failure, an unfixable problem or the retry limit must be escalated to the user with the blocker and the next decision. Do not claim success without a verified coding result.'
-      : 'Report this verified coding result to the user. This is a completion notification; do not restart completed work. Remain available for other work.';
+    const instruction =
+      task.status === 'aborted'
+        ? 'The user stopped this coding task. Report it and do not resume it automatically.'
+        : task.status === 'cancelled'
+          ? 'This coding task was cancelled (' + (task.error ?? 'stopped before completion') + '). Report the stop and current state to the user; do not claim completion or restart it automatically.'
+          : needsOwner
+            ? 'Escalate this coding blocker to the user now with the exact issue and the next decision. The user-action card is already saved. Do not start another recovery attempt.'
+            : failed
+              ? 'Coding failed. Diagnose the recorded error and try a concrete repair with gitu_task {retryOf:"' + runId + '",goal:"specific diagnosis and repair instruction"}. At most two recovery attempts are allowed; ' + attempts + ' already used. Keep the user-selected model, project and permissions. Missing credentials, approvals, billing/access, a repeated identical failure, an unfixable problem or the retry limit must be escalated to the user with the blocker and the next decision. Do not claim success without a verified coding result.'
+              : 'Report this verified coding result to the user. This is a completion notification; do not restart completed work. Remain available for other work.';
     const text = 'Result from Main Agent Gitu task ' + runId + ' (' + task.status + '):\n' + (detail ?? task.report?.summary ?? task.error ?? 'Task ended.') + '\n\n' + instruction;
     const note = store.appendMessage(source.conversationId, { role: 'system', via: 'agent', text, mentionedAgentIds: [source.agentId] });
     const mail = store.addInbox({ fromAgentId: source.agentId, toAgentId: source.agentId, conversationId: source.conversationId, text });
@@ -5037,7 +5126,7 @@ export class GituServer {
       if (action === 'list_checkpoints') return output(await this.codingCheckpoint(task, 'list'));
       if (action === 'rollback_task') return output(await this.restoreCodingCheckpoint(task, String(params['checkpointId'] ?? '')));
       if (action === 'get_task') return output(this.sessionView(task));
-      if (action === 'delete_task') { this.detachRun(task, 'Task deleted by chief.'); this.sessions.delete(task.runId); this.db().deleteSession(task.runId); return output({ removed: true, runId: task.runId, projectFilesRetained: true }); }
+      if (action === 'delete_task') { this.detachRun(task, 'Task deleted by chief.'); this.removeSessionFileStorage(task); this.sessions.delete(task.runId); await this.cleanupSessionWorktree(task); this.db().deleteSession(task.runId); return output({ removed: true, runId: task.runId, projectFilesRetained: true }); }
       if (action === 'stop_task') { this.detachRun(task, 'Stopped by chief of staff ' + chief.name); task.status = 'aborted'; task.error = 'Stopped by chief of staff ' + chief.name; task.finishedAt = nowIso(); this.pushEvent(task, 'stopped by chief of staff ' + chief.name); return output({ runId: task.runId, status: task.status }); }
       if (action === 'send_task') {
         if (this.codingReviewContext.has(actor.conversationId ?? '')) throw Error('Use the verified reviewOf repair handoff so review repair limits remain in force.');
@@ -5296,7 +5385,7 @@ export class GituServer {
     this.getPikRouterCredits(false).catch(() => {});
   }
 
-  private coworkUsageView(conversationId: string, threadId: string | null = null) {
+  private coworkUsageView(conversationId: string, threadId: string | null = null, precomputedSubTree?: ReturnType<CoworkSubAgents['tree']>) {
     const store = this.cowork();
     const conv = store.getConversation(conversationId);
     const leadId = conv?.kind === 'dm' ? conv.memberIds[0] : (conv?.chiefId ?? conv?.memberIds[0]);
@@ -5307,7 +5396,7 @@ export class GituServer {
     const meta = providerId || model ? modelMetadataFor(peekModelCatalog(), providerId, model) : undefined;
     const key = this.budgetKey(conversationId);
     const direct = this.coworkUsage.get(key);
-    const subTree = this.subAgents().tree({ conversationId, threadId });
+    const subTree = precomputedSubTree ?? this.subAgents().tree({ conversationId, threadId });
     let subContextTokens = 0;
     let subTurns = 0;
     for (const node of subTree.nodes ?? []) {
@@ -8610,6 +8699,7 @@ export class GituServer {
       this.coworkSubscribers.set(convId, subscribers);
       this.coworkStreams.add(res);
       let progressTimer: ReturnType<typeof setTimeout> | undefined;
+      let pendingFull = false;
       let lastSentAt = 0;
       let sentInitial = false;
       const publish = (progressOnly = false) => {
@@ -8636,13 +8726,29 @@ export class GituServer {
       const send = (progressOnly = false) => {
         // Text snapshots replace earlier partial text. Send the first chunk
         // immediately and combine bursts, without delaying messages or tools.
-        if (progressOnly && Date.now() - lastSentAt < 40) {
-          progressTimer ??= setTimeout(() => { progressTimer = undefined; publish(true); }, Math.max(1, 40 - (Date.now() - lastSentAt)));
+        if (!sentInitial) {
+          publish(false);
+          return;
+        }
+        if (!progressOnly) {
+          clearTimeout(progressTimer);
+          progressTimer = undefined;
+          if (pendingFull) return;
+          pendingFull = true;
+          queueMicrotask(() => {
+            pendingFull = false;
+            publish(false);
+          });
+          return;
+        }
+        if (pendingFull) return;
+        if (Date.now() - lastSentAt < 40) {
+          progressTimer ??= setTimeout(() => { progressTimer = undefined; if (!pendingFull) publish(true); }, Math.max(1, 40 - (Date.now() - lastSentAt)));
           return;
         }
         clearTimeout(progressTimer);
         progressTimer = undefined;
-        publish(progressOnly);
+        publish(true);
       };
       subscribers.add(send);
       const heartbeat = setInterval(() => {
@@ -9601,6 +9707,7 @@ export class GituServer {
               root = revalidated.path;
               if (revalidated.path !== ledger.data.worktreePath) {
                 ledger.data.worktreePath = revalidated.path;
+                this.rebindNativeWorkspace(ledger, revalidated.path);
                 ledger.save();
                 session.worktreePath = revalidated.path;
               }
@@ -13444,11 +13551,12 @@ export class GituServer {
         // pushEvent/persistSession calls resurrect the deleted row, and a run
         // paused on approval/question survives until its waiter timeout.
         const s = this.sessions.get(id);
+        this.sessions.delete(id);
         if (s) {
           this.detachRun(s, 'run deleted');
           this.removeSessionFileStorage(s);
+          await this.cleanupSessionWorktree(s);
         }
-        this.sessions.delete(id);
         if (this.db().deleteSession(id)) removed += 1;
       }
       this.sendJson(res, 200, { ok: true, removed });
@@ -13459,13 +13567,15 @@ export class GituServer {
     if (method === 'DELETE' && runDeleteMatch) {
       const id = runDeleteMatch[1]!;
       const s = this.sessions.get(id);
-      if (s) {
-        s.gitu?.stop();
-        void s.lsp?.shutdown().catch(() => {});
-        this.removeSessionFileStorage(s);
-      }
+      const coworkConvId = s?.coworkTask?.conversationId;
       this.sessions.delete(id);
+      if (s) {
+        this.detachRun(s, 'run deleted');
+        this.removeSessionFileStorage(s);
+        await this.cleanupSessionWorktree(s);
+      }
       const removed = this.db().deleteSession(id);
+      if (coworkConvId) this.publishCowork(coworkConvId);
       this.sendJson(res, 200, { ok: true, removed });
       return;
     }
@@ -13529,6 +13639,7 @@ export class GituServer {
         }
       }
       this.pushEvent(session, 'stopped by user');
+      if (session.coworkTask) this.notifyCodingOutcome(session.runId, 'Stopped by user.');
       this.sendJson(res, 200, { ok: true });
       return;
     }
@@ -13766,6 +13877,7 @@ export class GituServer {
           }
           execRoot = wt;
           ledger.data.worktreePath = wt;
+          this.rebindNativeWorkspace(ledger, wt);
           ledger.save();
           session.worktreePath = wt;
           this.pushEvent(session, `git     migrated legacy .hermes worktree to canonical session workspace ${wt}`);
@@ -13782,6 +13894,7 @@ export class GituServer {
             execRoot = revalidated.path;
             if (revalidated.recreated || revalidated.path !== revalidated.recorded) {
               ledger.data.worktreePath = revalidated.path;
+              this.rebindNativeWorkspace(ledger, revalidated.path);
               ledger.save();
               session.worktreePath = revalidated.path;
               this.pushEvent(
@@ -13794,6 +13907,7 @@ export class GituServer {
             // downgrading a task that believes it owns its own checkout.
             const reason = revalidated.reason ?? 'the session worktree is unavailable';
             ledger.data.worktreePath = undefined;
+            this.rebindNativeWorkspace(ledger, taskRoot);
             ledger.save();
             session.worktreePath = undefined;
             this.pushEvent(
@@ -13814,6 +13928,7 @@ export class GituServer {
             if (wt) {
               execRoot = wt;
               ledger.data.worktreePath = wt;
+              this.rebindNativeWorkspace(ledger, wt);
               ledger.save();
               session.worktreePath = wt;
               this.pushEvent(
@@ -14451,11 +14566,17 @@ export class GituServer {
         // Full-precedence resolution (provider live /models → catalog → name
         // heuristic) so any vision-capable model actually receives the attached
         // images instead of having them silently skipped at run time.
-        supportsImages: await resolveImageSupport({
-          providerId: session.provider,
-          model: opts.model ?? session.model,
-          catalog,
-        }),
+        supportsImages: ((opts.images?.length ?? 0) > 0 || (opts.attachments?.length ?? 0) > 0)
+          ? await resolveImageSupport({
+              providerId: session.provider,
+              model: opts.model ?? session.model,
+              catalog,
+            })
+          : resolveCachedImageSupport({
+              providerId: session.provider,
+              model: opts.model ?? session.model,
+              catalog,
+            }),
         contextWindowTokens,
         modelCapability,
         resume: opts.resume,
@@ -14649,6 +14770,7 @@ export class GituServer {
           : `fatal: ${session.error}`,
       );
     } finally {
+      subagents?.dispose();
       const isCurrent = isCurrentExecution();
       if (session.currentExecutionId === executionId) {
         session.currentExecutionId = undefined;

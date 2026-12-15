@@ -1,13 +1,15 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { gitExec } from '../src/git/git.js';
 import { ProjectGuard } from '../src/guard/project-guard.js';
 import { TaskLedger } from '../src/ledger/task-ledger.js';
-import { ScriptedMockLlm } from '../src/llm/llm.js';
+import { ScriptedMockLlm, type LlmClient } from '../src/llm/llm.js';
+import type { NativeTaskInput, NativeTaskRuntime } from '../src/llm/native-task.js';
 import { HermesServer } from '../src/server/server.js';
 import { SessionStore } from '../src/server/session-store.js';
+import { ensureGituHome } from '../src/workspace/home.js';
 
 function makeProject(name: string): string {
   const dir = mkdtempSync(path.join(tmpdir(), `hermes-rsess-${name}-`));
@@ -539,4 +541,104 @@ describe('SessionStore — durable typed frames', () => {
     expect(rows).toEqual([{ i: 0, t: 't0', text: 'run      $ node --version — verify' }]);
     store.close();
   });
+
+  it('rebinds native execution cwd when resuming into a provisioned worktree and cleans it up on delete', async () => {
+    const dir = makeProject('native-wt-cleanup');
+    mkdirSync(path.join(dir, 'node_modules', 'pkg'), { recursive: true });
+    writeFileSync(path.join(dir, '.gitignore'), 'node_modules/\n');
+    writeFileSync(path.join(dir, 'node_modules', 'pkg', 'index.js'), 'module.exports = 42;\n');
+    await initGitRepo(dir);
+    await gitExec(dir, ['branch', 'gitu/native-wt']);
+
+    const guard = ProjectGuard.detect(dir);
+    const ledger = TaskLedger.create({
+      repoRoot: path.resolve(dir),
+      goal: 'native worktree resume',
+      project: guard.lock,
+      mode: 'fast',
+      gitBranch: 'gitu/native-wt',
+    });
+    const phase = ledger.ensureInitialWorkPhase(ledger.data.goal);
+    ledger.data.execution = {
+      mode: 'pi-native',
+      native: {
+        threadId: 'pi-thread-1',
+        cwd: path.resolve(dir),
+        toolExecution: 'gitu-guarded',
+        phaseId: phase.id,
+      },
+    };
+    ledger.save();
+
+    new SessionStore().upsertSession({
+      runId: 'run-native-wt-cleanup',
+      taskId: ledger.data.taskId,
+      goal: 'native worktree resume',
+      project: 'native-wt-cleanup',
+      projectPath: path.resolve(dir),
+      startedAt: new Date().toISOString(),
+      status: 'blocked',
+      mode: 'fast',
+      branch: 'gitu/native-wt',
+    });
+
+    let capturedCwd = '';
+    const runtime: NativeTaskRuntime = {
+      mode: 'pi-native',
+      async runTurn(input: NativeTaskInput) {
+        capturedCwd = input.cwd;
+        input.onThread(input.threadId ?? 'pi-thread-1');
+        input.onTurn('turn-resumed');
+        await input.onRequest('item/tool/call', {
+          threadId: 'pi-thread-1',
+          turnId: 'turn-resumed',
+          callId: 'call-wt-1',
+          tool: 'gitu_list_files',
+          arguments: { path: '.' },
+        });
+        await input.onEvent('item/completed', {
+          turnId: 'turn-resumed',
+          item: { id: 'msg-1', type: 'agentMessage', phase: 'final_answer', text: 'Resumed in worktree.' },
+        });
+        return { threadId: 'pi-thread-1', turnId: 'turn-resumed', status: 'completed' };
+      },
+      async steer() {},
+    };
+    const nativeLlm: LlmClient = Object.assign(new ScriptedMockLlm([]), { nativeTask: runtime });
+
+    const server = new HermesServer({ passwordRequired: false, cwd: dir, port: 0, llm: nativeLlm });
+    const port = await server.start();
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      const res = await fetch(`${base}/api/runs/run-native-wt-cleanup/message`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'continue' }),
+      });
+      expect(res.status).toBe(200);
+
+      const run = await waitFor(async () => {
+        const data = await fetch(`${base}/api/runs/run-native-wt-cleanup`).then((r) => r.json()) as { status: string; worktreePath?: string };
+        return data.status === 'completed' ? data : undefined;
+      });
+
+      expect(run.worktreePath).toBeDefined();
+      expect(path.resolve(run.worktreePath!).toLowerCase()).toContain(path.resolve(ensureGituHome().sessions, 'worktrees').toLowerCase());
+      expect(path.resolve(capturedCwd).toLowerCase()).toBe(path.resolve(run.worktreePath!).toLowerCase());
+      const reloaded = TaskLedger.load(dir, ledger.data.taskId);
+      expect(reloaded?.data.execution?.native?.cwd?.toLowerCase()).toBe(path.resolve(run.worktreePath!).toLowerCase());
+
+      const wtDir = run.worktreePath!;
+      expect(existsSync(wtDir)).toBe(true);
+
+      const del = await fetch(`${base}/api/runs/run-native-wt-cleanup`, { method: 'DELETE' });
+      expect(del.status).toBe(200);
+      expect(existsSync(wtDir)).toBe(false);
+      // Deleting the worktree must never delete the main checkout's node_modules or .hermes state.
+      expect(readFileSync(path.join(dir, 'node_modules', 'pkg', 'index.js'), 'utf8')).toBe('module.exports = 42;\n');
+      expect(existsSync(path.join(dir, '.hermes', 'tasks', `${ledger.data.taskId}.json`))).toBe(true);
+    } finally {
+      await server.stop();
+    }
+  }, 45000);
 });

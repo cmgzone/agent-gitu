@@ -178,6 +178,8 @@ export interface CoworkRunnerDeps {
   resolveSubAgentModel?: (request: SubAgentModelRequest, parentAgent: CoworkAgent) => SubAgentModelResolution;
   /** Compact credential-free summary of configured models available for sub-agents. */
   availableSubAgentModels?: () => string | undefined;
+  /** Skip redundant tool-doc text in systemPrompt when native function schemas are supplied. */
+  omitToolDocs?: boolean;
   /** Called when a detached background sub-agent finishes, fails, or is terminated. */
   onBackgroundSubAgentSettled?: (instance: SubAgentInstance, result: ToolResult) => void;
   /** Direct Cloud-to-Local PC link bridge when a Local PC is paired. */
@@ -484,12 +486,17 @@ function systemPrompt(agent: CoworkAgent, conversation: CoworkConversation, memb
   if (localLinkSummary) parts.push(localLinkSummary);
   const subAgentModels = deps?.availableSubAgentModels?.();
   if (subAgentModels) parts.push(subAgentModels);
-  const docs = coworkToolDocs(agent, Boolean(deps?.browser), { includeLocalLink });
+  const docs = deps?.omitToolDocs ? undefined : coworkToolDocs(agent, Boolean(deps?.browser), { includeLocalLink });
   if (docs) {
     parts.push(
       `TOOLS — call the named native function when provided. For text-only endpoints, use this fallback marker:\n<tool>{"name":"read_file","params":{"path":"src/x.ts"}}</tool>\n` +
         `The result is returned to you and you continue. You may chain several tool calls before finishing. Available tools:\n${docs}\n` +
         `Your final visible reply must be plain text and as short as possible (only what is important and what the user asked for, with no extra explanations): the markers are stripped and never shown to the user.\n` +
+        `Use the agent_memory tool proactively: when you learn something durable about the user, their projects, or how work should be done, remember it for future conversations.`,
+    );
+  } else if (deps?.omitToolDocs) {
+    parts.push(
+      `TOOLS — call the provided native functions directly. Your final visible reply must be plain text and as short as possible (only what is important and what the user asked for, with no extra explanations).\n` +
         `Use the agent_memory tool proactively: when you learn something durable about the user, their projects, or how work should be done, remember it for future conversations.`,
     );
   }
@@ -716,7 +723,7 @@ async function agentTurn(input: {
   }
   const { agent, conversation, members, history, deps, append, threadId } = input;
   const statusQuestion = history.at(-1)?.role === 'user' && connectionQuestion(history.at(-1)!.text, history);
-  const awareness = deps.store && deps.connectedApps ? await appAwareness(deps.connectedApps, deps.store, agent.id, statusQuestion ? 15_000 : 1200) : undefined;
+  const awareness = deps.store && deps.connectedApps ? await appAwareness(deps.connectedApps, deps.store, agent.id, statusQuestion ? 15_000 : 1200, !statusQuestion) : undefined;
   if (awareness && deps.store && history.at(-1)?.role === 'user') {
     const answer = await connectionReply({ text: history.at(-1)!.text, history, apps: deps.connectedApps, store: deps.store, agentId: agent.id, conversationId: conversation.id, awareness });
     if (answer) {
@@ -727,7 +734,8 @@ async function agentTurn(input: {
     }
   }
   const client = deps.resolveLlm(agent);
-  const supportsImages = await deps.supportsImagesFor?.(agent) ?? true;
+  const hasInlineImages = Boolean(input.media?.some((item) => Boolean(item.dataUrl)));
+  const supportsImages = !hasInlineImages && client.nativeTask ? true : (await deps.supportsImagesFor?.(agent) ?? true);
   const llm = recoveringLlm(resilientLlm(client, {
     label: `cowork ${agent.name}`,
     // Keep this turn alive through a provider outage. Retrying the current
@@ -738,7 +746,7 @@ async function agentTurn(input: {
   }), { maxAttempts: COWORK_RECOVERY_ATTEMPTS, maxTotalWaitMs: COWORK_RECOVERY_MAX_WAIT_MS, onWait: delay => deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: `Model temporarily unavailable. Retrying automatically in ${Math.ceil(delay / 1000)}s…` }), onGiveUp: ({ attempt }) => deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: `Model still unavailable after ${attempt} attempt(s). Stopping this turn; send the message again when the provider is back.` }) });
   const thread = activeThread(conversation, deps, threadId);
   const taskContext = renderCoworkTaskContext(history, deps.store?.contextCheckpoint(conversation.id, agent.id, thread?.id));
-  const messages = buildCoworkMessages(agent, conversation, members, history, { ...deps, appContext: awareness?.context ?? deps.appContext }, activeThread(conversation, deps, threadId), input.media, supportsImages);
+  const messages = buildCoworkMessages(agent, conversation, members, history, { ...deps, appContext: awareness?.context ?? deps.appContext, omitToolDocs: Boolean(client.nativeTask) }, activeThread(conversation, deps, threadId), input.media, supportsImages);
   const seenInbox = new Set((deps.store?.inboxFor(agent.id) ?? []).map((item) => item.id));
   const usedTools: { name: string; ok: boolean }[] = [];
   const artifactIds: string[] = [];
@@ -825,6 +833,7 @@ async function agentTurn(input: {
     ctx ??= deps.toolContext(agent);
     const native = await runNativeCoworkTurn({ client, ctx, agent, conversationId: conversation.id, threadId, messages,
       tools: coworkNativeTools(agent, Boolean(deps.browser), { includeLocalLink }), perms: { allowShell: agent.allowShell, allowWrites: agent.allowWrites, allowConfig: agent.allowConfig, chief: agent.chiefOfStaff, delegateOnly, browser: Boolean(deps.browser) }, scope, store: deps.store, signal: deps.signal,
+      ...(hasInlineImages ? { supportsImages } : {}),
       takeSteering: () => (deps.takeSteering?.(agent.id, threadId) ?? []).map(message => message.text),
       onProgress: (text, tool, ok, detail, nativeReasoning, args) => {
         reasoning = nativeReasoning ?? '';
@@ -1045,6 +1054,12 @@ async function agentTurn(input: {
       return false;
     };
 
+    const NON_NATIVE_PARALLEL_READ_TOOLS = new Set([
+      'read_file', 'list_files', 'search_files', 'web_search', 'web_fetch',
+      'list_skills', 'list_mcp', 'list_connections', 'vault_list', 'search_history',
+      'connection_read', 'inspect_connection_response', 'conversation_history',
+      'computer_status', 'use_skill', 'use_skill_reference',
+    ]);
     const perms = { allowShell: agent.allowShell, allowWrites: agent.allowWrites, allowConfig: agent.allowConfig, chief: agent.chiefOfStaff, delegateOnly, browser: Boolean(deps.browser) };
     let index = 0;
     while (index < calls.length) {
@@ -1097,6 +1112,35 @@ async function agentTurn(input: {
         appendResult(call, { ok: false, output: 'Not executed: at most four calls per round. Retry this call in the next round if still needed.' });
         index++;
         continue;
+      }
+      if (NON_NATIVE_PARALLEL_READ_TOOLS.has(call.tool)) {
+        const remainingReadSlots = 4 - nonSubAgentCount;
+        let end = index;
+        while (end < calls.length && end - index < remainingReadSlots && NON_NATIVE_PARALLEL_READ_TOOLS.has(calls[end]!.tool)) end++;
+        const slice = calls.slice(index, end);
+        if (slice.length > 1) {
+          nonSubAgentCount += slice.length;
+          ctx ??= deps.toolContext(agent);
+          const prepared = slice.map((item, offset) => {
+            const detail = summarizeParams(item.tool, item.params);
+            const meta = coworkProgressMeta(item.tool, item.params, ctx);
+            progress(visibleCoworkText(reply), item.tool, undefined, meta.webUrl, detail, undefined, meta.mcpServer, meta.appService);
+            return { call: item, detail, meta, callIndex: index + offset };
+          });
+          const results = await Promise.all(
+            prepared.map((entry) => executeCoworkTool(ctx!, entry.call.tool, entry.call.params, perms, scope)),
+          );
+          let stopped = false;
+          for (let i = 0; i < prepared.length; i++) {
+            if (recordExecutedTool(prepared[i]!.call, results[i]!, prepared[i]!.detail, prepared[i]!.meta, prepared[i]!.callIndex)) {
+              stopped = true;
+              break;
+            }
+          }
+          if (stopped) break;
+          index = end;
+          continue;
+        }
       }
       nonSubAgentCount++;
       ctx ??= deps.toolContext(agent);
@@ -1879,7 +1923,6 @@ export function createSubAgentChildRunner(deps: CoworkRunnerDeps): SubAgentChild
               deps.subAgents?.recordActivity(instance.id, 'tool', `Using ${tool.replace(/_/g, ' ')}…`);
               onProgress?.({ phase: 'tool', tool, toolParams: args, detail });
             } else if (!tool) {
-              if (text.trim()) deps.subAgents?.recordActivity(instance.id, 'working', text);
               onProgress?.({ phase: nativeReasoning ? 'reasoning' : 'responding', text, reasoning: nativeReasoning });
             }
             const meta = coworkProgressMeta(tool, args ?? {}, ctx);

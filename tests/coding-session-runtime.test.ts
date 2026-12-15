@@ -638,4 +638,45 @@ describe('GituSessionRuntime budget enforcement', () => {
     expect(result.status).toBe('blocked');
     expect(second.granted).toHaveLength(0);
   });
+
+  it('buffers mid-startup steering messages until the engine is built and delivers them on run', async () => {
+    const dir = makeProject();
+    const queued: string[] = [];
+    const stub = new ScriptedMockLlm([]);
+    let buildCalls = 0;
+    const runtime = new GituSessionRuntime({
+      createEngine: () => {
+        buildCalls += 1;
+        return {
+          run: async (goal: string) => ({ ledger: { data: { taskId: 't_steer' } }, report: completeReport(goal) }),
+          queueMessage: (msg: string) => queued.push(msg),
+          stop: () => {},
+        } as unknown as Gitu;
+      },
+    });
+    let session!: CodingSession;
+    session = runtime.createSession({
+      goal: 'Fix the parser',
+      workspace: { type: 'host', path: dir },
+      runOptions: () => {
+        // Simulate a steering call arriving while runOptions/setup is still running
+        // before createEngine finishes.
+        void session.continue('Include edge case tests');
+        return { workspaceRoot: dir, llm: stub, mode: 'fast' };
+      },
+      deps: {
+        connections: new ConnectionRegistry(),
+        connectionContext: () => 'connections: none',
+        connectionActionHandler: async () => ({ message: 'ok' }),
+        safestProviderRead: () => undefined,
+        connectionOperationHandler: async () => ({ message: 'ok' }),
+        connectionRecoveryCheck: () => ({ action: 'setup-new', reason: 'none' }),
+        connectionRequestHandler: async () => false,
+      },
+    });
+    const result = await session.run('Fix the parser');
+    expect(result.status).toBe('completed');
+    expect(buildCalls).toBe(1);
+    expect(queued).toEqual(['Include edge case tests']);
+  });
 });

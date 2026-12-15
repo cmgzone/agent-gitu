@@ -430,3 +430,56 @@ it('lets a chief manage safe app settings and queue internal messages without gr
   expect(f.scope.store.getAgent(f.agent.id)).toBeUndefined();
   expect((await executeCoworkTool(context, 'app_manage', { action: 'delete_agent', agentId: chief.id }, perms, scope)).ok).toBe(false);
 });
+
+it('includes project display name without projectPath in codingTasks, detaches on DELETE, and handles cancelled outcomes accurately', async () => {
+  const f = await fixture();
+  f.internals.dispatchAgentWake = () => false;
+  const resolvers: Array<() => void> = [];
+  const cancelSpy = vi.fn();
+  f.internals.gituRuntime = new GituSessionRuntime({
+    createEngine: () =>
+      ({
+        run: async () => {
+          await new Promise<void>((resolve) => {
+            resolvers.push(resolve);
+          });
+          return { ledger: { data: { taskId: report.taskId } }, report };
+        },
+        stop: cancelSpy,
+        queueMessage: () => {},
+      }) as unknown as Gitu,
+  });
+
+  const accepted = await f.delegation.start(f.scope, { goal: 'Add health check endpoint' });
+  const taskId = JSON.parse(accepted.output).runId;
+  await vi.waitFor(() => expect(resolvers).toHaveLength(1));
+
+  const view = (await f.call('/api/cowork/conversations/' + f.conv.id + '/messages')).data;
+  expect(view.codingTasks[0]).toMatchObject({
+    runId: taskId,
+    goal: 'Add health check endpoint',
+    status: 'running',
+    project: path.basename(f.root),
+  });
+  expect(view.codingTasks[0]).not.toHaveProperty('projectPath');
+
+  // Cancelling the delegation must notify Cowork with a stop/cancellation note, never claiming completion.
+  await f.delegation.cancel(f.conv.id, 'cancelled by owner');
+  resolvers[0]!();
+  await vi.waitFor(() =>
+    expect(f.scope.store.messages(f.conv.id).some((m: any) => m.text.startsWith('Result from Main Agent Gitu task ' + taskId))).toBe(true),
+  );
+  const messagesAfterCancel = f.scope.store.messages(f.conv.id).map((m: any) => m.text).join('\n');
+  expect(messagesAfterCancel).not.toContain('Report this verified coding result to the user.');
+  expect(messagesAfterCancel).toContain('cancelled');
+
+  // Deleting a running delegated run via DELETE /api/runs/:id detaches and cancels its runtime.
+  const accepted2 = await f.delegation.start(f.scope, { goal: 'Second task to delete' });
+  const secondId = JSON.parse(accepted2.output).runId;
+  await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+  const delRes = await fetch('http://127.0.0.1:' + f.internals.server.address().port + '/api/runs/' + secondId, { method: 'DELETE' });
+  expect(delRes.status).toBe(200);
+  expect(cancelSpy).toHaveBeenCalled();
+  resolvers[1]!();
+  await vi.waitFor(() => expect((f.internals.checkpointOperations?.size ?? 0)).toBe(0));
+});

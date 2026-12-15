@@ -9,16 +9,46 @@ export const CHAT_SURFACE_CSS = String.raw`
     --code-text-tight:13px;
     --code-text-small:11px;
     --code-line:1.65;
-    --code-user-surface:var(--hover);
+    --cw-bubble-top:color-mix(in srgb,var(--card) 94%,#ffffff);
+    --cw-bubble-bot:var(--card);
+    --cw-bubble-bg:linear-gradient(180deg,var(--cw-bubble-top) 0%,var(--cw-bubble-bot) 100%);
+    --cw-bubble-border:var(--border);
+    --cw-bubble-hover-border:color-mix(in srgb,var(--border2) 85%,transparent);
+    --cw-bubble-shadow:0 2px 6px rgba(0,0,0,.22),0 10px 24px -8px rgba(0,0,0,.36),inset 0 1px 0 rgba(255,255,255,.075);
+    --cw-bubble-hover-shadow:0 4px 12px rgba(0,0,0,.28),0 14px 28px -8px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.10);
+    --code-user-surface:linear-gradient(180deg,color-mix(in srgb,var(--accent) 15%,var(--card)) 0%,color-mix(in srgb,var(--accent) 9%,var(--hover)) 100%);
+    --code-user-border:color-mix(in srgb,var(--accent) 22%,var(--border2));
+    --code-user-hover-border:color-mix(in srgb,var(--accent) 38%,var(--border2));
+    --code-user-shadow:0 2px 6px rgba(0,0,0,.20),0 8px 20px -8px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.09);
+    --code-user-hover-shadow:0 4px 10px rgba(0,0,0,.26),0 12px 24px -8px color-mix(in srgb,var(--accent) 20%,rgba(0,0,0,.36)),inset 0 1px 0 rgba(255,255,255,.12);
     --chat-assistant-surface:transparent;
-    --chat-user-surface:var(--selected);
-    --chat-user-shadow:none;
+    --chat-user-surface:linear-gradient(180deg,color-mix(in srgb,var(--accent) 22%,var(--card)) 0%,color-mix(in srgb,var(--accent) 14%,var(--selected)) 100%);
+    --chat-user-border:color-mix(in srgb,var(--accent) 32%,var(--border2));
+    --chat-user-hover-border:color-mix(in srgb,var(--accent) 48%,var(--border2));
+    --chat-user-shadow:0 2px 6px rgba(0,0,0,.24),0 10px 24px -8px color-mix(in srgb,var(--accent) 24%,rgba(0,0,0,.35)),inset 0 1px 0 rgba(255,255,255,.11);
+    --chat-user-hover-shadow:0 4px 12px rgba(0,0,0,.28),0 14px 28px -8px color-mix(in srgb,var(--accent) 34%,rgba(0,0,0,.4)),inset 0 1px 0 rgba(255,255,255,.15);
     --chat-composer-surface:var(--card);
     --chat-composer-shadow:var(--shadow);
   }
   :root[data-theme="light"] {
     --chat-assistant-surface:transparent;
-    --code-user-surface:#f2f3f5;
+    --cw-bubble-top:#ffffff;
+    --cw-bubble-bot:#f9fafc;
+    --cw-bubble-bg:linear-gradient(180deg,#ffffff 0%,#f9fafc 100%);
+    --cw-bubble-border:rgba(9,9,11,.09);
+    --cw-bubble-hover-border:rgba(9,9,11,.15);
+    --cw-bubble-shadow:0 1px 2px rgba(9,9,11,.05),0 8px 20px -8px rgba(9,9,11,.10),inset 0 1px 0 rgba(255,255,255,.95);
+    --cw-bubble-hover-shadow:0 2px 6px rgba(9,9,11,.07),0 12px 24px -8px rgba(9,9,11,.13),inset 0 1px 0 rgba(255,255,255,1);
+    --chat-user-surface:linear-gradient(180deg,color-mix(in srgb,var(--accent) 9%,#ffffff) 0%,color-mix(in srgb,var(--accent) 16%,#eef4ff) 100%);
+    --chat-user-border:color-mix(in srgb,var(--accent) 24%,rgba(9,9,11,.08));
+    --chat-user-hover-border:color-mix(in srgb,var(--accent) 40%,rgba(9,9,11,.10));
+    --chat-user-shadow:0 1px 3px rgba(9,9,11,.06),0 8px 20px -8px color-mix(in srgb,var(--accent) 22%,rgba(9,9,11,.08)),inset 0 1px 0 rgba(255,255,255,.88);
+    --chat-user-hover-shadow:0 2px 6px rgba(9,9,11,.08),0 12px 24px -8px color-mix(in srgb,var(--accent) 30%,rgba(9,9,11,.10)),inset 0 1px 0 rgba(255,255,255,.95);
+    --code-user-surface:linear-gradient(180deg,color-mix(in srgb,var(--accent) 7%,#ffffff) 0%,color-mix(in srgb,var(--accent) 12%,#eff3f8) 100%);
+    --code-user-border:color-mix(in srgb,var(--accent) 18%,rgba(9,9,11,.09));
+    --code-user-hover-border:color-mix(in srgb,var(--accent) 32%,rgba(9,9,11,.12));
+    --code-user-shadow:0 1px 2px rgba(9,9,11,.05),0 6px 16px -6px rgba(9,9,11,.09),inset 0 1px 0 rgba(255,255,255,.92);
+    --code-user-hover-shadow:0 2px 6px rgba(9,9,11,.07),0 10px 20px -6px rgba(9,9,11,.12),inset 0 1px 0 rgba(255,255,255,1);
   }
   /* Cloud banks stay behind the interface. Only their transforms animate;
      the feathered gradients and blur are fixed, with no canvas/render loop. */
@@ -78,8 +108,9 @@ export const CHAT_SURFACE_CSS = String.raw`
   .run-chat :is(.response-prose,.agent-report-body) li { margin:3px 0; padding:0; }
   .run-chat :is(.response-prose,.agent-report-body) li::marker { color:var(--text); }
   .run-chat :is(.response-prose,.agent-report-body) strong { color:var(--text); background:transparent; padding-inline:0; font-weight:600; }
-  .run-chat :is(.response-prose,.agent-report-body) code { font-size:.88em; color:var(--text); background:var(--code-user-surface); padding:2px 6px; border-radius:5px; }
-  .run-chat :is(.response-prose,.agent-report-body) pre { margin:10px 0 14px; padding:12px 14px; border:1px solid var(--border); border-radius:10px; background:var(--card2); font-size:var(--code-text-tight); line-height:1.55; }
+  .run-chat :is(.response-prose,.agent-report-body) code { font-size:.88em; color:var(--text); background:color-mix(in srgb,var(--card2) 86%,transparent); border:1px solid color-mix(in srgb,var(--border) 90%,transparent); padding:2px 6px; border-radius:6px; }
+  .run-chat :is(.response-prose,.agent-report-body) pre { margin:10px 0 14px; padding:12px 14px; border:1px solid var(--border); border-radius:12px; background:var(--card2); box-shadow:inset 0 1px 2px rgba(0,0,0,.14); font-size:var(--code-text-tight); line-height:1.55; }
+  .run-chat :is(.response-prose,.agent-report-body) blockquote { margin:10px 0; padding:8px 13px; border-left:3px solid var(--accent); border-radius:0 10px 10px 0; background:color-mix(in srgb,var(--accent) 6%,var(--card2)); color:var(--text); }
   .run-chat .response-prose { line-height:var(--code-line); }
   .run-chat .tl-note-row { gap:0; }
   .run-chat .tl-note-row :is(.tl-dot,.tl-time) { display:none; }
@@ -105,13 +136,20 @@ export const CHAT_SURFACE_CSS = String.raw`
   .run-chat .tl-tool-group[data-tool-group-state=complete] :is(.tool-group-state,.tool-group-count) { display:none; }
   .run-chat .stream :is(pre,code,kbd,samp) { font-size:var(--code-text-tight); }
   .run-chat .stream pre { margin:8px 0 12px; padding:10px 12px; line-height:1.55; }
-  /* User messages sit right-aligned in a soft neutral pill matching the calm canvas. */
+  /* User messages sit right-aligned in a tactile sculpted bubble matching Cowork. */
   .run-chat .usermsg { position:relative; display:flex; justify-content:flex-end; margin:4px 0 18px; }
-  .run-chat .usermsg .ub { position:relative; max-width:min(78%,540px); padding:10px 15px; border:0; border-radius:14px; background:var(--code-user-surface); box-shadow:none; color:var(--text); font-size:var(--code-text); line-height:1.5; }
-  .run-chat .usermsg .ub:hover { border-color:transparent; }
+  .run-chat .usermsg .ub { position:relative; max-width:min(78%,540px); padding:11px 16px; border:1px solid var(--code-user-border); border-radius:18px 18px 6px 18px; background:var(--code-user-surface); box-shadow:var(--code-user-shadow); color:var(--text); font-size:var(--code-text); line-height:1.54; transition:border-color .18s ease,box-shadow .2s ease; }
+  .run-chat .usermsg .ub:hover { border-color:var(--code-user-hover-border); box-shadow:var(--code-user-hover-shadow); }
   .run-chat .usermsg .umeta { display:none; }
-  .run-chat .usermsg .ubtns { position:absolute; right:0; top:calc(100% + 4px); z-index:4; justify-content:flex-end; margin-top:0; opacity:0; pointer-events:none; transition:opacity .12s ease; }
-  .run-chat .usermsg:hover .ubtns, .run-chat .usermsg:focus-within .ubtns { opacity:1; pointer-events:auto; }
+  .run-chat .usermsg .ubtns { position:absolute; right:0; top:calc(100% + 5px); z-index:4; display:inline-flex; align-items:center; gap:1px; padding:2px; border-radius:999px; border:1px solid var(--border); background:color-mix(in srgb,var(--card) 92%,transparent); backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); box-shadow:0 2px 8px rgba(0,0,0,.16),inset 0 1px 0 rgba(255,255,255,.06); justify-content:flex-end; margin-top:0; opacity:0; transform:translateY(-2px); pointer-events:none; transition:opacity .15s ease,transform .15s ease; }
+  .run-chat .usermsg:hover .ubtns, .run-chat .usermsg:focus-within .ubtns { opacity:1; transform:translateY(0); pointer-events:auto; }
+  .run-chat .usermsg .ubtn { width:26px; height:24px; padding:0; border-radius:999px !important; color:var(--muted) !important; }
+  .run-chat .usermsg .ubtn:hover { background:var(--hover) !important; color:var(--text) !important; }
+  .run-chat .usermsg .ubtn.is-copied { color:var(--ok) !important; }
+  #view #cw .cw-action-bar button { border-radius:999px !important; color:var(--muted) !important; }
+  #view #cw .cw-action-bar button:hover { background:var(--hover) !important; color:var(--text) !important; }
+  #view #cw .cw-action-bar .cw-quick-act.is-copied { color:var(--ok) !important; }
+  @media(hover:none) { .run-chat .usermsg .ubtns { opacity:.85; transform:none; pointer-events:auto; } }
   .run-chat .working { width:auto; max-width:100%; padding:0 2px; border:0; border-radius:0; color:var(--muted); background:transparent; box-shadow:none; font-size:13.5px; }
   .run-chat .working :is(.spinner,.thinking-waves) { display:none; }
   .run-chat .coding-checkpoints { box-shadow:none; background:transparent; border-radius:12px; }
@@ -169,7 +207,7 @@ export const CHAT_SURFACE_CSS = String.raw`
     .run-chat .cw-top-nav button > span:not(.cw-chat-face) { display:inline!important; }
   }
   @media(max-width:380px) { .run-chat .cw-top-nav button { padding:0 8px; gap:4px; }.run-chat .chat-shell-button { width:32px; }.run-chat #mainChatHistory { left:6px; }.run-chat #mainChatDetails { right:8px; } }
-  @media(prefers-reduced-motion:reduce) { :is(#cw,.home-sky,.run-chat) .cw-top-nav button,body:has(.run-chat) .sb { transition:none; } }
+  @media(prefers-reduced-motion:reduce) { :is(#cw,.home-sky,.run-chat) .cw-top-nav button,body:has(.run-chat) .sb,.cw-bubble,.cw-action-bar,.run-chat .usermsg .ub,.run-chat .usermsg .ubtns { transition:none; } }
 `;
 
 /** Cowork and main-agent bubbles use this same entrance. */

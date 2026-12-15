@@ -374,8 +374,13 @@ describe('pi mapping helpers', () => {
       details: undefined,
       isError: true,
     });
-    expect(toToolResult({ success: true, contentItems: [{ type: 'inputImage', imageUrl: 'data:image/png;base64,AAA' }] })).toEqual({
-      content: [{ type: 'image', mimeType: 'image/png', data: 'AAA' }],
+    expect(toToolResult({ success: true, contentItems: [{ type: 'inputImage', imageUrl: 'data:image/png;base64,AAA\nBBB' }] })).toEqual({
+      content: [{ type: 'image', mimeType: 'image/png', data: 'AAABBB' }],
+      details: undefined,
+      isError: false,
+    });
+    expect(toToolResult({ success: true, contentItems: [{ type: 'inputImage', imageUrl: 'https://example.com/pic.png' }] })).toEqual({
+      content: [{ type: 'text', text: 'The operation completed.' }],
       details: undefined,
       isError: false,
     });
@@ -432,5 +437,115 @@ describe('pi mapping helpers', () => {
     const failure = (await h.runtime.runTurn(input()).catch((error: Error) => error)) as Error;
     expect(failure.message).toBe('The model "deepseek-flash" is not available from provider "deepseek". Check the provider configuration.');
     expect(failure.message).not.toContain('gitu-');
+  });
+
+  it('enables Anthropic prompt caching on OpenRouter Claude models, skips disk extensions, marks spawn_sub_agent parallel, and caches resumed session paths', async () => {
+    const openRouterClaude = piProviderConfig({
+      providerId: 'gitu-openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: 'k',
+      modelId: 'anthropic/claude-sonnet-4',
+    });
+    expect(openRouterClaude.models![0]!.compat).toMatchObject({
+      thinkingFormat: 'openrouter',
+      cacheControlFormat: 'anthropic',
+      sendSessionAffinityHeaders: true,
+      sessionAffinityFormat: 'openrouter',
+    });
+
+    const dir = workspace();
+    const sessionFile = path.join(dir, 'pi', 'sessions', 'cached-sess.jsonl');
+    const findById = vi.fn(() => undefined);
+    const opened: string[] = [];
+    const loaderOpts: PiResourceLoaderOptions[] = [];
+    const options: PiCreateAgentSessionOptions[] = [];
+    const runtime = new PiNativeRuntime({
+      agentDir: dir,
+      target: { providerId: 'gitu-openrouter', baseUrl: 'https://openrouter.ai/api/v1', apiKey: 'k', modelId: 'anthropic/claude-sonnet-4' },
+      loadSdk: async () => ({
+        ModelRuntime: { create: async () => ({ registerProvider: vi.fn(), getModel: () => ({ id: 'm' }) }) as unknown as PiModelRuntime },
+        SettingsManager: { create: () => ({}) },
+        SessionManager: {
+          create: () => {
+            writeFileSync(sessionFile, '{"type":"session"}\n');
+            return { getSessionId: () => 'cached-sess', getSessionFile: () => sessionFile };
+          },
+          open: (file) => {
+            opened.push(file);
+            return { getSessionId: () => 'cached-sess', getSessionFile: () => file };
+          },
+          findById,
+        },
+        DefaultResourceLoader: class {
+          constructor(opts: PiResourceLoaderOptions) { loaderOpts.push(opts); }
+          async reload(): Promise<void> {}
+        },
+        createAgentSession: async (opts) => {
+          options.push(opts);
+          return { session: new FakeSession('cached-sess', async () => {}) };
+        },
+      }),
+    });
+
+    await runtime.runTurn(input({
+      tools: [
+        { type: 'function', name: 'spawn_sub_agent', description: 'Spawn', inputSchema: { type: 'object' } },
+        { type: 'function', name: 'write_file', description: 'Write', inputSchema: { type: 'object' } },
+      ],
+    }));
+    expect(loaderOpts[0]?.noExtensions).toBe(true);
+    expect(options[0]?.customTools.find((t) => t.name === 'spawn_sub_agent')?.executionMode).toBe('parallel');
+    expect(options[0]?.customTools.find((t) => t.name === 'write_file')?.executionMode).toBe('sequential');
+
+    await runtime.runTurn(input({ threadId: 'cached-sess' }));
+    expect(opened).toEqual([sessionFile]);
+    expect(findById).not.toHaveBeenCalled();
+  });
+
+  it('resolves vision dynamically via resolveVision and input.supportsImages at turn time', async () => {
+    const dir = workspace();
+    let liveVision = false;
+    const registered: PiProviderConfig[] = [];
+    const session = new FakeSession('dyn-vision-sess', async () => {});
+    const runtime = new PiNativeRuntime({
+      agentDir: dir,
+      target: {
+        providerId: 'gitu-pikrouter',
+        baseUrl: 'https://pikpam.com/api',
+        apiKey: 'k',
+        modelId: 'claude-sonnet-5-5',
+        vision: false,
+        resolveVision: () => liveVision,
+      },
+      loadSdk: async () => ({
+        ModelRuntime: {
+          create: async () => ({
+            registerProvider: (_id: string, cfg: PiProviderConfig) => registered.push(cfg),
+            getModel: () => ({ id: 'claude-sonnet-5-5' }),
+          }) as unknown as PiModelRuntime,
+        },
+        SettingsManager: { create: () => ({}) },
+        SessionManager: {
+          create: () => ({ getSessionId: () => 'dyn-vision-sess', getSessionFile: () => path.join(dir, 'dyn.jsonl') }),
+          open: (file) => ({ getSessionId: () => 'dyn-vision-sess', getSessionFile: () => file }),
+          findById: () => undefined,
+        },
+        DefaultResourceLoader: class { async reload(): Promise<void> {} },
+        createAgentSession: async () => ({ session }),
+      }),
+    });
+
+    await runtime.runTurn(input({ images: ['data:image/png;base64,QUFB'] }));
+    expect(registered[0]?.models?.[0]?.input).toEqual(['text']);
+    expect(session.prompts[0]?.images).toBeUndefined();
+
+    liveVision = true;
+    await runtime.runTurn(input({ images: ['data:image/png;base64,QUFB'] }));
+    expect(registered[1]?.models?.[0]?.input).toEqual(['text', 'image']);
+    expect(session.prompts[1]?.images).toEqual([{ type: 'image', mimeType: 'image/png', data: 'QUFB' }]);
+
+    await runtime.runTurn(input({ supportsImages: false, images: ['data:image/png;base64,QUFB'] }));
+    expect(registered[2]?.models?.[0]?.input).toEqual(['text']);
+    expect(session.prompts[2]?.images).toBeUndefined();
   });
 });

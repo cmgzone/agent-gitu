@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { GituConfig, GituRunResult } from '../agent/gitu.js';
 import { EvidenceEngine, classifyEvidenceKind, evidenceMatchesWorkspace, isManufacturedEvidenceCommand, isTrivialEvidenceCommand, latestVerificationEvidence } from '../evidence/evidence.js';
 import { captureVerificationScope, refreshScopedVerification } from '../evidence/verification-scope.js';
@@ -5,7 +6,7 @@ import { bindCriterionVerification, inspectVerificationCommand } from '../eviden
 import { isConsequentialChange, selectVerificationCommands, verifiedDocumentationWrites, verifiedHostConfirmedWrites } from '../evidence/verification-policy.js';
 import { planRisk } from '../agent/risk-planner.js';
 import { Executor } from '../executor/executor.js';
-import { generateSmartCommitMessage, getWorkspaceFingerprint, gitExec, gitInfo } from '../git/git.js';
+import { generateSmartCommitMessage, getWorkspaceFingerprint, gitExec, gitInfo, type GitInfo } from '../git/git.js';
 import type { ProjectGuard } from '../guard/project-guard.js';
 import type { TaskLedger } from '../ledger/task-ledger.js';
 import { LoopDetector } from '../loop/loop-detector.js';
@@ -29,6 +30,11 @@ import { isDeploymentAction, DEPLOYMENT_OWNERSHIP } from './deployment-authority
 
 function object(value: unknown): NativeRecord {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as NativeRecord) : {};
+}
+function sameWorkspacePath(a: string, b: string): boolean {
+  const resolvedA = path.resolve(a);
+  const resolvedB = path.resolve(b);
+  return process.platform === 'win32' ? resolvedA.toLowerCase() === resolvedB.toLowerCase() : resolvedA === resolvedB;
 }
 const activeTasks = new Set<string>();
 // Derived from the one catalog, so a capability cannot be reachable here and
@@ -74,6 +80,7 @@ export async function runNativeCodexTask(input: {
   signal: AbortSignal;
   goal: string;
   message: string;
+  initialGit?: GitInfo;
   conversationControl?: () => 'pause' | 'question' | undefined;
 }): Promise<GituRunResult> {
   const { config, guard, ledger, memory, policy, signal, goal } = input;
@@ -83,8 +90,10 @@ export async function runNativeCodexTask(input: {
   activeTasks.add(taskKey);
   const emit = config.onEvent ?? (() => {});
   const typed = config.onCodingEvent;
-  const initialGit = await gitInfo(guard.lock.repoRoot).catch(() => undefined);
-  if (initialGit?.available && (initialGit.files?.length ?? 0) > 0) {
+  const initialGit = input.initialGit !== undefined
+    ? input.initialGit
+    : await gitInfo(guard.lock.repoRoot).catch(() => undefined);
+  if (input.initialGit === undefined && initialGit?.available && (initialGit.files?.length ?? 0) > 0) {
     emit(`workspace uncommitted changes detected before task start (${initialGit.files!.length} modified/untracked files) — preserving existing changes`);
   }
   let lastFingerprint = 'unknown-fp';
@@ -136,7 +145,11 @@ export async function runNativeCodexTask(input: {
   let providerError: unknown;
   const discussion = Boolean(config.resume && conversationIntent(input.message));
   const acceptedChanges = (): boolean =>
-    ledger.data.actions.slice(phase.actionStartIndex).some((action) => action.status === 'success' && ['apply_edit', 'write_file'].includes(action.tool));
+    ledger.data.actions.slice(phase.actionStartIndex).some(
+      (action) =>
+        action.status === 'success' &&
+        (['apply_edit', 'write_file'].includes(action.tool) || (action.tool === 'delegate' && ledger.data.filesChanged.length > (phase.fileStartIndex ?? 0))),
+    );
   const currentCriteria = () => ledger.data.acceptanceCriteria.filter((c) => !phase.priorCriterionIds.includes(c.id));
   const inspections = new Map<string, ReturnType<typeof inspectVerificationCommand>>();
   const inspect = (command: string) => {
@@ -321,7 +334,9 @@ export async function runNativeCodexTask(input: {
       const command = commandResultSource(result.result, toolParams);
       if (command && toolParams['verificationScope']) commandVerificationScopes.set(command, toolParams['verificationScope']);
     }
-    if (result.result.ok && ['write_file', 'apply_edit'].includes(tool)) repetitions.clear();
+    if (result.result.ok && (['write_file', 'apply_edit'].includes(tool) || (tool === 'delegate' && (result.result.filesTouched?.length ?? 0) > 0))) {
+      repetitions.clear();
+    }
     if (tool === 'run_command' && !isCommandPending(result.result)) {
       const command = commandResultSource(result.result, object(params['params']));
       const key = result.result.jobId ?? result.record.id;
@@ -507,7 +522,7 @@ export async function runNativeCodexTask(input: {
   try {
     const settings = nativeCodexPermissions(guard, ledger, config.scopeFiles);
     const previous = ledger.data.execution?.native;
-    if (previous && previous.cwd !== guard.activeWritableRoot) {
+    if (previous && !sameWorkspacePath(previous.cwd, guard.activeWritableRoot)) {
       if (ledger.data.execution?.native) {
         delete ledger.data.execution.native.threadId;
         ledger.save();
@@ -553,6 +568,7 @@ export async function runNativeCodexTask(input: {
       COMMAND_RECOVERY_CONTRACT,
       'On Windows, run_command uses powershell.exe. Use PowerShell 5.1-compatible syntax; && and || are unsupported. Preserve the real failing exit status when composing checks.',
       'Use gitu_service for Gitu-authorized browser, network, memory, skills, saved-connection operations and supervised specialists. Delegate with gitu_service({tool:"delegate",params:{tasks:[...]}}) when independent sub-tasks help. The provider’s native child agents and unrelated host plugins are disabled; Gitu’s supervised specialists are not.',
+      config.subagents && config.agentsSection ? config.agentsSection : '',
       fullAccess
         ? 'Do not edit .hermes or Git internals. Gitu independently verifies acceptance after your turn.'
         : 'Do not edit .hermes, Git internals, generated directories, or files outside the selected project. Gitu independently verifies acceptance after your turn.',
@@ -601,6 +617,7 @@ export async function runNativeCodexTask(input: {
       signal,
       tools: nativeGituTools(),
       images: config.images?.map((i) => i.dataUrl),
+      ...(config.supportsImages !== undefined ? { supportsImages: config.supportsImages } : {}),
       onThread: (threadId) => {
         ledger.data.execution = {
           // Record the loop that actually ran, so resuming a pi task never
@@ -722,7 +739,6 @@ export async function runNativeCodexTask(input: {
     } else {
       // One verification phase after the model's completed turn. No second model loop.
       emit('verify   The model turn finished. Gitu is checking saved evidence and workspace state locally; no model request is running.');
-      inspections.clear();
       const verificationFingerprint = await workspaceFingerprint();
       await refreshScopedVerification(ledger.data, guard.activeWritableRoot, verificationFingerprint);
       const phaseActions = ledger.data.actions.slice(phase.actionStartIndex);
@@ -765,7 +781,7 @@ export async function runNativeCodexTask(input: {
           result = (
             await executor.execute({
               tool: 'run_command',
-              params: { action: 'status', id, waitMs: 1000 },
+              params: { action: 'status', id, waitMs: 5000 },
               reason: 'Await the same verification command',
               expected: 'Its terminal outcome, without launching a duplicate',
             })

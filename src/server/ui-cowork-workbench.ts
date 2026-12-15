@@ -89,13 +89,13 @@ export const COWORK_WORKBENCH_CSS = String.raw`
   .cw-project-pill {
     display: inline-flex; align-items: center; gap: 6px;
     height: 28px; padding: 0 9px; border-radius: 999px;
-    border: 1px solid var(--border); background: var(--bg2); color: var(--text);
+    border: 1px solid var(--border); background: var(--card2); color: var(--text);
     font-size: 12px; font-weight: 600; cursor: pointer; flex: 0 0 auto;
     max-width: min(260px, 100%); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    box-shadow: var(--shadow-sm);
+    box-shadow: var(--shadow);
     transition: border-color .15s, background .15s, transform .12s;
   }
-  .cw-project-pill:hover { border-color: var(--border-strong); background: var(--card); }
+  .cw-project-pill:hover { border-color: var(--border2); background: var(--card); }
   .cw-project-pill svg { width: 14px; height: 14px; flex-shrink: 0; color: var(--accent); }
   .cw-project-pill-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cw-project-pill-caret { font-size: 10px; opacity: .65; margin-left: 1px; }
@@ -118,7 +118,7 @@ export const COWORK_WORKBENCH_CSS = String.raw`
   .cw-project-item svg { width: 15px; height: 15px; flex: 0 0 auto; color: var(--muted); }
   .cw-project-item:hover { background: var(--hover); }
   .cw-project-menu button.cw-project-item.active,
-  .cw-project-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .cw-project-item.active { background: var(--selected); color: var(--accent); font-weight: 600; }
   .cw-project-item.active .cw-project-item-path { color: inherit; opacity: .78; }
   .cw-project-item-path {
     font-size: 11px; color: var(--muted);
@@ -132,38 +132,38 @@ export const COWORK_WORKBENCH_CSS = String.raw`
     display: inline-flex; align-items: center; justify-content: center;
     font-size: 14px; line-height: 1; cursor: pointer;
   }
-  .cw-rail-add:hover { border-color: var(--border-strong); background: var(--hover); }
+  .cw-rail-add:hover { border-color: var(--border2); background: var(--hover); }
   .cw-rail-project-btn {
     width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 7px 10px; border: 0; border-radius: 10px; background: transparent;
     color: var(--text); font-size: 12.5px; text-align: left; cursor: pointer;
   }
   .cw-rail-project-btn:hover { background: var(--hover); }
-  .cw-rail-project-btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .cw-rail-project-btn.active { background: var(--selected); color: var(--accent); font-weight: 600; }
   @media (min-width: 721px) {
     .cw:not(.page-open) > .cw-workbench:not([hidden]) {
-      border: 1px solid var(--border); border-radius: 24px;
+      border: 1px solid var(--border); border-radius: 20px;
       box-shadow: var(--shadow); margin-left: 10px; overflow: hidden; background: var(--workspace, var(--card));
     }
   }
-  .cw-rail-coding { display: flex; flex-direction: column; gap: 4px; padding: 0 6px 6px; }
-  .cw-rail-coding-empty { font-size: 11.5px; color: var(--muted); padding: 4px 10px 8px; }
+  .cw-rail-coding { display: flex; flex-direction: column; gap: 2px; padding: 0; }
+  .cw-rail-coding-empty { font-size: 11.5px; color: var(--muted); padding: 6px 8px; line-height: 1.5; }
   .cw-rail-coding-btn {
     width: 100%; display: flex; align-items: flex-start; gap: 8px;
-    padding: 8px 10px; border: 1px solid transparent; border-radius: 12px; background: transparent;
+    padding: 7px 10px; border: 1px solid transparent; border-radius: 10px; background: transparent;
     color: var(--text); font-size: 12px; text-align: left; cursor: pointer;
     transition: background .15s ease, border-color .15s ease;
   }
   .cw-rail-coding-btn:hover { background: var(--hover); }
-  .cw-rail-coding-btn.active { background: var(--accent-soft); border-color: var(--border-strong); color: var(--accent); }
+  .cw-rail-coding-btn.active { background: var(--selected); border-color: var(--border2); color: var(--text); }
   .cw-rail-coding-dot {
     width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; margin-top: 4px;
     background: var(--muted);
   }
-  .cw-rail-coding-dot.is-live { background: #16a34a; box-shadow: 0 0 0 3px rgba(22,163,74,.2); animation: cwWbPulse 1.6s ease-in-out infinite; }
-  .cw-rail-coding-dot.is-warn { background: #d97706; box-shadow: 0 0 0 3px rgba(217,119,6,.2); }
-  .cw-rail-coding-dot.is-done { background: #16a34a; opacity: .78; }
-  .cw-rail-coding-dot.is-fail { background: #dc2626; }
+  .cw-rail-coding-dot.is-live { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); animation: cwWbPulse 1.6s ease-in-out infinite; }
+  .cw-rail-coding-dot.is-warn { background: var(--evidence); box-shadow: 0 0 0 3px color-mix(in srgb, var(--evidence) 22%, transparent); }
+  .cw-rail-coding-dot.is-done { background: var(--ok); opacity: .82; }
+  .cw-rail-coding-dot.is-fail { background: var(--err); }
   .cw-rail-coding-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   .cw-rail-coding-goal { font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cw-rail-coding-meta { font-size: 10.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -177,14 +177,14 @@ export const COWORK_WORKBENCH_CSS = String.raw`
     font-weight: 600; font-size: 11px; background: var(--card2); border: 1px solid var(--border); color: var(--text);
   }
   .cw-wb-status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
-  .cw-wb-status.is-live { background: rgba(22,163,74,.12); border-color: rgba(22,163,74,.32); color: #15803d; }
-  .cw-wb-status.is-live::before { background: #16a34a; animation: cwWbPulse 1.5s ease-in-out infinite; }
-  .cw-wb-status.is-warn { background: rgba(217,119,6,.12); border-color: rgba(217,119,6,.35); color: #b45309; }
-  .cw-wb-status.is-warn::before { background: #d97706; }
-  .cw-wb-status.is-done { background: rgba(22,163,74,.1); border-color: rgba(22,163,74,.25); color: #15803d; }
-  .cw-wb-status.is-done::before { background: #16a34a; }
-  .cw-wb-status.is-fail { background: rgba(220,38,38,.12); border-color: rgba(220,38,38,.32); color: #b91c1c; }
-  .cw-wb-status.is-fail::before { background: #dc2626; }
+  .cw-wb-status.is-live { background: var(--ok-dim); border-color: var(--ok-border); color: var(--ok); }
+  .cw-wb-status.is-live::before { background: var(--ok); animation: cwWbPulse 1.5s ease-in-out infinite; }
+  .cw-wb-status.is-warn { background: var(--amber-bg); border-color: var(--warn-border); color: var(--evidence); }
+  .cw-wb-status.is-warn::before { background: var(--evidence); }
+  .cw-wb-status.is-done { background: var(--ok-dim); border-color: var(--ok-border); color: var(--ok); }
+  .cw-wb-status.is-done::before { background: var(--ok); }
+  .cw-wb-status.is-fail { background: var(--err-dim); border-color: var(--err-border); color: var(--err); }
+  .cw-wb-status.is-fail::before { background: var(--err); }
   .cw-wb-pill {
     display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
     background: var(--card2); border: 1px solid var(--border); color: var(--muted); font-size: 11px;
@@ -201,15 +201,17 @@ export const COWORK_WORKBENCH_CSS = String.raw`
     color: var(--text); overflow-wrap: anywhere;
   }
   .cw-wb-msg.is-user {
-    align-self: flex-end; max-width: min(82%, 540px); padding: 9px 14px;
-    border: 0; border-radius: 14px; background: var(--code-user-surface, var(--hover));
-    font-size: 14px; line-height: 1.5;
+    align-self: flex-end; max-width: min(82%, 540px); padding: 10px 15px;
+    border: 1px solid var(--code-user-border, var(--border)); border-radius: 18px 18px 6px 18px;
+    background: var(--code-user-surface, var(--hover));
+    box-shadow: var(--code-user-shadow, var(--shadow));
+    font-size: 14px; line-height: 1.54;
   }
   .cw-wb-msg.is-agent { padding: 0; border: 0; }
   .cw-wb-msg.is-streaming { border-color: transparent; box-shadow: none; }
   .cw-wb-msg-head { display: none; }
   .cw-wb-report .cw-wb-msg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; font-weight: 600; color: var(--muted); }
-  .cw-wb-msg-body code { font-family: var(--mono); font-size: 12.5px; padding: 2px 6px; border-radius: 5px; background: var(--code-user-surface, var(--card2)); border: 0; }
+  .cw-wb-msg-body code { font-family: var(--mono); font-size: 12.5px; padding: 2px 6px; border-radius: 6px; background: color-mix(in srgb, var(--card2) 86%, transparent); border: 1px solid color-mix(in srgb, var(--border) 90%, transparent); }
   .cw-wb-msg-body pre { margin: 8px 0 4px; padding: 10px 12px; border-radius: 10px; background: var(--card2); border: 1px solid var(--border); font: 12.5px/1.55 var(--mono); overflow-x: auto; white-space: pre-wrap; }
   .cw-wb-caret { display: inline-block; width: 7px; height: 13px; margin-left: 3px; vertical-align: text-bottom; border-radius: 2px; background: var(--accent); animation: cwWbBlink 1s steps(2, start) infinite; }
   .cw-wb-think {
@@ -234,31 +236,36 @@ export const COWORK_WORKBENCH_CSS = String.raw`
   .cw-wb-step-why { font-size: 12px; color: var(--faint); padding-left: 24px; overflow-wrap: anywhere; }
   .cw-wb-step-state { font-size: 11px; font-weight: 500; padding: 1px 6px; border-radius: 999px; background: transparent; color: var(--faint); flex: 0 0 auto; }
   .cw-wb-step.is-done .cw-wb-step-state { display: none; }
-  .cw-wb-step.is-running .cw-wb-step-state { background: rgba(22,163,74,.14); color: #15803d; }
-  .cw-wb-step.is-error .cw-wb-step-state { background: rgba(220,38,38,.12); color: #b91c1c; }
+  .cw-wb-step.is-running .cw-wb-step-state { background: var(--ok-dim); color: var(--ok); }
+  .cw-wb-step.is-error .cw-wb-step-state { background: var(--err-dim); color: var(--err); }
   .cw-wb-diffstat { display: inline-flex; gap: 4px; font: 600 11px/1 var(--mono); flex: 0 0 auto; }
-  .cw-wb-diffstat .add { color: #16a34a; }
-  .cw-wb-diffstat .del { color: #dc2626; }
+  .cw-wb-diffstat .add { color: var(--ok); }
+  .cw-wb-diffstat .del { color: var(--err); }
   .cw-wb-step-details { padding-left: 24px; font-size: 12px; }
   .cw-wb-step-details summary { cursor: pointer; color: var(--muted); font-size: 11.5px; }
   .cw-wb-step-pre { margin: 5px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--card2); border: 1px solid var(--border); font: 11.5px/1.45 var(--mono); white-space: pre-wrap; max-height: 170px; overflow: auto; }
   .cw-wb-diffbox { margin-top: 5px; border-radius: 8px; border: 1px solid var(--border); background: var(--card2); overflow: auto; max-height: 190px; font: 11.5px/1.45 var(--mono); }
   .cw-wb-dline { display: flex; gap: 6px; padding: 1px 8px; white-space: pre; }
-  .cw-wb-dline.add { background: rgba(22,163,74,.12); color: #15803d; }
-  .cw-wb-dline.remove { background: rgba(220,38,38,.11); color: #b91c1c; }
+  .cw-wb-dline.add { background: var(--ok-dim); color: var(--ok); }
+  .cw-wb-dline.remove { background: var(--err-dim); color: var(--err); }
   .cw-wb-dline .ln { min-width: 26px; color: var(--muted); user-select: none; text-align: right; }
   .cw-wb-note {
     display: flex; align-items: flex-start; gap: 8px; padding: 2px 0; border-radius: 0;
     background: transparent; border: 0; font-size: 13.5px; color: var(--muted);
   }
   .cw-wb-note.is-pass { color: var(--muted); }
-  .cw-wb-note.is-fail { padding: 8px 11px; border-radius: 10px; border: 1px solid rgba(220,38,38,.32); background: rgba(220,38,38,.08); color: var(--text); }
-  .cw-wb-note.is-warn { padding: 8px 11px; border-radius: 10px; border: 1px solid rgba(217,119,6,.32); background: rgba(217,119,6,.08); color: var(--text); }
+  .cw-wb-note.is-fail { padding: 8px 11px; border-radius: 10px; border: 1px solid var(--err-border); background: var(--err-dim); color: var(--text); }
+  .cw-wb-note.is-warn { padding: 8px 11px; border-radius: 10px; border: 1px solid var(--warn-border); background: var(--amber-bg); color: var(--text); }
   .cw-wb-gate {
     display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 12px;
-    border: 1px solid rgba(217,119,6,.45); background: rgba(217,119,6,.09); font-size: 13px;
+    border: 1px solid var(--warn-border); background: var(--amber-bg); font-size: 13px;
   }
   .cw-wb-gate-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .cw-wb-plan-list { margin: 2px 0; padding-left: 18px; font-size: 12px; line-height: 1.5; color: var(--text); }
+  .cw-wb-plan-list li { margin: 2px 0; }
+  .cw-wb-gate-options { display: flex; flex-wrap: wrap; gap: 6px; }
+  .cw-wb-gate-input { width: 100%; box-sizing: border-box; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border2); background: var(--card); color: var(--text); font: inherit; font-size: 12.5px; }
+  .cw-wb-stop-btn { color: var(--err) !important; }
   .cw-wb-report {
     display: flex; flex-direction: column; gap: 8px; padding: 4px 0; border-radius: 0;
     border: 0; background: transparent; font-size: 14px; line-height: 1.65;
@@ -870,6 +877,14 @@ export const COWORK_WORKBENCH_JS = String.raw`
     }
     wb._runStreamId = null;
     wb._streamNotice = '';
+    wb._reconnectAttempts = 0;
+  }
+
+  function cwCodingScrollHost(feedEl) {
+    if (!feedEl) return null;
+    var parent = feedEl.parentElement;
+    if (parent && parent.classList && parent.classList.contains('cw-workbench-body')) return parent;
+    return feedEl;
   }
 
   function cwSyncCodingWorkbenchStatus(tasks) {
@@ -888,6 +903,10 @@ export const COWORK_WORKBENCH_JS = String.raw`
     current.status = match.status || current.status;
     current.needsAttention = Boolean(match.needsAttention);
     var st = cwCodingStatusInfo(current.status, current.needsAttention);
+    if (!st.active) {
+      current.streamText = '';
+      current.liveStatus = '';
+    }
     current.title = 'Code: ' + (current.project || 'Workspace') + ' (' + st.label + ')';
     cwRefreshCodingView(current, false);
     if (wasActive && !st.active) cwRefreshCodingRunDetails(current);
@@ -908,11 +927,29 @@ export const COWORK_WORKBENCH_JS = String.raw`
       if (task.pendingPlanReview !== undefined) entry.pendingPlanReview = task.pendingPlanReview;
       if (task.pendingQuestions !== undefined) entry.pendingQuestions = task.pendingQuestions;
       var st = cwCodingStatusInfo(entry.status, entry.needsAttention);
+      if (!st.active) {
+        entry.streamText = '';
+        entry.liveStatus = '';
+        if (entry.historyReady) cwStopCodingStream();
+      }
       entry.title = 'Code: ' + (entry.project || 'Workspace') + ' (' + st.label + ')';
       cwRefreshCodingView(entry, false);
       if (typeof cwRenderRailCoding === 'function') cwRenderRailCoding();
-    }).catch(function () {
+    }).catch(function (err) {
       entry._fetchingSummary = false;
+      var msg = String((err && err.message) || '').toLowerCase();
+      if (msg.indexOf('not found') >= 0 || msg.indexOf('404') >= 0) {
+        entry.status = 'stopped';
+        entry.needsAttention = false;
+        entry.streamText = '';
+        entry.liveStatus = '';
+        entry.error = 'This coding run is no longer available.';
+        entry.historyReady = true;
+        entry.title = 'Code: ' + (entry.project || 'Workspace') + ' (Stopped)';
+        cwStopCodingStream();
+        cwRefreshCodingView(entry, false);
+        if (typeof cwRenderRailCoding === 'function') cwRenderRailCoding();
+      }
     });
   }
 
@@ -932,6 +969,7 @@ export const COWORK_WORKBENCH_JS = String.raw`
             body: JSON.stringify({ approved: ok })
           }).then(function () {
             entry.pendingApprovals = (entry.pendingApprovals || []).filter(function (a) { return a && a.id !== apprId; });
+            entry.needsAttention = entry.pendingApprovals.length > 0 || Boolean(entry.pendingPlanReview) || Boolean(entry.pendingQuestions);
             cwRefreshCodingView(entry, false);
           }).catch(function (err) {
             btn.disabled = false;
@@ -939,6 +977,67 @@ export const COWORK_WORKBENCH_JS = String.raw`
           });
         };
       })(apprBtns[i]);
+    }
+    var planBtns = feedEl.querySelectorAll('[data-cw-plan]');
+    for (var p = 0; p < planBtns.length; p++) {
+      (function (btn) {
+        btn.onclick = function () {
+          var planId = btn.getAttribute('data-cw-plan');
+          var ok = btn.getAttribute('data-cw-plan-ok') === '1';
+          if (!planId || typeof api !== 'function') return;
+          btn.disabled = true;
+          api('/api/plan-review/' + encodeURIComponent(planId), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ approved: ok })
+          }).then(function () {
+            entry.pendingPlanReview = null;
+            entry.needsAttention = (entry.pendingApprovals || []).length > 0 || Boolean(entry.pendingQuestions);
+            cwRefreshCodingView(entry, false);
+          }).catch(function (err) {
+            btn.disabled = false;
+            if (typeof toast === 'function') toast((err && err.message) || 'Plan review failed', true);
+          });
+        };
+      })(planBtns[p]);
+    }
+    var sendQuestionAnswer = function (qid, answer, btn) {
+      var trimmed = String(answer || '').trim();
+      if (!qid || !trimmed || typeof api !== 'function') {
+        if (!trimmed && typeof toast === 'function') toast('Enter an answer first');
+        return;
+      }
+      if (btn) btn.disabled = true;
+      api('/api/answers/' + encodeURIComponent(qid), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ answer: trimmed })
+      }).then(function () {
+        entry.pendingQuestions = null;
+        entry.needsAttention = (entry.pendingApprovals || []).length > 0 || Boolean(entry.pendingPlanReview);
+        cwRefreshCodingView(entry, false);
+      }).catch(function (err) {
+        if (btn) btn.disabled = false;
+        if (typeof toast === 'function') toast((err && err.message) || 'Could not send answer', true);
+      });
+    };
+    var qOptBtns = feedEl.querySelectorAll('[data-cw-qopt]');
+    for (var o = 0; o < qOptBtns.length; o++) {
+      (function (btn) {
+        btn.onclick = function () {
+          sendQuestionAnswer(btn.getAttribute('data-cw-qid'), btn.getAttribute('data-cw-qopt'), btn);
+        };
+      })(qOptBtns[o]);
+    }
+    var qSendBtns = feedEl.querySelectorAll('[data-cw-qsend]');
+    for (var s = 0; s < qSendBtns.length; s++) {
+      (function (btn) {
+        btn.onclick = function () {
+          var qid = btn.getAttribute('data-cw-qsend');
+          var inputEl = feedEl.querySelector('[data-cw-qinput="' + qid + '"]');
+          sendQuestionAnswer(qid, inputEl ? inputEl.value : '', btn);
+        };
+      })(qSendBtns[s]);
     }
     var fullBtns = feedEl.querySelectorAll('[data-cw-open-run]');
     for (var j = 0; j < fullBtns.length; j++) {
@@ -1069,24 +1168,60 @@ export const COWORK_WORKBENCH_JS = String.raw`
       );
     }
     if (entry.pendingPlanReview) {
-      parts.push(
-        '<div class="cw-wb-gate">' +
-          '<strong>Plan ready for review</strong>' +
-          '<div>Review and approve the plan before implementation begins.</div>' +
-          (typeof openRun === 'function' ? '<div class="cw-wb-gate-actions"><button type="button" class="btn dark" data-cw-open-run="1">Review plan in full view</button></div>' : '') +
-        '</div>'
-      );
+      var pr = entry.pendingPlanReview;
+      var prSteps = Array.isArray(pr.steps) ? pr.steps : [];
+      var prHtml = '<div class="cw-wb-gate"><strong>Plan ready for review</strong>';
+      if (Array.isArray(pr.criteria) && pr.criteria.length) {
+        prHtml += '<div><strong>Criteria:</strong> ' + esc(pr.criteria.join('; ')) + '</div>';
+      }
+      if (prSteps.length) {
+        prHtml += '<ol class="cw-wb-plan-list">';
+        for (var ps = 0; ps < prSteps.length && ps < 10; ps++) {
+          var stepObj = prSteps[ps] || {};
+          prHtml += '<li>' + esc(stepObj.description || '') + (stepObj.verification ? ' <span style="color:var(--muted)">(' + esc(stepObj.verification) + ')</span>' : '') + '</li>';
+        }
+        prHtml += '</ol>';
+      } else {
+        prHtml += '<div>Review and approve the plan before implementation begins.</div>';
+      }
+      prHtml += '<div class="cw-wb-gate-actions">';
+      if (pr.id) {
+        prHtml += '<button type="button" class="btn dark" data-cw-plan="' + esc(pr.id) + '" data-cw-plan-ok="1">Approve plan</button>' +
+          '<button type="button" class="btn ghost" data-cw-plan="' + esc(pr.id) + '" data-cw-plan-ok="0">Reject</button>';
+      }
+      if (typeof openRun === 'function') prHtml += '<button type="button" class="btn ghost" data-cw-open-run="1">Review plan in full view</button>';
+      prHtml += '</div></div>';
+      parts.push(prHtml);
     }
     if (entry.pendingQuestions) {
-      var qFirst = entry.pendingQuestions.questions && entry.pendingQuestions.questions[0];
+      var pq = entry.pendingQuestions;
+      var qList = Array.isArray(pq.questions) ? pq.questions : [];
+      var qFirst = qList[0];
       var qText = typeof qFirst === 'string' ? qFirst : (qFirst && qFirst.question) || 'The coding agent has a question for you.';
-      parts.push(
-        '<div class="cw-wb-gate">' +
-          '<strong>Agent needs your input</strong>' +
-          '<div>' + esc(qText) + '</div>' +
-          (typeof openRun === 'function' ? '<div class="cw-wb-gate-actions"><button type="button" class="btn dark" data-cw-open-run="1">Answer in full view</button></div>' : '') +
-        '</div>'
-      );
+      var qOpts = (qFirst && Array.isArray(qFirst.options)) ? qFirst.options : [];
+      var qHtml = '<div class="cw-wb-gate"><strong>Agent needs your input</strong><div>' + esc(qText) + '</div>';
+      if (qList.length > 1) {
+        for (var qi = 1; qi < qList.length && qi < 4; qi++) {
+          var qExtra = qList[qi];
+          var qExtraTxt = typeof qExtra === 'string' ? qExtra : (qExtra && qExtra.question) || '';
+          if (qExtraTxt) qHtml += '<div>' + esc(qExtraTxt) + '</div>';
+        }
+      }
+      if (pq.id && qOpts.length) {
+        qHtml += '<div class="cw-wb-gate-options">';
+        for (var qo = 0; qo < qOpts.length && qo < 6; qo++) {
+          qHtml += '<button type="button" class="btn ghost" data-cw-qid="' + esc(pq.id) + '" data-cw-qopt="' + esc(qOpts[qo]) + '">' + esc(qOpts[qo]) + '</button>';
+        }
+        qHtml += '</div>';
+      }
+      if (pq.id) {
+        qHtml += '<input type="text" class="cw-wb-gate-input" data-cw-qinput="' + esc(pq.id) + '" placeholder="Type your answer…">';
+      }
+      qHtml += '<div class="cw-wb-gate-actions">';
+      if (pq.id) qHtml += '<button type="button" class="btn dark" data-cw-qsend="' + esc(pq.id) + '">Send answer</button>';
+      if (typeof openRun === 'function') qHtml += '<button type="button" class="btn ghost" data-cw-open-run="1">Answer in full view</button>';
+      qHtml += '</div></div>';
+      parts.push(qHtml);
     }
     if (entry.error) {
       parts.push('<div class="cw-wb-note is-fail"><strong>Error</strong><span>' + esc(entry.error) + '</span></div>');
@@ -1131,12 +1266,25 @@ export const COWORK_WORKBENCH_JS = String.raw`
       cwRenderWorkbench();
       return;
     }
+    var scrollHost = cwCodingScrollHost(feedEl);
+    var st = cwCodingStatusInfo(current.status, current.needsAttention);
+    var titleEl = $('cwWbTitle');
+    if (titleEl) titleEl.textContent = current.title || ('Code: ' + (current.project || 'Workspace') + ' (' + st.label + ')');
+    var stopBtn = $('cwWbStop');
+    if (stopBtn) {
+      stopBtn.hidden = !st.active;
+      if (st.active) stopBtn.disabled = false;
+    }
+    var askBtn = $('cwWbAsk');
+    if (askBtn) askBtn.textContent = st.active ? 'Steer agent' : 'Continue';
+    var askInput = $('cwWbInstruction');
+    if (askInput) askInput.placeholder = st.active ? 'Steer this coding agent without leaving Cowork...' : 'Continue this coding task...';
     if (deltaOnly) {
       var streamTxt = $('cwWbStreamTxt');
-      if (streamTxt) {
+      if (streamTxt && scrollHost) {
+        var nearB = (scrollHost.scrollHeight - scrollHost.scrollTop - scrollHost.clientHeight) < 56;
         streamTxt.innerHTML = cwEscapeCodeFence(current.streamText || '');
-        var nearB = (feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight) < 56;
-        if (nearB) feedEl.scrollTop = feedEl.scrollHeight;
+        if (nearB) scrollHost.scrollTop = scrollHost.scrollHeight;
         return;
       }
     }
@@ -1148,7 +1296,7 @@ export const COWORK_WORKBENCH_JS = String.raw`
         if (k) openKeys[k] = true;
       }
     }
-    var nearBottom = (feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight) < 56;
+    var nearBottom = scrollHost ? (scrollHost.scrollHeight - scrollHost.scrollTop - scrollHost.clientHeight) < 56 : false;
     var metaEl = $('cwWbMeta');
     if (metaEl) metaEl.innerHTML = cwBuildCodingMetaHtml(current);
     var verSel = $('cwWbVersion');
@@ -1161,7 +1309,7 @@ export const COWORK_WORKBENCH_JS = String.raw`
         if (openKeys[dets[j].getAttribute('data-step-key')]) dets[j].open = true;
       }
     }
-    if (nearBottom) feedEl.scrollTop = feedEl.scrollHeight;
+    if (nearBottom && scrollHost) scrollHost.scrollTop = scrollHost.scrollHeight;
   }
 
   function cwIngestCodingEvent(entry, ev) {
@@ -1268,13 +1416,19 @@ export const COWORK_WORKBENCH_JS = String.raw`
         return;
       }
       if (tp.type === 'file_read' && tp.path) {
-        cwPushCodingFeed(entry, { kind: 'step', id: ++entry._stepCounter, toolKind: 'read', ico: '≡', label: 'Read ' + tp.path, summary: tp.path, path: tp.path, status: 'done' });
-        cwRefreshCodingView(entry, false);
+        var existingRead = cwFindCodingStep(entry, tp.path, false);
+        if (!existingRead || existingRead.toolKind !== 'read') {
+          cwPushCodingFeed(entry, { kind: 'step', id: ++entry._stepCounter, toolKind: 'read', ico: '≡', label: 'Read ' + tp.path, summary: tp.path, path: tp.path, status: 'done' });
+          cwRefreshCodingView(entry, false);
+        }
         return;
       }
       if (tp.type === 'test_started' && tp.command) {
-        cwPushCodingFeed(entry, { kind: 'step', id: ++entry._stepCounter, toolKind: 'shell', ico: '>_', label: 'Running tests: ' + tp.command, summary: tp.command, status: 'running' });
-        cwRefreshCodingView(entry, false);
+        var existingTest = cwFindCodingStep(entry, tp.command, false);
+        if (!existingTest) {
+          cwPushCodingFeed(entry, { kind: 'step', id: ++entry._stepCounter, toolKind: 'shell', ico: '>_', label: 'Running tests: ' + tp.command, summary: tp.command, status: 'running' });
+          cwRefreshCodingView(entry, false);
+        }
         return;
       }
       if (tp.type === 'test_finished') {
@@ -1304,7 +1458,11 @@ export const COWORK_WORKBENCH_JS = String.raw`
       }
       if (tp.type === 'completed' || tp.type === 'failed') {
         entry.status = tp.type === 'completed' ? 'completed' : 'failed';
+        entry.streamText = '';
+        entry.liveStatus = '';
         if (tp.reason) entry.error = tp.reason;
+        var stDone = cwCodingStatusInfo(entry.status, entry.needsAttention);
+        entry.title = 'Code: ' + (entry.project || 'Workspace') + ' (' + stDone.label + ')';
         cwRefreshCodingView(entry, false);
         cwRefreshCodingRunDetails(entry);
         return;
@@ -1328,7 +1486,7 @@ export const COWORK_WORKBENCH_JS = String.raw`
         entry.needsAttention = (entry.pendingApprovals || []).length > 0 || Boolean(entry.pendingQuestions);
         cwRefreshCodingView(entry, false);
       } else if (tp.type === 'questions_requested') {
-        entry.pendingQuestions = { id: tp.requestId, questions: tp.questions || [] };
+        entry.pendingQuestions = { id: tp.requestId, questions: (Array.isArray(tp.details) && tp.details.length) ? tp.details : (tp.questions || []) };
         entry.needsAttention = true;
         cwRefreshCodingView(entry, false);
       } else if (tp.type === 'questions_answered') {
@@ -1395,12 +1553,14 @@ export const COWORK_WORKBENCH_JS = String.raw`
       var uText = text.slice(9).trim();
       if (!uText) return;
       if (entry._lastSteer === uText) { entry._lastSteer = ''; return; }
+      if (entry.feedItems.length === 0 && entry.goal && uText === String(entry.goal).trim()) return;
       cwPushCodingFeed(entry, { kind: 'user', text: uText });
       cwRefreshCodingView(entry, false);
       return;
     }
     if (text.indexOf('run finished: ') === 0) {
       entry.status = text.slice('run finished: '.length).trim() || entry.status;
+      entry.streamText = '';
       entry.liveStatus = '';
       var stFin = cwCodingStatusInfo(entry.status, entry.needsAttention);
       entry.title = 'Code: ' + (entry.project || 'Workspace') + ' (' + stFin.label + ')';
@@ -1508,6 +1668,7 @@ export const COWORK_WORKBENCH_JS = String.raw`
     if (typeof es.addEventListener === 'function') {
       es.addEventListener('replay-end', function () {
         entry.historyReady = true;
+        wb._reconnectAttempts = 0;
         if (!cwCodingStatusInfo(entry.status, entry.needsAttention).active) {
           cwStopCodingStream();
         }
@@ -1516,6 +1677,7 @@ export const COWORK_WORKBENCH_JS = String.raw`
     es.onmessage = function (msg) {
       if (wb._runEs !== es) return;
       wb._streamNotice = '';
+      wb._reconnectAttempts = 0;
       var ev = null;
       try { ev = JSON.parse(msg && msg.data); } catch (e) { return; }
       cwIngestCodingEvent(entry, ev);
@@ -1524,13 +1686,22 @@ export const COWORK_WORKBENCH_JS = String.raw`
       if (wb._runEs !== es) return;
       try { es.close(); } catch (e) {}
       wb._runEs = null;
+      cwRefreshCodingRunDetails(entry);
       var info = cwCodingStatusInfo(entry.status, entry.needsAttention);
       if (!wb.open || wb._runStreamId !== entry.runId || (!info.active && entry.historyReady)) {
         wb._streamNotice = '';
         return;
       }
+      var attempts = wb._reconnectAttempts || 0;
+      if (attempts >= 8) {
+        wb._streamNotice = 'Stream disconnected';
+        cwRefreshCodingView(entry, false);
+        return;
+      }
+      wb._reconnectAttempts = attempts + 1;
       wb._streamNotice = 'Reconnecting…';
       cwRefreshCodingView(entry, false);
+      var delay = Math.min(10000, Math.round(1500 * Math.pow(1.5, attempts)));
       if (typeof setTimeout === 'function') {
         wb._reconnectTimer = setTimeout(function () {
           wb._reconnectTimer = null;
@@ -1538,15 +1709,17 @@ export const COWORK_WORKBENCH_JS = String.raw`
           if (wb.open && cur && cur.runId === entry.runId) {
             cwStartCodingStream(cur);
           }
-        }, 2000);
+        }, delay);
       }
     };
   }
 
   function cwRenderCodingWorkbench(pane, wb, current) {
+    var st = cwCodingStatusInfo(current.status, current.needsAttention);
     pane.innerHTML =
       '<div class="cw-workbench-head">' +
-        '<strong>' + esc(current.title || 'Coding Live') + '</strong>' +
+        '<strong id="cwWbTitle">' + esc(current.title || 'Coding Live') + '</strong>' +
+        '<button type="button" class="btn ghost cw-wb-stop-btn" id="cwWbStop"' + (st.active ? '' : ' hidden') + '>Stop</button>' +
         (typeof openRun === 'function' ? '<button type="button" class="btn ghost" id="cwWbOpenFull">Full view</button>' : '') +
         '<button type="button" class="btn ghost" id="cwWbClose" aria-label="Close workbench">Close</button>' +
       '</div>' +
@@ -1555,23 +1728,49 @@ export const COWORK_WORKBENCH_JS = String.raw`
         '<div class="cw-wb-feed" id="cwWbFeed">' + cwRenderCodingFeedHtml(current) + '</div>' +
       '</div>' +
       '<div class="cw-workbench-foot">' +
-        '<input type="text" id="cwWbInstruction" placeholder="Steer this coding agent without leaving Cowork...">' +
-        '<button type="button" class="btn dark" id="cwWbAsk">Steer agent</button>' +
+        '<input type="text" id="cwWbInstruction" placeholder="' + (st.active ? 'Steer this coding agent without leaving Cowork...' : 'Continue this coding task...') + '">' +
+        '<button type="button" class="btn dark" id="cwWbAsk">' + (st.active ? 'Steer agent' : 'Continue') + '</button>' +
       '</div>';
     var closeBtn = $('cwWbClose');
     if (closeBtn) closeBtn.onclick = function () { wb.open = false; cwStopCodingStream(); cwRenderWorkbench(); };
+    var stopBtn = $('cwWbStop');
+    if (stopBtn) {
+      stopBtn.onclick = function () {
+        if (!current.runId || typeof api !== 'function') return;
+        stopBtn.disabled = true;
+        api('/api/runs/' + encodeURIComponent(current.runId) + '/stop', { method: 'POST' })
+          .then(function () {
+            current.status = 'aborted';
+            current.needsAttention = false;
+            current.streamText = '';
+            current.liveStatus = '';
+            current.title = 'Code: ' + (current.project || 'Workspace') + ' (Stopped)';
+            cwStopCodingStream();
+            cwRefreshCodingView(current, false);
+            cwRefreshCodingRunDetails(current);
+            if (typeof cwRenderRailCoding === 'function') cwRenderRailCoding();
+            if (typeof toast === 'function') toast('Coding task stopped');
+          })
+          .catch(function (err) {
+            stopBtn.disabled = false;
+            if (typeof toast === 'function') toast((err && err.message) || 'Could not stop coding task', true);
+          });
+      };
+    }
     var fullBtn = $('cwWbOpenFull');
     if (fullBtn) fullBtn.onclick = function () { cwStopCodingStream(); if (typeof openRun === 'function') openRun(current.runId, { projectPath: current.projectPath || undefined, mode: current.mode || undefined }); };
     var verSel = $('cwWbVersion');
     if (verSel) verSel.onchange = function () { wb.activeIndex = Number(verSel.value) || 0; cwRenderWorkbench(); };
     var feedEl = $('cwWbFeed');
     cwBindCodingFeedActions(feedEl, current);
-    if (feedEl && feedEl.scrollHeight) feedEl.scrollTop = feedEl.scrollHeight;
+    var scrollHost = cwCodingScrollHost(feedEl);
+    if (scrollHost && scrollHost.scrollHeight) scrollHost.scrollTop = scrollHost.scrollHeight;
     var askBtn = $('cwWbAsk');
     var askInput = $('cwWbInstruction');
     var sendSteer = function () {
       var instr = askInput && String(askInput.value || '').trim();
       if (!instr) { if (typeof toast === 'function') toast('Enter steering instructions first'); return; }
+      var wasActive = cwCodingStatusInfo(current.status, current.needsAttention).active;
       current._lastSteer = instr;
       cwPushCodingFeed(current, { kind: 'user', text: instr });
       if (askInput) askInput.value = '';
@@ -1582,8 +1781,15 @@ export const COWORK_WORKBENCH_JS = String.raw`
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ text: instr, delivery: 'steer' })
         }).then(function () {
-          if (typeof toast === 'function') toast('Steering message sent to coding agent');
-          if (!wb._runEs) cwInspectCodingTask(current.runId);
+          if (typeof toast === 'function') toast(wasActive ? 'Steering message sent to coding agent' : 'Coding task resumed');
+          if (!wasActive) {
+            current.status = 'running';
+            current.error = '';
+            current.historyReady = false;
+            current.title = 'Code: ' + (current.project || 'Workspace') + ' (Coding live)';
+            cwRefreshCodingView(current, false);
+          }
+          if (!wb._runEs) cwStartCodingStream(current);
         }).catch(function (err) {
           if (typeof toast === 'function') toast((err && err.message) || 'Could not steer agent', true);
         });
@@ -2252,17 +2458,30 @@ export const COWORK_WORKBENCH_JS = String.raw`
         }
       }
       var target = null;
+      var cw = cwEnsure();
+      if (cw.inlineBrowser) {
+        cw.inlineBrowser = null;
+        if (typeof cwRenderComputerActivity === 'function') cwRenderComputerActivity();
+      }
       if (existingIdx >= 0) {
         wb.activeIndex = existingIdx;
         wb.open = true;
         target = wb.items[existingIdx];
       } else {
-        cwOpenWorkbench({
+        var prev = wb.items.length ? wb.items[wb.items.length - 1].content : '';
+        target = {
           id: entryId,
           title: 'Code: ' + projLabel + ' (' + statusInfo.label + ')',
-          content: lines.join('\n')
-        });
-        target = wb && Array.isArray(wb.items) && wb.items.length ? wb.items[wb.items.length - 1] : null;
+          content: lines.join('\n'),
+          previousContent: prev,
+          ts: new Date().toISOString(),
+          feedItems: [],
+          _seenIds: {},
+          _stepCounter: 0
+        };
+        wb.items.push(target);
+        wb.activeIndex = wb.items.length - 1;
+        wb.open = true;
       }
       if (target) {
         target.id = entryId;
@@ -2277,6 +2496,10 @@ export const COWORK_WORKBENCH_JS = String.raw`
         target.mode = (task && task.mode) || '';
         target.status = status;
         target.needsAttention = needsAtt;
+        if (!statusInfo.active) {
+          target.streamText = '';
+          target.liveStatus = '';
+        }
         target.error = (task && task.error) || '';
         target.report = (task && task.report) || null;
         if (task && Array.isArray(task.files)) target.files = task.files;

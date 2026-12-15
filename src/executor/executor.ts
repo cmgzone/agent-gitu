@@ -335,12 +335,14 @@ export class Executor {
    * every file it touches. Handlers still assert the boundary themselves.
    */
   async execute(req: ExecuteRequest): Promise<ExecuteOutcome> {
+    const observationOnly = isObservationTool(req.tool, req.params);
     try {
       return await this.guard.withToolAuthorization(() => this.executeTool(req));
     } finally {
-      // Any tool may have changed the workspace; a fingerprint memoized before
-      // this call must never be reused as verification evidence after it.
-      invalidateWorkspaceFingerprint();
+      // Any mutating tool may have changed the workspace; a fingerprint memoized
+      // before it must never be reused as verification evidence after it. Pure
+      // observation calls leave the workspace untouched and keep the memo warm.
+      if (!observationOnly) invalidateWorkspaceFingerprint();
     }
   }
 
@@ -941,12 +943,19 @@ export class Executor {
       // Telemetry: was this read covered by fresh knowledge (redundant) or
       // was knowledge unable to serve it (required)? Facts for a path the
       // model re-reads anyway are the "why do remaining rereads happen" signal.
-      const prior = this.fileKnowledge.get(this.guard.toRelative(abs));
+      const relPath = this.guard.toRelative(abs);
+      const prior = this.fileKnowledge.get(relPath);
+      if (req.tool === 'read_file' && prior && this.fileKnowledge.stillMatches(prior)) {
+        this.fileKnowledge.noteRereadRedundant();
+        return;
+      }
       if (prior && this.fileKnowledge.stillMatches(prior)) this.fileKnowledge.noteRereadRedundant();
       else this.fileKnowledge.noteRereadRequired();
-      const content = readFileSync(abs, 'utf8');
+      const content = req.tool === 'write_file' && typeof req.params['content'] === 'string'
+        ? req.params['content']
+        : readFileSync(abs, 'utf8');
       const learned = this.fileKnowledge.record({
-        path: this.guard.toRelative(abs),
+        path: relPath,
         content,
         size: st.size,
         mtimeMs: st.mtimeMs,

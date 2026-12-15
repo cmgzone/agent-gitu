@@ -121,9 +121,9 @@ describe('Shared main-agent chat and Home motion', () => {
     expect(userRow).toContain('justify-content:flex-end');
     const prompt = ruleFor('.run-chat .usermsg .ub');
     expect(prompt).toContain('background:var(--code-user-surface)');
-    expect(prompt).toContain('border:0');
-    expect(prompt).toContain('border-radius:14px');
-    expect(prompt).toContain('box-shadow:none');
+    expect(prompt).toContain('border:1px solid var(--code-user-border)');
+    expect(prompt).toContain('border-radius:18px 18px 6px 18px');
+    expect(prompt).toContain('box-shadow:var(--code-user-shadow)');
     expect(ruleFor('.run-chat :is(.abubble .who,.stream-live)')).toContain('display:none');
     expect(ruleFor('.run-chat .usermsg .umeta')).toContain('display:none');
   });

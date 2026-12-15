@@ -41,6 +41,9 @@ export interface PiChatModelConfig {
     maxTokensField?: 'max_completion_tokens' | 'max_tokens';
     thinkingFormat?: 'openai' | 'openrouter' | 'deepseek' | 'zai' | 'qwen' | 'together' | 'ant-ling';
     requiresReasoningContentOnAssistantMessages?: boolean;
+    cacheControlFormat?: 'anthropic';
+    sendSessionAffinityHeaders?: boolean;
+    sessionAffinityFormat?: 'openai' | 'openrouter';
   };
 }
 
@@ -116,6 +119,7 @@ export interface PiResourceLoaderOptions {
   systemPrompt?: string;
   /** Inline extension factories — no extension files on disk are required. */
   extensionFactories?: unknown[];
+  noExtensions?: boolean;
   noSkills?: boolean;
   noPromptTemplates?: boolean;
   noThemes?: boolean;

@@ -66,7 +66,7 @@ export const UI_THEME_CSS = String.raw`
   .setup-card:hover { background: var(--card2); border-color: var(--border2); }
   .composer, .cw-composer { background: var(--card); border-radius: var(--radius-chat); box-shadow: var(--shadow); }
   .composer:focus-within, .cw-composer:focus-within { border-color: var(--border2); box-shadow: var(--shadow-float); }
-  .cw-row.me .cw-bubble, .usermsg .ub, .cw-item.cur { background: var(--selected); }
+  .cw-item.cur { background: var(--selected); }
   .cw-item.cur { border-color: transparent; }
   .cw-bubble .cw-meta .nm, .usermsg .umeta .nm { font-weight: 600; }
   .cw-chat-head .cw-tt .t1 { font-weight: 600; }

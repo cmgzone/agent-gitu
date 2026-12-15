@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -32,6 +32,16 @@ describe('Hermes home', () => {
     expect(existsSync(path.join(homeDir, 'Settings'))).toBe(true);
     expect(existsSync(path.join(homeDir, 'Workspace', 'package.json'))).toBe(true);
     expect(ProjectGuard.detect(home.workspace).lock.repoRoot).toBe(home.workspace);
+  });
+
+  it('memoizes repeated calls and does not rewrite Workspace/package.json unnecessarily', () => {
+    const first = ensureHermesHome();
+    const marker = path.join(first.workspace, 'package.json');
+    utimesSync(marker, 1000, 1000);
+    const stamped = statSync(marker).mtimeMs;
+    const second = ensureHermesHome();
+    expect(second).toEqual(first);
+    expect(statSync(marker).mtimeMs).toBe(stamped);
   });
 
   it('creates new projects under Projects with a detectable package.json', () => {

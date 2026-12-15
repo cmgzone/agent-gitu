@@ -470,11 +470,14 @@ export class CoworkSubAgents {
     if (!instance || instance.status !== 'running') return;
     const text = current;
     const previous = instance.activity;
+    if (previous && previous.phase === phase && previous.current === text && (contextTokens === undefined || previous.contextTokens === contextTokens)) {
+      return;
+    }
     const entries = previous?.entries ?? [];
     const seq = (entries.at(-1)?.seq ?? 0) + 1;
     this.store.updateSubAgent(id, {
       activity: { phase, current: text, contextTokens: contextTokens ?? previous?.contextTokens,
-        entries: [...entries, { seq, at: new Date().toISOString(), text }] },
+        entries: [...entries.slice(-39), { seq, at: new Date().toISOString(), text }] },
     });
     this.notify(instance.conversationId);
   }

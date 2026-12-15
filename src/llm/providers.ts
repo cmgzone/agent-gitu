@@ -471,10 +471,12 @@ const VISION_PATTERNS: RegExp[] = [
   /gpt-4o/,
   /gpt-4\.1/,
   /gpt-5/,
+  /gpt-6/,
   /\bo3\b/,
   /\bo4\b/,
   /qwen3\.\d+-(max|plus)/,
   /qwen3-max/,
+  /qwen4/,
   /qwen-(max|plus|turbo)/,
   /kimi-k2/,
   /kimi-k3/,
@@ -482,6 +484,11 @@ const VISION_PATTERNS: RegExp[] = [
   /claude/,
   /gemini/,
   /grok/,
+  /llama-4/,
+  /pixtral/,
+  /gemma-3/,
+  /mistral-large-4/,
+  /internvl/,
   /mimo/,
   // SubQ (Subquadratic) models accept image input; the public catalog does
   // not publish their modality, so the name is the only signal.
@@ -728,9 +735,9 @@ function finiteNumber(value: unknown): number | undefined {
 export function modelVisionFromRaw(raw: Record<string, unknown>): boolean | undefined {
   if (!isRecord(raw)) return undefined;
 
-  const explicit = raw['visual'];
-  if (explicit === true) return true;
-  if (explicit === false) return false;
+  for (const key of ['visual', 'supports_vision', 'vision']) {
+    if (typeof raw[key] === 'boolean') return raw[key];
+  }
 
   const caps = isRecord(raw['capabilities']) ? raw['capabilities'] : {};
   const capVision = caps['support_vision'] ?? caps['vision'];
@@ -743,9 +750,13 @@ export function modelVisionFromRaw(raw: Record<string, unknown>): boolean | unde
     return inputModalities.some((v) => typeof v === 'string' && /image|vision/i.test(v));
   }
 
-  // OpenRouter: architecture.modality like "text+image->text" — only the input
-  // (left) side decides whether images can be attached.
+  // OpenRouter: architecture.input_modalities or architecture.modality like "text+image->text"
+  // — only the input (left) side decides whether images can be attached.
   const arch = isRecord(raw['architecture']) ? raw['architecture'] : {};
+  const archInputs = Array.isArray(arch['input_modalities']) ? arch['input_modalities'] : [];
+  if (archInputs.length > 0) {
+    return archInputs.some((v) => typeof v === 'string' && /image|vision/i.test(v));
+  }
   if (typeof arch['modality'] === 'string') {
     const inputSide = arch['modality'].split('->')[0] ?? '';
     if (/image|vision/i.test(inputSide)) return true;
@@ -937,6 +948,51 @@ export function liveModelVision(models: ModelInfo[] | undefined, model: string):
   return models?.find((m) => m.id === model)?.vision;
 }
 
+/** Synchronous lookup for a model's live-cached image capability without network I/O. */
+export function peekCachedLiveModelVision(
+  opts: { baseUrl: string; modelsUrl?: string },
+  model: string,
+): boolean | undefined {
+  const hit = liveModelsCache.get(liveModelsCacheKey(opts));
+  if (!hit || hit.models.length === 0 || Date.now() >= hit.expiresAt) return undefined;
+  return liveModelVision(hit.models, model);
+}
+
+/**
+ * Synchronous full-precedence image-input resolution using any warm live /models
+ * cache first, then models.dev catalog metadata, then provider/name fallback.
+ */
+export function resolveCachedImageSupport(opts: {
+  providerId?: string;
+  model?: string;
+  baseUrl?: string;
+  modelsUrl?: string;
+  catalog?: ModelCatalog;
+  env?: NodeJS.ProcessEnv;
+}): boolean {
+  const providerId = opts.providerId?.toLowerCase().replace(/^gitu-/, '');
+  const spec = providerId ? providerSpec(providerId) : undefined;
+  if (spec?.auth === 'chatgpt-subscription') return true;
+  const env = opts.env ?? mergedEnv();
+  const baseUrl =
+    opts.baseUrl ??
+    spec?.baseUrl ??
+    (providerId === 'custom' ? env['HERMES_BASE_URL'] ?? env['OPENAI_BASE_URL'] : undefined);
+  const modelsUrl = opts.modelsUrl ?? spec?.modelsUrl;
+  const model = opts.model ?? '';
+  if (baseUrl && model) {
+    const live = peekCachedLiveModelVision({ baseUrl, modelsUrl }, model);
+    if (live !== undefined) return live;
+  }
+  const catalog = opts.catalog ?? peekModelCatalog();
+  if (providerId === 'pikrouter' || (baseUrl && /pikrouter|pikprovider|(?:^|\/\/)(?:www\.)?pikpam\.com(?:\/|$)/i.test(baseUrl))) {
+    const meta = modelMetadataFor(catalog, providerId ?? 'pikrouter', model);
+    if (meta?.vision !== undefined) return meta.vision;
+    return pikRouterModelVision(model);
+  }
+  return resolveSupportedImages(catalog, providerId ?? '', model);
+}
+
 /**
  * Full-precedence image-input resolution for a run about to start:
  * 1. the provider's own live /models modality (same source the model picker used),
@@ -1024,12 +1080,22 @@ function piRuntimeFor(
   providerId: string,
   label: string | undefined,
   baseUrl: string,
+  modelsUrl: string | undefined,
   apiKey: string,
   model: string,
   env: NodeJS.ProcessEnv,
 ): NativeTaskRuntime | undefined {
   if (selectedRuntime(env) !== 'pi') return undefined;
   const metadata = modelMetadataFor(peekModelCatalog(), providerId, model);
+  const computeVision = () =>
+    resolveCachedImageSupport({
+      providerId,
+      model,
+      baseUrl,
+      modelsUrl,
+      catalog: peekModelCatalog(),
+      env,
+    });
   return new PiNativeRuntime({
     agentDir: ensureGituHome().root,
     target: {
@@ -1040,14 +1106,8 @@ function piRuntimeFor(
       baseUrl,
       apiKey,
       modelId: model,
-      vision:
-        providerId === 'pikrouter' || /pikrouter|pikprovider|(?:^|\/\/)(?:www\.)?pikpam\.com(?:\/|$)/i.test(baseUrl)
-          ? pikRouterModelVision(model)
-          : resolveSupportedImages(
-              peekModelCatalog(),
-              providerId,
-              model,
-            ),
+      vision: computeVision(),
+      resolveVision: computeVision,
       contextWindow: metadata?.contextTokens,
       maxTokens: metadata?.outputTokens,
     },
@@ -1120,7 +1180,7 @@ function build(
     modelMaxOutputTokens,
     capabilities: spec?.capabilities,
   });
-  const nativeTask = piRuntimeFor(providerId, spec?.label, baseUrl, apiKey, model, env);
+  const nativeTask = piRuntimeFor(providerId, spec?.label, baseUrl, spec?.modelsUrl, apiKey, model, env);
   return {
     client: nativeTask ? Object.assign(client, { nativeTask }) : client,
     providerId,
@@ -1194,7 +1254,7 @@ export function resolveLlm(opts: ResolveOptions = {}): ResolvedLlm {
     const genericKeyEnvVar = env['HERMES_API_KEY'] ? 'HERMES_API_KEY' : 'OPENAI_API_KEY';
     const genericBaseUrl = baseUrl ?? 'https://api.openai.com/v1';
     const genericModel = model ?? 'gpt-4.1-mini';
-    const genericNative = piRuntimeFor('custom', 'Custom OpenAI-compatible endpoint', genericBaseUrl, genericKey, genericModel, env);
+    const genericNative = piRuntimeFor('custom', 'Custom OpenAI-compatible endpoint', genericBaseUrl, undefined, genericKey, genericModel, env);
     const genericClient = new OpenAiCompatClient({
       apiKey: genericKey,
       baseUrl,

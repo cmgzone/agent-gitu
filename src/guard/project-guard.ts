@@ -916,6 +916,7 @@ export class ProjectGuard {
   }
 
   private readonly diagnosticReads = new Map<string, { real: string; directory: boolean }>();
+  private readonly realRootCache = new Map<string, string>();
   /**
    * Write targets the user approved one by one, outside the locked project.
    * This is the alternative to Full Access: nothing is authorized in advance,
@@ -1012,7 +1013,11 @@ export class ProjectGuard {
     };
     const real = await realpath(abs);
     if (this.isInsideProject(abs)) {
-      const rootReal = await realpath(this.activeWritableRoot);
+      let rootReal = this.realRootCache.get(this.activeWritableRoot);
+      if (!rootReal) {
+        rootReal = await realpath(this.activeWritableRoot);
+        this.realRootCache.set(this.activeWritableRoot, rootReal);
+      }
       if (!within(rootReal, real)) throw new ProjectGuardError(`Path ${abs} resolves outside the locked project (symlink escape).`);
       // Only the orchestrator's task scratch may read legacy private state.
       const scratch = this.taskTmpRoot;

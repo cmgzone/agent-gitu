@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { PROVIDERS, ProviderError, cachedLiveModels, clearLiveModelsCache, modelCapabilityTier, fetchLiveModels, fetchModelCatalog, freeModelFallback, isFreeModel, liveModelVision, modelMetadataFor, modelSupportsImages, modelVisionFromRaw, parseModelCatalog, resolveImageSupport, resolveLlm, resolveSupportedImages } from '../src/llm/providers.js';
+import { PROVIDERS, ProviderError, cachedLiveModels, clearLiveModelsCache, modelCapabilityTier, fetchLiveModels, fetchModelCatalog, freeModelFallback, isFreeModel, liveModelVision, modelMetadataFor, modelSupportsImages, modelVisionFromRaw, parseModelCatalog, resolveCachedImageSupport, resolveImageSupport, resolveLlm, resolveSupportedImages } from '../src/llm/providers.js';
+import { resolveModelCatalog } from '../src/llm/resolved-model-catalog.js';
 import { sanitizeCustomProviders } from '../src/workspace/home.js';
 
 const WS_URL = 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1';
@@ -493,13 +494,30 @@ describe('modelSupportsImages', () => {
     expect(catalog.get('p')?.get('vision-only')?.vision).toBe(true);
   });
 
-  it('lets explicit vision markers in a name beat text-only families', () => {
-    for (const vision of ['deepseek-vl2', 'qwen2.5-vl-72b', 'pixtral-vision-1']) {
+  it('lets explicit vision markers in a name beat text-only families and covers newer multimodal families', () => {
+    for (const vision of ['deepseek-vl2', 'qwen2.5-vl-72b', 'pixtral-vision-1', 'gpt-6.2-astra', 'llama-4-maverick', 'qwen4-max', 'mistral-large-4', 'gemma-3-27b', 'pixtral-12b']) {
       expect(modelSupportsImages(vision)).toBe(true);
     }
     // Unchanged: plain coder/codex/deepseek variants stay text-only.
     expect(modelSupportsImages('gpt-5.3-codex')).toBe(false);
     expect(modelSupportsImages('qwen3-coder-plus')).toBe(false);
+  });
+
+  it('reads OpenRouter nested architecture.input_modalities and top-level supports_vision flags', () => {
+    expect(
+      modelVisionFromRaw({
+        id: 'openrouter/multimodal',
+        architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+      }),
+    ).toBe(true);
+    expect(
+      modelVisionFromRaw({
+        id: 'openrouter/text-only',
+        architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+      }),
+    ).toBe(false);
+    expect(modelVisionFromRaw({ id: 'pikrouter/m1', supports_vision: true })).toBe(true);
+    expect(modelVisionFromRaw({ id: 'pikrouter/m2', supports_vision: false })).toBe(false);
   });
 
   it('reads the vision flag from a cached live /models list', () => {
@@ -595,6 +613,38 @@ describe('resolveImageSupport — run-time gate must match what the picker showe
     const env = {};
     expect(await resolveImageSupport({ providerId: 'pikrouter', model: 'subq-savant-1.4', env })).toBe(true);
     expect(await resolveImageSupport({ providerId: 'pikrouter', model: 'deepseek-v4-pro', env })).toBe(false);
+  });
+
+  it('lets live /models vision override PikRouter fallback across resolveImageSupport, resolveCachedImageSupport, and resolveModelCatalog', async () => {
+    clearLiveModelsCache();
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({
+        data: [
+          { id: 'claude-sonnet-5-5', supports_vision: true, input_modalities: ['text', 'image'] },
+          { id: 'deepseek-v4-pro', supports_vision: false, input_modalities: ['text'] },
+        ],
+      }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+
+    expect(await resolveImageSupport({ providerId: 'pikrouter', model: 'claude-sonnet-5-5', env: {} })).toBe(true);
+    expect(resolveCachedImageSupport({ providerId: 'pikrouter', model: 'claude-sonnet-5-5', env: {} })).toBe(true);
+    expect(resolveCachedImageSupport({ providerId: 'pikrouter', model: 'deepseek-v4-pro', env: {} })).toBe(false);
+
+    const catalogRes = await resolveModelCatalog({
+      allProviderSpecs: () => ({ pikrouter: PROVIDERS['pikrouter']! }),
+      providerKey: () => undefined,
+      cachedLiveModels: async () => [
+        { id: 'claude-sonnet-5-5', vision: true },
+        { id: 'deepseek-v4-pro', vision: false },
+      ],
+      fetchModelCatalog: async () => undefined,
+      chatgptSubscriptionInfo: async () => ({ signedIn: false, available: false, models: [] }) as never,
+    });
+    const pikModels = catalogRes.providers[0]!.models;
+    expect(pikModels.find((m) => m.id === 'claude-sonnet-5-5')?.vision).toBe(true);
+    expect(pikModels.find((m) => m.id === 'deepseek-v4-pro')?.vision).toBe(false);
   });
 
   it('caches endpoint misses briefly so chat turns do not re-hit dead endpoints', async () => {

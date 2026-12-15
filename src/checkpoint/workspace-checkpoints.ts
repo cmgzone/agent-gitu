@@ -120,22 +120,92 @@ export async function workspaceCheckpoint(
   const records = async (): Promise<Record[]> => {
     let files: string[];
     try { files = await fs.readdir(folder); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
-    const result: Record[] = [];
-    for (const file of files.filter(file => /^cp_[a-f0-9-]+\.json$/.test(file))) {
+    const cpFiles = files.filter(file => /^cp_[a-f0-9-]+\.json$/.test(file));
+    const loaded = await Promise.all(
+      cpFiles.map(async (file) => {
+        try {
+          const record = JSON.parse(await fs.readFile(path.join(folder, file), 'utf8')) as Record;
+          return record.root === root && record.key === options.key ? record : undefined;
+        } catch {
+          return undefined;
+        }
+      }),
+    );
+    return loaded.filter((r): r is Record => Boolean(r)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  };
+  const latestPriorEntries = async (): Promise<{ [name: string]: Entry }> => {
+    let files: string[];
+    try { files = await fs.readdir(folder); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}; throw error; }
+    const cpFiles = files.filter(file => /^cp_[a-f0-9-]+\.json$/.test(file));
+    if (cpFiles.length === 0) return {};
+    const withMtime = (await Promise.all(
+      cpFiles.map(async (file) => {
+        try {
+          const st = await fs.stat(path.join(folder, file));
+          return { file, mtimeMs: st.mtimeMs };
+        } catch {
+          return undefined;
+        }
+      }),
+    )).filter((x): x is { file: string; mtimeMs: number } => Boolean(x)).sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const candidate of withMtime) {
       try {
-        const record = JSON.parse(await fs.readFile(path.join(folder, file), 'utf8')) as Record;
-        if (record.root === root && record.key === options.key) result.push(record);
+        const record = JSON.parse(await fs.readFile(path.join(folder, candidate.file), 'utf8')) as Record;
+        if (record.root !== root) continue;
+        return record.after ?? record.before ?? {};
       } catch {
-        /* ignore unreadable or damaged checkpoint record */
+        /* ignore unreadable checkpoint */
       }
     }
-    return result.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return {};
+  };
+  const digestAndStage = async (file: string): Promise<string> => {
+    const hash = crypto.createHash('sha256');
+    const tmpBlob = path.join(blobs, '.tmp_' + crypto.randomUUID());
+    const out = await fs.open(tmpBlob, 'w', 0o600);
+    let moved = false;
+    try {
+      try {
+        for await (const chunk of createReadStream(file)) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          hash.update(buf);
+          let written = 0;
+          while (written < buf.length) {
+            const result = await out.write(buf, written, buf.length - written);
+            written += result.bytesWritten;
+          }
+        }
+      } catch (error) {
+        throw new Error('Checkpoint could not read ' + JSON.stringify(path.relative(root, file)) + ': ' + (error as Error).message + '. Close the program locking this project file and retry.', { cause: error });
+      }
+      await out.close();
+      const hex = hash.digest('hex');
+      const targetBlob = path.join(blobs, hex);
+      try {
+        await fs.access(targetBlob);
+      } catch {
+        try {
+          await fs.rename(tmpBlob, targetBlob);
+          moved = true;
+        } catch (renameError) {
+          try {
+            await fs.access(targetBlob);
+          } catch {
+            throw renameError;
+          }
+        }
+      }
+      return hex;
+    } finally {
+      if (!moved) {
+        try { await out.close(); } catch { /* already closed */ }
+        try { await fs.unlink(tmpBlob); } catch { /* best effort */ }
+      }
+    }
   };
   const scan = async (copy: boolean) => {
     const entries: { [name: string]: Entry } = {};
-    let bytes = 0, count = 0;
-    const priorRecords = await records();
-    const priorEntries = priorRecords[0]?.before ?? {};
+    const priorEntries = await latestPriorEntries();
     try {
       const rootGitignore = path.join(root, '.gitignore');
       const content = await fs.readFile(rootGitignore, 'utf8');
@@ -162,55 +232,74 @@ export async function workspaceCheckpoint(
           }
         }
       }
-      for (const child of dirChildren) {
-        if (skipped.has(child.name)) continue;
+      const subdirs: string[] = [];
+      const workItems = dirChildren.filter((child) => {
+        if (skipped.has(child.name)) return false;
         const file = path.join(directory, child.name);
-        if (file === storage || file === folder) continue;
-        const name = path.relative(root, file).split(path.sep).join('/');
-        let stat;
-        try {
-          stat = await fs.lstat(file);
-        } catch {
-          continue; // unreadable/locked/transient file, skip gracefully
-        }
-        if (isIgnored(name, stat.isDirectory())) continue;
-        if (stat.isSymbolicLink()) {
-          try {
-            entries[name] = { link: await fs.readlink(file), mode: stat.mode & 0o777 };
-          } catch {
-            continue;
-          }
-        }
-        else if (stat.isDirectory()) await visit(file);
-        else if (stat.isFile()) {
-          count++;
-          bytes += stat.size;
-          let hash: string;
-          const prior = priorEntries[name];
-          if (prior?.hash && prior.size === stat.size && prior.mtimeMs === stat.mtimeMs) {
-            // Intelligent incremental reuse: unchanged mtime + size reuses sha256
-            hash = prior.hash;
-          } else {
+        return file !== storage && file !== folder;
+      });
+      const workerCount = Math.min(16, Math.max(1, workItems.length));
+      let nextIdx = 0;
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          for (;;) {
+            const idx = nextIdx++;
+            if (idx >= workItems.length) return;
+            const child = workItems[idx]!;
+            const file = path.join(directory, child.name);
+            const name = path.relative(root, file).split(path.sep).join('/');
+            let stat;
             try {
-              hash = await digest(file);
+              stat = await fs.lstat(file);
             } catch {
-              continue; // file unreadable or disappeared during digest
+              continue; // unreadable/locked/transient file, skip gracefully
             }
-          }
-          if (copy) {
-            const blob = path.join(blobs, hash);
-            try { await fs.access(blob); } catch {
+            if (isIgnored(name, stat.isDirectory())) continue;
+            if (stat.isSymbolicLink()) {
               try {
-                await fs.copyFile(file, blob);
-                await fs.chmod(blob, 0o600);
-                if (await digest(blob) !== hash) continue;
+                entries[name] = { link: await fs.readlink(file), mode: stat.mode & 0o777 };
               } catch {
                 continue;
               }
+            } else if (stat.isDirectory()) {
+              subdirs.push(file);
+            } else if (stat.isFile()) {
+              const prior = priorEntries[name];
+              const hitPrior = Boolean(prior?.hash && prior.size === stat.size && prior.mtimeMs === stat.mtimeMs);
+              let hash: string;
+              if (hitPrior) {
+                hash = prior!.hash!;
+                if (copy) {
+                  const blob = path.join(blobs, hash);
+                  try { await fs.access(blob); } catch {
+                    try {
+                      const staged = await digestAndStage(file);
+                      if (staged !== hash) continue;
+                    } catch {
+                      continue;
+                    }
+                  }
+                }
+              } else if (copy) {
+                try {
+                  hash = await digestAndStage(file);
+                } catch {
+                  continue; // file unreadable or disappeared during digest/stage
+                }
+              } else {
+                try {
+                  hash = await digest(file);
+                } catch {
+                  continue;
+                }
+              }
+              entries[name] = { hash, mode: stat.mode & 0o777, size: stat.size, mtimeMs: stat.mtimeMs };
             }
           }
-          entries[name] = { hash, mode: stat.mode & 0o777, size: stat.size, mtimeMs: stat.mtimeMs };
-        }
+        }),
+      );
+      for (const subdir of subdirs) {
+        await visit(subdir);
       }
     };
     await visit(root);

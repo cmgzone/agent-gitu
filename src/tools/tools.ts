@@ -76,7 +76,7 @@ export interface DelegateSpec {
   /** Wake a paused specialist in its preserved worktree. */
   resume?: { jobId: string; note?: string; allowSkillRecovery?: boolean };
 }
-export type DelegateFn = (specs: DelegateSpec[]) => Promise<{ agent: string; task: string; ok: boolean; summary: string }[]>;
+export type DelegateFn = (specs: DelegateSpec[]) => Promise<{ agent: string; task: string; ok: boolean; summary: string; filesChanged?: string[] }[]>;
 export type BackgroundDelegateFn = (specs: DelegateSpec[]) => SubAgentJob[];
 export type BackgroundAgentStatusFn = (ids?: string[]) => SubAgentJob[];
 
@@ -1025,36 +1025,40 @@ export function toolListFiles(ctx: ToolContext, params: Record<string, unknown>)
   const rel = String(params['path'] ?? '.');
   const abs = ctx.guard.resolve(rel);
   ctx.guard.assertReadable(abs);
+  const recursive = params['recursive'] !== false;
+  const rawLimit = Number(params['limit']);
+  const maxEntries = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.max(1, Math.floor(rawLimit)) : MAX_LIST_ENTRIES;
   const ignores = new Set(ctx.guard.lock.ignorePaths);
   const out: string[] = [];
   const visited = new Set<string>();
 
   const walk = (dir: string, depth: number): void => {
-    if (out.length >= MAX_LIST_ENTRIES) return;
+    if (out.length >= maxEntries) return;
     const canonical = realpathSync(dir);
     if (visited.has(canonical)) return;
     visited.add(canonical);
-    let entries: string[];
+    let entries: import('node:fs').Dirent[];
     try {
-      entries = readdirSync(dir);
+      entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     } catch {
       return;
     }
-    for (const name of entries.sort()) {
-      if (out.length >= MAX_LIST_ENTRIES) return;
+    for (const entry of entries) {
+      if (out.length >= maxEntries) return;
+      const name = entry.name;
       if (ignores.has(name) || name.startsWith('.hermes')) continue;
       const full = path.join(dir, name);
-      let st;
+      let isDir = entry.isDirectory();
       try {
         ctx.guard.assertReadable(full);
-        st = statSync(full);
+        if (entry.isSymbolicLink()) isDir = statSync(full).isDirectory();
       } catch {
         continue;
       }
       const display = ctx.guard.toRelative(full);
-      if (st.isDirectory()) {
+      if (isDir) {
         out.push(`${display}/`);
-        walk(full, depth + 1);
+        if (recursive) walk(full, depth + 1);
       } else {
         out.push(display);
       }
@@ -1111,12 +1115,29 @@ function globToRegExp(glob: string): RegExp {
   return new RegExp(hasSlash ? `^${esc}$` : `(^|/)${esc}$`, 'i');
 }
 
-function matchesAnyGlobs(rel: string, globs: string[]): boolean {
+function compileGlobs(globs: string[]): Array<{ re: RegExp; hasSlash: boolean }> {
+  return globs.map((g) => ({ re: globToRegExp(g), hasSlash: g.includes('/') }));
+}
+
+function matchesCompiledGlobs(rel: string, compiled: Array<{ re: RegExp; hasSlash: boolean }>): boolean {
+  if (compiled.length === 0) return false;
   const base = path.basename(rel);
-  return globs.some((g) => {
-    const re = globToRegExp(g);
-    return re.test(rel) || (!g.includes('/') && re.test(base));
-  });
+  return compiled.some(({ re, hasSlash }) => re.test(rel) || (!hasSlash && re.test(base)));
+}
+
+function matchLiteralText(content: string, needle: string, ignoreCase: boolean, limit: number): Array<{ start: number; end: number }> {
+  const hay = ignoreCase ? content.toLowerCase() : content;
+  const pat = ignoreCase ? needle.toLowerCase() : needle;
+  const out: Array<{ start: number; end: number }> = [];
+  if (!pat) return out;
+  let pos = 0;
+  while (out.length < limit) {
+    const idx = hay.indexOf(pat, pos);
+    if (idx === -1) break;
+    out.push({ start: idx, end: idx + pat.length });
+    pos = idx + Math.max(1, pat.length);
+  }
+  return out;
 }
 
 /** Offset -> 1-based line number via the file's line-start table. */
@@ -1136,27 +1157,29 @@ export async function toolSearchFiles(ctx: ToolContext, params: Record<string, u
   const pattern = String(params['pattern'] ?? '');
   if (!pattern) return fail('search_files: missing "pattern"');
   const mode: 'literal' | 'regex' = params['mode'] === 'literal' ? 'literal' : 'regex';
-  const flags = String(params['flags'] ?? 'i').replace(/[^ims]/g, '');
-  if (String(params['flags'] ?? '').replace(/[ims]/g, '') !== '') {
+  const defaultFlags = params['flags'] === undefined && params['caseSensitive'] === true ? '' : 'i';
+  const rawFlags = String(params['flags'] ?? defaultFlags);
+  const flags = rawFlags.replace(/[^ims]/g, '');
+  if (rawFlags.replace(/[ims]/g, '') !== '') {
     return fail('search_files: unsupported flags — only i (ignore case), m (multiline anchors), s (dotall) are supported');
   }
   const rel = String(params['path'] ?? '.');
   const abs = ctx.guard.resolve(rel);
   await ctx.guard.assertReadableAsync(abs);
-  const include = Array.isArray(params['include']) ? (params['include'] as unknown[]).map(String) : [];
-  const exclude = Array.isArray(params['exclude']) ? (params['exclude'] as unknown[]).map(String) : [];
+  const include = compileGlobs(Array.isArray(params['include']) ? (params['include'] as unknown[]).map(String) : []);
+  const exclude = compileGlobs(Array.isArray(params['exclude']) ? (params['exclude'] as unknown[]).map(String) : []);
   const includeGenerated = params['includeGenerated'] === true || rel.split(/[\\/]/).some(isGeneratedIndexDirectory);
-  const maxResults = Math.max(1, Number(params['maxResults']) || MAX_SEARCH_MATCHES);
+  const maxResults = Math.max(1, Number(params['maxResults'] ?? params['limit']) || MAX_SEARCH_MATCHES);
   const contextLines = Math.max(0, Math.floor(Number(params['contextLines']) || 0));
 
-  // Validate before traversing, but run actual matching off the app thread.
+  // Validate before traversing, and use a worker only for regex matching.
   try {
     if (mode === 'regex') new RegExp(pattern, flags + 'g');
   } catch (err) {
     return fail(`search_files: invalid regex: ${(err as Error).message}`);
   }
   const crossLineCapable = mode === 'literal' ? pattern.includes('\n') : flags.includes('s') || flags.includes('m') || /\\s|\\n|\[\s\S|\[\^[^\]]*\s/.test(pattern);
-  const matcher = new SearchMatcher(ctx.signal);
+  let matcher: SearchMatcher | undefined;
 
   const ignores = new Set(ctx.guard.lock.ignorePaths);
   const visitedDirectories = new Set<string>();
@@ -1176,6 +1199,38 @@ export async function toolSearchFiles(ctx: ToolContext, params: Record<string, u
     return false;
   };
 
+  const recordMatches = (relPath: string, content: string, found: Array<{ start: number; end: number }>): void => {
+    if (found.length === 0) return;
+    filesHit += 1;
+    // Line-start table once per matching file: whole-content search makes
+    // cross-line matches first-class; offsets map back to line numbers.
+    const lineStarts = [0];
+    for (let i = 0; i < content.length; i++) if (content[i] === '\n') lineStarts.push(i + 1);
+    const fileLines = content.split('\n');
+    for (const hit of found) {
+      if (matches >= maxResults) {
+        truncated = true;
+        stopReason = 'result limit';
+        break;
+      }
+      matches++;
+      const lineNo = lineOf(lineStarts, hit.start);
+      const spanLines = content.slice(hit.start, hit.end).split('\n').length;
+      if (spanLines > 1) {
+        // Multiline match: show the whole matched text with line breaks
+        // made visible, so the agent sees what actually spanned lines.
+        const excerpt = content.slice(hit.start, hit.end).replace(/\n/g, ' ⏎ ').replace(/\s+/g, ' ').trim();
+        lines.push(`${relPath}:${lineNo}: ${excerpt}`);
+      } else {
+        lines.push(`${relPath}:${lineNo}: ${(fileLines[lineNo - 1] ?? '').trim()}`);
+      }
+      for (let c = Math.max(1, lineNo - contextLines); c <= Math.min(fileLines.length, lineNo + contextLines); c++) {
+        if (c === lineNo) continue;
+        lines.push(`    ${c}: ${(fileLines[c - 1] ?? '').trim()}`);
+      }
+    }
+  };
+
   const walk = async (dir: string): Promise<void> => {
     if (stopped()) return;
     let entries: import('node:fs').Dirent[];
@@ -1184,7 +1239,7 @@ export async function toolSearchFiles(ctx: ToolContext, params: Record<string, u
       const canonical = await realpath(dir);
       if (visitedDirectories.has(canonical)) return;
       visitedDirectories.add(canonical);
-      entries = await readdir(dir, { withFileTypes: true });
+      entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     } catch {
       return;
     }
@@ -1207,75 +1262,85 @@ export async function toolSearchFiles(ctx: ToolContext, params: Record<string, u
         }
       }
     }
+    const candidateFiles: Array<{ full: string; relPath: string }> = [];
+    const subdirs: string[] = [];
     for (const entry of entries) {
       const name = entry.name;
       if (stopped()) return;
       const full = path.join(dir, name);
       if (!includeGenerated && entry.isDirectory() && declaredOutputs.has(full)) continue;
       const relPath = ctx.guard.toRelative(full).replace(/\\/g, '/');
-      if (matchesAnyGlobs(relPath, exclude) || matchesAnyGlobs(relPath + '/', exclude)) continue;
+      if (matchesCompiledGlobs(relPath, exclude) || matchesCompiledGlobs(relPath + '/', exclude)) continue;
       // Prune before stat/realpath as well as before reads. Electron may treat
       // app.asar as a directory, exposing entire packaged copies of the app.
       // An explicitly selected generated root is still walked; this only
       // excludes generated children from ordinary source searches.
       if (!includeGenerated && isGeneratedIndexDirectory(name) &&
           (entry.isDirectory() || entry.isSymbolicLink() || /\.asar(?:\.unpacked)?$/i.test(name))) continue;
-      let st;
-      try {
-        await ctx.guard.assertReadableAsync(full);
-        st = await stat(full);
-      } catch {
-        continue;
-      }
-      if (st.isDirectory()) {
+      let isDir = entry.isDirectory();
+      let isFile = entry.isFile();
+      if (entry.isSymbolicLink() || (!isDir && !isFile)) {
+        try {
+          await ctx.guard.assertReadableAsync(full);
+          const st = await stat(full);
+          isDir = st.isDirectory();
+          isFile = st.isFile();
+        } catch {
+          continue;
+        }
+        if (isDir) {
+          if ((ignores.has(name) && !(includeGenerated && isGeneratedIndexDirectory(name))) || name.startsWith('.')) continue;
+          subdirs.push(full);
+          continue;
+        }
+      } else if (isDir) {
         if ((ignores.has(name) && !(includeGenerated && isGeneratedIndexDirectory(name))) || name.startsWith('.')) continue;
-        await walk(full);
+        try {
+          await ctx.guard.assertReadableAsync(full);
+          subdirs.push(full);
+        } catch {
+          continue;
+        }
         continue;
       }
+      if (!isFile) continue;
+      if (include.length > 0 && !matchesCompiledGlobs(relPath, include)) continue;
+      candidateFiles.push({ full, relPath });
+    }
+
+    for (let i = 0; i < candidateFiles.length; ) {
       if (stopped()) return;
-      if (!st.isFile()) continue;
-      if (include.length > 0 && !matchesAnyGlobs(relPath, include)) continue;
-      if (exclude.length > 0 && matchesAnyGlobs(relPath, exclude)) continue;
-      let content: string | undefined;
-      try {
-        await ctx.guard.assertReadableAsync(full);
-        content = await readSearchText(full, ctx.signal);
-      } catch {
-        continue;
+      const budget = Number.isFinite(maxResults) ? Math.max(1, maxResults - matches) : 16;
+      const batchSize = Math.min(16, budget);
+      const batch = candidateFiles.slice(i, i + batchSize);
+      i += batch.length;
+      const loaded = await Promise.all(
+        batch.map(async (item) => {
+          try {
+            await ctx.guard.assertReadableAsync(item.full);
+            const content = await readSearchText(item.full, ctx.signal);
+            return content !== undefined ? { ...item, content } : undefined;
+          } catch (error) {
+            if (ctx.signal?.aborted) throw error;
+            return undefined;
+          }
+        }),
+      );
+      if (stopped()) return;
+      for (const item of loaded) {
+        if (!item || stopped()) return;
+        const remaining = Number.isFinite(maxResults) ? maxResults - matches : Infinity;
+        const found = mode === 'literal'
+          ? matchLiteralText(item.content, pattern, flags.includes('i'), remaining)
+          : await (matcher ??= new SearchMatcher(ctx.signal)).match({ content: item.content, pattern, mode, flags, maxResults: remaining });
+        if (stopped()) return;
+        recordMatches(item.relPath, item.content, found);
       }
+    }
+
+    for (const sub of subdirs) {
       if (stopped()) return;
-      if (content === undefined) continue;
-      const found = await matcher.match({ content, pattern, mode, flags, maxResults: maxResults - matches });
-      if (stopped()) return;
-      if (found.length === 0) continue;
-      filesHit += 1;
-      // Line-start table once per matching file: whole-content search makes
-      // cross-line matches first-class; offsets map back to line numbers.
-      const lineStarts = [0];
-      for (let i = 0; i < content.length; i++) if (content[i] === '\n') lineStarts.push(i + 1);
-      const fileLines = content.split('\n');
-      for (const hit of found) {
-        if (matches >= maxResults) {
-          truncated = true;
-          stopReason = 'result limit';
-          break;
-        }
-        matches++;
-        const lineNo = lineOf(lineStarts, hit.start);
-        const spanLines = content.slice(hit.start, hit.end).split('\n').length;
-        if (spanLines > 1) {
-          // Multiline match: show the whole matched text with line breaks
-          // made visible, so the agent sees what actually spanned lines.
-          const excerpt = content.slice(hit.start, hit.end).replace(/\n/g, ' ⏎ ').replace(/\s+/g, ' ').trim();
-          lines.push(`${relPath}:${lineNo}: ${excerpt}`);
-        } else {
-          lines.push(`${relPath}:${lineNo}: ${(fileLines[lineNo - 1] ?? '').trim()}`);
-        }
-        for (let c = Math.max(1, lineNo - contextLines); c <= Math.min(fileLines.length, lineNo + contextLines); c++) {
-          if (c === lineNo) continue;
-          lines.push(`    ${c}: ${(fileLines[c - 1] ?? '').trim()}`);
-        }
-      }
+      await walk(sub);
     }
   };
 
@@ -1285,7 +1350,7 @@ export async function toolSearchFiles(ctx: ToolContext, params: Record<string, u
   } catch (error) {
     return fail((error as Error).message);
   } finally {
-    await matcher.close();
+    if (matcher) await matcher.close();
   }
   const capability =
     `[search mode=${mode} flags=${flags || 'none'} multiline=${crossLineCapable} files=${filesHit} ` + `matches=${matches} truncated=${truncated} languageAware=false]`;
@@ -2711,8 +2776,9 @@ export async function toolDelegate(ctx: ToolContext, params: Record<string, unkn
   }
   if (!ctx.delegate) return fail('delegate: no specialist agents configured — create them in Settings → Agents');
   const results = await ctx.delegate(specs);
+  const filesTouched = [...new Set(results.filter((r) => r.ok).flatMap((r) => r.filesChanged ?? []))];
   const output = results.map((r) => `[${r.agent}] ${r.ok ? 'OK' : 'FAILED'} — task: ${r.task}\n${r.summary}`).join('\n\n');
-  return { ok: results.every((r) => r.ok), output: output, payload: { results } };
+  return { ok: results.every((r) => r.ok), output: output, ...(filesTouched.length > 0 ? { filesTouched } : {}), payload: { results } };
 }
 
 export function toolAgentStatus(ctx: ToolContext, params: Record<string, unknown>): ToolResult {

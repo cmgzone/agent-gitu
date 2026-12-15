@@ -41,6 +41,7 @@ export async function runNativeCoworkTurn(input: {
   onUsage?: (usage: LlmUsage) => void;
   beforeTool?: () => void;
   takeSteering?: () => string[];
+  supportsImages?: boolean;
   /** Recovery for a turn that failed before it executed anything. Injected by
    *  tests so they never wait out real backoff (see `runNativeTurnWithRecovery`). */
   recovery?: { maxAttempts?: number; baseDelayMs?: number; sleep?: (ms: number, signal?: AbortSignal) => Promise<void> };
@@ -174,6 +175,7 @@ export async function runNativeCoworkTurn(input: {
       signal,
       tools: dynamicTools,
       images,
+      ...(input.supportsImages !== undefined ? { supportsImages: input.supportsImages } : {}),
       effort: input.agent.effort,
       onThread: (threadId) => {
         // A new provider session (a fresh task, or a transcript dropped for

@@ -70,7 +70,11 @@ function createDesktopAuthStore(options = {}) {
   const getStorePath = typeof options.getStorePath === 'function'
     ? options.getStorePath
     : () => String(options.storePath || '');
+  const log = typeof options.log === 'function' ? options.log : () => {};
   const getSafeStorage = () => {
+    if (typeof options.getSafeStorage === 'function') {
+      try { return options.getSafeStorage() || null; } catch { return null; }
+    }
     if (options.safeStorage) return options.safeStorage;
     try {
       const electron = require('electron');
@@ -94,10 +98,14 @@ function createDesktopAuthStore(options = {}) {
     let token = '';
     if (parsed.encrypted === true && typeof parsed.encryptedToken === 'string' && parsed.encryptedToken) {
       const storage = getSafeStorage();
-      if (!storage || typeof storage.decryptString !== 'function') return null;
+      if (!storage || typeof storage.decryptString !== 'function') {
+        log('desktopAuthStore: safeStorage unavailable while decoding encrypted Pikpam session');
+        return null;
+      }
       try {
         token = storage.decryptString(Buffer.from(parsed.encryptedToken, 'base64')).trim();
-      } catch {
+      } catch (err) {
+        log(`desktopAuthStore: failed to decrypt Pikpam session: ${err && err.message ? err.message : err}`);
         return null;
       }
     } else if (typeof parsed.token === 'string') {

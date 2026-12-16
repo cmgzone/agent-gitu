@@ -332,4 +332,67 @@ describe('desktop cloud-agent manager', () => {
     expect(switched).toEqual({ ok: true, mode: 'local' });
     expect(onSwitchToLocalRequested).toHaveBeenCalledOnce();
   });
+
+  it('requires Pikpam sign-in without an offline bypass and preserves cloud servers on partial API failures', async () => {
+    const html = readFileSync(new URL('../desktop/startup.html', import.meta.url), 'utf8');
+    const preload = readFileSync(new URL('../desktop/startup-preload.cjs', import.meta.url), 'utf8');
+    expect(html).not.toContain('btnOfflineLocal');
+    expect(html).not.toContain('Continue offline');
+    expect(preload).not.toContain('btnOfflineLocal');
+    expect(preload).toContain('Could not load your Cloud Servers. Click Refresh to try again.');
+
+    const mockFetch = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/user/credits')) {
+        return new Response(JSON.stringify({ error: { message: 'Temporary wallet timeout' } }), { status: 503 });
+      }
+      if (url.endsWith('/api/cloud/vps/my-instances')) {
+        return new Response(
+          JSON.stringify({
+            vpsInstances: [
+              { id: 'vps_shared', name: 'gitu-charles-agent-cfc9', plan: 'Shared', status: 'ACTIVE', agentUrl: 'https://gitu-charles-agent-c-774b49b9.pikpam.com' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/api/cloud/plans')) {
+        return new Response(JSON.stringify({ plans: [{ id: 'core', name: 'Gitu Cloud Core', priceUsd: 15 }] }), { status: 200 });
+      }
+      return new Response('{}', { status: 503 });
+    });
+
+    const mgr = createCloudAgentManager({
+      getPikpamToken: async () => 'tok_123',
+      fetchImpl: mockFetch as unknown as typeof fetch,
+      onTargetChange: () => { throw new Error('tray not ready'); },
+    });
+
+    const state = await mgr.refresh();
+    expect(state.signedIn).toBe(true);
+    expect(state.instances).toHaveLength(1);
+    expect(state.instances[0]).toMatchObject({ id: 'vps_shared', name: 'gitu-charles-agent-cfc9', status: 'ACTIVE' });
+    expect(state.plans).toHaveLength(1);
+    expect(state.error).toContain('Wallet: Temporary wallet timeout');
+
+    const failFetch = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/user/credits')) {
+        return new Response(JSON.stringify({ user: { id: 'u1', email: 'a@b.com' }, credits: { available: 5111, paidAvailableUsd: 0, bonusBalance: 5111 } }), { status: 200 });
+      }
+      if (url.endsWith('/api/cloud/vps/my-instances')) {
+        return new Response(JSON.stringify({ error: 'Database offline' }), { status: 500 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+    const mgr2 = createCloudAgentManager({
+      getPikpamToken: async () => 'tok_123',
+      fetchImpl: failFetch as unknown as typeof fetch,
+    });
+    const errState = await mgr2.refresh();
+    expect(errState.signedIn).toBe(true);
+    expect(errState.wallet).toMatchObject({ available: 5111 });
+    expect(errState.instancesError).toBe('Database offline');
+    expect(errState.error).toContain('Cloud servers: Database offline');
+  });
 });

@@ -127,6 +127,7 @@ function createCloudAgentManager(options = {}) {
   const onOpenModePicker = typeof options.onOpenModePicker === 'function' ? options.onOpenModePicker : async () => ({ ok: false });
   const onSignOut = typeof options.onSignOut === 'function' ? options.onSignOut : async () => ({ ok: false });
   const getServerStatus = typeof options.getServerStatus === 'function' ? options.getServerStatus : () => ({ installed: true, source: 'bundled' });
+  const log = typeof options.log === 'function' ? options.log : () => {};
   const getFetch = () => options.fetchImpl || globalThis.fetch;
   const apiBase = () => validateCloudAgentUrl(options.apiBaseUrl)?.origin || resolvePikpamApiBase(process.env);
 
@@ -157,28 +158,58 @@ function createCloudAgentManager(options = {}) {
     return {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
+      'Cache-Control': 'no-cache',
     };
+  }
+
+  function extractErrorText(data, fallback) {
+    if (data && typeof data === 'object') {
+      if (typeof data.error === 'string' && data.error.trim()) return data.error.trim();
+      if (data.error && typeof data.error === 'object' && typeof data.error.message === 'string' && data.error.message.trim()) {
+        return data.error.message.trim();
+      }
+      if (typeof data.message === 'string' && data.message.trim()) return data.message.trim();
+    }
+    return fallback;
   }
 
   async function apiGet(pathName, token) {
     const fetchFn = getFetch();
-    const res = await fetchFn(`${apiBase()}${pathName}`, {
-      method: 'GET',
-      headers: pikHeaders(token),
-    });
-    const data = await readJsonSafe(res);
-    return { ok: res.ok, status: res.status, data };
+    try {
+      const res = await fetchFn(`${apiBase()}${pathName}`, {
+        method: 'GET',
+        headers: pikHeaders(token),
+      });
+      const data = await readJsonSafe(res);
+      if (!res.ok) {
+        log(`cloud-agent GET ${pathName} -> ${res.status} (${extractErrorText(data, 'request failed')})`);
+      }
+      return { ok: res.ok, status: res.status, data };
+    } catch (err) {
+      const message = err && err.message ? err.message : 'Network error';
+      log(`cloud-agent GET ${pathName} network error: ${message}`);
+      return { ok: false, status: 503, data: { error: message } };
+    }
   }
 
   async function apiPost(pathName, token, body) {
     const fetchFn = getFetch();
-    const res = await fetchFn(`${apiBase()}${pathName}`, {
-      method: 'POST',
-      headers: pikHeaders(token),
-      body: JSON.stringify(body || {}),
-    });
-    const data = await readJsonSafe(res);
-    return { ok: res.ok, status: res.status, data };
+    try {
+      const res = await fetchFn(`${apiBase()}${pathName}`, {
+        method: 'POST',
+        headers: pikHeaders(token),
+        body: JSON.stringify(body || {}),
+      });
+      const data = await readJsonSafe(res);
+      if (!res.ok) {
+        log(`cloud-agent POST ${pathName} -> ${res.status} (${extractErrorText(data, 'request failed')})`);
+      }
+      return { ok: res.ok, status: res.status, data };
+    } catch (err) {
+      const message = err && err.message ? err.message : 'Network error';
+      log(`cloud-agent POST ${pathName} network error: ${message}`);
+      return { ok: false, status: 503, data: { error: message } };
+    }
   }
 
   function getTarget() {
@@ -221,10 +252,10 @@ function createCloudAgentManager(options = {}) {
     }
 
     const [creditsRes, instancesRes, plansRes, freeClaimRes] = await Promise.all([
-      apiGet('/api/user/credits', token).catch(() => ({ ok: false, status: 503, data: {} })),
-      apiGet('/api/cloud/vps/my-instances', token).catch(() => ({ ok: false, status: 503, data: {} })),
-      apiGet('/api/cloud/plans', token).catch(() => ({ ok: false, status: 503, data: {} })),
-      apiGet('/api/cloud/vps/free-claim', token).catch(() => ({ ok: false, status: 503, data: {} })),
+      apiGet('/api/user/credits', token),
+      apiGet('/api/cloud/vps/my-instances', token),
+      apiGet('/api/cloud/plans', token),
+      apiGet('/api/cloud/vps/free-claim', token),
     ]);
 
     if (creditsRes.status === 401 || instancesRes.status === 401) {
@@ -242,13 +273,34 @@ function createCloudAgentManager(options = {}) {
       };
     }
 
-    const rawInstances = Array.isArray(instancesRes.data?.instances) ? instancesRes.data.instances : [];
-    cachedInstances = rawInstances.map(sanitizeInstance).filter(Boolean);
-    onTargetChange();
+    const rawInstances = Array.isArray(instancesRes.data?.instances)
+      ? instancesRes.data.instances
+      : Array.isArray(instancesRes.data?.vpsInstances)
+        ? instancesRes.data.vpsInstances
+        : null;
+    if (rawInstances !== null) {
+      cachedInstances = rawInstances.map(sanitizeInstance).filter(Boolean);
+      try {
+        onTargetChange();
+      } catch (err) {
+        log(`cloud-agent onTargetChange error: ${err && err.message ? err.message : err}`);
+      }
+    }
 
-    const credits = creditsRes.data?.credits && typeof creditsRes.data.credits === 'object'
+    const credits = creditsRes.ok && creditsRes.data?.credits && typeof creditsRes.data.credits === 'object'
       ? creditsRes.data.credits
       : null;
+
+    const instancesError = !instancesRes.ok
+      ? extractErrorText(instancesRes.data, `HTTP ${instancesRes.status}`)
+      : '';
+    const creditsError = !creditsRes.ok
+      ? extractErrorText(creditsRes.data, `HTTP ${creditsRes.status}`)
+      : '';
+    const error = [
+      instancesError ? `Cloud servers: ${instancesError}` : '',
+      creditsError ? `Wallet: ${creditsError}` : '',
+    ].filter(Boolean).join(' · ') || undefined;
 
     return {
       signedIn: true,
@@ -256,11 +308,13 @@ function createCloudAgentManager(options = {}) {
       mode: activeTarget.mode,
       activeCloud: activeTarget.mode === 'cloud' ? { ...activeTarget } : null,
       autoConnectCloud: prefs.autoConnectCloud,
-      user: creditsRes.data?.user || null,
+      user: creditsRes.ok ? (creditsRes.data?.user || null) : null,
       wallet: credits,
       instances: [...cachedInstances],
       plans: Array.isArray(plansRes.data?.plans) ? plansRes.data.plans : [],
       freeClaim: freeClaimRes.ok ? freeClaimRes.data : null,
+      ...(instancesError ? { instancesError } : {}),
+      ...(error ? { error } : {}),
     };
   }
 

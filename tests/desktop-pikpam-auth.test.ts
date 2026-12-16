@@ -80,6 +80,25 @@ describe('desktop pikpam auth', () => {
       token: 'secret_jwt_token',
       user: { id: 'usr_2', email: 'enc@example.com', name: 'Encrypted' },
     });
+
+    let storageReady = false;
+    const lazyStore = createDesktopAuthStore({
+      getStorePath: () => encStorePath,
+      getSafeStorage: () => (storageReady
+        ? {
+            isEncryptionAvailable: () => true,
+            encryptString: (val: string) => Buffer.from(`enc:${val}`, 'utf8'),
+            decryptString: (buf: Buffer) => buf.toString('utf8').replace(/^enc:/, ''),
+          }
+        : null),
+      readLegacyToken: async () => '',
+    });
+    expect((await lazyStore.getAuth()).token).toBe('');
+    storageReady = true;
+    expect(await lazyStore.getAuth()).toMatchObject({
+      token: 'secret_jwt_token',
+      user: { id: 'usr_2', email: 'enc@example.com', name: 'Encrypted' },
+    });
   });
 
   it('completes loopback OAuth when state matches and verifies token against Pikpam credits API', async () => {

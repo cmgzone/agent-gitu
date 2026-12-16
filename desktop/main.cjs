@@ -90,8 +90,9 @@ async function readLegacyPikpamToken() {
 
 const desktopAuthStore = createDesktopAuthStore({
   getStorePath: () => path.join(enginePaths().dir, 'desktop-auth.json'),
-  safeStorage: lazyElectronApi('safeStorage'),
+  getSafeStorage: () => lazyElectronApi('safeStorage'),
   readLegacyToken: readLegacyPikpamToken,
+  log,
 });
 
 async function readPikpamToken() {
@@ -110,6 +111,20 @@ function getElectronSessionFetch() {
   return ses && typeof ses.fetch === 'function'
     ? ses.fetch.bind(ses)
     : (...args) => globalThis.fetch(...args);
+}
+
+async function desktopFetch(...args) {
+  const ses = mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && mainWindow.webContents.session
+    ? mainWindow.webContents.session
+    : lazyElectronApi('session')?.defaultSession || null;
+  if (ses && typeof ses.fetch === 'function') {
+    try {
+      return await ses.fetch(...args);
+    } catch (err) {
+      log(`desktopFetch session.fetch fallback: ${err && err.message ? err.message : err}`);
+    }
+  }
+  return await globalThis.fetch(...args);
 }
 
 const localPcBridge = createLocalPcBridge({
@@ -132,6 +147,8 @@ const cloudAgentManager = createCloudAgentManager({
   getPrefsPath: () => path.join(enginePaths().dir, 'desktop-cloud-agent.json'),
   getPikpamToken: readPikpamToken,
   getSessionFetch: getElectronSessionFetch,
+  fetchImpl: desktopFetch,
+  log,
   navigateToUrl: async (url) => {
     if (!mainWindow || mainWindow.isDestroyed()) {
       createMainWindow(url);
@@ -336,25 +353,51 @@ function resizeStartupWindow(width, height) {
 }
 
 async function buildCloudLauncherPayload(extra = {}) {
-  const state = await cloudAgentManager.refresh().catch(() => ({
-    signedIn: false,
+  const auth = await desktopAuthStore.getAuth().catch(() => ({ token: '', user: null }));
+  const state = await cloudAgentManager.refresh().catch((err) => ({
+    signedIn: Boolean(auth && auth.token),
+    authExpired: false,
     user: null,
     wallet: null,
     instances: [],
     plans: [],
     freeClaim: null,
+    instancesError: err && err.message ? err.message : 'Could not refresh Cloud Servers.',
+    error: err && err.message ? err.message : 'Could not refresh Cloud Servers.',
   }));
+  log(
+    `cloud launcher refresh: signedIn=${Boolean(state.signedIn)} authExpired=${Boolean(state.authExpired)} ` +
+    `instances=${Array.isArray(state.instances) ? state.instances.length : 0} ` +
+    `plans=${Array.isArray(state.plans) ? state.plans.length : 0}` +
+    `${state.error ? ` err=${state.error}` : ''}`,
+  );
+  if (state.authExpired) {
+    return {
+      redirectSignIn: true,
+      authExpired: true,
+      error: 'Your Pikpam session expired. Please sign in with Pikpam again.',
+    };
+  }
+  if (!state.signedIn) {
+    return {
+      redirectSignIn: true,
+      authExpired: false,
+      error: 'Sign in with Pikpam to view your Cloud Servers.',
+    };
+  }
   const pc = localPcBridge.getStatus();
   return {
     view: 'cloud',
-    user: state.user || null,
+    user: state.user || auth.user || null,
     wallet: state.wallet || null,
     instances: state.instances || [],
     plans: state.plans || [],
     freeClaim: state.freeClaim || null,
     pcEnabled: pc.enabled,
     pcPolicy: pc.policy,
+    instancesError: state.instancesError || '',
     ...extra,
+    error: extra.error || state.error || '',
   };
 }
 
@@ -387,6 +430,11 @@ async function openLauncherView(view, extra = {}) {
   }
   if (view === 'cloud') {
     const payload = await buildCloudLauncherPayload(extra);
+    if (payload.redirectSignIn) {
+      if (payload.authExpired) desktopAuthStore.clearAuth();
+      await openLauncherView('signin', { error: payload.error });
+      return;
+    }
     sendLauncherState(payload);
     if ((payload.instances || []).some((inst) => String(inst.status || '').toUpperCase() === 'PROVISIONING')) {
       launcherPollingTimer = setInterval(() => {
@@ -395,6 +443,12 @@ async function openLauncherView(view, extra = {}) {
           return;
         }
         void buildCloudLauncherPayload().then((next) => {
+          if (next.redirectSignIn) {
+            stopLauncherPolling();
+            if (next.authExpired) desktopAuthStore.clearAuth();
+            void openLauncherView('signin', { error: next.error });
+            return;
+          }
           sendLauncherState(next);
           if (!(next.instances || []).some((inst) => String(inst.status || '').toUpperCase() === 'PROVISIONING')) {
             stopLauncherPolling();
@@ -447,6 +501,7 @@ function registerStartupLauncherIpc(win) {
     if (activeOAuthFlow) activeOAuthFlow.cancel();
     activeOAuthFlow = startDesktopPikpamOAuth({
       openExternal: (url) => shell.openExternal(url),
+      fetchImpl: desktopFetch,
     });
     const result = await activeOAuthFlow.promise;
     activeOAuthFlow = null;
@@ -476,6 +531,11 @@ function registerStartupLauncherIpc(win) {
   });
 
   handle('gitu:launcher:choose-mode', async (opts = {}) => {
+    const auth = await desktopAuthStore.getAuth().catch(() => ({ token: '' }));
+    if (!auth || !auth.token) {
+      await openLauncherView('signin', { error: 'Sign in with Pikpam to continue.' });
+      return { ok: false, error: 'Sign in with Pikpam to continue.' };
+    }
     const mode = opts && opts.mode === 'cloud' ? 'cloud' : 'local';
     if (typeof opts?.rememberChoice === 'boolean') {
       cloudAgentManager.setModePreference({ chosenMode: mode, rememberChoice: opts.rememberChoice });

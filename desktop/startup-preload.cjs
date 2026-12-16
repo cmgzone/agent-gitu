@@ -79,10 +79,6 @@ window.addEventListener('DOMContentLoaded', () => {
     void ipcRenderer.invoke('gitu:launcher:cancel-sign-in');
   });
 
-  document.getElementById('btnOfflineLocal').addEventListener('click', () => {
-    void ipcRenderer.invoke('gitu:launcher:choose-mode', { mode: 'local', rememberChoice: false });
-  });
-
   // Mode choice actions
   const rememberEl = document.getElementById('chkRememberChoice');
   document.getElementById('btnChooseCloud').addEventListener('click', () => {
@@ -209,14 +205,16 @@ window.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  function renderInstances(instances) {
+  function renderInstances(instances, instancesError) {
     const list = document.getElementById('cloudInstanceList');
     if (!list) return;
     list.textContent = '';
     if (!Array.isArray(instances) || instances.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'subtitle';
-      empty.textContent = 'No Cloud Servers yet. Claim a free trial or deploy one below.';
+      empty.textContent = instancesError
+        ? 'Could not load your Cloud Servers. Click Refresh to try again.'
+        : 'No Cloud Servers yet. Claim a free trial or deploy one below.';
       list.appendChild(empty);
       return;
     }
@@ -344,12 +342,15 @@ window.addEventListener('DOMContentLoaded', () => {
     }
 
     if (payload.view === 'cloud') {
-      const paidUsd = Number(payload.wallet && payload.wallet.paidAvailableUsd ? payload.wallet.paidAvailableUsd : 0);
-      const bonus = Number(payload.wallet && payload.wallet.bonusBalance ? payload.wallet.bonusBalance : 0);
+      const w = payload.wallet || {};
+      const paidUsd = Number(w.paidAvailableUsd ?? 0);
+      const available = Number(w.available ?? w.balance ?? 0);
+      const bonus = Number(w.bonusBalance ?? 0);
       const email = payload.user && payload.user.email ? `${payload.user.email} · ` : '';
-      setText('cloudWalletLine', `${email}Wallet $${paidUsd.toFixed(2)} · Bonus ${bonus.toFixed(0)} credits`);
+      const bonusSuffix = bonus > 0 && bonus < available ? ` (${Math.round(bonus).toLocaleString()} bonus)` : '';
+      setText('cloudWalletLine', `${email}Wallet $${paidUsd.toFixed(2)} · ${Math.round(available).toLocaleString()} credits${bonusSuffix}`);
       setAlert('cloudError', payload.error || '');
-      renderInstances(payload.instances || []);
+      renderInstances(payload.instances || [], payload.instancesError || '');
       renderPlans(payload.plans || []);
 
       const freeClaim = payload.freeClaim;

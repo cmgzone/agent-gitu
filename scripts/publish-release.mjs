@@ -172,7 +172,7 @@ ${existsSync(appImagePath) ? `- **AppImage:** \`${appImageName}\`\n` : ''}${exis
   const body = `## What's Changed in Agent Gitu v${version}
 
 - **Pikpam-Only Desktop Sign-In:** Removed the offline local bypass from the desktop launcher so all sessions sign in via Pikpam before choosing Cloud Server or Local Server.
-- **Reliable Cloud Server & Credit Loading:** Routed desktop launcher requests through Electron's Chromium network stack with `no-cache` headers, resolved `safeStorage` lazily after `app.whenReady()`, preserved Cloud Server instances across partial API failures, displayed full `available` credits, and fixed OAuth `tokenVersion` consistency so Cloud Agents always appear immediately after sign-in.
+- **Reliable Cloud Server & Credit Loading:** Routed desktop launcher requests through Electron's Chromium network stack with \`no-cache\` headers, resolved \`safeStorage\` lazily after \`app.whenReady()\`, preserved Cloud Server instances across partial API failures, displayed full \`available\` credits, and fixed OAuth \`tokenVersion\` consistency so Cloud Agents always appear immediately after sign-in.
 
 ### Windows x64 Downloads
 

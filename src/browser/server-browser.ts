@@ -1,19 +1,37 @@
 import { chromium, type BrowserContext, type CDPSession, type Page } from 'playwright';
-import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import type { Duplex } from 'node:stream';
 import type { BrowserBridge, BrowserState, BrowserScreenshot } from './browser.js';
 import { normalizeUrl } from './browser.js';
 import { browserExecutable } from './executable.js';
+import { LiveChromeDisplay } from './live-display.js';
 
 export const SERVER_BROWSER_SETUP =
   'Server browser unavailable. Install the matching browser with: npx playwright install --with-deps chromium. Restart the runtime after enabling its dependencies. Your profile is preserved.';
 export class ServerBrowserUnavailableError extends Error {}
+
+const TOUCH_KEY_TO_PLAYWRIGHT: Record<string, string> = {
+  Return: 'Enter',
+  BackSpace: 'Backspace',
+  Tab: 'Tab',
+  Escape: 'Escape',
+  'ctrl+l': 'Control+l',
+  'alt+Left': 'Alt+ArrowLeft',
+};
+
+function sanitizeLaunchError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  const line = raw.split(/\r?\n/).find((part) => part.trim()) ?? '';
+  return line.replace(/\s+/g, ' ').trim().slice(0, 180);
+}
 
 /** A server-owned profile. It never attaches to a person's Chrome/Electron session. */
 export class ServerBrowser implements BrowserBridge {
   private context?: BrowserContext;
   private page?: Page;
   private opening?: Promise<Page>;
+  private display?: LiveChromeDisplay;
   private control: 'agent' | 'user' = 'agent';
   private controlRevision = 0;
   private current: BrowserState = { available: true, url: '', title: '', canBack: false, canForward: false, loading: false };
@@ -21,7 +39,7 @@ export class ServerBrowser implements BrowserBridge {
   private cdpPage?: Page;
   constructor(
     private readonly profile: string,
-    private readonly options: { systemBrowser?: boolean } = {},
+    private readonly options: { systemBrowser?: boolean; preferChrome?: boolean; liveDisplay?: boolean } = {},
   ) {
     const file = path.join(profile, 'gitu-control.json');
     if (existsSync(file)) {
@@ -35,8 +53,11 @@ export class ServerBrowser implements BrowserBridge {
   available(): boolean {
     return this.current.available && (Boolean(this.context) || Boolean(this.executable()));
   }
+  hasLiveDisplay(): boolean {
+    return Boolean(this.display?.running || (this.options.liveDisplay && LiveChromeDisplay.supported()));
+  }
   private executable(): string | undefined {
-    return browserExecutable({ system: this.options.systemBrowser });
+    return browserExecutable({ system: this.options.systemBrowser, preferChrome: this.options.preferChrome });
   }
   state(): BrowserState {
     return {
@@ -72,22 +93,79 @@ export class ServerBrowser implements BrowserBridge {
     if (this.opening) return this.opening;
     this.opening = (async () => {
       mkdirSync(this.profile, { recursive: true, mode: 0o700 });
+      for (const lock of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
+        rmSync(path.join(this.profile, lock), { force: true });
+      }
+      const useLive = Boolean(this.options.liveDisplay && LiveChromeDisplay.supported());
+      let startedDisplayHere = false;
       try {
         const executablePath = this.executable();
         if (!executablePath) throw new ServerBrowserUnavailableError(SERVER_BROWSER_SETUP);
-        this.context = await chromium.launchPersistentContext(this.profile, { executablePath, headless: true, viewport: { width: 1280, height: 800 }, acceptDownloads: false });
-        this.page = this.context.pages()[0] ?? (await this.context.newPage());
+        if (useLive) {
+          if (!this.display) {
+            this.display = new LiveChromeDisplay(this.profile);
+            startedDisplayHere = true;
+          }
+          await this.display.start();
+          this.context = await chromium.launchPersistentContext(this.profile, {
+            executablePath,
+            headless: false,
+            viewport: null,
+            acceptDownloads: false,
+            ignoreDefaultArgs: ['--enable-automation', '--disable-extensions'],
+            env: { ...process.env, DISPLAY: this.display.display },
+            args: [
+              '--no-sandbox',
+              '--disable-setuid-sandbox',
+              '--disable-dev-shm-usage',
+              '--disable-blink-features=AutomationControlled',
+              '--no-first-run',
+              '--no-default-browser-check',
+              '--start-maximized',
+              '--window-position=0,0',
+              '--window-size=1280,800',
+              '--autoplay-policy=no-user-gesture-required',
+              '--ignore-gpu-blocklist',
+            ],
+          });
+        } else {
+          this.context = await chromium.launchPersistentContext(this.profile, {
+            executablePath,
+            headless: true,
+            viewport: { width: 1280, height: 800 },
+            acceptDownloads: false,
+            ...(process.platform === 'linux' ? { args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] } : {}),
+          });
+        }
+        const launchedContext = this.context;
+        launchedContext.on('close', () => {
+          if (this.context === launchedContext) {
+            this.context = undefined;
+            this.page = undefined;
+            this.cdp = undefined;
+            this.cdpPage = undefined;
+          }
+        });
+        this.page = launchedContext.pages()[0] ?? (await launchedContext.newPage());
+        if (useLive && (!this.page.url() || this.page.url() === 'about:blank')) {
+          await this.page.goto('chrome://newtab', { waitUntil: 'domcontentloaded', timeout: 5000 }).catch(() => {});
+        }
         // Login popups stay in this isolated browser profile and the chat viewer.
-        this.context.on('page', (page) => {
+        launchedContext.on('page', (page) => {
           this.page = page;
           page.once('close', () => {
-            if (this.page === page) this.page = this.context?.pages().find((candidate) => !candidate.isClosed());
+            if (this.page === page) this.page = launchedContext.pages().find((candidate) => !candidate.isClosed());
           });
         });
         return this.page;
-      } catch {
+      } catch (err) {
+        if (startedDisplayHere && this.display) {
+          await this.display.close().catch(() => {});
+          this.display = undefined;
+        }
         this.current.available = false;
-        throw new ServerBrowserUnavailableError(SERVER_BROWSER_SETUP);
+        const detail = err instanceof ServerBrowserUnavailableError ? '' : sanitizeLaunchError(err);
+        throw new ServerBrowserUnavailableError(detail ? `${SERVER_BROWSER_SETUP} (${detail})` : SERVER_BROWSER_SETUP);
       }
     })().finally(() => {
       this.opening = undefined;
@@ -202,6 +280,16 @@ export class ServerBrowser implements BrowserBridge {
   async focus(): Promise<BrowserState> {
     return this.update(await this.ready());
   }
+  async stream(): Promise<Duplex> {
+    await this.ready();
+    if (!this.display?.running) throw new ServerBrowserUnavailableError('Live Chrome stream is unavailable.');
+    return this.display.connectStream();
+  }
+  async restart(): Promise<void> {
+    await this.close();
+    this.current.available = true;
+    await this.ready();
+  }
   /** Human input travels only through the authenticated owner's API. */
   async human(action: string, args: Record<string, unknown>): Promise<BrowserState> {
     if (this.control !== 'user') throw new Error('Take control before interacting.');
@@ -215,7 +303,27 @@ export class ServerBrowser implements BrowserBridge {
     else if (action === 'back') await page.goBack();
     else if (action === 'forward') await page.goForward();
     else if (action === 'reload') await page.reload({ waitUntil: 'domcontentloaded' });
-    else if (action === 'viewport') {
+    else if (action === 'new-tab') {
+      this.page = await this.context!.newPage();
+      return this.update(this.page);
+    } else if (action === 'input') {
+      const input = args['input'];
+      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid browser input.');
+      const payload = input as Record<string, unknown>;
+      if (payload['action'] === 'type') {
+        const text = payload['text'];
+        if (typeof text !== 'string' || text.length > 2000) throw new Error('Invalid text input.');
+        if (this.display?.running) await this.display.sendInput({ action: 'type', text });
+        else await page.keyboard.insertText(text);
+      } else if (payload['action'] === 'key') {
+        const key = payload['key'];
+        if (typeof key !== 'string' || key.length > 80) throw new Error('Invalid key input.');
+        if (this.display?.running) await this.display.sendInput({ action: 'key', key });
+        else await page.keyboard.press(TOUCH_KEY_TO_PLAYWRIGHT[key] ?? key);
+      } else {
+        throw new Error('Unsupported browser input.');
+      }
+    } else if (action === 'viewport') {
       const width = Number(args['width']),
         height = Number(args['height']);
       if (!Number.isInteger(width) || !Number.isInteger(height) || width < 320 || width > 1920 || height < 240 || height > 1440) throw new Error('Invalid viewport.');
@@ -243,8 +351,19 @@ export class ServerBrowser implements BrowserBridge {
     this.cdp = undefined;
     this.cdpPage = undefined;
     await this.opening?.catch(() => {});
-    await this.context?.close();
+    try {
+      await this.context?.close();
+    } catch {
+      /* ignore context close errors */
+    }
     this.context = undefined;
     this.page = undefined;
+    try {
+      await this.display?.close();
+    } catch {
+      /* ignore display close errors */
+    }
+    this.display = undefined;
+    this.current.available = true;
   }
 }

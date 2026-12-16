@@ -743,7 +743,7 @@ export class GituServer {
     const key = 'workspace:' + agentId;
     let browser = this.serverBrowsers.get(key);
     if (!browser) {
-      browser = new ServerBrowser(nodePath.join(ensureGituHome().workspace, 'browser-profiles', agentId), { systemBrowser: true });
+      browser = new ServerBrowser(nodePath.join(ensureGituHome().workspace, 'browser-profiles', agentId), { systemBrowser: true, preferChrome: true, liveDisplay: true });
       this.serverBrowsers.set(key, browser);
     }
     return browser;
@@ -1748,6 +1748,23 @@ export class GituServer {
           const opening=new AbortController();client.once('close',()=>opening.abort());
           void profile.stream(opening.signal,audio).then(desktop=>{if(client.readyState!==WebSocket.OPEN){desktop.destroy();return;}bridgeDesktop(client,desktop);}).catch(()=>client.close(1011,'Chrome profile unavailable'));
         });return;
+      }
+      const sbVnc = upgradePath.match(/^\/api\/server-browser(?:\/(?!view$)([\w-]+))?\/vnc$/);
+      if (sbVnc) {
+        if (!this.appAuth.authenticated(req)) { reject(401); return; }
+        const agentId = sbVnc[1] ?? 'workspace';
+        if (agentId !== 'workspace' && !this.cowork().getAgent(agentId)) { reject(404); return; }
+        const browser = this.serverBrowser(agentId);
+        if (!browser.hasLiveDisplay()) { reject(409); return; }
+        desktopSockets.handleUpgrade(req, socket, head, (client) => {
+          guardDesktopClient(client);
+          this.appAuth.track(req, socket);
+          void browser.stream().then((desktop) => {
+            if (client.readyState !== WebSocket.OPEN) { desktop.destroy(); return; }
+            bridgeDesktop(client, desktop);
+          }).catch(() => client.close(1011, 'Chrome stream unavailable'));
+        });
+        return;
       }
       if (upgradePath === '/api/host-desktop/stream') {
         if (!this.hostDesktop.supported) { reject(409); return; }
@@ -10910,9 +10927,30 @@ export class GituServer {
       if (!this.isSameOrigin(req)) { this.sendJson(res, 403, { error: 'cross-origin request rejected' }); return; }
       try {
         const agentId = serverBrowserRoute[1] ?? 'workspace'; if (agentId !== 'workspace' && !this.cowork().getAgent(agentId)) throw new Error('Agent not found.'); const browser = this.serverBrowser(agentId);
-        if (serverBrowserRoute[2] && method === 'GET') { this.sendHtml(res, 200, serverBrowserView(path.slice(0, -5)), { 'cache-control': 'no-store', 'x-frame-options': 'SAMEORIGIN', 'referrer-policy': 'no-referrer' }, "default-src 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; form-action 'none'; frame-ancestors 'self'"); return; }
-        if (method === 'GET') { this.sendJson(res, 200, { screenshot: await browser.ownerScreenshot(), control: browser.state().control }); return; }
-        if (method === 'POST') { const body = await this.readBody(req), action = String(body['action']); if (action === 'take-control' || action === 'return-control') { browser.setControl(action === 'take-control' ? 'user' : 'agent'); this.sendJson(res, 200, { ok: true }); } else this.sendJson(res, 200, { state: await browser.human(action, body) }); return; } this.sendJson(res, 405, { error: 'Method not allowed.' });
+        if (serverBrowserRoute[2] && method === 'GET') { this.sendHtml(res, 200, serverBrowserView(path.slice(0, -5), { live: browser.hasLiveDisplay() }), { 'cache-control': 'no-store', 'x-frame-options': 'SAMEORIGIN', 'referrer-policy': 'no-referrer' }, "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; form-action 'none'; frame-ancestors 'self'"); return; }
+        if (method === 'GET') {
+          if (url.searchParams.get('meta') === '1') {
+            if (url.searchParams.get('start') === '1') await browser.focus();
+            this.sendJson(res, 200, { live: browser.hasLiveDisplay(), control: browser.state().control, available: browser.available() });
+            return;
+          }
+          this.sendJson(res, 200, { screenshot: await browser.ownerScreenshot(), control: browser.state().control, live: browser.hasLiveDisplay() });
+          return;
+        }
+        if (method === 'POST') {
+          const body = await this.readBody(req), action = String(body['action']);
+          if (action === 'take-control' || action === 'return-control') {
+            browser.setControl(action === 'take-control' ? 'user' : 'agent');
+            this.sendJson(res, 200, { ok: true });
+          } else if (action === 'restart') {
+            await browser.restart();
+            this.sendJson(res, 200, { ok: true });
+          } else {
+            this.sendJson(res, 200, { state: await browser.human(action, body) });
+          }
+          return;
+        }
+        this.sendJson(res, 405, { error: 'Method not allowed.' });
       } catch (error) { this.sendJson(res, 400, { error: (error as Error).message }); } return;
     }
 

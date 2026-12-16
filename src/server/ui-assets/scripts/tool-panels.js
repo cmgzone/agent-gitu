@@ -23,7 +23,7 @@
     panel.hidden = false;
     panel.setAttribute('data-kind', kind);
     panel.removeAttribute('data-expanded');
-    $('toolPanelTitle').textContent = kind === 'browser' ? 'Agent Gitu Browser' : kind === 'git' ? 'Git' : kind==='files'?'Files & details':'Task details';
+    $('toolPanelTitle').textContent = kind === 'browser' ? 'Chrome' : kind === 'git' ? 'Git' : kind==='files'?'Files & details':'Task details';
     var expandBtn = $('toolPanelExpand');
     if (expandBtn) {
       expandBtn.hidden = kind !== 'browser';

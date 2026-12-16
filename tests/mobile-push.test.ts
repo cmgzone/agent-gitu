@@ -246,7 +246,7 @@ describe('authenticated Android push API and event hooks', () => {
     // Coding Agent server-browser view route must work for BOTH /api/server-browser/view and /api/server-browser/workspace/view
     const legacyView = await req('/api/server-browser/view', 'GET', undefined, cookie);
     expect(legacyView.status).toBe(200);
-    expect(await legacyView.text()).toContain('Gitu browser');
+    expect(await legacyView.text()).toContain('Chrome');
 
     const workspaceView = await req('/api/server-browser/workspace/view', 'GET', undefined, cookie);
     expect(workspaceView.status).toBe(200);

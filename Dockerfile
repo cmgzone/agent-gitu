@@ -19,7 +19,9 @@ COPY scripts/build-astryx-ui.mjs scripts/build-ui-assets.mjs ./scripts/
 RUN npm run build && npm prune --omit=dev --no-audit --no-fund
 
 FROM node:22-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends nginx tini git curl ca-certificates python3 \
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    nginx tini git curl ca-certificates python3 \
+    xvfb x11vnc openbox xdotool x11-utils dbus-x11 fonts-dejavu-core fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production AGENT_GITU_HOME=/data AGENT_GITU_TRUST_LOCAL_PROXY=1 CODEX_HOME=/data/.codex
 WORKDIR /app
@@ -27,10 +29,17 @@ COPY --from=build /app/package.json /app/package-lock.json ./
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/node_modules ./node_modules
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-# Playwright refreshes APT lists while installing browser dependencies. Remove
-# them in this layer so they are not exported and unpacked on every deployment.
-RUN npx playwright install --with-deps chromium \
-    && chmod -R a+rX /ms-playwright \
+# Install real Google Chrome on amd64; fall back to Playwright Chromium on arm64.
+# Remove APT lists in the same layer so they are not exported and unpacked on every deployment.
+RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then \
+      curl -fsSL --retry 3 --retry-delay 5 --max-time 180 \
+        https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -o /tmp/gitu-chrome.deb \
+      && apt-get update && apt-get install -y --no-install-recommends /tmp/gitu-chrome.deb \
+      && rm -f /tmp/gitu-chrome.deb; \
+    else \
+      ./node_modules/.bin/playwright install --with-deps chromium \
+      && chmod -R a+rX /ms-playwright; \
+    fi \
     && rm -rf /var/lib/apt/lists/*
 COPY assets ./assets
 COPY voice-worker/agent.mjs voice-worker/package.json voice-worker/package-lock.json voice-worker/Dockerfile ./voice-worker/
@@ -39,7 +48,11 @@ COPY deploy/start.sh /usr/local/bin/start-gitu
 COPY deploy/verify-hosted-runtime.mjs ./deploy/verify-hosted-runtime.mjs
 COPY deploy/verify-contabo-connection.mjs ./deploy/verify-contabo-connection.mjs
 COPY deploy/company-container-smoke.mjs ./deploy/company-container-smoke.mjs
-RUN chmod +x /usr/local/bin/start-gitu && mkdir -p /data && chown node:node /data
+RUN sed -i 's/\r$//' /usr/local/bin/start-gitu \
+    && chmod +x /usr/local/bin/start-gitu \
+    && mkdir -p /tmp/.X11-unix /tmp/.ICE-unix /data \
+    && chmod 1777 /tmp/.X11-unix /tmp/.ICE-unix \
+    && chown node:node /data
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=5 CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
 ENTRYPOINT ["/usr/bin/tini", "--"]

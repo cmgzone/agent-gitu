@@ -4,8 +4,12 @@ if [[ ! "${AGENT_GITU_PUBLIC_ORIGIN:-}" =~ ^https://[^/]+$ ]]; then
     echo 'Set AGENT_GITU_PUBLIC_ORIGIN to the HTTPS application origin.' >&2
     exit 1
 fi
-mkdir -p "$AGENT_GITU_HOME/Workspace"
+mkdir -p -m 1777 /tmp/.X11-unix /tmp/.ICE-unix
+rm -f /tmp/.X7*-lock /tmp/.X8*-lock /tmp/.X9*-lock
+mkdir -p "$AGENT_GITU_HOME/Workspace/browser-profiles"
 chown node:node "$AGENT_GITU_HOME" "$AGENT_GITU_HOME/Workspace"
+chown -R node:node "$AGENT_GITU_HOME/Workspace/browser-profiles"
+export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-/ms-playwright}"
 # Codex owns its OAuth cache and refreshes it here across container replacements.
 export CODEX_HOME="${CODEX_HOME:-$AGENT_GITU_HOME/.codex}"
 mkdir -p "$CODEX_HOME"

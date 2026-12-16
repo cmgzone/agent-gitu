@@ -196,7 +196,7 @@ describe('UI — responsive task shell and trustworthy controls', () => {
     expect(UI_HTML).toContain('id="sideBody"');
     expect(UI_HTML).toContain('id="toolPanelExpand"');
     expect(UI_HTML).toContain('#toolPanel.run-side[data-kind=browser]');
-    expect(UI_HTML).toContain('Agent Gitu Browser');
+    expect(UI_HTML).toContain("kind === 'browser' ? 'Chrome'");
     expect(UI_HTML).toContain('function showChatBrowser()');
   });
 

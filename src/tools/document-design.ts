@@ -362,7 +362,12 @@ export class DocumentRenderer {
     if (this.context) return this.context;
     const executablePath = browserExecutable({ system: true });
     if (!executablePath) throw Error('PDF/illustrated icon rendering needs Chromium or Microsoft Edge. Use DOCX, XLSX or HTML, or install the bundled Playwright browser.');
-    this.browser = await chromium.launch({ executablePath, headless: true, timeout: 30000 });
+    this.browser = await chromium.launch({
+      executablePath,
+      headless: true,
+      timeout: 30000,
+      ...(process.platform === 'linux' ? { args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] } : {}),
+    });
     this.signal?.throwIfAborted();
     this.context = await this.browser.newContext({ javaScriptEnabled: false, serviceWorkers: 'block', acceptDownloads: false });
     await this.context.route('**/*', (route) => route.abort());

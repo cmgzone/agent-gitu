@@ -11,11 +11,30 @@ import { chromium } from 'playwright';
  * a system Chrome/Chromium/Edge so the feature still works instead of reporting
  * a missing dependency.
  */
-export function browserExecutable(options: { system?: boolean } = {}): string | undefined {
+export function browserExecutable(options: { system?: boolean; preferChrome?: boolean } = {}): string | undefined {
+  if (options.system && options.preferChrome) {
+    const chrome = googleChromeExecutable();
+    if (chrome) return chrome;
+  }
   const bundled = bundledExecutable();
   if (bundled) return bundled;
   if (!options.system) return undefined;
   return systemExecutable();
+}
+
+export function googleChromeExecutable(): string | undefined {
+  const candidates: string[] = [];
+  if (process.platform === 'win32') {
+    for (const root of [process.env['PROGRAMFILES'], process.env['PROGRAMFILES(X86)'], process.env['LOCALAPPDATA']]) {
+      if (!root) continue;
+      candidates.push(path.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+    }
+  } else if (process.platform === 'darwin') {
+    candidates.push('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
+  } else {
+    candidates.push('/usr/bin/google-chrome-stable', '/usr/bin/google-chrome', '/opt/google/chrome/chrome');
+  }
+  return candidates.find((file) => existsSync(file));
 }
 
 function bundledExecutable(): string | undefined {

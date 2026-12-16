@@ -171,10 +171,8 @@ ${existsSync(appImagePath) ? `- **AppImage:** \`${appImageName}\`\n` : ''}${exis
 
   const body = `## What's Changed in Agent Gitu v${version}
 
-- **Sidebar Local / Cloud Switcher:** Moved the Local / Cloud switcher into compact buttons at the bottom of the left sidebar across Workspace and Cowork.
-- **Subscription Providers:** Added built-in subscription sign-in and routing for ChatGPT, Claude Code (Claude Pro/Max), and Google Antigravity (\`agy\` CLI) alongside PikRouter and API-key providers.
-- **Cloud Real Chrome Browser:** Streamed a real Google Chrome window in the cloud browser panel via Xvfb + Openbox + noVNC and fixed container browser startup.
-- **Linux Packaging Metadata:** Added \`author\` and \`linux.maintainer\` metadata so \`.deb\` packages build cleanly alongside \`.AppImage\`.
+- **Pikpam-Only Desktop Sign-In:** Removed the offline local bypass from the desktop launcher so all sessions sign in via Pikpam before choosing Cloud Server or Local Server.
+- **Reliable Cloud Server & Credit Loading:** Routed desktop launcher requests through Electron's Chromium network stack with `no-cache` headers, resolved `safeStorage` lazily after `app.whenReady()`, preserved Cloud Server instances across partial API failures, displayed full `available` credits, and fixed OAuth `tokenVersion` consistency so Cloud Agents always appear immediately after sign-in.
 
 ### Windows x64 Downloads
 

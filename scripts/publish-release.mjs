@@ -1,7 +1,6 @@
-import { execSync } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import https from 'node:https';
 import path from 'node:path';
 
 function getGitToken() {
@@ -87,50 +86,88 @@ async function getOrCreateRelease(headers, body) {
   return release;
 }
 
-function uploadReleaseAsset({ token, releaseId, filename, file, size, contentType }) {
+function uploadReleaseAsset({ token, releaseId, filename, file, contentType }) {
   return new Promise((resolve, reject) => {
-    const req = https.request(
-      {
-        hostname: 'uploads.github.com',
-        path: `/repos/${owner}/${repo}/releases/${releaseId}/assets?name=${encodeURIComponent(filename)}`,
-        method: 'POST',
-        headers: {
-          Authorization: `token ${token}`,
-          Accept: 'application/vnd.github.v3+json',
-          'Content-Type': contentType,
-          'Content-Length': String(size),
-          'User-Agent': 'agent-gitu-releaser',
-        },
-        timeout: 30 * 60 * 1000,
-      },
-      (res) => {
-        const chunks = [];
-        res.on('data', (chunk) => chunks.push(chunk));
-        res.on('end', () => {
-          const text = Buffer.concat(chunks).toString('utf8');
-          const status = res.statusCode || 0;
-          if (status < 200 || status >= 300) {
-            reject(new Error(`Failed to upload ${filename}: ${status} ${text}`));
-            return;
-          }
-          try {
-            resolve(JSON.parse(text));
-          } catch (err) {
-            reject(new Error(`Invalid JSON uploading ${filename}: ${err.message} (${text})`));
-          }
-        });
-      },
+    const uploadUrl = `https://uploads.github.com/repos/${owner}/${repo}/releases/${releaseId}/assets?name=${encodeURIComponent(filename)}`;
+    const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
+    const child = spawn(
+      curlBin,
+      [
+        '--config',
+        '-',
+        '--silent',
+        '--show-error',
+        '--ipv4',
+        '--http1.1',
+        '--keepalive-time',
+        '20',
+        '--max-time',
+        '1800',
+        '-X',
+        'POST',
+        '--data-binary',
+        `@${path.resolve(file)}`,
+        '-w',
+        '\n%{http_code}',
+        uploadUrl,
+      ],
+      { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
     );
-    req.on('timeout', () => {
-      req.destroy(new Error(`Upload timed out for ${filename}`));
+
+    const outChunks = [];
+    const errChunks = [];
+    child.stdout.on('data', (chunk) => outChunks.push(chunk));
+    child.stderr.on('data', (chunk) => errChunks.push(chunk));
+    child.on('error', reject);
+    child.on('close', (code) => {
+      const stdout = Buffer.concat(outChunks).toString('utf8').trim();
+      const stderr = Buffer.concat(errChunks).toString('utf8').trim();
+      if (code !== 0) {
+        reject(new Error(`curl exited with code ${code} uploading ${filename}: ${stderr || stdout}`));
+        return;
+      }
+      const splitAt = stdout.lastIndexOf('\n');
+      const bodyText = splitAt >= 0 ? stdout.slice(0, splitAt).trim() : '';
+      const statusText = splitAt >= 0 ? stdout.slice(splitAt + 1).trim() : stdout;
+      const status = Number.parseInt(statusText, 10) || 0;
+      if (status < 200 || status >= 300) {
+        reject(new Error(`Failed to upload ${filename}: ${status} ${bodyText || stderr}`));
+        return;
+      }
+      try {
+        resolve(JSON.parse(bodyText));
+      } catch (err) {
+        reject(new Error(`Invalid JSON uploading ${filename}: ${err.message} (${bodyText})`));
+      }
     });
-    req.on('error', reject);
-    const stream = createReadStream(file);
-    stream.on('error', (err) => {
-      req.destroy(err);
-    });
-    stream.pipe(req);
+
+    const esc = (v) => String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    child.stdin.write(
+      [
+        `header = "Authorization: token ${esc(token)}"`,
+        'header = "Accept: application/vnd.github.v3+json"',
+        `header = "Content-Type: ${esc(contentType)}"`,
+        'header = "User-Agent: agent-gitu-releaser"',
+        'header = "Expect:"',
+        '',
+      ].join('\n'),
+    );
+    child.stdin.end();
   });
+}
+
+async function fetchReleaseAssetsMap(headers, releaseId, fallbackMap) {
+  try {
+    const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases/${releaseId}`, {
+      method: 'GET',
+      headers,
+    });
+    if (!res.ok) return fallbackMap;
+    const data = await res.json();
+    return new Map((data.assets || []).map((asset) => [asset.name, asset]));
+  } catch {
+    return fallbackMap;
+  }
 }
 
 async function main() {
@@ -219,33 +256,51 @@ ${checksumLines.join('\n')}
 
   for (const { name: filename, file, contentType } of files) {
     const stats = statSync(file);
-    const existing = existingAssets.get(filename);
-    if (existing) {
-      if (existing.state === 'uploaded' && existing.size === stats.size) {
-        console.log(`Skipping ${filename} (already uploaded with matching ${stats.size} bytes).`);
-        continue;
+    let uploaded = false;
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      const assetsMap = attempt === 1
+        ? existingAssets
+        : await fetchReleaseAssetsMap(headers, release.id, existingAssets);
+      const existing = assetsMap.get(filename);
+      if (existing) {
+        if (existing.state === 'uploaded' && existing.size === stats.size) {
+          console.log(`Skipping ${filename} (already uploaded with matching ${stats.size} bytes).`);
+          uploaded = true;
+          break;
+        }
+        console.log(`Deleting incomplete/mismatched asset ${filename} (id=${existing.id}, state=${existing.state}, oldSize=${existing.size}, newSize=${stats.size})...`);
+        const delRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases/assets/${existing.id}`, {
+          method: 'DELETE',
+          headers,
+        });
+        if (!delRes.ok) {
+          const delText = await delRes.text();
+          throw new Error(`Failed to delete existing asset ${filename}: ${delRes.status} ${delText}`);
+        }
       }
-      console.log(`Deleting incomplete/mismatched asset ${filename} (id=${existing.id}, state=${existing.state}, oldSize=${existing.size}, newSize=${stats.size})...`);
-      const delRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases/assets/${existing.id}`, {
-        method: 'DELETE',
-        headers,
-      });
-      if (!delRes.ok) {
-        const delText = await delRes.text();
-        throw new Error(`Failed to delete existing asset ${filename}: ${delRes.status} ${delText}`);
+
+      try {
+        console.log(`Uploading ${filename} (${stats.size} bytes, attempt ${attempt}/4)...`);
+        const asset = await uploadReleaseAsset({
+          token,
+          releaseId: release.id,
+          filename,
+          file,
+          contentType,
+        });
+        console.log(`Uploaded ${filename} -> ${asset.browser_download_url}`);
+        uploaded = true;
+        break;
+      } catch (err) {
+        const msg = err && err.message ? err.message : String(err);
+        if (attempt >= 4) throw err;
+        console.warn(`Attempt ${attempt}/4 failed for ${filename}: ${msg}. Retrying in ${5 * attempt}s...`);
+        await new Promise((r) => setTimeout(r, 5000 * attempt));
       }
     }
-
-    console.log(`Uploading ${filename} (${stats.size} bytes)...`);
-    const asset = await uploadReleaseAsset({
-      token,
-      releaseId: release.id,
-      filename,
-      file,
-      size: stats.size,
-      contentType,
-    });
-    console.log(`Uploaded ${filename} -> ${asset.browser_download_url}`);
+    if (!uploaded) {
+      throw new Error(`Failed to upload ${filename} after 4 attempts.`);
+    }
   }
 
   console.log('\nAll assets uploaded and release published successfully!');

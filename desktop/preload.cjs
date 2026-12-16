@@ -16,6 +16,16 @@ contextBridge.exposeInMainWorld('gituDesktop', {
     verifyOrder: (reference) => ipcRenderer.invoke('gitu:cloud-agent:verify-order', reference),
     setAutoConnect: (enabled) => ipcRenderer.invoke('gitu:cloud-agent:set-auto-connect', enabled),
     openTopup: () => ipcRenderer.invoke('gitu:cloud-agent:open-topup'),
+    openModePicker: () => ipcRenderer.invoke('gitu:cloud-agent:open-mode-picker'),
+    signOut: () => ipcRenderer.invoke('gitu:cloud-agent:sign-out'),
+    serverStatus: () => ipcRenderer.invoke('gitu:cloud-agent:server-status'),
+  },
+  localPc: {
+    status: () => ipcRenderer.invoke('gitu:local-pc:status'),
+    updatePolicy: (patch) => ipcRenderer.invoke('gitu:local-pc:update-policy', patch),
+    pickFolder: () => ipcRenderer.invoke('gitu:local-pc:pick-folder'),
+    reconnect: () => ipcRenderer.invoke('gitu:local-pc:reconnect'),
+    disconnect: () => ipcRenderer.invoke('gitu:local-pc:disconnect'),
   },
   dock: {
     status: () => ipcRenderer.invoke('gitu:dock:status'),

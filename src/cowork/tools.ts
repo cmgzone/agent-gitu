@@ -97,6 +97,42 @@ export interface CoworkToolPerms {
   browser: boolean;
 }
 
+export type CoworkComputerTargetKind = 'host' | 'private' | 'cloud' | 'local_pc';
+
+export interface CoworkActiveComputer {
+  kind: CoworkComputerTargetKind;
+  label: string;
+  connectionId?: string;
+  peerId?: string;
+  deviceName?: string;
+}
+
+export interface CoworkComputerOption {
+  kind: CoworkComputerTargetKind;
+  id: string;
+  label: string;
+  available: boolean;
+  active: boolean;
+  detail?: string;
+}
+
+export interface CoworkComputerSwitchBridge {
+  list: () =>
+    | Promise<{ active: CoworkActiveComputer; computers: CoworkComputerOption[] }>
+    | { active: CoworkActiveComputer; computers: CoworkComputerOption[] };
+  switchTo: (params: {
+    target: CoworkComputerTargetKind;
+    connectionId?: string;
+    peer?: string;
+    reason?: string;
+  }) => Promise<{
+    ok: boolean;
+    output: string;
+    agent?: CoworkAgent;
+    active?: CoworkActiveComputer;
+  }>;
+}
+
 /** Runtime context the cowork-specific tools need beyond the shared ToolContext. */
 export interface CoworkToolScope {
   privateWorkingDirectory?: string;
@@ -147,6 +183,12 @@ export interface CoworkToolScope {
   dispatchGroupTurn?: (conversationId: string, trigger: CoworkMessage) => { ok: boolean; queued?: boolean; error?: string };
   /** Direct Cloud-to-Local PC link bridge when a Local PC is paired. */
   localLink?: LocalLinkBridge;
+  /** Discover and switch between available computers (host, private, cloud, local_pc) mid-task. */
+  computerSwitch?: CoworkComputerSwitchBridge;
+  /** Currently active linked Local PC peer when switched to `local_pc` during this turn. */
+  activeLocalPc?: { peerId: string; deviceName: string };
+  /** Notify the turn runner when the agent switched computers so tool contexts refresh immediately. */
+  onComputerChanged?: (agent: CoworkAgent, active: CoworkActiveComputer) => void;
 }
 
 /** Tools that normally execute inside the agent's virtual computer. */
@@ -186,6 +228,7 @@ export const SUBAGENT_BLOCKED_TOOLS = [
   'schedule_manage',
   'local_pc',
   'ask_local_agent',
+  'switch_computer',
 ];
 /** Computer-only tools with no meaningful host equivalent. */
 const COMPUTER_ONLY_TOOLS = ['computer_status', 'computer_process', 'desktop_screenshot', 'desktop_input'];
@@ -376,6 +419,10 @@ export const COWORK_TOOLS: CoworkToolDoc[] = [
     name: 'ask_local_agent',
     doc: 'Send a direct prompt to an agent running on the linked Local PC (e.g., when local reasoning or local browser context is needed) and return its reply. params: {"prompt":"...","peer":"optional PC name/id","agent":"optional local agent name"}',
   },
+  {
+    name: 'switch_computer',
+    doc: 'List available computers or switch your active computer mid-task between host, private Linux desktop, an authorized saved cloud server, or an online paired Local PC. params: {"action":"list"} | {"action":"switch","target":"host|private|cloud|local_pc","connectionId":"optional cloud server id","peer":"optional linked PC name/id","reason":"why"}',
+  },
 ];
 
 const LOCAL_LINK_TOOL_IDS = new Set(['local_pc', 'ask_local_agent']);
@@ -419,6 +466,16 @@ function offeredToolNames(
   return names;
 }
 
+function coworkToolDoc(
+  tool: { name: string; doc: string },
+  options?: { includeLocalLink?: boolean },
+): string {
+  if (tool.name === 'switch_computer' && options?.includeLocalLink === false) {
+    return 'List available computers or switch your active computer mid-task between host, private Linux desktop, or an authorized saved cloud server. params: {"action":"list"} | {"action":"switch","target":"host|private|cloud","connectionId":"optional cloud server id","reason":"why"}';
+  }
+  return tool.doc;
+}
+
 export function coworkToolDocs(
   agent: Pick<CoworkAgent, 'allowShell' | 'allowWrites' | 'allowConfig' | 'chiefOfStaff'>,
   browser: boolean,
@@ -426,7 +483,7 @@ export function coworkToolDocs(
 ): string {
   const offered = offeredToolNames(agent, browser, options);
   return COWORK_TOOLS.filter((t) => offered.has(t.name))
-    .map((t) => `- ${t.name} — ${t.doc}`)
+    .map((t) => `- ${t.name} — ${coworkToolDoc(t, options)}`)
     .join('\n');
 }
 
@@ -464,7 +521,7 @@ export function coworkNativeTools(
   const offered = offeredToolNames(agent, browser, options);
   return COWORK_TOOLS.filter((tool) => offered.has(tool.name)).map((tool) => ({
     name: tool.name,
-    description: tool.doc,
+    description: coworkToolDoc(tool, options),
     parameters: coworkToolSchema(tool.name),
   }));
 }
@@ -715,6 +772,109 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
         output: res.output ?? res.error ?? (res.ok ? 'Done.' : 'Local agent request failed.'),
       };
     }
+    if (tool === 'switch_computer') {
+      if (scope?.isSubAgent) {
+        return { ok: false, output: 'switch_computer is unavailable to sub-agents.' };
+      }
+      const actionRaw = typeof params['action'] === 'string' ? params['action'].trim().toLowerCase() : '';
+      const targetRaw = typeof params['target'] === 'string' ? params['target'].trim().toLowerCase() : '';
+      const action = actionRaw || (targetRaw ? 'switch' : 'list');
+      if (action !== 'list' && action !== 'switch') {
+        return { ok: false, output: 'switch_computer "action" must be "list" or "switch".' };
+      }
+
+      if (action === 'list') {
+        if (scope?.computerSwitch) {
+          const listing = await scope.computerSwitch.list();
+          const lines = listing.computers.map(
+            (c) =>
+              `- [${c.active ? 'ACTIVE' : c.available ? 'available' : 'offline'}] ${c.kind}:${c.id} — ${c.label}${c.detail ? ` (${c.detail})` : ''}`,
+          );
+          return {
+            ok: true,
+            output: `Active computer: ${listing.active.label} (${listing.active.kind}).\nAvailable computers:\n${lines.join('\n') || '(none)'}`,
+          };
+        }
+        const kind: CoworkComputerTargetKind = scope?.activeLocalPc
+          ? 'local_pc'
+          : scope?.agent.useHostComputer
+            ? 'host'
+            : scope?.agent.cloudConnectionId
+              ? 'cloud'
+              : 'private';
+        return {
+          ok: true,
+          output: `Active computer: ${kind}.`,
+        };
+      }
+
+      if (scope?.agent.allowComputerSwitch === false) {
+        return {
+          ok: false,
+          output: 'Computer switching is disabled for this agent. Ask the user to enable "Switch between computers automatically" in Agent Profile.',
+        };
+      }
+      if (!['host', 'private', 'cloud', 'local_pc'].includes(targetRaw)) {
+        return { ok: false, output: 'switch_computer "target" must be one of: host, private, cloud, local_pc.' };
+      }
+      const target = targetRaw as CoworkComputerTargetKind;
+      const connectionId = typeof params['connectionId'] === 'string' && params['connectionId'].trim()
+        ? params['connectionId'].trim()
+        : undefined;
+      const peer = typeof params['peer'] === 'string' && params['peer'].trim()
+        ? params['peer'].trim()
+        : undefined;
+      const reason = typeof params['reason'] === 'string' && params['reason'].trim()
+        ? params['reason'].trim()
+        : undefined;
+
+      if (scope?.computerSwitch) {
+        const res = await scope.computerSwitch.switchTo({
+          target,
+          ...(connectionId ? { connectionId } : {}),
+          ...(peer ? { peer } : {}),
+          ...(reason ? { reason } : {}),
+        });
+        if (!res.ok) return { ok: false, output: res.output };
+        if (res.agent) scope.agent = res.agent;
+        if (res.active?.kind === 'local_pc' && res.active.peerId) {
+          scope.activeLocalPc = {
+            peerId: res.active.peerId,
+            deviceName: res.active.deviceName || res.active.label,
+          };
+        } else {
+          scope.activeLocalPc = undefined;
+        }
+        if (res.active) {
+          scope.onComputerChanged?.(scope.agent, res.active);
+        }
+        return { ok: true, output: res.output };
+      }
+
+      if (!scope?.store) {
+        return { ok: false, output: 'Computer switching is unavailable in this session.' };
+      }
+      if (target === 'local_pc') {
+        return { ok: false, output: 'No linked Local PC switch bridge is available in this session.' };
+      }
+      if (target === 'cloud' && !connectionId) {
+        return { ok: false, output: 'Specify "connectionId" when switching to a cloud server.' };
+      }
+      const saved = scope.store.saveAgent({
+        ...scope.agent,
+        useHostComputer: target === 'host',
+        cloudConnectionId: target === 'cloud' ? connectionId : '',
+      });
+      scope.agent = saved;
+      scope.activeLocalPc = undefined;
+      const active: CoworkActiveComputer = {
+        kind: target,
+        label: target === 'host' ? 'Host Computer' : target === 'cloud' ? `Cloud (${connectionId})` : 'Private Linux Desktop',
+        ...(target === 'cloud' && connectionId ? { connectionId } : {}),
+      };
+      scope.onComputerChanged?.(saved, active);
+      return { ok: true, output: `Switched active computer to ${active.label}.` };
+    }
     // A status poll or a stop acts on a command this host already manages: it
     // starts nothing, so it must not be routed into the private computer (whose
     // own background processes are inspected with computer_process).
@@ -724,6 +884,105 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
     if (scope && !scope.isSubAgent && ['computer_status', 'desktop_screenshot', 'desktop_input'].includes(tool)) {
       const shared = await ctx.sharedBrowserTool?.(tool, params, scope.signal, scope.conversationId);
       if (shared) return shared;
+    }
+    if (scope?.activeLocalPc && scope.localLink && !scope.isSubAgent) {
+      const activePc = scope.activeLocalPc;
+      const pcPath = (typeof params['path'] === 'string' && params['path'])
+        || (typeof params['file'] === 'string' && params['file'])
+        || (typeof params['filePath'] === 'string' && params['filePath'])
+        || '';
+
+      if (tool === 'computer_status') {
+        const res = await scope.localLink.request('status', {}, { peer: activePc.peerId, signal: scope.signal });
+        return {
+          ok: res.ok,
+          output: res.ok
+            ? `Active computer: Linked Local PC "${activePc.deviceName}" (${activePc.peerId}).\n${res.output ?? ''}\nUse switch_computer to switch back to host, private, or cloud anytime.`
+            : res.error ?? res.output ?? `Local PC "${activePc.deviceName}" is unavailable.`,
+        };
+      }
+      if (tool === 'list_files' || tool === 'read_file' || tool === 'search_files') {
+        const forwarded = { ...params, ...(pcPath ? { path: pcPath } : {}) };
+        const res = await scope.localLink.request(tool, forwarded, {
+          peer: activePc.peerId,
+          fromAgent: scope.agent.name,
+          signal: scope.signal,
+        });
+        return { ok: res.ok, output: res.output ?? res.error ?? (res.ok ? 'Done.' : `${tool} failed on ${activePc.deviceName}.`) };
+      }
+      if (tool === 'write_file') {
+        if (!perms.allowWrites) return blocked(tool);
+        const forwarded = { ...params, ...(pcPath ? { path: pcPath } : {}) };
+        const res = await scope.localLink.request('write_file', forwarded, {
+          peer: activePc.peerId,
+          fromAgent: scope.agent.name,
+          signal: scope.signal,
+        });
+        return { ok: res.ok, output: res.output ?? res.error ?? (res.ok ? 'Done.' : `write_file failed on ${activePc.deviceName}.`) };
+      }
+      if (tool === 'apply_edit') {
+        return {
+          ok: false,
+          output: `apply_edit is not available directly on linked Local PC "${activePc.deviceName}". Use read_file followed by write_file, or switch_computer back to host/private.`,
+        };
+      }
+      if (tool === 'run_command') {
+        if (!perms.allowShell) return blocked(tool);
+        const res = await scope.localLink.request('run_command', params, {
+          peer: activePc.peerId,
+          fromAgent: scope.agent.name,
+          signal: scope.signal,
+        });
+        return { ok: res.ok, output: res.output ?? res.error ?? (res.ok ? 'Done.' : `run_command failed on ${activePc.deviceName}.`) };
+      }
+      if (tool === 'share_file') {
+        if (!perms.allowWrites) return blocked(tool);
+        const res = await scope.localLink.request('pull_file', { path: pcPath }, {
+          peer: activePc.peerId,
+          fromAgent: scope.agent.name,
+          signal: scope.signal,
+        });
+        if (res.ok && typeof res.data?.['dataBase64'] === 'string') {
+          const name = typeof res.data['name'] === 'string' && res.data['name'] ? res.data['name'] : path.basename(pcPath) || 'local-file';
+          const mime = typeof res.data['mime'] === 'string' ? res.data['mime'] : undefined;
+          const size = typeof res.data['size'] === 'number' ? res.data['size'] : undefined;
+          if (scope.conversationId) {
+            const artifact = scope.store.addArtifact({
+              conversationId: scope.conversationId,
+              agentId: scope.agent.id,
+              name,
+              ...(mime ? { mime } : {}),
+              dataBase64: res.data['dataBase64'],
+            });
+            (scope.artifactIds ??= []).push(artifact.id);
+            return {
+              ok: true,
+              output: `Shared ${name}${size !== undefined ? ` (${size} bytes)` : ''} from ${activePc.deviceName} as artifact ${artifact.id}.`,
+            };
+          }
+          return { ok: true, output: `Pulled ${name}${size !== undefined ? ` (${size} bytes)` : ''} from ${activePc.deviceName}.` };
+        }
+        return { ok: res.ok, output: res.output ?? res.error ?? `share_file failed on ${activePc.deviceName}.` };
+      }
+      if (tool === 'desktop_screenshot' || tool === 'desktop_input') {
+        if (!ctx.hostDesktop?.supported) {
+          return {
+            ok: false,
+            output: `Screen control is unavailable or disabled on linked Local PC "${activePc.deviceName}". Ask the user to enable "Live screen, mouse & keyboard" in Settings -> Local PC Link.`,
+          };
+        }
+        if (!ctx.hostDesktop.enabled) {
+          return {
+            ok: false,
+            output: 'Laptop computer control is turned off in Settings. Ask the user to enable "Allow agents to control my computer" in Settings.',
+          };
+        }
+        ctx.onComputerLocation?.('host');
+        if (tool === 'desktop_screenshot') {
+          return await ctx.hostDesktop.agentScreenshot(scope.agent.id, params, scope.signal, scope.agent.name);
+        }
+        return await ctx.hostDesktop.agentInput(scope.agent.id, scope.agent.name, params, scope.signal);
+      }
     }
     if (tool === 'vault_fill') {
       const prepared = prepareVaultFillEntries(params);

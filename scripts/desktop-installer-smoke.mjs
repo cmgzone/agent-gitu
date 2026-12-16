@@ -1,6 +1,7 @@
 import { _electron } from 'playwright';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, existsSync, readFileSync, writeFileSync, createReadStream } from 'node:fs';
+import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +21,27 @@ const registered = execFileSync(
 if (registered.trim()) throw new Error('Refusing to change an existing Agent Gitu desktop installation.');
 const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
 const installer = path.resolve('release', `Agent-Gitu-Setup-${version}.exe`);
+const serverArchiveName = `agent-gitu-${version}-win32-x64.tar.gz`;
+const serverArchivePath = path.resolve('.release', serverArchiveName);
+const serverShaPath = path.resolve('.release', `${serverArchiveName}.sha256`);
+if (!existsSync(serverArchivePath) || !existsSync(serverShaPath)) {
+  execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'package:cli'], { stdio: 'inherit' });
+}
+const archiveServer = createServer((req, res) => {
+  if (req.url === `/${serverArchiveName}`) {
+    res.writeHead(200, { 'content-type': 'application/gzip' });
+    createReadStream(serverArchivePath).pipe(res);
+    return;
+  }
+  if (req.url === `/${serverArchiveName}.sha256`) {
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+    createReadStream(serverShaPath).pipe(res);
+    return;
+  }
+  res.writeHead(404).end();
+});
+await new Promise((resolve) => archiveServer.listen(0, '127.0.0.1', resolve));
+const archivePort = archiveServer.address().port;
 const root = mkdtempSync(path.join(os.tmpdir(), 'gitu-desktop-ci-')),
   installed = path.join(root, 'Application'),
   data = path.join(root, 'OwnerData'),
@@ -28,6 +50,9 @@ const root = mkdtempSync(path.join(os.tmpdir(), 'gitu-desktop-ci-')),
 for (const directory of [data, profile, temporary, path.join(profile, 'AppData', 'Roaming'), path.join(profile, 'AppData', 'Local')]) mkdirSync(directory, { recursive: true });
 const env = {
   ...process.env,
+  AGENT_GITU_DESKTOP_MODE: 'local',
+  AGENT_GITU_SERVER_ARCHIVE_URL: `http://127.0.0.1:${archivePort}/${serverArchiveName}`,
+  AGENT_GITU_SERVER_SHA256_URL: `http://127.0.0.1:${archivePort}/${serverArchiveName}.sha256`,
   AGENT_GITU_HOME: data,
   HERMES_HOME: data,
   HERMES_UI_PORT: '0',
@@ -51,7 +76,7 @@ let electron;
 try {
   electron = await _electron.launch({ executablePath: executable, env, cwd: data, timeout: 60000 });
   let runtimeUrl;
-  const deadline = Date.now() + 60000;
+  const deadline = Date.now() + 180000;
   while (Date.now() < deadline) {
     runtimeUrl = await electron.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()
@@ -97,4 +122,5 @@ try {
   console.log('Windows installer, isolated desktop startup, tray close/reopen, explicit Quit and data-preserving update/uninstall passed.');
 } finally {
   if (electron) await electron.close();
+  await new Promise((resolve) => archiveServer.close(resolve));
 }

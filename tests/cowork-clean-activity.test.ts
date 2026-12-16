@@ -1,8 +1,12 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { createContext, Script } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { COWORK_CLEAN_ACTIVITY_CSS, COWORK_CLEAN_ACTIVITY_JS } from '../src/server/ui-cowork-activity.js';
 import { COWORK_JS } from '../src/server/ui-cowork.js';
 import { summarizeParams } from '../src/util.js';
+
+const AVATAR_SCRIPT = readFileSync(path.resolve('src/server/ui-assets/scripts/agent-avatar.js'), 'utf8');
 
 function activity(withWorkingBubble = false) {
   const state = { busy: true, progresses: [] as Record<string, unknown>[], requests: [] as Record<string, unknown>[], workHistory: [] as unknown[] };
@@ -477,5 +481,114 @@ describe('Cowork clean activity', () => {
     context.cwRenderCleanActivity();
     expect(workingAvatar.hidden).toBe(true);
     expect(workingAvatarImg.hidden).toBe(true);
+  });
+
+  it('animates the live response row character with speak movement when replying and matches distinct tool moves', () => {
+    const esc = (v: unknown) => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+    const makeAvatar = (attrs: Record<string, string> = {}) => ({
+      hidden: false,
+      attributes: { ...attrs },
+      getAttribute(k: string) { return this.attributes[k] ?? null; },
+      setAttribute(k: string, v: string) { this.attributes[k] = String(v); },
+      removeAttribute(k: string) { delete this.attributes[k]; },
+      playMove: vi.fn(),
+      stopMove: vi.fn(),
+    });
+    const workingAvatar = makeAvatar({ shape: 'blob', accent: '#60a5fa', expression: 'thinking' });
+    const liveAvatar = makeAvatar({ shape: 'cloud', accent: '#3fd68f', expression: 'idle' });
+    const liveRow = {
+      hidden: true,
+      querySelector: (sel: string) => (sel === 'agent-avatar' ? liveAvatar : null),
+    };
+    const progressText = {
+      hidden: true,
+      innerHTML: '',
+      _replyText: '',
+      closest: (sel: string) => (sel === '.cw-live-row' ? liveRow : null),
+    };
+    const activityDot = { className: 'cw-progress-activity', _phase: '' };
+    const activityText = { textContent: '' };
+    const liveEl: any = {
+      hidden: true,
+      innerHTML: '',
+      _progressKey: null as string | null,
+      querySelectorAll(sel: string) {
+        if (sel === '.cw-progress-text') return [progressText];
+        if (sel === '.cw-progress-activity .wtext') return [activityText];
+        if (sel === '.cw-progress-activity') return [activityDot];
+        if (sel === '.cw-progress-activity .cw-tool-ico') return [{ innerHTML: '', _ico: '' }];
+        if (sel === '.cw-live-bubble') return [{ classList: { toggle: vi.fn() } }];
+        if (sel === '.reasoning-stream') return [];
+        if (sel === 'agent-avatar') return [liveAvatar];
+        return [];
+      },
+    };
+    const state: any = {
+      active: 'g1',
+      activeThreadId: 'main',
+      busy: true,
+      agents: [{ id: 'forge', name: 'Forge', avatar: { shape: 'dot-hexa', color: '#3fd68f' } }],
+      progresses: [],
+      requests: [],
+      workHistory: [],
+      subAgents: { nodes: [] },
+    };
+    const elements: Record<string, any> = {
+      cwCleanActivity: { hidden: true },
+      cwCleanStatus: { hidden: true },
+      cwCleanIcon: { hidden: true, innerHTML: '' },
+      cwCleanLabel: { textContent: '' },
+      cwWorkingBubble: { hidden: true },
+      cwWorkingAvatar: workingAvatar,
+      cwWorkingAvatarImg: { hidden: true, getAttribute: () => '', setAttribute: vi.fn() },
+      cwWorkingIcon: { hidden: true, innerHTML: '' },
+      cwWorkingLabel: { textContent: '' },
+      cwWorkingLead: { hidden: true, innerHTML: '', _cwSig: '' },
+      cwWorkingStage: { hidden: true, innerHTML: '', _cwSig: '' },
+      cwWorkingElapsed: { hidden: true, textContent: '' },
+      cwTeamStrip: { hidden: true, innerHTML: '', _cwSig: '', onclick: null },
+      cwWorkReceipt: { hidden: true, innerHTML: '', _cwSig: '', onclick: null },
+      cwMsgs: { scrollHeight: 100, scrollTop: 100, clientHeight: 100 },
+      cwLive: liveEl,
+    };
+    const context = createContext({
+      window: { addEventListener() {} },
+      document: { addEventListener() {}, querySelectorAll: () => [] },
+      S: { cw: state },
+      esc,
+      URL,
+      renderReasoningStream: vi.fn(),
+      chatBubbleEntrance: vi.fn(),
+      cwRenderComputerActivity: vi.fn(),
+      cwCaptureScroll: () => ({}),
+      cwRestoreScroll: vi.fn(),
+      cwSyncSubagentOrbs: vi.fn(),
+      cwSubagentGroups: () => [],
+      cwBody: (t: string) => t,
+      $: (id: string) => elements[id] || null,
+    });
+    new Script(AVATAR_SCRIPT).runInContext(context);
+    new Script(COWORK_JS).runInContext(context);
+    new Script(COWORK_CLEAN_ACTIVITY_JS).runInContext(context);
+
+    state.progresses = [{ agentId: 'forge', agentName: 'Forge', tool: 'read_file', detail: 'read src/index.ts' }];
+    context.cwRenderCleanActivity();
+    expect(workingAvatar.playMove).toHaveBeenLastCalledWith('read', true);
+    expect(workingAvatar.getAttribute('expression')).toBe('focused');
+
+    // Once streamed reply text arrives, #cwWorkingBubble steps aside and .cw-live-row keeps Forge animating as speaking.
+    state.progresses = [{ agentId: 'forge', agentName: 'Forge', phase: 'responding', text: 'Here is what I found.' }];
+    context.cwRenderProgress();
+    expect(workingAvatar.hidden).toBe(true);
+    expect(liveRow.hidden).toBe(false);
+    expect(liveAvatar.getAttribute('expression')).toBe('speaking');
+    expect(liveAvatar.getAttribute('data-action')).toBe('responding');
+    expect(liveAvatar.playMove).toHaveBeenLastCalledWith('speak', true);
+
+    // Clearing busy resets the live avatar move cleanly.
+    state.busy = false;
+    state.progresses = [];
+    context.cwRenderProgress();
+    expect(liveAvatar.stopMove).toHaveBeenCalled();
   });
 });

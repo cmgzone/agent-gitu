@@ -397,6 +397,7 @@ export class LocalLinkClient {
     allowCommands?: unknown;
     allowOpenUrl?: unknown;
     allowAgentChat?: unknown;
+    allowScreenControl?: unknown;
     allowedFolders?: unknown;
   }): LocalLinkClientStatus {
     if (!this.config) {
@@ -416,6 +417,7 @@ export class LocalLinkClient {
       ...(typeof patch.allowCommands === 'boolean' ? { allowCommands: patch.allowCommands } : {}),
       ...(typeof patch.allowOpenUrl === 'boolean' ? { allowOpenUrl: patch.allowOpenUrl } : {}),
       ...(typeof patch.allowAgentChat === 'boolean' ? { allowAgentChat: patch.allowAgentChat } : {}),
+      ...(typeof patch.allowScreenControl === 'boolean' ? { allowScreenControl: patch.allowScreenControl } : {}),
       ...(patch.allowedFolders !== undefined ? { allowedFolders: patch.allowedFolders } : {}),
     });
     this.saveConfig();

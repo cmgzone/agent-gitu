@@ -48,8 +48,12 @@
     // one has settled. Do not split an in-flight parallel batch.
     if (sess && toolActivityBoundary(text)) sealToolActivityGroup(sess);
     if (text.indexOf('think') === 0 || text.indexOf('plan ') === 0 || text.indexOf('activity reasoning') === 0) mascotState('thinking');
-    else if (text.indexOf('activity content') === 0 || text.indexOf('activity tool') === 0) mascotState('thinking');
+    else if (text.indexOf('activity content') === 0) mascotState('speaking');
+    else if (text.indexOf('activity tool') === 0) mascotState('thinking');
     else if (text.indexOf('run write') === 0 || text.indexOf('run edit') === 0) mascotState('coding');
+    else if (text.indexOf('run read') === 0) mascotState('reading');
+    else if (text.indexOf('run search') === 0 || text.indexOf('run list') === 0) mascotState('searching');
+    else if (text.indexOf('run browse') === 0 || text.indexOf('run fetch') === 0) mascotState('browsing');
     else if (text.indexOf('run $') === 0 || text.indexOf('run ') === 0) mascotState('testing');
     else if (text.indexOf('evidence') === 0 && text.indexOf('PASS') >= 0) mascotState('celebrate');
     else if (text.indexOf('blocked') === 0 || text.indexOf('denied') === 0) mascotState('shield');
@@ -90,7 +94,7 @@
     if (text.indexOf('tdelta ') === 0 || text.indexOf('thought ') === 0) {
       var chunk = text.indexOf('tdelta ') === 0 ? text.slice(7) : text.slice(8);
       if (sess && sess.chatish) {
-        setWorking(null);
+        if (!sess.replaying) setWorking('Responding…');
         if (!sess.nodes.abubble) {
           var ab = document.createElement('div');
           ab.className = 'abubble';
@@ -138,6 +142,9 @@
         sess.nodes.thought = t;
         followActiveToolActivity(stream, sess);
       }
+      if (!sess.replaying && text.indexOf('tdelta ') === 0 && !JSON_LEAK_RE.test(chunk)) {
+        setWorking('Responding…');
+      }
       var sink = sess.nodes.thought.querySelector('.exec-pre') || sess.nodes.thought.querySelector('.txt');
       queueStreamText(sink, chunk, sess.replaying);
       return;
@@ -168,6 +175,7 @@
       // the same duplicate in either delivery order.
       if (sess.session && reportRepeatsReply(sess.session.report, prose)) clearRenderedReport(runId);
       if (sess && sess.chatish) {
+        if (!sess.replaying) setWorking(null);
         if (sess.nodes.abubble) {
           var finalText = sess.nodes.abubble.querySelector('.txt');
           flushStreamText(finalText);
@@ -207,7 +215,7 @@
     }
     if (text.indexOf('activity reasoning') === 0) { setWorking('Reasoning…'); return; }
     if (text.indexOf('activity content') === 0) {
-      if (!sess || !sess.chatish) setWorking('Responding…');
+      setWorking('Responding…');
       return;
     }
     if (text.indexOf('activity tool') === 0) {

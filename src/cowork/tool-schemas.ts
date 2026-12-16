@@ -173,6 +173,15 @@ const schemas: Record<string, { fields: Fields; required?: string[] }> = {
     required: ['action'],
   },
   ask_local_agent: { fields: { prompt: text, peer: text, agent: text }, required: ['prompt'] },
+  switch_computer: {
+    fields: {
+      action: { type: 'string', enum: ['list', 'switch'] },
+      target: { type: 'string', enum: ['host', 'private', 'cloud', 'local_pc'] },
+      connectionId: text,
+      peer: text,
+      reason: text,
+    },
+  },
 };
 
 export function coworkToolSchema(name: string): Record<string, unknown> {

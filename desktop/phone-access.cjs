@@ -34,9 +34,12 @@ function phoneAddresses(port, interfaces = os.networkInterfaces()) {
   return [...addresses];
 }
 
-function registerPhoneAccess(contents, origin, status, allow) {
+function registerPhoneAccess(contents, originOrPredicate, status, allow) {
+  const isTrusted = typeof originOrPredicate === 'function'
+    ? originOrPredicate
+    : (origin) => Boolean(originOrPredicate) && origin === originOrPredicate;
   const trusted = event => {
-    try { return !contents.isDestroyed() && event.senderFrame === contents.mainFrame && new URL(event.senderFrame.url).origin === origin; }
+    try { return !contents.isDestroyed() && event.senderFrame === contents.mainFrame && isTrusted(new URL(event.senderFrame.url).origin); }
     catch { return false; }
   };
   contents.ipc.handle('gitu:phone-access', event => trusted(event) ? status() : undefined);

@@ -29,6 +29,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Package standalone local server archive
+        run: npm run package:cli
       - name: Build Windows installers
         if: matrix.platform == 'windows'
         run: npx electron-builder --win --publish never
@@ -44,6 +46,8 @@ jobs:
             release/*.sha256
             release/*.AppImage
             release/*.deb
+            .release/*.tar.gz
+            .release/*.tar.gz.sha256
           if-no-files-found: error
 
   publish:

@@ -27,7 +27,7 @@ describe('desktop app sign-in', () => {
       require: () => ({ contextBridge: { exposeInMainWorld: (_name: string, value: typeof exposed) => { exposed = value; } }, ipcRenderer: { invoke } }),
       window: { addEventListener: vi.fn() },
     }));
-    expect(Object.keys(exposed)).toEqual(['openProjectFolder','openAppSignIn','openAuthBrowser','phoneAccess','allowPhoneAccess','cloudAgent']);
+    expect(Object.keys(exposed)).toEqual(['openProjectFolder','openAppSignIn','openAuthBrowser','phoneAccess','allowPhoneAccess','cloudAgent','localPc','dock','hostHud']);
     expect(await exposed.openAppSignIn('https://connect.composio.dev/link')).toBe(true);
     expect(invoke).toHaveBeenCalledWith('gitu:open-app-sign-in', 'https://connect.composio.dev/link');
     expect(await exposed.openAuthBrowser('http://127.0.0.1:8344/auth/pikrouter/start')).toBe(true);

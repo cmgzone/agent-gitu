@@ -546,12 +546,23 @@ function createDockManager(options = {}) {
     );
     const isWorking = hostWorking || Boolean(activityState.busySet && activityState.busySet.has(id));
     const isWaiting = !isWorking && Boolean(activityState.waitingSet && activityState.waitingSet.has(id));
+    const serverActivity = activityState.agentActivities && typeof activityState.agentActivities === 'object'
+      ? activityState.agentActivities[id]
+      : null;
+    const activityMeta = hostWorking
+      ? { tool: 'desktop_input', phase: 'working', text: hostDesktopStatus.lastAction?.summary || 'Controlling laptop' }
+      : isWorking
+        ? (serverActivity || { phase: 'thinking', text: 'Working…' })
+        : isWaiting
+          ? (serverActivity || { waiting: true, text: 'Waiting for you' })
+          : null;
     return {
       id,
       name: String(agent.name || 'Agent'),
       tagline: String(agent.tagline || ''),
       chiefOfStaff: Boolean(agent.chiefOfStaff),
       activity: isWorking ? 'working' : isWaiting ? 'waiting' : 'ready',
+      activityMeta,
       avatar: {
         shape,
         color,
@@ -580,8 +591,10 @@ function createDockManager(options = {}) {
     const rawAgents = Array.isArray(res.data?.agents) ? res.data.agents : [];
     const busySet = new Set(Array.isArray(res.data?.busyAgentIds) ? res.data.busyAgentIds.map(String) : []);
     const waitingSet = new Set(Array.isArray(res.data?.waitingAgentIds) ? res.data.waitingAgentIds.map(String) : []);
+    const agentActivities = res.data?.agentActivities && typeof res.data.agentActivities === 'object' ? res.data.agentActivities : {};
+    const codingActivity = res.data?.codingActivity && typeof res.data.codingActivity === 'object' ? res.data.codingActivity : null;
     cachedCodingActive = Boolean(res.data?.codingActive);
-    cachedAgents = await Promise.all(rawAgents.map((a, idx) => decorateAgent(a, idx, rawAgents, { busySet, waitingSet })));
+    cachedAgents = await Promise.all(rawAgents.map((a, idx) => decorateAgent(a, idx, rawAgents, { busySet, waitingSet, agentActivities })));
     const p = readPrefs();
     const pinnedIds = p.pinnedAgentIds === null
       ? cachedAgents.slice(0, 5).map((a) => a.id)
@@ -604,6 +617,7 @@ function createDockManager(options = {}) {
       origin: getActiveOrigin(),
       hostDesktop: hostDesktopStatus,
       codingActive: cachedCodingActive,
+      codingActivity,
       codingCharacter: CODING_CHARACTER,
       codingSprite: resolveSpriteDataUrl(assetsDir, CODING_CHARACTER.character, spriteCache),
       space: cachedSpace,
@@ -639,6 +653,7 @@ function createDockManager(options = {}) {
       target: activeChatTarget,
       hostDesktop: hostDesktopStatus,
       codingActive: cachedCodingActive,
+      codingActivity,
       codingCharacter: CODING_CHARACTER,
       space: cachedSpace,
       spaces: cachedSpaces,

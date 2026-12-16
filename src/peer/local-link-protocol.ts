@@ -13,7 +13,15 @@ export type LocalLinkAction =
   | 'drop_file'
   | 'open_url'
   | 'run_command'
-  | 'ask_local_agent';
+  | 'ask_local_agent'
+  | 'desktop_ping'
+  | 'desktop_capture'
+  | 'desktop_list_windows'
+  | 'desktop_focus_window'
+  | 'desktop_ui_tree'
+  | 'desktop_click_element'
+  | 'desktop_input'
+  | 'desktop_cursor';
 
 export interface LocalLinkPolicy {
   allowReadFiles: boolean;
@@ -21,6 +29,7 @@ export interface LocalLinkPolicy {
   allowCommands: boolean;
   allowOpenUrl: boolean;
   allowAgentChat: boolean;
+  allowScreenControl: boolean;
   allowedFolders: string[];
 }
 
@@ -30,6 +39,7 @@ export const DEFAULT_LOCAL_LINK_POLICY: LocalLinkPolicy = {
   allowCommands: false,
   allowOpenUrl: true,
   allowAgentChat: true,
+  allowScreenControl: false,
   allowedFolders: [],
 };
 
@@ -51,6 +61,7 @@ export interface LocalLinkPeerStatus {
   policy?: LocalLinkPolicy;
   sharedFolders?: string[];
   agents?: LocalLinkAgentSummary[];
+  screenControlSupported?: boolean;
 }
 
 export interface LocalLinkClientStatus {
@@ -122,6 +133,7 @@ export type LocalLinkClientFrame =
       policy: LocalLinkPolicy;
       sharedFolders: string[];
       agents: LocalLinkAgentSummary[];
+      screenControlSupported?: boolean;
     }
   | {
       type: 'pong';
@@ -164,6 +176,8 @@ export function normalizeLocalLinkPolicy(raw: unknown): LocalLinkPolicy {
       typeof obj['allowOpenUrl'] === 'boolean' ? obj['allowOpenUrl'] : DEFAULT_LOCAL_LINK_POLICY.allowOpenUrl,
     allowAgentChat:
       typeof obj['allowAgentChat'] === 'boolean' ? obj['allowAgentChat'] : DEFAULT_LOCAL_LINK_POLICY.allowAgentChat,
+    allowScreenControl:
+      typeof obj['allowScreenControl'] === 'boolean' ? obj['allowScreenControl'] : DEFAULT_LOCAL_LINK_POLICY.allowScreenControl,
     allowedFolders,
   };
 }

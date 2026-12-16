@@ -5,10 +5,14 @@
   if (!avatar) return;
   var nameEl = document.getElementById('mascotName');
   var MODES = {
-    thinking: ['thinking', 'wobble'],
-    coding: ['thinking', 'bounce'],
-    testing: ['thinking', 'shake'],
-    celebrate: ['happy', 'spin'],
+    thinking: ['thinking', 'ponder'],
+    speaking: ['speaking', 'speak'],
+    reading: ['focused', 'read'],
+    searching: ['focused', 'search'],
+    coding: ['focused', 'type'],
+    testing: ['focused', 'run'],
+    browsing: ['focused', 'orbit'],
+    celebrate: ['happy', 'celebrate'],
     shield: ['surprised', 'nod'],
     shoot: ['surprised', 'shake'],
     walk: ['idle', 'bounce'],

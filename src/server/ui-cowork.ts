@@ -3974,7 +3974,15 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     cwSubagentGroups().forEach(function (group) { group.nodes.forEach(function (node) { workerIds.add(node.id); }); });
     ps = ps.filter(function (progress) { return !workerIds.has(progress.agentId); });
     live.hidden = ps.length === 0;
-    if (!ps.length) { live.innerHTML = ''; live._progressKey = null; cwRestoreScroll(wrap, scroll); return; }
+    if (!ps.length) {
+      if (typeof live.querySelectorAll === 'function') {
+        live.querySelectorAll('agent-avatar').forEach(function (av) {
+          if (typeof driveAgentAvatar === 'function') driveAgentAvatar(av, '', false, { keepVisible: true });
+          else if (typeof av.stopMove === 'function') av.stopMove();
+        });
+      }
+      live.innerHTML = ''; live._progressKey = null; cwRestoreScroll(wrap, scroll); return;
+    }
     // Keep the avatar nodes alive across deltas so their animation never restarts.
     function resolveLiveAgent(p) {
       return cwAgentById(p.agentId) || (p.agentName ? ((cw.agents || []).find(function (m) { return m && m.name === p.agentName; }) || { id: p.agentId || '', name: p.agentName }) : null);
@@ -4018,7 +4026,27 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       }
       texts[i].hidden = !text;
       var row = texts[i].closest && texts[i].closest('.cw-live-row');
-      if (row) { var arriving=row.hidden&&text; row.hidden=!text; if(arriving)chatBubbleEntrance(row); }
+      if (row) {
+        var arriving=row.hidden&&text;
+        row.hidden=!text;
+        if(arriving)chatBubbleEntrance(row);
+        var liveAvatar = typeof row.querySelector === 'function' ? row.querySelector('agent-avatar') : null;
+        if (liveAvatar && typeof driveAgentAvatar === 'function') {
+          if (liveAvatar.getAttribute && liveAvatar.getAttribute('track-cursor') !== 'false') {
+            liveAvatar.setAttribute('track-cursor', 'false');
+          }
+          driveAgentAvatar(liveAvatar, {
+            phase: p.tool ? 'working' : (text ? 'responding' : phase),
+            tool: p.tool,
+            detail: p.detail,
+            webUrl: p.webUrl,
+            mcpServer: p.mcpServer,
+            appService: p.appService,
+            toolOk: p.toolOk,
+            text: text && !p.tool ? 'Responding…' : label,
+          }, Boolean(text), { keepVisible: true });
+        }
+      }
     });
     cwRestoreScroll(wrap, scroll);
   }
@@ -5270,7 +5298,35 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     document.querySelectorAll('[data-cw-avatar]').forEach(function (node) {
       var id = node.getAttribute('data-cw-avatar');
       var member = cwAgentById(id);
-      node.classList.toggle('working', Boolean(cw.busy && member && (cw.working === member.name || (cw.progresses || []).some(function (p) { return p.agentId === id; }))));
+      var psList = cw.progresses || (cw.progress ? [cw.progress] : []);
+      var matchingProg = member ? psList.find(function (p) { return p && (p.agentId === id || p.agentName === member.name); }) : null;
+      var isWork = Boolean(cw.busy && member && (matchingProg || cw.working === member.name));
+      var hasOpenReq = Boolean(member && (cw.requests || []).some(function (r) { return r && r.status === 'open' && (!r.agentId || r.agentId === id); }));
+      node.classList.toggle('working', isWork);
+      if (node.closest && node.closest('#cwLive')) return;
+      var av = typeof node.querySelector === 'function' ? node.querySelector('agent-avatar') : null;
+      if (av && typeof driveAgentAvatar === 'function') {
+        if (isWork) {
+          var visReply = matchingProg && typeof cwVisibleReply === 'function' ? cwVisibleReply(matchingProg.text) : '';
+          var isStreamReply = Boolean(visReply && !/^(?:Continuing automatically \(checkpoint \d+\)|Working(?:\u2026|\.\.\.)$)/.test(visReply));
+          if (av.getAttribute && av.getAttribute('track-cursor') !== 'false') av.setAttribute('track-cursor', 'false');
+          driveAgentAvatar(av, matchingProg ? {
+            phase: matchingProg.tool ? 'working' : (isStreamReply ? 'responding' : (matchingProg.phase || 'thinking')),
+            tool: matchingProg.tool,
+            detail: matchingProg.detail,
+            webUrl: matchingProg.webUrl,
+            mcpServer: matchingProg.mcpServer,
+            appService: matchingProg.appService,
+            toolOk: matchingProg.toolOk,
+            text: isStreamReply && !matchingProg.tool ? 'Responding…' : cwActivityLabel(matchingProg),
+          } : 'Thinking…', true, { keepVisible: true });
+        } else if (hasOpenReq) {
+          if (av.getAttribute && av.getAttribute('track-cursor') !== 'false') av.setAttribute('track-cursor', 'false');
+          driveAgentAvatar(av, { waiting: true, text: 'Waiting for your answers…' }, true, { keepVisible: true });
+        } else {
+          driveAgentAvatar(av, '', false, { keepVisible: true });
+        }
+      }
     });
     document.querySelectorAll('[data-quick-agent]').forEach(function (btn) {
       var qid = btn.getAttribute('data-quick-agent');

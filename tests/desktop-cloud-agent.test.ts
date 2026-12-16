@@ -222,6 +222,21 @@ describe('desktop cloud-agent manager', () => {
       expect(paystackBuy.ok).toBe(true);
       expect(paystackBuy.pendingPayment).toBe(true);
       expect(externals).toEqual(['https://checkout.paystack.com/abc']);
+
+      expect(mgr.getModePreference()).toMatchObject({
+        lastMode: 'local',
+        chosenMode: 'local',
+        rememberChoice: false,
+      });
+      expect(mgr.setModePreference({ chosenMode: 'cloud', rememberChoice: true })).toEqual({
+        ok: true,
+        chosenMode: 'cloud',
+        rememberChoice: true,
+      });
+      expect(mgr.getModePreference()).toMatchObject({
+        chosenMode: 'cloud',
+        rememberChoice: true,
+      });
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -270,5 +285,47 @@ describe('desktop cloud-agent manager', () => {
     expect(mainSrc).toContain('const desktopCloudBridge = getDesktopCloudBridge();');
     expect(settingsSrc).toContain('{getDesktopCloudBridge() ? (');
     expect(new Script('1 + 1').runInContext(createContext({}))).toBe(2);
+  });
+
+  it('invokes onCloudConnected when connecting Cloud and onSwitchToLocalRequested when local server is not started', async () => {
+    const onCloudConnected = vi.fn(async () => {});
+    const onSwitchToLocalRequested = vi.fn(async () => ({ ok: true, mode: 'local' }));
+    const mockFetch = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith('/access')) {
+        return new Response(
+          JSON.stringify({ ok: true, vpsId: 'vps_1', name: 'Cloud1', status: 'ACTIVE', agentUrl: 'https://cloud1.gitu.app' }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+    const sessionFetch = vi.fn(async (input: string | URL) => {
+      if (String(input).endsWith('/api/auth/status')) {
+        return new Response(JSON.stringify({ authenticated: true }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+    const mgr = createCloudAgentManager({
+      getLocalOrigin: () => '',
+      getPikpamToken: async () => 'tok_123',
+      getSessionFetch: () => sessionFetch as unknown as typeof fetch,
+      fetchImpl: mockFetch as unknown as typeof fetch,
+      onCloudConnected,
+      onSwitchToLocalRequested,
+    });
+
+    const conn = await mgr.connectCloud('vps_1');
+    expect(conn.ok).toBe(true);
+    expect(onCloudConnected).toHaveBeenCalledOnce();
+    expect(onCloudConnected.mock.calls[0]?.[0]).toMatchObject({
+      mode: 'cloud',
+      vpsId: 'vps_1',
+      origin: 'https://cloud1.gitu.app',
+    });
+
+    const switched = await mgr.switchToLocal();
+    expect(switched).toEqual({ ok: true, mode: 'local' });
+    expect(onSwitchToLocalRequested).toHaveBeenCalledOnce();
   });
 });

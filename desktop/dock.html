@@ -403,6 +403,7 @@
     target: { mode: 'chat', agentId: '' },
     hostDesktop: null,
     codingActive: false,
+    codingActivity: null,
     codingCharacter: { character: 'orb', silhouette: 'blob', color: '#60a5fa' },
     codingSprite: '',
     space: null,
@@ -558,11 +559,14 @@
       btn.title = (ag.tagline ? `${ag.name} — ${ag.tagline}` : ag.name) + statusSuffix;
 
       const meta = characterMeta(ag.avatar);
+      const act = (isWorking || isWaiting) && typeof resolveAgentAvatarAction === 'function'
+        ? resolveAgentAvatarAction(ag.activityMeta || (isWaiting ? { waiting: true } : { phase: 'thinking' }))
+        : { expression: isWorking ? 'thinking' : isWaiting ? 'surprised' : 'idle', move: isWorking ? 'ponder' : isWaiting ? 'nod' : null };
       applySlotAvatar(btn, {
         ...meta,
         alt: ag.name,
-        expression: isWorking ? 'thinking' : isWaiting ? 'surprised' : 'idle',
-        move: isWorking ? 'wobble' : null,
+        expression: act.expression,
+        move: act.move,
         dotClass: 'dot',
       });
       btn.onclick = () => {
@@ -587,14 +591,17 @@
       codeBtn.className = 'slot' + (isActive ? ' active' : '') + (codingBusy ? ' working' : '');
       codeBtn.title = codingBusy ? 'Coding Agent — running task in workspace' : 'Coding Agent — quick coding chat';
       const cc = state.codingCharacter || { character: 'orb', silhouette: 'blob', color: '#60a5fa' };
+      const codingAct = codingBusy && typeof resolveAgentAvatarAction === 'function'
+        ? resolveAgentAvatarAction(state.codingActivity || { phase: 'thinking' })
+        : { expression: codingBusy ? 'thinking' : 'idle', move: codingBusy ? 'ponder' : null };
       applySlotAvatar(codeBtn, {
         charName: cc.character || 'orb',
         silhouette: cc.silhouette || 'blob',
         color: cc.color || '#60a5fa',
         customImageUrl: '',
         alt: 'Coding Agent',
-        expression: codingBusy ? 'thinking' : 'idle',
-        move: codingBusy ? 'wobble' : null,
+        expression: codingAct.expression,
+        move: codingAct.move,
         badgeHtml: '&lt;/&gt;',
       });
       codeBtn.onclick = () => {

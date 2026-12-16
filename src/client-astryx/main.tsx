@@ -9,12 +9,14 @@ import {createRoot} from 'react-dom/client';
 import {defaultThemeSlug, themes} from '../astryx-themes';
 import {
   getDesktopCloudBridge,
+  getDesktopLocalPcBridge,
   getHostBridge,
   readDomThemeMode,
   type AppSkill,
   type CloudServer,
   type CoworkAgent,
   type DesktopCloudState,
+  type DesktopLocalPcStatus,
 } from './bridge';
 import {AgentProfileView} from './views/AgentProfileView';
 import {AgentSwitcherDialog} from './views/AgentSwitcherDialog';
@@ -73,9 +75,11 @@ function AstryxApp() {
   const [skills, setSkills] = useState<AppSkill[]>([]);
   const [cloudServers, setCloudServers] = useState<CloudServer[]>([]);
   const desktopCloudBridge = getDesktopCloudBridge();
+  const desktopLocalPcBridge = getDesktopLocalPcBridge();
   const [cloudDialogOpen, setCloudDialogOpen] = useState(false);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<DesktopCloudState | null>(null);
+  const [localPcStatus, setLocalPcStatus] = useState<DesktopLocalPcStatus | null>(null);
   const [switchingMode, setSwitchingMode] = useState(false);
 
   const syncFromHost = useCallback(() => {
@@ -133,6 +137,25 @@ function AstryxApp() {
       .then(setCloudStatus)
       .catch(() => {});
   }, [desktopCloudBridge]);
+
+  useEffect(() => {
+    if (!desktopLocalPcBridge || cloudStatus?.mode !== 'cloud') return;
+    let active = true;
+    const poll = () => {
+      void desktopLocalPcBridge
+        .status()
+        .then(st => {
+          if (active) setLocalPcStatus(st);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, 6_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [desktopLocalPcBridge, cloudStatus?.mode]);
 
   useEffect(() => {
     const syncTheme = () => setThemeMode(readDomThemeMode());
@@ -305,6 +328,7 @@ function AstryxApp() {
           <DesktopAgentBar
             cloudBridge={desktopCloudBridge}
             cloudStatus={cloudStatus}
+            localPcStatus={localPcStatus}
             switchingMode={switchingMode}
             onSwitchLocal={() => {
               if (!desktopCloudBridge || switchingMode) return;
@@ -312,7 +336,7 @@ function AstryxApp() {
               void desktopCloudBridge
                 .switchToLocal()
                 .then(res => {
-                  if (!res.ok) {
+                  if (!res.ok && !res.error?.includes('cancelled')) {
                     getHostBridge()?.toast(
                       res.error || 'Could not switch to Local Agent.',
                       true,
@@ -322,6 +346,10 @@ function AstryxApp() {
                 .finally(() => setSwitchingMode(false));
             }}
             onOpenCloudDialog={() => setCloudDialogOpen(true)}
+            onOpenLocalPcSettings={() => {
+              getHostBridge()?.setSettingSection('local-link');
+              setSettingsState({open: true, section: 'local-link'});
+            }}
           />
         ) : null}
 

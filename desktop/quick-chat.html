@@ -541,6 +541,7 @@
   let messages = [];
   let busy = false;
   let workingText = '';
+  let workingMeta = null;
   let lastError = '';
   let pollTimer = null;
   /** Guards overlapping polls: a slow response for an old mode/room must not
@@ -582,6 +583,51 @@
     return `<agent-avatar class="${cls}" shape="${esc(silhouette)}" expression="${esc(expr)}" accent="${esc(color)}" size="${size}" track-cursor="${track}" data-character="${esc(charName)}" aria-hidden="true"></agent-avatar>`;
   }
 
+  function syncHeaderAvatar(avatar, options = {}) {
+    const raw = avatar && typeof avatar === 'object' ? avatar : {};
+    if (raw.customImageUrl) {
+      headAvatar.innerHTML = renderAvatarHtml(raw, 34, options);
+      return;
+    }
+    const charName = raw.character || String(raw.shape || '').replace(/^dot-/, '').trim().toLowerCase() || 'orb';
+    const silhouette = raw.silhouette || SILHOUETTES[charName] || 'blob';
+    const color = /^#[0-9a-f]{6}$/i.test(raw.color || '') ? raw.color.toLowerCase() : '#ff6b57';
+    let av = headAvatar.querySelector('agent-avatar');
+    if (!av) {
+      headAvatar.innerHTML = renderAvatarHtml(raw, 34, { ...options, trackCursor: !options.active });
+      av = headAvatar.querySelector('agent-avatar');
+    } else {
+      if (av.getAttribute('shape') !== silhouette) av.setAttribute('shape', silhouette);
+      if (av.getAttribute('accent') !== color) av.setAttribute('accent', color);
+      if (av.getAttribute('data-character') !== charName) av.setAttribute('data-character', charName);
+      av.setAttribute('track-cursor', options.active ? 'false' : 'true');
+    }
+    if (av && typeof driveAgentAvatar === 'function') {
+      driveAgentAvatar(av, options.meta || options.text || 'Working…', Boolean(options.active), {
+        keepVisible: true,
+        idleExpression: options.idleExpression || 'idle',
+      });
+    }
+  }
+
+  function codingMetaFromEvent(rawText) {
+    const t = String(rawText || '').trim();
+    if (t.startsWith('activity content') || t.startsWith('tdelta ')) {
+      return { phase: 'responding', text: 'Responding…' };
+    }
+    if (t.startsWith('run ')) {
+      const summary = t.slice(4).split(' — ')[0].trim();
+      return { phase: 'working', detail: summary, text: summary || 'Running tool…' };
+    }
+    if (t.startsWith('ask-user') || t.startsWith('approval-required')) {
+      return { waiting: true, text: 'Waiting for your answers…' };
+    }
+    if (t.startsWith('activity reasoning') || t.startsWith('think') || t.startsWith('plan ')) {
+      return { phase: 'reasoning', text: 'Thinking…' };
+    }
+    return { phase: 'thinking', text: t || 'Working…' };
+  }
+
   function renderHeader() {
     document.documentElement.dataset.theme = snap.theme === 'light' ? 'light' : 'dark';
     pinBtn.classList.toggle('active', snap.prefs?.alwaysOnTopChat !== false);
@@ -602,7 +648,7 @@
       const cc = snap.codingCharacter || { character: 'orb', silhouette: 'blob', color: '#60a5fa' };
       document.documentElement.style.setProperty('--accent', cc.color || '#60a5fa');
       headAvatar.className = 'avatar-wrap';
-      headAvatar.innerHTML = renderAvatarHtml(cc, 34, { expression: busy ? 'thinking' : 'idle', working: busy, alt: 'Coding' });
+      syncHeaderAvatar(cc, { active: busy, meta: workingMeta, text: workingText, alt: 'Coding' });
       headTitle.textContent = 'Coding Agent';
       headSub.textContent = busy ? (workingText || 'Working in workspace…') : 'Quick coding assistant';
       return;
@@ -613,13 +659,20 @@
       const accent = (ag.avatar && ag.avatar.color) || '#ff6b57';
       document.documentElement.style.setProperty('--accent', accent);
       headAvatar.className = 'avatar-wrap' + (ag.avatar?.customImageUrl ? ' custom-photo' : '');
-      headAvatar.innerHTML = renderAvatarHtml(ag.avatar, 34, { expression: busy ? 'thinking' : ag.activity === 'waiting' ? 'surprised' : 'idle', working: busy, alt: ag.name });
+      const waiting = !busy && ag.activity === 'waiting';
+      syncHeaderAvatar(ag.avatar, {
+        active: busy || waiting,
+        meta: waiting ? { waiting: true, text: 'Waiting for you' } : (workingMeta || ag.activityMeta),
+        text: workingText,
+        idleExpression: waiting ? 'surprised' : 'idle',
+        alt: ag.name,
+      });
       headTitle.textContent = ag.name;
       headSub.textContent = busy ? (workingText || 'Thinking…') : (ag.tagline || 'AI Teammate');
     } else {
       document.documentElement.style.setProperty('--accent', '#ff6b57');
       headAvatar.className = 'avatar-wrap';
-      headAvatar.innerHTML = renderAvatarHtml({ character: 'orb', silhouette: 'blob', color: '#60a5fa' }, 34);
+      syncHeaderAvatar({ character: 'orb', silhouette: 'blob', color: '#60a5fa' }, { active: false });
       headTitle.textContent = 'Agent Gitu';
       headSub.textContent = 'Choose or add an agent';
     }
@@ -868,7 +921,19 @@
     if (busy) {
       const w = document.createElement('div');
       w.className = 'working';
-      w.innerHTML = `<span class="pulse"></span><span>${esc(workingText || 'Working…')}</span>`;
+      const activeChar = mode === 'coding'
+        ? (snap.codingCharacter || { character: 'orb', silhouette: 'blob', color: '#60a5fa' })
+        : (currentAgent()?.avatar || { character: 'orb', silhouette: 'blob', color: '#60a5fa' });
+      if (activeChar.customImageUrl) {
+        w.innerHTML = `<span class="pulse"></span><span>${esc(workingText || 'Working…')}</span>`;
+      } else {
+        const avHtml = renderAvatarHtml(activeChar, 22, { trackCursor: false, working: true });
+        w.innerHTML = `${avHtml}<span>${esc(workingText || 'Working…')}</span>`;
+        const wAv = w.querySelector('agent-avatar');
+        if (wAv && typeof driveAgentAvatar === 'function') {
+          driveAgentAvatar(wAv, workingMeta || workingText || 'Working…', true, { keepVisible: true });
+        }
+      }
       bodyEl.appendChild(w);
     }
 
@@ -1026,7 +1091,8 @@
         }
         messages = parsed;
         const lastEv = codingEvents[codingEvents.length - 1];
-        workingText = busy ? String(lastEv?.text || 'Working…').slice(0, 80) : '';
+        workingMeta = busy ? codingMetaFromEvent(lastEv?.text) : null;
+        workingText = busy ? (workingMeta?.text || 'Working…').slice(0, 80) : '';
       }
       renderAll();
       return;
@@ -1061,7 +1127,17 @@
     lastError = '';
     const v = viewRes.data || {};
     busy = Boolean(v.busy);
-    workingText = v.progress?.detail || v.progress?.text || (busy ? `${ag.name} is working…` : '');
+    const prog = v.progress || null;
+    const isProgReply = Boolean(prog && !prog.tool && prog.text && !/^(?:Working(?:\u2026|\.\.\.)$)/.test(String(prog.text).trim()));
+    workingMeta = busy && prog
+      ? {
+          phase: prog.tool ? 'working' : (isProgReply ? 'responding' : prog.phase),
+          tool: prog.tool,
+          detail: prog.detail,
+          text: isProgReply ? 'Responding…' : (prog.detail || prog.text || `${ag.name} is working…`),
+        }
+      : busy ? { phase: 'thinking', text: `${ag.name} is working…` } : null;
+    workingText = isProgReply ? 'Responding…' : (prog?.detail || prog?.text || (busy ? `${ag.name} is working…` : ''));
     const rawMsgs = Array.isArray(v.messages) ? v.messages : [];
     messages = rawMsgs
       .filter((m) => m.role === 'user' || m.role === 'agent')

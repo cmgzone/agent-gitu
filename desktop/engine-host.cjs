@@ -11,6 +11,7 @@ const { PROTOCOL, createEngineControl } = require('./engine-control.cjs');
 async function startEngine() {
   const paths = enginePaths();
   const appRoot = path.resolve(__dirname, '..');
+  const serverRoot = path.resolve(process.env.AGENT_GITU_SERVER_ROOT || appRoot);
   fs.mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
   // SQLite's OS-backed lock is atomic across simultaneous launches and releases
   // after a crash. No stale PID file can start duplicate workspace writers.
@@ -21,7 +22,7 @@ async function startEngine() {
   let runtime;
   let control;
   let stopping;
-  const state = { pid: process.pid, appRoot, version: require('../package.json').version, state: 'starting', message: 'Opening your workspace…', port: 0 };
+  const state = { pid: process.pid, appRoot, serverRoot, version: require('../package.json').version, state: 'starting', message: 'Opening your workspace…', port: 0 };
   const cleanup = () => {
     try { if (JSON.parse(fs.readFileSync(paths.descriptor, 'utf8')).token === token) fs.unlinkSync(paths.descriptor); } catch {}
     try { ownership.close(); } catch {}
@@ -40,11 +41,11 @@ async function startEngine() {
   process.on('unhandledRejection', error => { console.error('[engine] unhandled rejection', error?.stack || error); });
   try {
     control = await createEngineControl({ token, status: () => state, onStop: stop });
-    const descriptor = { protocol: PROTOCOL, pid: process.pid, controlPort: control.port, token, appRoot };
+    const descriptor = { protocol: PROTOCOL, pid: process.pid, controlPort: control.port, token, appRoot, serverRoot };
     const temporary = paths.descriptor + '.' + process.pid + '.tmp';
     fs.writeFileSync(temporary, JSON.stringify(descriptor), { mode: 0o600 }); fs.renameSync(temporary, paths.descriptor);
-    console.log('[engine] starting', JSON.stringify({ pid: process.pid, appRoot }));
-    const dist = path.join(appRoot, 'dist');
+    console.log('[engine] starting', JSON.stringify({ pid: process.pid, appRoot, serverRoot }));
+    const dist = path.join(serverRoot, 'dist');
     const { HermesServer } = await import(pathToFileURL(path.join(dist, 'server', 'server.js')).href);
     const { ensureHermesHome } = await import(pathToFileURL(path.join(dist, 'workspace', 'home.js')).href);
     const home = ensureHermesHome();

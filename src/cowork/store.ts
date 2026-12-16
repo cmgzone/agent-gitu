@@ -57,6 +57,8 @@ export interface CoworkAgent extends AgentProfileSettings {
   useHostComputer: boolean;
   /** Saved, host-key-pinned SSH server for a remote private desktop. */
   cloudConnectionId?: string;
+  /** Allow this agent to switch between available computers during a task (default true when omitted). */
+  allowComputerSwitch?: boolean;
   /** Default chief-of-staff suggestion when assembling new groups. */
   chiefOfStaff: boolean;
   /** Delegating chief: route work to capable teammates instead of doing it.
@@ -979,6 +981,11 @@ export class CoworkStore {
       allowConfig: input.allowConfig ?? existing?.allowConfig ?? false,
       useHostComputer: input.useHostComputer ?? existing?.useHostComputer ?? true,
       cloudConnectionId: (input.useHostComputer ?? existing?.useHostComputer ?? true) ? undefined : (input.cloudConnectionId !== undefined ? input.cloudConnectionId.trim() || undefined : existing?.cloudConnectionId),
+      ...(input.allowComputerSwitch !== undefined
+        ? { allowComputerSwitch: input.allowComputerSwitch }
+        : existing?.allowComputerSwitch !== undefined
+          ? { allowComputerSwitch: existing.allowComputerSwitch }
+          : {}),
       chiefOfStaff: input.chiefOfStaff ?? existing?.chiefOfStaff ?? false,
       delegateOnly: input.delegateOnly ?? existing?.delegateOnly ?? false,
       createdAt: existing?.createdAt ?? new Date().toISOString(),

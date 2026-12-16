@@ -260,7 +260,8 @@
     else if (text === 'activity preparing-project') status = 'Preparing project…';
     else if (text === 'activity preparing-model') status = 'Preparing model…';
     else if (text.indexOf('activity reasoning') === 0) status = 'Reasoning…';
-    else if (text.indexOf('activity content') === 0 || text.indexOf('activity tool') === 0) status = 'Thinking…';
+    else if (text.indexOf('activity content') === 0) status = 'Responding…';
+    else if (text.indexOf('activity tool') === 0) status = 'Preparing tool action…';
     else if (/^(?:ok|error|denied|blocked) /.test(text)) status = 'Thinking…';
     else status = workingTextFor(text);
     if (status) setWorking(status, detailSummary);
@@ -307,7 +308,7 @@
     // shared helper picks the move from the phase text, so Code and Cowork
     // choreography stays identical.
     var avatar = typeof driveAgentAvatar === 'function' && w.querySelector ? w.querySelector('agent-avatar') : null;
-    if (avatar) driveAgentAvatar(avatar, text, !!text);
+    if (avatar) driveAgentAvatar(avatar, detailSummary ? { text: text, detail: detailSummary } : text, !!text);
     var ico = $('workingToolIcon');
     if (!text) {
       w.style.display = 'none';

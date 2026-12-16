@@ -50,16 +50,6 @@
     "asar": true,
     "extraResources": [
       {
-        "from": "voice-worker",
-        "to": "voice-worker",
-        "filter": [
-          "Dockerfile",
-          "package.json",
-          "package-lock.json",
-          "agent.mjs"
-        ]
-      },
-      {
         "from": "assets/host-desktop",
         "to": "host-desktop",
         "filter": [
@@ -69,33 +59,10 @@
     ],
     "files": [
       "desktop/**/*",
-      "dist/**/*",
       "assets/**/*",
-      "voice-worker/agent.mjs",
-      "voice-worker/package.json",
-      "voice-worker/package-lock.json",
-      "voice-worker/Dockerfile",
-      "apps/mobile/dist/web/**/*",
-      "node_modules/**/*",
       "package.json",
-      "!node_modules/**/*.map",
-      "!node_modules/**/*.d.ts",
-      "!node_modules/**/*.md",
-      "!node_modules/**/test/**",
-      "!node_modules/**/tests/**",
-      "!node_modules/**/__tests__/**",
-      "!node_modules/**/example/**",
-      "!node_modules/**/examples/**",
-      "!node_modules/**/docs/**",
-      "!node_modules/@astryxdesign/**",
-      "!node_modules/three/examples/**",
-      "!node_modules/three/src/**",
-      "!node_modules/pdfjs-dist/legacy/web/**",
-      "!node_modules/pdfjs-dist/web/**",
-      "!node_modules/pdfjs-dist/types/**",
-      "!node_modules/pdfjs-dist/image_decoders/**",
-      "!node_modules/@earendil-works/pi-coding-agent/docs/**",
-      "!node_modules/@earendil-works/pi-coding-agent/examples/**"
+      "!node_modules/**/*",
+      "node_modules/ws/**/*"
     ],
     "directories": {
       "output": "release"

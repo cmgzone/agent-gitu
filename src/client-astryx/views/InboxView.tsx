@@ -854,14 +854,18 @@ export function InboxView({
   const canViewWorkspace = Boolean(
     selectedRoom && (isOwner || selectedRoom.notesVisibility === 'shared_readonly'),
   );
-  const thinkingAgentNames = useMemo(() => {
+  const thinkingAgents = useMemo(() => {
     const ids = activeAgentTurnIds.length
       ? activeAgentTurnIds
       : (selectedRoom?.activeAgentTurnIds ?? []);
     return ids
-      .map((id) => agentById.get(id)?.name)
-      .filter((n): n is string => Boolean(n));
+      .map((id) => agentById.get(id))
+      .filter((a): a is NonNullable<typeof a> => Boolean(a));
   }, [activeAgentTurnIds, selectedRoom?.activeAgentTurnIds, agentById]);
+  const thinkingAgentNames = useMemo(
+    () => thinkingAgents.map((a) => a.name),
+    [thinkingAgents],
+  );
 
   const projectOptions = useMemo(() => {
     const base = [{ value: '', label: 'Workspace default project' }];
@@ -1547,7 +1551,17 @@ export function InboxView({
               )}
               {thinkingAgentNames.length > 0 ? (
                 <HStack className="gitu-inbox-thinking" gap={2} vAlign="center">
-                  <StatusDot variant="accent" isPulsing label="Working" />
+                  {thinkingAgents[0] ? (
+                    <PlushPortrait
+                      avatar={asCoworkAvatar(thinkingAgents[0].avatar)}
+                      name={thinkingAgents[0].name}
+                      size={24}
+                      expression="thinking"
+                      move="ponder"
+                    />
+                  ) : (
+                    <StatusDot variant="accent" isPulsing label="Working" />
+                  )}
                   <Text size="sm" color="secondary">
                     {thinkingAgentNames.join(', ')}{' '}
                     {thinkingAgentNames.length === 1 ? 'is' : 'are'} working…

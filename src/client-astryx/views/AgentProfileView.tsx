@@ -103,6 +103,7 @@ export function AgentProfileView({
   const [allowConfig, setAllowConfig] = useState(false);
   const [delegateOnly, setDelegateOnly] = useState(false);
   const [useHostComputer, setUseHostComputer] = useState(true);
+  const [allowComputerSwitch, setAllowComputerSwitch] = useState(true);
 
   // Roles fields
   const [roles, setRoles] = useState<AgentRole[]>([]);
@@ -151,6 +152,7 @@ export function AgentProfileView({
     setAllowConfig(Boolean(agent.allowConfig));
     setDelegateOnly(Boolean(agent.delegateOnly));
     setUseHostComputer(agent.useHostComputer !== false);
+    setAllowComputerSwitch(agent.allowComputerSwitch !== false);
     setRoles(agent.roles ? [...agent.roles] : []);
     setPrimaryRoleId(agent.primaryRoleId || agent.roles?.[0]?.id || '');
     setSelectedSkills(agent.skills ? [...agent.skills] : []);
@@ -279,6 +281,7 @@ export function AgentProfileView({
         allowConfig,
         delegateOnly,
         useHostComputer,
+        allowComputerSwitch,
       },
       'Profile saved',
     );
@@ -754,6 +757,15 @@ export function AgentProfileView({
                         width="100%"
                         value={useHostComputer}
                         onChange={setUseHostComputer}
+                      />
+                      <Switch
+                        label="Switch between computers automatically"
+                        description="Allow this agent to switch between host, private desktop, cloud servers, and linked PCs during a task"
+                        labelPosition="start"
+                        labelSpacing="spread"
+                        width="100%"
+                        value={allowComputerSwitch}
+                        onChange={setAllowComputerSwitch}
                       />
                       <HStack gap={2} hAlign="end">
                         <Button

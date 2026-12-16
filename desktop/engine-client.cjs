@@ -87,9 +87,10 @@ function alive(pid) {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 /** Starts once per data home; reconnecting never stops or replays existing work. */
-async function connectEngine({ appRoot, executablePath = process.execPath, env = process.env, onStatus = () => {}, startupTimeoutMs = 240_000 }) {
+async function connectEngine({ appRoot, serverRoot, executablePath = process.execPath, env = process.env, onStatus = () => {}, startupTimeoutMs = 240_000 }) {
   const paths = enginePaths(env);
   appRoot = path.resolve(appRoot);
+  serverRoot = path.resolve(serverRoot || appRoot);
   let launched = false;
   let launchFailure;
   let refusedCount = 0;
@@ -138,7 +139,7 @@ async function connectEngine({ appRoot, executablePath = process.execPath, env =
       try {
         child = spawn(executablePath, [engineScript], {
           cwd: engineSpawnCwd(appRoot), detached: true, windowsHide: true,
-          env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', output, output],
+          env: { ...env, ELECTRON_RUN_AS_NODE: '1', AGENT_GITU_SERVER_ROOT: serverRoot }, stdio: ['ignore', output, output],
         });
       } finally { fs.closeSync(output); }
       child.once('error', error => { launchFailure = error.message; });

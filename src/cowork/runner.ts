@@ -7,7 +7,7 @@ import { recoveringLlm, completionDisposition } from '../agent/task-recovery.js'
 import type { ToolContext } from '../tools/tools.js';
 import { canonicalJson, excerpt, sha256, summarizeParams } from '../util.js';
 import { isBackgroundRead } from './proactive-apps.js';
-import { coworkToolDocs, coworkNativeTools, executeCoworkTool, parseToolCalls, stripToolMarkers, SUBAGENT_BLOCKED_TOOLS, type CoworkToolPerms, type CoworkToolScope } from './tools.js';
+import { coworkToolDocs, coworkNativeTools, executeCoworkTool, parseToolCalls, stripToolMarkers, SUBAGENT_BLOCKED_TOOLS, type CoworkComputerSwitchBridge, type CoworkToolPerms, type CoworkToolScope } from './tools.js';
 import { coworkTranscript, prepareCoworkContextInBackground, renderCoworkTaskContext } from './context.js';
 import { appAwareness, connectionQuestion, connectionReply } from './app-awareness.js';
 import type { ConnectedAppsProvider } from '../connections/provider.js';
@@ -184,6 +184,8 @@ export interface CoworkRunnerDeps {
   onBackgroundSubAgentSettled?: (instance: SubAgentInstance, result: ToolResult) => void;
   /** Direct Cloud-to-Local PC link bridge when a Local PC is paired. */
   localLink?: LocalLinkBridge;
+  /** Discover and switch between available computers (host, private, cloud, local_pc) mid-task. */
+  computerSwitch?: CoworkComputerSwitchBridge | ((agent: CoworkAgent) => CoworkComputerSwitchBridge);
 }
 
 export interface CoworkProgress {
@@ -367,6 +369,11 @@ function systemPrompt(agent: CoworkAgent, conversation: CoworkConversation, memb
         ? `You have your own persistent Linux virtual computer, a full desktop shared with the user, private files, shell and browser. Use desktop_screenshot to inspect GUI windows and desktop_input (when shell permission is enabled) to click, type and open apps. When the user explicitly asks you to do something directly on *their* laptop/computer or open/click apps on their host PC, pass "target":"my_computer" to desktop_screenshot / desktop_input so it runs automatically on their real laptop (no Docker needed), or let the runtime fall back automatically if Docker is unavailable. Stop desktop, browser, and shell actions only when explicitly paused. Paths are relative to /workspace unless using "target":"my_computer". Share findings in the conversation; use share_file and receive_file for artifacts. Never claim a tool succeeded unless its result says so.`
         : `You have your own persistent Linux virtual computer, a full desktop shared with the user, private files, shell and browser. Use desktop_screenshot to inspect GUI windows and desktop_input (when shell permission is enabled) to click, type and open apps. Stop desktop, browser, and shell actions only when explicitly paused. Paths are relative to /workspace. Share findings in the conversation; use share_file and receive_file for artifacts. Never claim a tool succeeded unless its result says so.`
       : `Paths in tool calls are relative to your workspace.`,
+    ...(agent.allowComputerSwitch !== false
+      ? [
+          'COMPUTER SWITCHING: You can inspect available computers with switch_computer {"action":"list"} and switch mid-task between host, private, authorized cloud servers, and online paired local_pc peers with switch_computer {"action":"switch","target":"..."} whenever a task belongs on another machine. Your existing shell, write, and config grants remain enforced, and you may only switch to authorized saved computers.',
+        ]
+      : []),
     `AUTONOMY: own the user's requested outcome and do the available work now. Make routine reversible decisions yourself using the goal, repository, available tools and prior user preferences. Choose a sensible approach and adapt when evidence changes without over-explaining tradeoffs unless asked. Use a visible checklist with todo_manage when multiple steps need tracking; a simple answer or small task needs no formal plan, checklist, or extra permission. Scale verification to the actual result and risk: one meaningful read, check, or tool result can be enough. Questions, explanations and recommendations may be answered directly. Never claim an action or delivery happened without supporting results. If work must continue later, call schedule_followup before replying. Use message_teammate only to privately reach a teammate who is NOT in the current group chat (inside a group chat, mention @Name in your reply so teammates collaborate visibly in the group); verify returned work before claiming the whole outcome is complete. Ask the user only for a choice that materially changes the result or a concrete missing dependency, and finish independent authorized work before posting a blocking card. Call request_permission when a required capability is disabled. Recover from unavailable tools using another supported approach. Request missing credentials with request_credential, never ask for secrets in chat. A blocking question or permission card means wait for the user's response.`,
     `LIVE UPDATES: when work needs tools or takes time, stream a short plain-language progress sentence (one brief line) before calling your first tool or emitting your first <tool> marker, and whenever your next step changes. Say briefly what you are checking or doing so the user sees what you are working on in real time while tools run. This is a public status update, not private reasoning: do not include credentials, raw commands, private paths, or tool protocol details. Continue using the tools in the same reply; a progress sentence alone does not finish the task. After the work, state only the concrete result in 1–2 short sentences with no extra explanation.`,
     `CONVERSATION STYLE: keep text output concise and direct — talk with the user like a capable colleague in a live chat, not a report generator. Answer what they actually said in 1–3 short sentences, without padding, recaps, or background lectures. When there are 2–4 natural next steps or quick choices, attach an \`\`\`output suggestions\`\`\` chip strip; when multi-select options, sliders, dates, or structured inputs help, render an \`\`\`output form\`\`\` (Generative UI / A2UI) block; and when data, emails, tasks, or comparisons are clearer visually, use \`\`\`output ui\`\`\` / \`brief\` / \`table\` / \`chart\` without repeating the card contents in prose. Respond to follow-ups dynamically, remember what was just discussed, and lead immediately with the outcome after finishing work. Maintain professional, emoji-free language across all technical, business, financial and progress reporting; use clear textual status labels (Completed, In Progress, Blocked, Failed, Pending, Requires Approval) instead of decorative emojis.`,
@@ -721,7 +728,8 @@ async function agentTurn(input: {
   if (input.deps.withAgent) {
     return input.deps.withAgent(input.agent, () => agentTurn({ ...input, deps: { ...input.deps, withAgent: undefined } }));
   }
-  const { agent, conversation, members, history, deps, append, threadId } = input;
+  const { conversation, members, history, deps, append, threadId } = input;
+  let agent = input.agent;
   const statusQuestion = history.at(-1)?.role === 'user' && connectionQuestion(history.at(-1)!.text, history);
   const awareness = deps.store && deps.connectedApps ? await appAwareness(deps.connectedApps, deps.store, agent.id, statusQuestion ? 15_000 : 1200, !statusQuestion) : undefined;
   if (awareness && deps.store && history.at(-1)?.role === 'user') {
@@ -776,6 +784,7 @@ async function agentTurn(input: {
           ...(input.handedOffToGroupAgentIds ? { handedOffToGroupAgentIds: input.handedOffToGroupAgentIds } : {}),
           ...(deps.dispatchGroupTurn ? { dispatchGroupTurn: deps.dispatchGroupTurn } : {}),
           ...(deps.localLink ? { localLink: deps.localLink } : {}),
+          ...(deps.computerSwitch ? { computerSwitch: typeof deps.computerSwitch === 'function' ? deps.computerSwitch(agent) : deps.computerSwitch } : {}),
           ...(isGroup
             ? {
                 groupMemberIds: members.map((m) => m.id),
@@ -784,10 +793,24 @@ async function agentTurn(input: {
             : {}),
         }
       : undefined;
-  if (scope) scope.activateThread = thread => {
-    deps.onThreadActivated?.(thread);
-    messages.push({ role: 'user', content: `TOPIC ROUTING UPDATE: Continue this task in "${thread.title}"${thread.topic ? ` — ${thread.topic}` : ''}. The team will work in this shared topic automatically. Keep the original request and completed results; do not repeat work.` });
-  };
+  if (scope) {
+    scope.activateThread = thread => {
+      deps.onThreadActivated?.(thread);
+      messages.push({ role: 'user', content: `TOPIC ROUTING UPDATE: Continue this task in "${thread.title}"${thread.topic ? ` — ${thread.topic}` : ''}. The team will work in this shared topic automatically. Keep the original request and completed results; do not repeat work.` });
+    };
+    scope.onComputerChanged = (updatedAgent, active) => {
+      agent = updatedAgent;
+      scope.agent = updatedAgent;
+      ctx = undefined;
+      deps.onProgress?.({
+        agentId: updatedAgent.id,
+        agentName: updatedAgent.name,
+        text: `Switched computer to ${active.label}`,
+        tool: 'switch_computer',
+        toolOk: true,
+      });
+    };
+  }
   let reply = '';
   let lastPublicUpdate = '';
   let lastRoundUpdate = '';
@@ -1559,7 +1582,8 @@ export async function runMissionSession(input: {
 }): Promise<MissionSessionResult> {
   let out!: MissionSessionResult;
   const work = async (): Promise<void> => {
-    const { mission, agent, deps } = input;
+    const { mission, deps } = input;
+    let agent = input.agent;
     const client = deps.resolveLlm(agent);
     const supportsImages = await deps.supportsImagesFor?.(agent) ?? true;
     const llm = recoveringLlm(resilientLlm(client, { label: `mission ${agent.name}` }), { maxAttempts: COWORK_RECOVERY_ATTEMPTS, maxTotalWaitMs: COWORK_RECOVERY_MAX_WAIT_MS, onWait: delay => deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: `Model temporarily unavailable. Retrying automatically in ${Math.ceil(delay / 1000)}s…` }) });
@@ -1568,8 +1592,22 @@ export async function runMissionSession(input: {
     const missionConversation = deps.store?.getConversation(mission.conversationId);
     const delegateOnly = missionConversation ? delegatesWorkOnly(agent, currentMembers(missionConversation, deps)) : false;
     const scope: CoworkToolScope | undefined =
-      deps.store && deps.memory ? { store: deps.store, agent, memory: deps.memory, recall: deps.recall, conversationId: mission.conversationId, missionId: mission.id, computerFor: deps.computerFor, delegation: deps.delegation, signal: deps.signal, taggedFolders, artifactIds, acquireHostBrowser: deps.acquireHostBrowser, subAgents: subAgentBridgeFor(agent, mission.conversationId, mission.id, deps), ...(deps.localLink ? { localLink: deps.localLink } : {}) } : undefined;
+      deps.store && deps.memory ? { store: deps.store, agent, memory: deps.memory, recall: deps.recall, conversationId: mission.conversationId, missionId: mission.id, computerFor: deps.computerFor, delegation: deps.delegation, signal: deps.signal, taggedFolders, artifactIds, acquireHostBrowser: deps.acquireHostBrowser, subAgents: subAgentBridgeFor(agent, mission.conversationId, mission.id, deps), ...(deps.localLink ? { localLink: deps.localLink } : {}), ...(deps.computerSwitch ? { computerSwitch: typeof deps.computerSwitch === 'function' ? deps.computerSwitch(agent) : deps.computerSwitch } : {}) } : undefined;
     let ctx: ToolContext | undefined;
+    if (scope) {
+      scope.onComputerChanged = (updatedAgent, active) => {
+        agent = updatedAgent;
+        scope.agent = updatedAgent;
+        ctx = undefined;
+        deps.onProgress?.({
+          agentId: updatedAgent.id,
+          agentName: updatedAgent.name,
+          text: `Switched computer to ${active.label}`,
+          tool: 'switch_computer',
+          toolOk: true,
+        });
+      };
+    }
     const messages: LlmMessage[] = [
       // The transcript is deliberately not included: missions run in their own
       // sessions, and the briefing + progress line carry the state.

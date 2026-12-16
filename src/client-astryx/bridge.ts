@@ -35,6 +35,7 @@ export interface CoworkAgent {
   allowConfig?: boolean;
   useHostComputer?: boolean;
   cloudConnectionId?: string;
+  allowComputerSwitch?: boolean;
   chiefOfStaff?: boolean;
   delegateOnly?: boolean;
 }
@@ -318,6 +319,44 @@ export interface DesktopCloudActionResult {
   state?: DesktopCloudState;
 }
 
+export interface DesktopLocalPcPolicy {
+  allowReadFiles: boolean;
+  allowWrites: boolean;
+  allowCommands: boolean;
+  allowOpenUrl: boolean;
+  allowAgentChat?: boolean;
+  allowScreenControl: boolean;
+  allowedFolders: string[];
+}
+
+export interface DesktopLocalPcStatus {
+  ok?: boolean;
+  error?: string;
+  cancelled?: boolean;
+  added?: string;
+  configured: boolean;
+  enabled: boolean;
+  connected: boolean;
+  paused?: boolean;
+  cloudUrl?: string | null;
+  peerId?: string | null;
+  deviceName: string;
+  screenControlSupported?: boolean;
+  platform?: string;
+  lastConnectedAt?: string;
+  lastError?: string;
+  policy: DesktopLocalPcPolicy;
+  sharedFolders: string[];
+}
+
+export interface DesktopLocalPcBridge {
+  status(): Promise<DesktopLocalPcStatus>;
+  updatePolicy(patch: Record<string, unknown>): Promise<DesktopLocalPcStatus>;
+  pickFolder(): Promise<DesktopLocalPcStatus>;
+  reconnect(): Promise<DesktopLocalPcStatus>;
+  disconnect(): Promise<DesktopLocalPcStatus>;
+}
+
 export interface DesktopCloudBridge {
   status(): Promise<DesktopCloudState>;
   refresh(): Promise<DesktopCloudState>;
@@ -333,6 +372,13 @@ export interface DesktopCloudBridge {
   verifyOrder(reference: string): Promise<DesktopCloudActionResult>;
   setAutoConnect(enabled: boolean): Promise<DesktopCloudActionResult>;
   openTopup(): Promise<DesktopCloudActionResult>;
+  openModePicker?(): Promise<{ok: boolean}>;
+  signOut?(): Promise<{ok: boolean}>;
+  serverStatus?(): Promise<{
+    installed: boolean;
+    source?: string | null;
+    version?: string | null;
+  }>;
 }
 
 export interface DesktopDockStatus {
@@ -368,4 +414,13 @@ export function getDesktopDockBridge(): DesktopDockBridge | null {
   };
   const bridge = w.gituDesktop?.dock;
   return bridge && typeof bridge.setEnabled === 'function' ? bridge : null;
+}
+
+export function getDesktopLocalPcBridge(): DesktopLocalPcBridge | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    gituDesktop?: {localPc?: DesktopLocalPcBridge};
+  };
+  const bridge = w.gituDesktop?.localPc;
+  return bridge && typeof bridge.status === 'function' ? bridge : null;
 }

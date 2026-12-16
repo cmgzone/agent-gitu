@@ -28,12 +28,16 @@ const setupName = `Agent-Gitu-Setup-${version}.exe`;
 const portableName = `Agent-Gitu-Portable-${version}.exe`;
 const blockmapName = `${setupName}.blockmap`;
 const setupShaName = `${setupName}.sha256`;
+const serverArchiveName = `agent-gitu-${version}-win32-x64.tar.gz`;
+const serverShaName = `${serverArchiveName}.sha256`;
 
 const setupPath = path.join('release', setupName);
 const portablePath = path.join('release', portableName);
 const blockmapPath = path.join('release', blockmapName);
 const sumsPath = path.join('release', 'SHA256SUMS.txt');
 const setupShaPath = path.join('release', setupShaName);
+const serverArchivePath = path.join('.release', serverArchiveName);
+const serverShaPath = path.join('.release', serverShaName);
 
 async function main() {
   for (const required of [setupPath, portablePath, blockmapPath]) {
@@ -102,6 +106,12 @@ ${portableSha} *${portableName}
     { file: blockmapPath, contentType: 'application/octet-stream' },
     { file: sumsPath, contentType: 'text/plain; charset=utf-8' },
     { file: setupShaPath, contentType: 'text/plain; charset=utf-8' },
+    ...(existsSync(serverArchivePath) && existsSync(serverShaPath)
+      ? [
+          { file: serverArchivePath, contentType: 'application/gzip' },
+          { file: serverShaPath, contentType: 'text/plain; charset=utf-8' },
+        ]
+      : []),
   ];
 
   for (const { file, contentType } of files) {

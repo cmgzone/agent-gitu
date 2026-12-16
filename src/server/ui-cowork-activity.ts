@@ -313,7 +313,7 @@ export const COWORK_CLEAN_ACTIVITY_JS = String.raw`
     return label+(teammates>1?' · '+teammates+' teammates':'');
   }
   var CW_ACT_SILHOUETTES={orb:'blob',blob:'blob',block:'squircle',squircle:'squircle',cube:'squircle',tip:'drop',drop:'drop',hexa:'cloud',cloud:'cloud',luna:'cloud',nova:'triangle',triangle:'triangle',dia:'pill',pill:'pill',penta:'blob',plus:'squircle'};
-  function cwActWorkingOwner(cw, progresses) {
+  function cwActPrimaryProgress(cw, progresses) {
     var workerParents={};
     if(cw&&cw.subAgents&&Array.isArray(cw.subAgents.nodes)){
       cw.subAgents.nodes.forEach(function(n){if(n&&n.id)workerParents[String(n.id)]=n.rootAgentId||n.parentAgentId||'';});
@@ -323,7 +323,14 @@ export const COWORK_CLEAN_ACTIVITY_JS = String.raw`
       var p=progresses[i];
       if(p&&(!p.agentId||!Object.prototype.hasOwnProperty.call(workerParents,String(p.agentId)))){primary=p;break;}
     }
-    if(!primary)primary=progresses[0]||null;
+    return primary||progresses[0]||null;
+  }
+  function cwActWorkingOwner(cw, progresses) {
+    var workerParents={};
+    if(cw&&cw.subAgents&&Array.isArray(cw.subAgents.nodes)){
+      cw.subAgents.nodes.forEach(function(n){if(n&&n.id)workerParents[String(n.id)]=n.rootAgentId||n.parentAgentId||'';});
+    }
+    var primary=cwActPrimaryProgress(cw,progresses);
     if(primary&&primary.agentId&&workerParents[String(primary.agentId)]&&typeof cwAgentById==='function'){
       var parent=cwAgentById(workerParents[String(primary.agentId)]);
       if(parent)return parent;
@@ -380,7 +387,18 @@ export const COWORK_CLEAN_ACTIVITY_JS = String.raw`
       if(accent&&(!workingAvatar.getAttribute||workingAvatar.getAttribute('accent')!==accent))workingAvatar.setAttribute('accent',accent);
       if(charName&&(!workingAvatar.getAttribute||workingAvatar.getAttribute('data-character')!==charName))workingAvatar.setAttribute('data-character',charName);
     }
-    if(typeof driveAgentAvatar==='function')driveAgentAvatar(workingAvatar,text,true);
+    var primary=cwActPrimaryProgress(cw,progresses);
+    var actionInput=primary?{
+      text:text,
+      tool:primary.tool,
+      phase:primary.phase,
+      detail:primary.detail,
+      webUrl:primary.webUrl,
+      mcpServer:primary.mcpServer,
+      appService:primary.appService,
+      toolOk:primary.toolOk
+    }:text;
+    if(typeof driveAgentAvatar==='function')driveAgentAvatar(workingAvatar,actionInput,true);
     else workingAvatar.hidden=false;
   }
   function cwRenderCleanActivity() {

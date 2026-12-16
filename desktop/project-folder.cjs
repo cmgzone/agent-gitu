@@ -1,11 +1,14 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
 
-function registerProjectFolder(webContents, appOrigin, openPath) {
+function registerProjectFolder(webContents, appOriginOrPredicate, openPath) {
+  const isTrusted = typeof appOriginOrPredicate === 'function'
+    ? appOriginOrPredicate
+    : (origin) => Boolean(appOriginOrPredicate) && origin === appOriginOrPredicate;
   webContents.ipc.handle('gitu:open-project-folder', async (event, value) => {
     if (webContents.isDestroyed() || event.senderFrame !== webContents.mainFrame) return { ok: false, error: 'Open folders from the main app window.' };
     try {
-      if (new URL(event.senderFrame.url).origin !== appOrigin || typeof value !== 'string' || value.length > 32768 || value.includes('\0') || !path.isAbsolute(value)) {
+      if (!isTrusted(new URL(event.senderFrame.url).origin) || typeof value !== 'string' || value.length > 32768 || value.includes('\0') || !path.isAbsolute(value)) {
         return { ok: false, error: 'Choose a valid project folder.' };
       }
       const resolved = await fs.realpath(value);

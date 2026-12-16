@@ -7,7 +7,12 @@ import http from 'node:http';
 import { logger, errorMetadata } from './logger.js';
 import { healthRoute } from './routes/health.js';
 import { updateRoute } from './routes/update.js';
-import { executeCoworkTool } from '../cowork/tools.js';
+import {
+  executeCoworkTool,
+  type CoworkActiveComputer,
+  type CoworkComputerOption,
+  type CoworkComputerSwitchBridge,
+} from '../cowork/tools.js';
 import { ServerBrowser, ServerBrowserUnavailableError, SERVER_BROWSER_SETUP } from '../browser/server-browser.js';
 import { serverBrowserView } from '../browser/server-view.js';
 import { ChromeProfileSession } from '../browser/chrome-profile.js';
@@ -20,7 +25,11 @@ import { CloudComputerTransport } from '../cowork/cloud-computer.js';
 import { desktopAsset, desktopView } from './desktop-view.js';
 import { hostDesktopView } from './host-desktop-view.js';
 import { hostHudView } from './host-hud-view.js';
-import { HostDesktopManager } from '../cowork/host-desktop.js';
+import {
+  HostDesktopManager,
+  RemoteLocalLinkHostDesktopBackend,
+  WindowsHostDesktopBackend,
+} from '../cowork/host-desktop.js';
 import { MobileAccess } from './mobile-access.js';
 import { FcmPushSender, MobilePush, formatMessageHint, resolveFcmProjectId, type PushSender } from './mobile-push.js';
 import { AppAuth } from './app-auth.js';
@@ -621,18 +630,12 @@ export class GituServer {
   private readonly googleSignIn = new GoogleSignIn(undefined, nodePath.join(ensureGituHome().settings, 'google-sign-in.json'));
   private desktopSockets?: WebSocketServer;
   private readonly desktopAgents = new Map<WebSocket, string>();
-  private readonly hostDesktop = (() => {
-    const hd = resolveHostDesktopSettings(loadWorkspaceSettings().hostDesktop);
-    return new HostDesktopManager(undefined, process.pid, {
-      enabled: hd.enabled,
-      autoOpenLiveBar: hd.autoOpenLiveBar,
-      mouseGuard: hd.mouseYield,
-    });
-  })();
+  private readonly hostDesktop: HostDesktopManager;
   private readonly hostDesktopClients = new Map<WebSocket, { preview: boolean }>();
   private hostDesktopTimer?: ReturnType<typeof setTimeout>;
   private hostDesktopCapturing = false;
   private hostDesktopUnsub?: () => void;
+  private localLinkHubUnsub?: () => void;
   private readonly connectedApps: ComposioConnections;
   private readonly mailConnections: MailConnections;
   /** The single surface the cowork tool and assignment routes use. */
@@ -1039,6 +1042,22 @@ export class GituServer {
     const linkWorkspaceDir = config.localLinkWorkspaceDir ?? linkHome.workspace;
     const linkForbiddenDirs = config.localLinkForbiddenDirs ?? [linkHome.settings, linkHome.sessions];
     this.localLinkHub = new LocalLinkHub(linkSettingsDir);
+    const hd = resolveHostDesktopSettings(loadWorkspaceSettings().hostDesktop);
+    const hostDesktopBackend =
+      process.platform === 'win32'
+        ? new WindowsHostDesktopBackend()
+        : new RemoteLocalLinkHostDesktopBackend(this.localLinkHub);
+    this.hostDesktop = new HostDesktopManager(hostDesktopBackend, process.pid, {
+      enabled: hd.enabled,
+      autoOpenLiveBar: hd.autoOpenLiveBar,
+      mouseGuard: hd.mouseYield,
+    });
+    this.localLinkHubUnsub = this.localLinkHub.subscribe(() => {
+      this.publishComputers();
+      if (!this.hostDesktop.supported && this.hostDesktopClients.size > 0) {
+        this.stopHostDesktopStream();
+      }
+    });
     const linkExecutor = new LocalLinkExecutor({
       getPolicy: () => this.localLinkClient.getPolicy(),
       getDeviceName: () => this.localLinkClient.getDeviceName(),
@@ -1942,6 +1961,8 @@ export class GituServer {
     this.stopHostDesktopStream();
     this.hostDesktopUnsub?.();
     this.hostDesktopUnsub = undefined;
+    this.localLinkHubUnsub?.();
+    this.localLinkHubUnsub = undefined;
     await this.hostDesktop.dispose().catch(() => {});
     for (const socket of this.desktopSockets?.clients ?? []) socket.terminate();
     this.desktopSockets?.close();
@@ -2692,6 +2713,218 @@ export class GituServer {
     await previous?.stop();
     this.coworkComputers.delete(this.coworkRuntimeKey(agentId));
     this.coworkComputerTargets.delete(this.coworkRuntimeKey(agentId));
+  }
+
+  private availableCoworkComputers(
+    agent: Pick<CoworkAgent, 'id' | 'useHostComputer' | 'cloudConnectionId' | 'allowShell'>,
+    activeLocalPcPeerId?: string,
+  ): { active: CoworkActiveComputer; computers: CoworkComputerOption[] } {
+    const activeKind = activeLocalPcPeerId
+      ? 'local_pc'
+      : agent.useHostComputer
+        ? 'host'
+        : agent.cloudConnectionId
+          ? 'cloud'
+          : 'private';
+    const peers = this.localLinkHub.status().peers;
+    const activePeer = activeLocalPcPeerId
+      ? peers.find((p) => p.id === activeLocalPcPeerId)
+      : undefined;
+    const servers = agent.allowShell ? this.cloudServers().filter((s) => s.hasCredential) : [];
+    const activeServer = activeKind === 'cloud' && agent.cloudConnectionId
+      ? servers.find((s) => s.id === agent.cloudConnectionId)
+      : undefined;
+
+    const existingContainer = this.coworkComputers.get(this.coworkRuntimeKey(agent.id));
+    const containerState = existingContainer?.status().state ?? 'stopped';
+
+    const computers: CoworkComputerOption[] = [
+      {
+        kind: 'host',
+        id: 'host',
+        label: 'Host Computer (This Machine)',
+        available: true,
+        active: activeKind === 'host',
+        detail: `${process.platform}${this.hostDesktop.supported ? ' · screen control ready' : ''}`,
+      },
+      {
+        kind: 'private',
+        id: 'private',
+        label: 'Private Linux Desktop',
+        available: true,
+        active: activeKind === 'private',
+        detail: `container=${containerState}`,
+      },
+      ...servers.map((server) => ({
+        kind: 'cloud' as const,
+        id: server.id,
+        label: server.label,
+        available: true,
+        active: activeKind === 'cloud' && agent.cloudConnectionId === server.id,
+        detail: server.host,
+      })),
+      ...peers.map((peer) => ({
+        kind: 'local_pc' as const,
+        id: peer.id,
+        label: peer.deviceName,
+        available: peer.online,
+        active: activeKind === 'local_pc' && activeLocalPcPeerId === peer.id,
+        detail: `${peer.platform || 'pc'} · ${peer.online ? 'online' : 'offline'}${peer.policy?.allowScreenControl ? ' · screen control' : ''}${peer.sharedFolders?.length ? ` · folders: ${peer.sharedFolders.join(', ')}` : ''}`,
+      })),
+    ];
+
+    const active: CoworkActiveComputer = activeKind === 'local_pc' && activePeer
+      ? {
+          kind: 'local_pc',
+          label: activePeer.deviceName,
+          peerId: activePeer.id,
+          deviceName: activePeer.deviceName,
+        }
+      : activeKind === 'cloud' && agent.cloudConnectionId
+        ? {
+            kind: 'cloud',
+            label: activeServer?.label || agent.cloudConnectionId,
+            connectionId: agent.cloudConnectionId,
+          }
+        : activeKind === 'host'
+          ? { kind: 'host', label: 'Host Computer (This Machine)' }
+          : { kind: 'private', label: 'Private Linux Desktop' };
+
+    return { active, computers };
+  }
+
+  private createCoworkComputerSwitch(agentId: string): CoworkComputerSwitchBridge {
+    let activeLocalPc: { peerId: string; deviceName: string } | undefined;
+    return {
+      list: () => {
+        const current = this.cowork().getAgent(agentId);
+        if (!current) {
+          return {
+            active: { kind: 'host', label: 'Host Computer (This Machine)' },
+            computers: [],
+          };
+        }
+        return this.availableCoworkComputers(current, activeLocalPc?.peerId);
+      },
+      switchTo: async ({ target, connectionId, peer, reason }) => {
+        const store = this.cowork();
+        const current = store.getAgent(agentId);
+        if (!current) {
+          return { ok: false, output: 'Agent not found.' };
+        }
+        if (current.allowComputerSwitch === false) {
+          return {
+            ok: false,
+            output: 'Computer switching is disabled for this agent. Enable "Switch between computers automatically" in Agent Profile.',
+          };
+        }
+
+        if (target === 'local_pc') {
+          const peers = this.localLinkHub.status().peers;
+          if (!peers.length) {
+            return {
+              ok: false,
+              output: 'No Local PC is linked yet. Link one in Settings -> Local PC Link (or connect from the Desktop App).',
+            };
+          }
+          const cleanPeer = peer?.trim();
+          const matched = cleanPeer
+            ? peers.find((p) => p.id === cleanPeer) ??
+              peers.find((p) => p.deviceName.toLowerCase() === cleanPeer.toLowerCase())
+            : peers.find((p) => p.online) ?? peers[0];
+          if (!matched) {
+            const list = peers.map((p) => `${p.deviceName} (${p.id}, ${p.online ? 'online' : 'offline'})`).join(', ');
+            return { ok: false, output: `No linked Local PC matched "${cleanPeer}". Available PCs: ${list}.` };
+          }
+          if (!matched.online) {
+            return { ok: false, output: `Linked Local PC "${matched.deviceName}" (${matched.id}) is currently offline.` };
+          }
+          activeLocalPc = { peerId: matched.id, deviceName: matched.deviceName };
+          this.localLinkHub.setPreferredScreenPeer(matched.id);
+          this.publishComputers();
+          return {
+            ok: true,
+            agent: current,
+            active: {
+              kind: 'local_pc',
+              label: matched.deviceName,
+              peerId: matched.id,
+              deviceName: matched.deviceName,
+            },
+            output: `Switched active computer to linked Local PC "${matched.deviceName}" (${matched.id})${reason ? ` — ${reason}` : ''}. File, shell, share_file, and screen tools now route to this PC.`,
+          };
+        }
+
+        let nextUseHost = current.useHostComputer;
+        let nextCloudId: string | undefined = current.cloudConnectionId;
+        let label = 'Private Linux Desktop';
+
+        if (target === 'host') {
+          nextUseHost = true;
+          nextCloudId = undefined;
+          label = 'Host Computer (This Machine)';
+        } else if (target === 'private') {
+          nextUseHost = false;
+          nextCloudId = undefined;
+          label = 'Private Linux Desktop';
+        } else if (target === 'cloud') {
+          if (!current.allowShell) {
+            return {
+              ok: false,
+              output: 'Switching to a cloud SSH server requires shell access ("Allow shell") to be enabled for this agent.',
+            };
+          }
+          const servers = this.cloudServers().filter((s) => s.hasCredential);
+          const cleanId = connectionId?.trim();
+          const matchedServer = cleanId
+            ? servers.find((s) => s.id === cleanId) ??
+              servers.find((s) => s.label.toLowerCase() === cleanId.toLowerCase())
+            : servers[0];
+          if (!matchedServer) {
+            const avail = servers.map((s) => `${s.label} (${s.id})`).join(', ');
+            return {
+              ok: false,
+              output: cleanId
+                ? `Cloud server "${cleanId}" is not an authorized saved server.${avail ? ` Available: ${avail}.` : ''}`
+                : 'No authorized saved cloud server is configured.',
+            };
+          }
+          nextUseHost = false;
+          nextCloudId = matchedServer.id;
+          label = matchedServer.label;
+        }
+
+        const changingAssignment =
+          current.useHostComputer !== nextUseHost ||
+          (current.cloudConnectionId || undefined) !== (nextCloudId || undefined);
+
+        let updatedAgent = current;
+        if (changingAssignment) {
+          updatedAgent = store.saveAgent({
+            ...current,
+            useHostComputer: nextUseHost,
+            cloudConnectionId: nextCloudId ?? '',
+          });
+          await this.resetCoworkComputer(agentId);
+          this.coworkTools.get(this.coworkRuntimeKey(agentId))?.mcp?.killAll();
+          this.coworkTools.delete(this.coworkRuntimeKey(agentId));
+        }
+        activeLocalPc = undefined;
+        this.localLinkHub.setPreferredScreenPeer(undefined);
+        this.publishComputers();
+
+        return {
+          ok: true,
+          agent: updatedAgent,
+          active: {
+            kind: target,
+            label,
+            ...(target === 'cloud' && nextCloudId ? { connectionId: nextCloudId } : {}),
+          },
+          output: `Switched active computer to ${label} (${target})${reason ? ` — ${reason}` : ''}.`,
+        };
+      },
+    };
   }
 
   /** Host context is only for trusted skills/connections/MCP. File, shell and
@@ -5205,7 +5438,10 @@ export class GituServer {
       websiteLogin: 'not inspected; separate profile',
     } : undefined;
     const sshComputers = agent.allowShell ? this.cloudServers().filter(server => server.id !== 'hosted' && server.hasCredential).map(server => ({ connectionId: server.id, label: server.label, tool: 'ssh_exec' })) : undefined;
-    return 'CURRENT COMPUTER AND BROWSER IDENTITY (cached runtime metadata):\n' + JSON.stringify({ assigned, ownerChrome, sshComputers }) +
+    const availableComputers = agent.allowComputerSwitch !== false
+      ? this.availableCoworkComputers(agent).computers.map(c => ({ kind: c.kind, id: c.id, label: c.label, available: c.available, active: c.active }))
+      : undefined;
+    return 'CURRENT COMPUTER AND BROWSER IDENTITY (cached runtime metadata):\n' + JSON.stringify({ assigned, ownerChrome, sshComputers, ...(availableComputers ? { availableComputers } : {}) }) +
       '\nCROSS-COMPUTER TASKS: You can use your assigned computer and authorized saved SSH servers within the SAME task. run_command and file tools use the assigned computer above; ssh_exec with an exact connectionId uses that SSH server and its normal SSH filesystem, not the private desktop container. Inspect SSH identity/paths before changes. Read or edit remote files through authorized SSH commands; exchange only files the user requested, never transfer browser profiles or credentials. The tool results identify the SSH target. Do not change your saved computer assignment to alternate between these tools. On a hosted Gitu installation, the installation host is the hosted server, not the user’s phone or disconnected PC. Preserve the user’s requested read/write scope and existing coding/deployment ownership. A saved SSH connection does not grant access to private Chrome; that still requires the explicit handoff to this chat.' +
       '\nUse these identities when answering browser/computer questions. A connected host browser is not evidence of access to a VPS desktop. A running browser does not prove website sign-in. If ownerChrome.agentAccess is true, the owner handed the EXISTING Chrome desktop to THIS chat: use desktop_screenshot and desktop_input to inspect and operate that same window; browse still uses a different profile. Files and shell stay on your assigned computer. Stop for private sign-in or verification and ask the owner to take private control, then return it. If agentAccess is false, acknowledge that their login belongs to that separate session; do not claim they are logged out or ask them to repeat sign-in in the wrong browser. Ask them to use Return to teammate in that Chrome view, choosing this chat. Never use shell commands, profile files or debugging ports to bypass private control. Browser sign-in is separate from API/app connections: stay on the current browser request instead of checking an unrelated API.';
   }
@@ -6875,6 +7111,7 @@ export class GituServer {
             return started;
           },
           localLink: this.localLinkHub.asBridge(),
+          computerSwitch: (a) => this.createCoworkComputerSwitch(a.id),
           signal: abort.signal,
           onWorking: (agent) => {
             activeAgents.set(agent.id, agent.name);
@@ -7079,6 +7316,7 @@ export class GituServer {
             return started;
           },
           localLink: this.localLinkHub.asBridge(),
+          computerSwitch: this.createCoworkComputerSwitch(agent.id),
           signal: abort.signal,
           onProgress: (progress) => {
             const current = this.coworkRuns.get(conversationId);
@@ -7799,30 +8037,82 @@ export class GituServer {
         for (const agent of agents) memoryCounts[agent.id] = this.coworkMemory().count(agent);
         const busyAgentSet = new Set<string>();
         const waitingAgentSet = new Set<string>();
+        const agentActivities: Record<string, {
+          phase?: string;
+          tool?: string;
+          text?: string;
+          detail?: string;
+          webUrl?: string;
+          mcpServer?: string;
+          appService?: string;
+          toolOk?: boolean;
+          waiting?: boolean;
+        }> = {};
         const agentIdByName = new Map(agents.map((a) => [a.name, a.id]));
         for (const [convId, run] of this.coworkRuns) {
           if (!run?.busy) continue;
           const progresses = Object.values(run.progresses ?? {});
           if (progresses.length > 0) {
             for (const p of progresses) {
-              if (p.agentId) busyAgentSet.add(p.agentId);
+              if (p.agentId) {
+                busyAgentSet.add(p.agentId);
+                const hasReplyText = Boolean(p.text && !/^(?:Working(?:\u2026|\.\.\.)$)/.test(p.text.trim()));
+                agentActivities[p.agentId] = {
+                  phase: p.tool ? 'working' : hasReplyText ? 'responding' : p.phase,
+                  ...(p.tool ? { tool: p.tool } : {}),
+                  ...(p.detail ? { detail: p.detail } : {}),
+                  ...(p.webUrl ? { webUrl: p.webUrl } : {}),
+                  ...(p.mcpServer ? { mcpServer: p.mcpServer } : {}),
+                  ...(p.appService ? { appService: p.appService } : {}),
+                  ...(typeof p.toolOk === 'boolean' ? { toolOk: p.toolOk } : {}),
+                  ...(hasReplyText ? { text: 'Responding…' } : p.text ? { text: p.text } : {}),
+                };
+              }
             }
           } else if (run.working) {
             const byName = agentIdByName.get(run.working);
-            if (byName) busyAgentSet.add(byName);
+            if (byName) {
+              busyAgentSet.add(byName);
+              agentActivities[byName] = { phase: 'thinking', text: 'Thinking…' };
+            }
           } else {
             const conv = store.getConversation(convId);
-            if (conv?.kind === 'dm' && conv.memberIds[0]) busyAgentSet.add(conv.memberIds[0]);
+            if (conv?.kind === 'dm' && conv.memberIds[0]) {
+              busyAgentSet.add(conv.memberIds[0]);
+              agentActivities[conv.memberIds[0]] = { phase: 'thinking', text: 'Thinking…' };
+            }
           }
         }
         for (const conv of store.listConversations()) {
           for (const reqItem of store.requests(conv.id)) {
             if (reqItem.status === 'open' && !reqItem.hiddenAt && !reqItem.appConnection && reqItem.agentId) {
               waitingAgentSet.add(reqItem.agentId);
+              if (!agentActivities[reqItem.agentId]) {
+                agentActivities[reqItem.agentId] = { waiting: true, text: 'Waiting for your answers…' };
+              }
             }
           }
         }
-        const codingActive = [...this.sessions.values()].some((s) => s.status === 'running' || s.status === 'waiting_for_model');
+        const activeCodingSession = [...this.sessions.values()].find((s) => s.status === 'running' || s.status === 'waiting_for_model');
+        const codingActive = Boolean(activeCodingSession);
+        let codingActivity: { phase?: string; text?: string; detail?: string; waiting?: boolean } | null = null;
+        if (activeCodingSession) {
+          if (activeCodingSession.approvals.size > 0 || activeCodingSession.questions || activeCodingSession.planReview || activeCodingSession.connection) {
+            codingActivity = { waiting: true, text: 'Waiting for your answers…' };
+          } else {
+            const lastText = String(activeCodingSession.events[activeCodingSession.events.length - 1]?.text || '');
+            if (lastText.startsWith('activity content') || lastText.startsWith('tdelta ')) {
+              codingActivity = { phase: 'responding', text: 'Responding…' };
+            } else if (lastText.startsWith('run ')) {
+              const summary = lastText.slice(4).split(' — ')[0]?.trim() || 'Running tool…';
+              codingActivity = { phase: 'working', detail: summary, text: summary };
+            } else if (lastText.startsWith('activity reasoning') || lastText.startsWith('think') || lastText.startsWith('plan ')) {
+              codingActivity = { phase: 'reasoning', text: 'Thinking…' };
+            } else {
+              codingActivity = { phase: 'thinking', text: 'Working…' };
+            }
+          }
+        }
         this.sendJson(res, 200, {
           agents,
           availableSkills,
@@ -7832,7 +8122,9 @@ export class GituServer {
           profile: store.userProfile(),
           busyAgentIds: [...busyAgentSet],
           waitingAgentIds: [...waitingAgentSet],
+          agentActivities,
           codingActive,
+          codingActivity,
           space: store.activeSpace(),
           spaces: store.listSpaces(),
         });
@@ -7871,6 +8163,7 @@ export class GituServer {
               allowConfig: body['allowConfig'] === undefined ? existing?.allowConfig : body['allowConfig'] === true,
               useHostComputer,
               cloudConnectionId: cloudConnectionId ?? '',
+              allowComputerSwitch: body['allowComputerSwitch'] === undefined ? existing?.allowComputerSwitch : body['allowComputerSwitch'] === true,
               chiefOfStaff: body['chiefOfStaff'] === undefined ? existing?.chiefOfStaff : body['chiefOfStaff'] === true,
               delegateOnly: body['delegateOnly'] === undefined ? existing?.delegateOnly : body['delegateOnly'] === true,
             });

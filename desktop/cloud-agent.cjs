@@ -36,13 +36,20 @@ function validateCloudAgentUrl(rawUrl) {
 
 function normalizePrefs(raw) {
   const obj = raw && typeof raw === 'object' ? raw : {};
-  return {
+  const normalized = {
     lastMode: obj.lastMode === 'cloud' ? 'cloud' : 'local',
     activeCloudVpsId: typeof obj.activeCloudVpsId === 'string' && obj.activeCloudVpsId.trim()
       ? obj.activeCloudVpsId.trim()
       : null,
     autoConnectCloud: obj.autoConnectCloud === true,
   };
+  if (obj.chosenMode === 'cloud' || obj.chosenMode === 'local') {
+    normalized.chosenMode = obj.chosenMode;
+  }
+  if (typeof obj.rememberChoice === 'boolean') {
+    normalized.rememberChoice = obj.rememberChoice;
+  }
+  return normalized;
 }
 
 function loadCloudAgentPrefs(prefsPath) {
@@ -114,6 +121,12 @@ function createCloudAgentManager(options = {}) {
   const navigateToUrl = typeof options.navigateToUrl === 'function' ? options.navigateToUrl : async () => {};
   const openExternal = typeof options.openExternal === 'function' ? options.openExternal : async () => {};
   const onTargetChange = typeof options.onTargetChange === 'function' ? options.onTargetChange : () => {};
+  const onCloudConnected = typeof options.onCloudConnected === 'function' ? options.onCloudConnected : async () => {};
+  const onLocalSwitched = typeof options.onLocalSwitched === 'function' ? options.onLocalSwitched : async () => {};
+  const onSwitchToLocalRequested = typeof options.onSwitchToLocalRequested === 'function' ? options.onSwitchToLocalRequested : null;
+  const onOpenModePicker = typeof options.onOpenModePicker === 'function' ? options.onOpenModePicker : async () => ({ ok: false });
+  const onSignOut = typeof options.onSignOut === 'function' ? options.onSignOut : async () => ({ ok: false });
+  const getServerStatus = typeof options.getServerStatus === 'function' ? options.getServerStatus : () => ({ installed: true, source: 'bundled' });
   const getFetch = () => options.fetchImpl || globalThis.fetch;
   const apiBase = () => validateCloudAgentUrl(options.apiBaseUrl)?.origin || resolvePikpamApiBase(process.env);
 
@@ -358,10 +371,12 @@ function createCloudAgentManager(options = {}) {
 
     writePrefs({
       lastMode: 'cloud',
+      chosenMode: 'cloud',
       activeCloudVpsId: activeTarget.vpsId,
     });
     onTargetChange();
 
+    await Promise.resolve(onCloudConnected(activeTarget, getSessionFetch())).catch(() => {});
     await navigateToUrl(`${validated.origin}/`);
     return {
       ok: true,
@@ -372,14 +387,52 @@ function createCloudAgentManager(options = {}) {
 
   async function switchToLocal(optionsArg = {}) {
     const navigate = optionsArg.navigate !== false;
-    activeTarget = { mode: 'local' };
-    writePrefs({ lastMode: 'local' });
-    onTargetChange();
     const localOrigin = getLocalOrigin();
+    if (!localOrigin && onSwitchToLocalRequested) {
+      activeTarget = { mode: 'local' };
+      writePrefs({ lastMode: 'local', chosenMode: 'local' });
+      onTargetChange();
+      return await onSwitchToLocalRequested();
+    }
+    activeTarget = { mode: 'local' };
+    writePrefs({ lastMode: 'local', chosenMode: 'local' });
+    onTargetChange();
+    await Promise.resolve(onLocalSwitched()).catch(() => {});
     if (navigate && localOrigin) {
       await navigateToUrl(`${localOrigin}/`);
     }
     return { ok: true, mode: 'local' };
+  }
+
+  function getModePreference() {
+    const prefs = readPrefs();
+    return {
+      chosenMode: prefs.chosenMode || null,
+      rememberChoice: prefs.rememberChoice === true,
+      autoConnectCloud: prefs.autoConnectCloud === true,
+      lastMode: prefs.lastMode,
+      activeCloudVpsId: prefs.activeCloudVpsId,
+    };
+  }
+
+  function setModePreference({ chosenMode, rememberChoice } = {}) {
+    const patch = {};
+    if (chosenMode === 'cloud' || chosenMode === 'local') {
+      patch.chosenMode = chosenMode;
+      patch.lastMode = chosenMode;
+    }
+    if (typeof rememberChoice === 'boolean') {
+      patch.rememberChoice = rememberChoice;
+      if (!rememberChoice) {
+        patch.autoConnectCloud = false;
+      }
+    }
+    const next = writePrefs(patch);
+    return {
+      ok: true,
+      chosenMode: next.chosenMode || null,
+      rememberChoice: next.rememberChoice === true,
+    };
   }
 
   function resetToLocalSync() {
@@ -502,6 +555,18 @@ function createCloudAgentManager(options = {}) {
     return { ok: true };
   }
 
+  async function openModePicker() {
+    return await onOpenModePicker();
+  }
+
+  async function signOut() {
+    return await onSignOut();
+  }
+
+  function serverStatus() {
+    return getServerStatus();
+  }
+
   return {
     getTarget,
     isTrustedOrigin,
@@ -517,6 +582,11 @@ function createCloudAgentManager(options = {}) {
     verifyCloudOrder,
     setAutoConnect,
     openTopup,
+    getModePreference,
+    setModePreference,
+    openModePicker,
+    signOut,
+    serverStatus,
   };
 }
 
@@ -547,6 +617,9 @@ function registerCloudAgent(webContents, manager) {
   handle('gitu:cloud-agent:verify-order', (reference) => manager.verifyCloudOrder(reference));
   handle('gitu:cloud-agent:set-auto-connect', (enabled) => manager.setAutoConnect(enabled));
   handle('gitu:cloud-agent:open-topup', () => manager.openTopup());
+  handle('gitu:cloud-agent:open-mode-picker', () => manager.openModePicker());
+  handle('gitu:cloud-agent:sign-out', () => manager.signOut());
+  handle('gitu:cloud-agent:server-status', () => manager.serverStatus());
 }
 
 module.exports = {

@@ -146,6 +146,7 @@ export interface HostCaptureOptions {
 export interface HostDesktopBackend {
   readonly supported: boolean;
   readonly platform: string;
+  readonly isRemote?: boolean;
   ping(signal?: AbortSignal): Promise<{ ready: boolean; monitors: HostMonitorInfo[]; cursor: HostCursorState }>;
   capture(options?: HostCaptureOptions, signal?: AbortSignal): Promise<HostCaptureResult>;
   listWindows(signal?: AbortSignal): Promise<{ windows: HostWindowInfo[]; monitors: HostMonitorInfo[] }>;
@@ -487,6 +488,115 @@ export class UnsupportedHostDesktopBackend implements HostDesktopBackend {
 
 export function createHostDesktopBackend(): HostDesktopBackend {
   return process.platform === 'win32' ? new WindowsHostDesktopBackend() : new UnsupportedHostDesktopBackend();
+}
+
+export interface RemoteHostDesktopHub {
+  hasScreenControlPeer(): boolean;
+  onlineScreenControlPeer(): { peerId: string; deviceName: string; platform: string } | null;
+  request(
+    action:
+      | 'desktop_ping'
+      | 'desktop_capture'
+      | 'desktop_list_windows'
+      | 'desktop_focus_window'
+      | 'desktop_ui_tree'
+      | 'desktop_click_element'
+      | 'desktop_input'
+      | 'desktop_cursor',
+    params: Record<string, unknown>,
+    opts?: { peer?: string; timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<{ ok: boolean; output?: string; data?: Record<string, unknown>; error?: string }>;
+}
+
+/**
+ * HostDesktopBackend backed by an online Desktop App peer over Direct Local PC Link.
+ * Lets a Linux/Cloud server control the user's Windows or Linux PC screen, mouse,
+ * keyboard, and windows whenever the Desktop App companion is connected with
+ * `allowScreenControl: true`.
+ */
+export class RemoteLocalLinkHostDesktopBackend implements HostDesktopBackend {
+  readonly isRemote = true;
+  constructor(private readonly hub: RemoteHostDesktopHub) {}
+
+  get supported(): boolean {
+    return this.hub.hasScreenControlPeer();
+  }
+
+  get platform(): string {
+    return this.hub.onlineScreenControlPeer()?.platform ?? process.platform;
+  }
+
+  private async rpc<T>(
+    action: Parameters<RemoteHostDesktopHub['request']>[0],
+    params: Record<string, unknown>,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const peer = this.hub.onlineScreenControlPeer();
+    if (!peer) {
+      throw new Error('No Desktop App with screen control enabled is currently connected.');
+    }
+    const res = await this.hub.request(action, params, { peer: peer.peerId, timeoutMs, signal });
+    if (!res.ok || !res.data) {
+      throw new Error(res.error || res.output || `Remote PC ${action} failed.`);
+    }
+    return res.data as T;
+  }
+
+  ping(signal?: AbortSignal) {
+    return this.rpc<{ ready: boolean; monitors: HostMonitorInfo[]; cursor: HostCursorState }>(
+      'desktop_ping',
+      {},
+      20_000,
+      signal,
+    );
+  }
+
+  capture(options: HostCaptureOptions = {}, signal?: AbortSignal) {
+    return this.rpc<HostCaptureResult>('desktop_capture', options as Record<string, unknown>, 15_000, signal);
+  }
+
+  listWindows(signal?: AbortSignal) {
+    return this.rpc<{ windows: HostWindowInfo[]; monitors: HostMonitorInfo[] }>('desktop_list_windows', {}, 10_000, signal);
+  }
+
+  focusWindow(options: { hwnd?: number; title?: string; app?: string }, signal?: AbortSignal) {
+    return this.rpc<{ window: HostWindowInfo; cursor: HostCursorState }>('desktop_focus_window', options, 10_000, signal);
+  }
+
+  uiTree(
+    options: { hwnd?: number; search?: string; maxDepth?: number; maxNodes?: number; budgetMs?: number } = {},
+    signal?: AbortSignal,
+  ) {
+    return this.rpc<HostUiTreeResult>('desktop_ui_tree', options, 12_000, signal);
+  }
+
+  clickElement(
+    options: { hwnd?: number; automationId?: string; name?: string; controlType?: string; index?: number; preferInvoke?: boolean; smooth?: boolean },
+    signal?: AbortSignal,
+  ) {
+    return this.rpc<{ clicked: HostUiElement; x: number; y: number; abortedByUser?: boolean; cursor: HostCursorState }>(
+      'desktop_click_element',
+      options,
+      12_000,
+      signal,
+    );
+  }
+
+  input(options: Record<string, unknown>, signal?: AbortSignal) {
+    return this.rpc<{ cursor: HostCursorState; abortedByUser?: boolean; launched?: { launched: string; pid: number } }>(
+      'desktop_input',
+      options,
+      12_000,
+      signal,
+    );
+  }
+
+  cursor(signal?: AbortSignal) {
+    return this.rpc<{ cursor: HostCursorState; activeWindow?: HostWindowInfo | null }>('desktop_cursor', {}, 5_000, signal);
+  }
+
+  async dispose(): Promise<void> {}
 }
 
 /** Coordinates live laptop screen streaming, hybrid UI Automation + click execution, and human-priority safety controls. */
@@ -840,9 +950,10 @@ export class HostDesktopManager {
   private syncWatchdog(): void {
     if (this._active && this._control === 'shared' && this._mouseGuard && this.backend.supported) {
       if (this.watchdogTimer) return;
+      const intervalMs = this.backend.isRemote ? 500 : 180;
       this.watchdogTimer = setInterval(() => {
         void this.pollWatchdog();
-      }, 180);
+      }, intervalMs);
       this.watchdogTimer.unref?.();
     } else {
       this.stopWatchdog();

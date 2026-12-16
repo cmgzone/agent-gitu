@@ -19,6 +19,7 @@ for (const dir of [profile, workspace, path.join(profile, 'AppData', 'Roaming'),
 writeFileSync(path.join(workspace, 'package.json'), JSON.stringify({ name: 'engine-isolation-fixture', private: true }));
 const env = {
   ...process.env, AGENT_GITU_HOME: data, HERMES_HOME_DIR: data, HERMES_CWD: workspace, HERMES_UI_PORT: '0',
+  AGENT_GITU_DESKTOP_MODE: 'local',
   USERPROFILE: profile, HOME: profile, APPDATA: path.join(profile, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(profile, 'AppData', 'Local'),
   TEMP: path.join(root, 'Temp'), TMP: path.join(root, 'Temp'), CODEX_HOME: path.join(root, 'Codex'),
 };

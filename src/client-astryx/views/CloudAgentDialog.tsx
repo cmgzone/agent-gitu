@@ -67,6 +67,7 @@ export function CloudAgentDialog({
 
   const [tab, setTab] = useState<DialogTab>('agents');
   const [state, setState] = useState<DesktopCloudState | null>(null);
+  const [serverInstalled, setServerInstalled] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [connectingId, setConnectingId] = useState<string | null>(null);
@@ -130,6 +131,12 @@ export function CloudAgentDialog({
     if (!isOpen || !cloudBridge) return;
     setErrorMsg('');
     void syncRefresh(false);
+    if (typeof cloudBridge.serverStatus === 'function') {
+      void cloudBridge
+        .serverStatus()
+        .then(res => setServerInstalled(Boolean(res?.installed)))
+        .catch(() => {});
+    }
   }, [isOpen, cloudBridge, syncRefresh]);
 
   const handleConnect = useCallback(
@@ -534,13 +541,26 @@ export function CloudAgentDialog({
                           </Text>
                         </VStack>
                       </HStack>
-                      <Button
-                        label="Recharge wallet"
-                        variant="secondary"
-                        size="sm"
-                        endContent={<AppIcon icon={ExternalLink} size="sm" />}
-                        onClick={handleOpenTopup}
-                      />
+                      <HStack gap={2} vAlign="center">
+                        {cloudBridge.openModePicker ? (
+                          <Button
+                            label="Mode Picker"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              onClose();
+                              void cloudBridge.openModePicker?.();
+                            }}
+                          />
+                        ) : null}
+                        <Button
+                          label="Recharge wallet"
+                          variant="secondary"
+                          size="sm"
+                          endContent={<AppIcon icon={ExternalLink} size="sm" />}
+                          onClick={handleOpenTopup}
+                        />
+                      </HStack>
                     </HStack>
                   </Card>
 
@@ -587,8 +607,9 @@ export function CloudAgentDialog({
                                 </Heading>
                               </HStack>
                               <Text type="supporting" color="secondary">
-                                Runs directly on this computer with local
-                                folders and desktop browser access.
+                                {serverInstalled === false
+                                  ? 'Downloads and runs the local server directly on this computer.'
+                                  : 'Runs directly on this computer with local folders and desktop browser access.'}
                               </Text>
                             </VStack>
                           </HStack>
@@ -598,7 +619,11 @@ export function CloudAgentDialog({
                             </Text>
                           ) : (
                             <Button
-                              label="Switch to Local"
+                              label={
+                                serverInstalled === false
+                                  ? 'Download & Switch to Local'
+                                  : 'Switch to Local'
+                              }
                               variant="primary"
                               size="sm"
                               isLoading={switchingLocal}

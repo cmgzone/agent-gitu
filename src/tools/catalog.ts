@@ -356,6 +356,7 @@ const TOOLS: ToolDescriptor[] = [
   { id: 'mcp_call', routes: { cowork: { ...cowork(), mcpWritePath: true } } },
   { id: 'connected_apps', routes: { cowork: cowork() } },
   { id: 'computer_status', routes: { cowork: cowork() } },
+  { id: 'switch_computer', routes: { cowork: cowork() } },
   { id: 'computer_handoff', routes: { cowork: cowork() } },
   { id: 'computer_process', routes: { cowork: cowork('shell') } },
   { id: 'desktop_screenshot', routes: { cowork: cowork('browser') } },

@@ -61,6 +61,7 @@ interface LivePeerSession {
   agents?: LocalLinkAgentSummary[];
   platform?: string;
   hostname?: string;
+  screenControlSupported?: boolean;
 }
 
 interface PendingRpc {
@@ -108,6 +109,8 @@ export class LocalLinkHub {
   private readonly liveSessions = new Map<string, LivePeerSession>();
   private readonly pendingRpcs = new Map<string, PendingRpc>();
   private readonly wss: WebSocketServer;
+  private readonly listeners = new Set<() => void>();
+  private preferredScreenPeerId?: string;
   private heartbeatTimer?: NodeJS.Timeout;
   private closed = false;
 
@@ -121,6 +124,23 @@ export class LocalLinkHub {
     });
     this.heartbeatTimer = setInterval(() => this.runHeartbeat(), HEARTBEAT_INTERVAL_MS);
     this.heartbeatTimer.unref?.();
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emitChange(): void {
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch {
+        // Keep hub notifications isolated from listener errors.
+      }
+    }
   }
 
   private loadStore(): void {
@@ -291,6 +311,7 @@ export class LocalLinkHub {
       this.liveSessions.set(peer.id, session);
       peer.lastSeenAt = session.connectedAt;
       this.saveStore();
+      this.emitChange();
 
       const welcome: LocalLinkHubFrame = {
         type: 'welcome',
@@ -365,6 +386,9 @@ export class LocalLinkHub {
         : [];
       if (typeof frame.platform === 'string') session.platform = frame.platform.slice(0, 32);
       if (typeof frame.hostname === 'string') session.hostname = frame.hostname.slice(0, 64);
+      if (typeof frame.screenControlSupported === 'boolean') {
+        session.screenControlSupported = frame.screenControlSupported;
+      }
       if (peer) {
         if (typeof frame.deviceName === 'string' && frame.deviceName.trim()) {
           peer.deviceName = sanitizeDeviceName(frame.deviceName, peer.deviceName);
@@ -374,6 +398,7 @@ export class LocalLinkHub {
         peer.lastSeenAt = new Date().toISOString();
         this.saveStore();
       }
+      this.emitChange();
       return;
     }
 
@@ -419,6 +444,7 @@ export class LocalLinkHub {
     const current = this.liveSessions.get(peerId);
     if (current?.socket === socket) {
       this.liveSessions.delete(peerId);
+      this.emitChange();
     }
   }
 
@@ -443,6 +469,41 @@ export class LocalLinkHub {
     return false;
   }
 
+  setPreferredScreenPeer(peerId?: string): void {
+    const next = typeof peerId === 'string' && peerId.trim() ? peerId.trim() : undefined;
+    if (this.preferredScreenPeerId === next) return;
+    this.preferredScreenPeerId = next;
+    this.emitChange();
+  }
+
+  onlineScreenControlPeer(): { peerId: string; deviceName: string; platform: string } | null {
+    const onlinePeers = this.peers
+      .map((peer) => ({ peer, session: this.liveSessions.get(peer.id) }))
+      .filter((entry): entry is { peer: StoredPeerRecord; session: LivePeerSession } =>
+        Boolean(
+          entry.session &&
+            entry.session.socket.readyState === WebSocket.OPEN &&
+            entry.session.policy?.allowScreenControl === true &&
+            entry.session.screenControlSupported !== false,
+        ),
+      )
+      .sort((a, b) => (b.peer.lastSeenAt ?? '').localeCompare(a.peer.lastSeenAt ?? ''));
+    const preferred = this.preferredScreenPeerId
+      ? onlinePeers.find((entry) => entry.peer.id === this.preferredScreenPeerId)
+      : undefined;
+    const top = preferred ?? onlinePeers[0];
+    if (!top) return null;
+    return {
+      peerId: top.peer.id,
+      deviceName: top.peer.deviceName,
+      platform: top.session.platform ?? top.peer.platform ?? process.platform,
+    };
+  }
+
+  hasScreenControlPeer(): boolean {
+    return this.onlineScreenControlPeer() !== null;
+  }
+
   status(): { peers: LocalLinkPeerStatus[] } {
     return {
       peers: this.peers.map((peer) => {
@@ -460,6 +521,9 @@ export class LocalLinkHub {
           ...(online && live?.policy ? { policy: live.policy } : {}),
           ...(online && live?.sharedFolders ? { sharedFolders: live.sharedFolders } : {}),
           ...(online && live?.agents ? { agents: live.agents } : {}),
+          ...(online && typeof live?.screenControlSupported === 'boolean'
+            ? { screenControlSupported: live.screenControlSupported }
+            : {}),
         };
       }),
     };
@@ -475,6 +539,7 @@ export class LocalLinkHub {
         if (peer.policy.allowWrites) caps.push('write/drop files');
         if (peer.policy.allowOpenUrl) caps.push('open URLs');
         if (peer.policy.allowCommands) caps.push('run commands');
+        if (peer.policy.allowScreenControl) caps.push('screen/mouse/keyboard control');
         if (peer.policy.allowAgentChat) caps.push('ask local agent');
       }
       const folders = peer.sharedFolders?.length ? ` | folders: ${peer.sharedFolders.join(', ')}` : '';
@@ -487,7 +552,10 @@ export class LocalLinkHub {
     );
   }
 
-  private resolveTargetPeer(selector?: string): { peer?: StoredPeerRecord; session?: LivePeerSession; error?: string } {
+  private resolveTargetPeer(
+    selector?: string,
+    options?: { requireScreenControl?: boolean },
+  ): { peer?: StoredPeerRecord; session?: LivePeerSession; error?: string } {
     if (this.peers.length === 0) {
       return { error: 'No Local PC is linked yet. Link one in Settings -> Local PC Link.' };
     }
@@ -519,6 +587,12 @@ export class LocalLinkHub {
       const names = this.peers.map((p) => p.deviceName).join(', ');
       return { error: `Linked Local PC (${names}) is currently offline.` };
     }
+    if (options?.requireScreenControl) {
+      const screenPeer = onlinePeers.find(
+        (entry) => entry.session.policy?.allowScreenControl === true && entry.session.screenControlSupported !== false,
+      );
+      if (screenPeer) return screenPeer;
+    }
     return onlinePeers[0]!;
   }
 
@@ -537,7 +611,9 @@ export class LocalLinkHub {
     if (opts?.signal?.aborted) {
       return Promise.resolve({ ok: false, error: 'Local link request was cancelled.' });
     }
-    const resolved = this.resolveTargetPeer(opts?.peer);
+    const resolved = this.resolveTargetPeer(opts?.peer, {
+      requireScreenControl: action.startsWith('desktop_'),
+    });
     if (!resolved.session || !resolved.peer) {
       return Promise.resolve({ ok: false, error: resolved.error ?? 'No online Local PC available.' });
     }
@@ -628,6 +704,7 @@ export class LocalLinkHub {
         session.socket.terminate();
       }
     }
+    this.emitChange();
     return { ok: true, removed: true };
   }
 

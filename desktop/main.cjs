@@ -6,8 +6,13 @@ const { pathToFileURL } = require('node:url');
 const { phoneAddresses, registerPhoneAccess, ensurePhoneFirewall } = require('./phone-access.cjs');
 const { createCloudAgentManager, registerCloudAgent } = require('./cloud-agent.cjs');
 const { createDockManager } = require('./dock-manager.cjs');
+const { enginePaths } = require('./engine-client.cjs');
+const { createDesktopAuthStore, startDesktopPikpamOAuth, authenticateServerOrigin } = require('./pikpam-auth.cjs');
+const { resolveInstalledServer, installLocalServer } = require('./server-installer.cjs');
+const { createLocalPcBridge, registerLocalPcBridge } = require('./local-pc-bridge.cjs');
 
 const APP_ICON_PATH = path.join(__dirname, '..', 'assets', 'agent-gitu-icon.png');
+const STARTUP_HTML_PATH = path.join(__dirname, 'startup.html');
 // Keep native crash dumps on this computer; never submit them to a service.
 if (crashReporter) {
   try { crashReporter.start({ uploadToServer: false }); }
@@ -29,31 +34,109 @@ let runtimeStopped = false;
 let stoppingEngine = false;
 let keepEngineRunning = false;
 let phoneFirewall = { allowed: false, pending: true };
+let activeOAuthFlow = null;
+let activeDownloadAbort = null;
+let launcherPollingTimer = null;
+
+function lazyElectronApi(name) {
+  try {
+    return require('electron')[name] || null;
+  } catch {
+    return null;
+  }
+}
+
+function getAppVersion() {
+  try {
+    return require('../package.json').version || '';
+  } catch {
+    return '';
+  }
+}
+
+function normalizeBrowserUrl(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return 'about:blank';
+  if (/^about:/i.test(trimmed)) return trimmed;
+  const candidate = /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const parsed = new URL(candidate);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' && parsed.protocol !== 'about:') {
+    throw new Error(`Unsupported browser URL protocol: ${parsed.protocol}`);
+  }
+  return parsed.href;
+}
+
+function resolveServerInfo() {
+  return resolveInstalledServer({
+    appRoot: path.join(__dirname, '..'),
+    env: process.env,
+    appVersion: getAppVersion(),
+  });
+}
+
+async function readLegacyPikpamToken() {
+  try {
+    const info = resolveServerInfo();
+    if (info.installed && info.serverRoot) {
+      const keysPath = path.join(info.serverRoot, 'dist', 'llm', 'keys.js');
+      const keysMod = await import(pathToFileURL(keysPath).href);
+      const env = typeof keysMod.mergedEnv === 'function' ? keysMod.mergedEnv() : {};
+      const legacy = String(env.PIKROUTER_API_KEY || env.HERMES_PIKROUTER_API_KEY || env.PIKROUTER_TOKEN || '').trim();
+      if (legacy) return legacy;
+    }
+  } catch {}
+  return String(process.env.PIKROUTER_API_KEY || process.env.HERMES_PIKROUTER_API_KEY || process.env.PIKROUTER_TOKEN || '').trim();
+}
+
+const desktopAuthStore = createDesktopAuthStore({
+  getStorePath: () => path.join(enginePaths().dir, 'desktop-auth.json'),
+  safeStorage: lazyElectronApi('safeStorage'),
+  readLegacyToken: readLegacyPikpamToken,
+});
 
 async function readPikpamToken() {
   try {
-    const keysMod = await import(pathToFileURL(path.join(__dirname, '..', 'dist', 'llm', 'keys.js')).href);
-    const env = typeof keysMod.mergedEnv === 'function' ? keysMod.mergedEnv() : {};
-    return String(env.PIKROUTER_API_KEY || env.HERMES_PIKROUTER_API_KEY || env.PIKROUTER_TOKEN || '').trim();
+    const auth = await desktopAuthStore.getAuth();
+    return String(auth?.token || '').trim();
   } catch {
-    return String(process.env.PIKROUTER_API_KEY || process.env.HERMES_PIKROUTER_API_KEY || process.env.PIKROUTER_TOKEN || '').trim();
+    return readLegacyPikpamToken();
   }
+}
+
+function getElectronSessionFetch() {
+  const ses = mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && mainWindow.webContents.session
+    ? mainWindow.webContents.session
+    : lazyElectronApi('session')?.defaultSession || null;
+  return ses && typeof ses.fetch === 'function'
+    ? ses.fetch.bind(ses)
+    : (...args) => globalThis.fetch(...args);
+}
+
+const localPcBridge = createLocalPcBridge({
+  getConfigPath: () => path.join(enginePaths().dir, 'desktop-local-pc-bridge.json'),
+  getDefaultHome: () => enginePaths().home,
+  getSessionFetch: getElectronSessionFetch,
+  resourcesPath: process.resourcesPath,
+  getElectron: () => require('electron'),
+  onChange: () => updateRuntimeTray(),
+});
+
+function activeAppUrl() {
+  const target = cloudAgentManager.getTarget();
+  if (target && target.mode === 'cloud' && target.origin) return target.origin;
+  return boundPort ? `http://127.0.0.1:${boundPort}` : '';
 }
 
 const cloudAgentManager = createCloudAgentManager({
   getLocalOrigin: () => (boundPort ? `http://127.0.0.1:${boundPort}` : ''),
-  getPrefsPath: () => (engine && engine.paths && engine.paths.dir ? path.join(engine.paths.dir, 'desktop-cloud-agent.json') : ''),
+  getPrefsPath: () => path.join(enginePaths().dir, 'desktop-cloud-agent.json'),
   getPikpamToken: readPikpamToken,
-  getSessionFetch: () => {
-    const ses = mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && mainWindow.webContents.session
-      ? mainWindow.webContents.session
-      : null;
-    return ses && typeof ses.fetch === 'function'
-      ? ses.fetch.bind(ses)
-      : (...args) => globalThis.fetch(...args);
-  },
+  getSessionFetch: getElectronSessionFetch,
   navigateToUrl: async (url) => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createMainWindow(url);
+      return;
+    }
     if (typeof mainWindow._gituPrepareNavigation === 'function') {
       mainWindow._gituPrepareNavigation(url);
     }
@@ -64,6 +147,26 @@ const cloudAgentManager = createCloudAgentManager({
     updateRuntimeTray();
     if (dockManager) void dockManager.refresh();
   },
+  onCloudConnected: async (target, sessionFetch) => {
+    await localPcBridge.ensureAutoPaired(target.origin, sessionFetch).catch((err) => {
+      log(`localPcBridge auto-pair warning: ${err && err.message}`);
+    });
+  },
+  onLocalSwitched: async () => {
+    localPcBridge.pause();
+  },
+  onSwitchToLocalRequested: async () => {
+    return await startLocalMode({ fromCloudSwitch: true });
+  },
+  onOpenModePicker: async () => {
+    await openLauncherView('choice');
+    return { ok: true };
+  },
+  onSignOut: async () => {
+    await signOutAndShowPicker();
+    return { ok: true };
+  },
+  getServerStatus: () => resolveServerInfo(),
 });
 
 const dockManager = createDockManager({
@@ -72,16 +175,9 @@ const dockManager = createDockManager({
     if (target && target.mode === 'cloud' && target.origin) return target.origin;
     return boundPort ? `http://127.0.0.1:${boundPort}` : '';
   },
-  getPrefsPath: () => (engine && engine.paths && engine.paths.dir ? path.join(engine.paths.dir, 'desktop-dock.json') : ''),
+  getPrefsPath: () => path.join(enginePaths().dir, 'desktop-dock.json'),
   getAnchorWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
-  getSessionFetch: () => {
-    const ses = mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && mainWindow.webContents.session
-      ? mainWindow.webContents.session
-      : null;
-    return ses && typeof ses.fetch === 'function'
-      ? ses.fetch.bind(ses)
-      : (...args) => globalThis.fetch(...args);
-  },
+  getSessionFetch: getElectronSessionFetch,
   showMainApp: () => showWorkspace(),
   openAgentInMainApp: (agentId, conversationId) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -119,7 +215,7 @@ const dockManager = createDockManager({
 
 function phoneAccessStatus() {
   const enabled = process.env.AGENT_GITU_DESKTOP_PHONE_ACCESS !== '0';
-  return { enabled, addresses: enabled ? phoneAddresses(boundPort) : [], ...phoneFirewall };
+  return { enabled, addresses: enabled && boundPort ? phoneAddresses(boundPort) : [], ...phoneFirewall };
 }
 async function allowPhoneAccess(force = false) {
   if (!boundPort || !engine || process.env.AGENT_GITU_DESKTOP_PHONE_ACCESS === '0') return { enabled: false, addresses: [] };
@@ -133,18 +229,23 @@ function updateRuntimeTray() {
   if (!runtimeTray) return;
   const status = phoneAccessStatus();
   const phoneItems = status.addresses.map(address => ({ label: 'Copy ' + address, click: () => clipboard.writeText(address) }));
-  if (!phoneItems.length) phoneItems.push({ label: status.enabled ? 'Connect this computer to Wi-Fi' : 'Phone access disabled', enabled: false });
+  if (!phoneItems.length) phoneItems.push({ label: status.enabled ? (boundPort ? 'Connect this computer to Wi-Fi' : 'Available in Local Server mode') : 'Phone access disabled', enabled: false });
   phoneItems.push({ label: 'Same Wi-Fi · use your Gitu email and password', enabled: false });
-  if (status.enabled && process.platform === 'win32') phoneItems.push({ label: 'Allow phone access through Windows Firewall', click: () => { void allowPhoneAccess(true); } });
+  if (status.enabled && boundPort && process.platform === 'win32') phoneItems.push({ label: 'Allow phone access through Windows Firewall', click: () => { void allowPhoneAccess(true); } });
   const cloudStatus = cloudAgentManager.getStatus();
   const activeTarget = cloudAgentManager.getTarget();
   const dockStatus = dockManager.getStatus();
+  const pcStatus = localPcBridge.getStatus();
   const workspaceAgentItems = [
     {
       label: `${activeTarget.mode === 'local' ? '● ' : ''}Local Agent (This PC)`,
       click: () => {
-        void cloudAgentManager.switchToLocal();
-        showWorkspace();
+        if (boundPort) {
+          void cloudAgentManager.switchToLocal();
+          showWorkspace();
+        } else {
+          void startLocalMode({ fromCloudSwitch: true });
+        }
       },
     },
     ...(cloudStatus.instances || [])
@@ -156,6 +257,29 @@ function updateRuntimeTray() {
           showWorkspace();
         },
       })),
+    { type: 'separator' },
+    {
+      label: 'Switch Local / Cloud…',
+      click: () => { void openLauncherView('choice'); },
+    },
+  ];
+  const localPcItems = [
+    {
+      label: pcStatus.connected ? 'Status: Connected to Cloud' : pcStatus.enabled ? 'Status: Standby / Reconnecting' : 'Status: Paused',
+      enabled: false,
+    },
+    {
+      label: pcStatus.enabled ? 'Pause Cloud access to this PC' : 'Enable Cloud access to this PC',
+      click: () => {
+        localPcBridge.updatePolicy({ enabled: !pcStatus.enabled });
+      },
+    },
+    {
+      label: pcStatus.policy?.allowScreenControl ? '✓ Screen, Mouse & Keyboard Control' : 'Screen, Mouse & Keyboard Control',
+      click: () => {
+        localPcBridge.updatePolicy({ allowScreenControl: !pcStatus.policy?.allowScreenControl });
+      },
+    },
   ];
   const dockItems = [
     {
@@ -178,14 +302,258 @@ function updateRuntimeTray() {
     { label: 'Open Agent Gitu', click: showWorkspace },
     { label: 'Agent Dock (Ctrl+Shift+G)', submenu: dockItems },
     { label: 'Workspace Agent', submenu: workspaceAgentItems },
+    { label: 'Local PC Control (Cloud)', submenu: localPcItems },
     { label: 'Connect Android phone', submenu: phoneItems },
     { type: 'separator' },
     { label: 'Exit interface (keep agents running)', click: () => { keepEngineRunning = true; app.quit(); } },
     { label: 'Quit Agent Gitu and stop agents', click: () => { keepEngineRunning = false; app.quit(); } },
   ]));
 }
-function showWorkspace(){if(mainWindow&&!mainWindow.isDestroyed()){mainWindow.show();if(mainWindow.isMinimized())mainWindow.restore();mainWindow.focus();}else if(boundPort)createMainWindow();}
+function showWorkspace(){const target=activeAppUrl();if(mainWindow&&!mainWindow.isDestroyed()){mainWindow.show();if(mainWindow.isMinimized())mainWindow.restore();mainWindow.focus();}else if(target){createMainWindow(target);}else{void openLauncherView('choice');}}
 function createRuntimeTray(){if(runtimeTray)return;const icon=nativeImage.createFromPath(APP_ICON_PATH).resize({width:24,height:24});runtimeTray=new Tray(icon);runtimeTray.setToolTip('Agent Gitu — agent engine running independently');updateRuntimeTray();runtimeTray.on('right-click',updateRuntimeTray);runtimeTray.on('double-click',showWorkspace);}
+
+function stopLauncherPolling() {
+  if (launcherPollingTimer) {
+    clearInterval(launcherPollingTimer);
+    launcherPollingTimer = null;
+  }
+}
+
+function sendLauncherState(payload) {
+  if (!startupWindow || startupWindow.isDestroyed()) return;
+  startupWindow.webContents.send('gitu:launcher:state', payload);
+}
+
+function resizeStartupWindow(width, height) {
+  if (!startupWindow || startupWindow.isDestroyed() || typeof startupWindow.setSize !== 'function') return;
+  const [curW, curH] = typeof startupWindow.getSize === 'function' ? startupWindow.getSize() : [width, height];
+  if (curW !== width || curH !== height) {
+    startupWindow.setResizable?.(true);
+    startupWindow.setSize(width, height);
+    startupWindow.center?.();
+    startupWindow.setResizable?.(false);
+  }
+}
+
+async function buildCloudLauncherPayload(extra = {}) {
+  const state = await cloudAgentManager.refresh().catch(() => ({
+    signedIn: false,
+    user: null,
+    wallet: null,
+    instances: [],
+    plans: [],
+    freeClaim: null,
+  }));
+  const pc = localPcBridge.getStatus();
+  return {
+    view: 'cloud',
+    user: state.user || null,
+    wallet: state.wallet || null,
+    instances: state.instances || [],
+    plans: state.plans || [],
+    freeClaim: state.freeClaim || null,
+    pcEnabled: pc.enabled,
+    pcPolicy: pc.policy,
+    ...extra,
+  };
+}
+
+async function openLauncherView(view, extra = {}) {
+  await showStartupWindow();
+  stopLauncherPolling();
+  if (view === 'splash') {
+    resizeStartupWindow(520, 420);
+    sendLauncherState({ view: 'splash', ...extra });
+    return;
+  }
+  resizeStartupWindow(780, 620);
+  if (view === 'signin') {
+    sendLauncherState({ view: 'signin', ...extra });
+    return;
+  }
+  if (view === 'choice') {
+    const auth = await desktopAuthStore.getAuth().catch(() => ({ token: '', user: null }));
+    const cloud = auth.token ? await cloudAgentManager.refresh().catch(() => null) : null;
+    const pref = cloudAgentManager.getModePreference();
+    sendLauncherState({
+      view: 'choice',
+      user: (cloud && cloud.user) || auth.user || null,
+      wallet: (cloud && cloud.wallet) || null,
+      serverStatus: resolveServerInfo(),
+      rememberChoice: pref.rememberChoice,
+      ...extra,
+    });
+    return;
+  }
+  if (view === 'cloud') {
+    const payload = await buildCloudLauncherPayload(extra);
+    sendLauncherState(payload);
+    if ((payload.instances || []).some((inst) => String(inst.status || '').toUpperCase() === 'PROVISIONING')) {
+      launcherPollingTimer = setInterval(() => {
+        if (!startupWindow || startupWindow.isDestroyed()) {
+          stopLauncherPolling();
+          return;
+        }
+        void buildCloudLauncherPayload().then((next) => {
+          sendLauncherState(next);
+          if (!(next.instances || []).some((inst) => String(inst.status || '').toUpperCase() === 'PROVISIONING')) {
+            stopLauncherPolling();
+          }
+        }).catch(() => {});
+      }, 10_000);
+      if (launcherPollingTimer.unref) launcherPollingTimer.unref();
+    }
+    return;
+  }
+  if (view === 'download') {
+    sendLauncherState({ view: 'download', ...extra });
+  }
+}
+
+async function signOutAndShowPicker() {
+  stopLauncherPolling();
+  desktopAuthStore.clearAuth();
+  cloudAgentManager.setModePreference({ rememberChoice: false });
+  localPcBridge.pause();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.hide();
+  }
+  await openLauncherView('signin');
+}
+
+function registerStartupLauncherIpc(win) {
+  const isStartupSender = (event) => {
+    try {
+      return !win.isDestroyed() &&
+        event.senderFrame === win.webContents.mainFrame &&
+        event.senderFrame.url === pathToFileURL(STARTUP_HTML_PATH).href;
+    } catch {
+      return false;
+    }
+  };
+  const handle = (channel, fn) => {
+    win.webContents.ipc.handle(channel, async (event, ...args) => {
+      if (!isStartupSender(event)) return { ok: false, error: 'Blocked untrusted frame.' };
+      return fn(...args);
+    });
+  };
+
+  win.webContents.ipc.on('gitu:startup-retry', (event) => {
+    if (!isStartupSender(event) || starting) return;
+    void start().catch(showStartupFailure);
+  });
+
+  handle('gitu:launcher:sign-in-pikpam', async () => {
+    if (activeOAuthFlow) activeOAuthFlow.cancel();
+    activeOAuthFlow = startDesktopPikpamOAuth({
+      openExternal: (url) => shell.openExternal(url),
+    });
+    const result = await activeOAuthFlow.promise;
+    activeOAuthFlow = null;
+    if (win && !win.isDestroyed()) {
+      win.show();
+      win.focus();
+    }
+    if (!result || !result.ok) {
+      return result || { ok: false, error: 'Sign-in failed.' };
+    }
+    desktopAuthStore.saveAuth({ token: result.token, user: result.user });
+    await openLauncherView('choice');
+    return { ok: true };
+  });
+
+  handle('gitu:launcher:cancel-sign-in', () => {
+    if (activeOAuthFlow) {
+      activeOAuthFlow.cancel();
+      activeOAuthFlow = null;
+    }
+    return { ok: true };
+  });
+
+  handle('gitu:launcher:sign-out', async () => {
+    await signOutAndShowPicker();
+    return { ok: true };
+  });
+
+  handle('gitu:launcher:choose-mode', async (opts = {}) => {
+    const mode = opts && opts.mode === 'cloud' ? 'cloud' : 'local';
+    if (typeof opts?.rememberChoice === 'boolean') {
+      cloudAgentManager.setModePreference({ chosenMode: mode, rememberChoice: opts.rememberChoice });
+    } else {
+      cloudAgentManager.setModePreference({ chosenMode: mode });
+    }
+    if (mode === 'cloud') {
+      await openLauncherView('cloud');
+      return { ok: true };
+    }
+    return await startLocalMode({ fromCloudSwitch: false });
+  });
+
+  handle('gitu:launcher:back-to-choice', async () => {
+    await openLauncherView('choice');
+    return { ok: true };
+  });
+
+  handle('gitu:launcher:refresh-cloud', async () => {
+    await openLauncherView('cloud');
+    return { ok: true };
+  });
+
+  handle('gitu:launcher:connect-cloud', async (vpsId) => {
+    const res = await cloudAgentManager.connectCloud(vpsId);
+    if (res && res.ok) {
+      stopLauncherPolling();
+      dockManager.start();
+      updateRuntimeTray();
+    }
+    return res;
+  });
+
+  handle('gitu:launcher:claim-free', async (params) => {
+    const res = await cloudAgentManager.claimFreeCloud(params);
+    await openLauncherView('cloud', res && !res.ok && res.error ? { error: res.error } : {});
+    return res;
+  });
+
+  handle('gitu:launcher:buy-cloud', async (params) => {
+    const res = await cloudAgentManager.buyCloud(params);
+    if (res && res.ok && !res.pendingPayment) {
+      await openLauncherView('cloud');
+    }
+    return res;
+  });
+
+  handle('gitu:launcher:verify-order', async (reference) => {
+    const res = await cloudAgentManager.verifyCloudOrder(reference);
+    if (res && res.ok) {
+      await openLauncherView('cloud');
+    }
+    return res;
+  });
+
+  handle('gitu:launcher:open-topup', () => cloudAgentManager.openTopup());
+
+  handle('gitu:launcher:update-pc-policy', (patch) => {
+    return { ok: true, ...localPcBridge.updatePolicy(patch || {}) };
+  });
+
+  handle('gitu:launcher:cancel-download', async () => {
+    if (activeDownloadAbort) {
+      activeDownloadAbort.abort();
+      activeDownloadAbort = null;
+    }
+    const auth = await desktopAuthStore.getAuth().catch(() => ({ token: '' }));
+    if (auth && auth.token) {
+      await openLauncherView('choice');
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
+      closeStartupWindow();
+      mainWindow.show();
+    } else {
+      await openLauncherView('signin');
+    }
+    return { ok: true };
+  });
+}
 
 async function showStartupWindow() {
   if (startupWindow && !startupWindow.isDestroyed()) { startupWindow.show(); return; }
@@ -198,13 +566,17 @@ async function showStartupWindow() {
     webPreferences: { preload: path.join(__dirname, 'startup-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   startupWindow = win;
-  win.on('closed', () => { if (startupWindow === win) startupWindow = null; });
-  win.webContents.ipc.on('gitu:startup-retry', (event) => {
-    if (event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== pathToFileURL(path.join(__dirname, 'startup.html')).href || starting) return;
-    void start().catch(showStartupFailure);
+  win.on('closed', () => {
+    stopLauncherPolling();
+    if (activeOAuthFlow) {
+      activeOAuthFlow.cancel();
+      activeOAuthFlow = null;
+    }
+    if (startupWindow === win) startupWindow = null;
   });
+  registerStartupLauncherIpc(win);
   try {
-    await win.loadFile(path.join(__dirname, 'startup.html'));
+    await win.loadFile(STARTUP_HTML_PATH);
   } catch (err) {
     // A startup page that cannot load must not leave an invisible, unrecoverable
     // window behind: drop it so the failure path can quit or retry visibly.
@@ -221,6 +593,7 @@ function startupStatus(text, failed = false) {
 }
 
 function closeStartupWindow() {
+  stopLauncherPolling();
   const win = startupWindow;
   startupWindow = null;
   if (win && !win.isDestroyed()) win.close();
@@ -757,7 +1130,7 @@ function makeBrowserBridge(normalizeUrl) {
   };
 }
 
-function createMainWindow() {
+function createMainWindow(initialUrl) {
   const windowColors = (theme) => theme === 'light'
     ? { color: '#fafaf9', symbolColor: '#242422' }
     : { color: '#111111', symbolColor: '#e8e8e8' };
@@ -814,7 +1187,8 @@ function createMainWindow() {
   mainWindow.on('maximize', forceRepaint);
 
   let revealed = false;
-  const appUrl = `http://127.0.0.1:${boundPort}`;
+  const localOrigin = () => (boundPort ? `http://127.0.0.1:${boundPort}` : '');
+  const appUrl = initialUrl || localOrigin();
   let currentUrl = appUrl;
   const themedWindow = mainWindow;
   // Allow microphone/audio permissions for LiveKit voice calls on trusted local & cloud Agent Gitu origins.
@@ -839,11 +1213,23 @@ function createMainWindow() {
       callback(false);
     });
   } catch { /* best-effort permission wiring */ }
-  require('./project-folder.cjs').registerProjectFolder(themedWindow.webContents, appUrl, (folderPath) => shell.openPath(folderPath));
+  const pickLocalFolder = async () => {
+    const dialog = lazyElectronApi('dialog');
+    if (!dialog || typeof dialog.showOpenDialog !== 'function') return null;
+    const targetWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    const result = await dialog.showOpenDialog(targetWin, {
+      properties: ['openDirectory'],
+      title: 'Choose folder to share with Cloud Agent',
+    });
+    if (result.canceled || !Array.isArray(result.filePaths) || !result.filePaths.length) return null;
+    return result.filePaths[0];
+  };
+  require('./project-folder.cjs').registerProjectFolder(themedWindow.webContents, (origin) => Boolean(localOrigin() && origin === localOrigin()), (folderPath) => shell.openPath(folderPath));
   require('./app-sign-in.cjs').registerAppSignIn(themedWindow.webContents, (origin) => cloudAgentManager.isTrustedOrigin(origin), (url) => shell.openExternal(url));
   require('./app-sign-in.cjs').registerAuthBrowser(themedWindow.webContents, (origin) => cloudAgentManager.isTrustedOrigin(origin), (url) => shell.openExternal(url));
-  registerPhoneAccess(themedWindow.webContents, appUrl, phoneAccessStatus, () => allowPhoneAccess(true));
+  registerPhoneAccess(themedWindow.webContents, (origin) => Boolean(localOrigin() && origin === localOrigin()), phoneAccessStatus, () => allowPhoneAccess(true));
   registerCloudAgent(themedWindow.webContents, cloudAgentManager);
+  registerLocalPcBridge(themedWindow.webContents, localPcBridge, (origin) => cloudAgentManager.isTrustedOrigin(origin), pickLocalFolder);
   dockManager.registerMainWindowIpc(themedWindow.webContents);
   dockManager.registerHostHudCompatIpc(themedWindow.webContents);
   themedWindow.webContents.ipc.on('gitu:theme', (event, theme) => {
@@ -908,15 +1294,16 @@ function createMainWindow() {
     failureShown = true;
     const target = cloudAgentManager.getTarget();
     const isCloud = target && target.mode === 'cloud';
+    const localUrl = localOrigin();
     const heading = isCloud
       ? `Could not connect to Cloud Agent (${escapeHtml(target.name || 'Cloud')})`
       : 'Agent Gitu could not load its interface';
     const detailLine = isCloud
       ? `Cloud server endpoint: ${escapeHtml(target.origin || currentUrl)}.`
-      : `The local server is running at ${escapeHtml(appUrl)}.`;
+      : `The local server is running at ${escapeHtml(localUrl)}.`;
     const actionsHtml = isCloud
-      ? `<a href="${escapeHtml(appUrl)}">Back to Local Agent</a><a class="alt" href="${escapeHtml(target.origin || currentUrl)}">Retry Cloud Agent</a>`
-      : `<a href="${escapeHtml(appUrl)}">Try again</a>`;
+      ? `<a href="${escapeHtml(localUrl || 'about:blank#gitu-switch-local')}">${localUrl ? 'Back to Local Agent' : 'Choose Local or Cloud'}</a><a class="alt" href="${escapeHtml(target.origin || currentUrl)}">Retry Cloud Agent</a>`
+      : `<a href="${escapeHtml(localUrl)}">Try again</a>`;
     const html =
       '<!doctype html><html><head><meta charset="utf-8"><title>Agent Gitu</title>' +
       '<style>html,body{height:100%;margin:0;background:#111;color:#e8e8e8;font:15px/1.6 system-ui,sans-serif;display:flex;align-items:center;justify-content:center}' +
@@ -959,6 +1346,7 @@ function createMainWindow() {
   };
   mainWindow._gituPrepareNavigation = (nextUrl) => {
     currentUrl = nextUrl || appUrl;
+    revealed = false;
     loaded = false;
     loadAttempts = 0;
     failureShown = false;
@@ -978,12 +1366,20 @@ function createMainWindow() {
     revealWindow();
   });
 
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    if (targetUrl === 'about:blank#gitu-switch-local') {
+      event.preventDefault();
+      void openLauncherView('choice');
+    }
+  });
+
   mainWindow.webContents.on('did-navigate', (_event, navigatedUrl) => {
     if (!failureShown || typeof navigatedUrl !== 'string') return;
     try {
-      if (new URL(navigatedUrl).origin === appUrl && cloudAgentManager.getTarget().mode === 'cloud') {
+      const localUrl = localOrigin();
+      if (localUrl && new URL(navigatedUrl).origin === localUrl && cloudAgentManager.getTarget().mode === 'cloud') {
         cloudAgentManager.resetToLocalSync();
-        currentUrl = appUrl;
+        currentUrl = localUrl;
         loaded = false;
         loadAttempts = 0;
         failureShown = false;
@@ -1081,8 +1477,10 @@ function createMainWindow() {
     }
   }, 1500);
 
-  mainWindow.loadURL(appUrl).catch((err) => scheduleRetry(`navigation failed: ${err && err.message}`));
-  armLoadWatchdog();
+  if (appUrl) {
+    mainWindow.loadURL(appUrl).catch((err) => scheduleRetry(`navigation failed: ${err && err.message}`));
+    armLoadWatchdog();
+  }
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     // Compare parsed hosts, not string prefixes: startsWith('http://127.0.0.1')
     // also admits look-alike hosts like http://127.0.0.1.evil.com/.
@@ -1113,61 +1511,178 @@ function createMainWindow() {
   });
 }
 
+async function startLocalEngine({ serverRoot, autoAuthenticate = true } = {}) {
+  if (engine && boundPort) {
+    const existingUrl = `http://127.0.0.1:${boundPort}`;
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createMainWindow(existingUrl);
+    } else {
+      if (typeof mainWindow._gituPrepareNavigation === 'function') {
+        mainWindow._gituPrepareNavigation(existingUrl);
+      }
+      await mainWindow.loadURL(existingUrl);
+      showWorkspace();
+      closeStartupWindow();
+    }
+    dockManager.start();
+    updateRuntimeTray();
+    return existingUrl;
+  }
+  await showStartupWindow();
+  startupStatus('Opening your workspace…');
+  engine?.disconnect();
+  const appRoot = path.join(__dirname, '..');
+  const resolvedServerRoot = serverRoot || resolveServerInfo().serverRoot || appRoot;
+  const { connectEngine } = require('./engine-client.cjs');
+  engineStartup = connectEngine({
+    appRoot,
+    serverRoot: resolvedServerRoot,
+    onStatus: text => startupStatus(text),
+  });
+  engine = await engineStartup;
+  runtimeStopped = false;
+  if (quitting) return '';
+  engine.attachBrowser(makeBrowserBridge(normalizeBrowserUrl), {
+    onDisconnect: () => {
+      log('engine connection lost; agent work belongs to the independent engine');
+      const disconnected = engine;
+      setTimeout(async () => {
+        if (quitting || starting || engine !== disconnected) return;
+        try { await disconnected.status(); } catch {
+          if (quitting || starting || engine !== disconnected) return;
+          await showStartupWindow();
+          startupStatus('The agent engine disconnected. Your saved work is preserved. Retry to reconnect or restart it.', true);
+        }
+      }, 1_500);
+    },
+    onReconnect: () => log('desktop browser reconnected to the engine'),
+  });
+  boundPort = engine.port;
+  log(`engine connected: pid=${engine.pid} port=${boundPort}`);
+  console.log(`[hermes-desktop] UI ready on http://127.0.0.1:${boundPort}`);
+  try {
+    fs.writeFileSync(path.join(os.tmpdir(), 'hermes-desktop-port'), String(boundPort));
+  } catch {
+    /* best effort */
+  }
+
+  const localUrl = `http://127.0.0.1:${boundPort}`;
+  if (autoAuthenticate) {
+    const pikpamToken = await readPikpamToken();
+    if (pikpamToken) {
+      await authenticateServerOrigin(localUrl, pikpamToken, getElectronSessionFetch()).catch((err) => {
+        log(`local server auto-auth warning: ${err && err.message}`);
+      });
+    }
+  }
+
+  startupStatus('Loading Agent Gitu…');
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow(localUrl);
+  } else {
+    if (typeof mainWindow._gituPrepareNavigation === 'function') {
+      mainWindow._gituPrepareNavigation(localUrl);
+    }
+    await mainWindow.loadURL(localUrl);
+  }
+  log('main window ready for local server');
+  dockManager.start();
+  updateRuntimeTray();
+  void allowPhoneAccess().catch(() => { phoneFirewall = { allowed: false, pending: false, message: 'Use Phone access in Settings to allow the Windows permission request.' }; });
+  return localUrl;
+}
+
+async function startLocalMode({ fromCloudSwitch = false } = {}) {
+  localPcBridge.pause();
+  let info = resolveServerInfo();
+  if (!info.installed) {
+    await openLauncherView('download', { message: 'Preparing local server download…', percent: 0 });
+    activeDownloadAbort = new AbortController();
+    try {
+      info = await installLocalServer({
+        appVersion: getAppVersion(),
+        signal: activeDownloadAbort.signal,
+        onProgress: (progress) => {
+          if (startupWindow && !startupWindow.isDestroyed()) {
+            startupWindow.webContents.send('gitu:launcher:download-progress', progress);
+          }
+        },
+      });
+    } catch (err) {
+      const msg = err && err.message ? err.message : 'Could not download the local server.';
+      if (activeDownloadAbort && activeDownloadAbort.signal.aborted) {
+        return { ok: false, cancelled: true, error: 'Download cancelled.' };
+      }
+      await openLauncherView('download', { message: 'Local server download failed.', error: msg });
+      return { ok: false, error: msg };
+    } finally {
+      activeDownloadAbort = null;
+    }
+  }
+
+  try {
+    await openLauncherView('splash');
+    await startLocalEngine({ serverRoot: info.serverRoot, autoAuthenticate: true });
+    return { ok: true, mode: 'local' };
+  } catch (err) {
+    const msg = err && err.message ? err.message : 'Could not start the local server.';
+    if (fromCloudSwitch) {
+      await openLauncherView('choice', { error: msg });
+    } else {
+      showStartupFailure(err);
+    }
+    return { ok: false, error: msg };
+  }
+}
+
 async function start() {
   if (starting) return;
   starting = true;
   log('start() begin');
   try {
+    if (process.env.AGENT_GITU_DESKTOP_MODE === 'local') {
+      await startLocalMode({ fromCloudSwitch: false });
+      return;
+    }
+
     await showStartupWindow();
-    startupStatus('Opening your workspace…');
-    engine?.disconnect();
-    const appRoot = path.join(__dirname, '..');
-    const browserModPromise = import(pathToFileURL(path.join(appRoot, 'dist', 'browser', 'browser.js')).href);
-    const { connectEngine } = require('./engine-client.cjs');
-    engineStartup = connectEngine({ appRoot, onStatus: text => startupStatus(text) });
-    engine = await engineStartup;
-    runtimeStopped = false;
-    if (quitting) return;
-    const browserMod = await browserModPromise;
-    engine.attachBrowser(makeBrowserBridge(browserMod.normalizeUrl), {
-      onDisconnect: () => {
-        log('engine connection lost; agent work belongs to the independent engine');
-        const disconnected = engine;
-        setTimeout(async () => {
-          if (quitting || starting || engine !== disconnected) return;
-          try { await disconnected.status(); } catch {
-            if (quitting || starting || engine !== disconnected) return;
-            await showStartupWindow();
-            startupStatus('The agent engine disconnected. Your saved work is preserved. Retry to reconnect or restart it.', true);
-          }
-        }, 1_500);
-      },
-      onReconnect: () => log('desktop browser reconnected to the engine'),
-    });
-    boundPort = engine.port;
-    log(`engine connected: pid=${engine.pid} port=${boundPort}`);
-    console.log(`[hermes-desktop] UI ready on http://127.0.0.1:${boundPort}`);
-    try {
-      fs.writeFileSync(path.join(os.tmpdir(), 'hermes-desktop-port'), String(boundPort));
-    } catch {
-      /* best effort */
+    startupStatus('Checking your session…');
+
+    const auth = await desktopAuthStore.getAuth();
+    let signedIn = Boolean(auth && auth.token);
+    let cloudState = null;
+
+    if (signedIn) {
+      cloudState = await cloudAgentManager.refresh().catch(() => null);
+      if (cloudState && cloudState.authExpired) {
+        desktopAuthStore.clearAuth();
+        signedIn = false;
+      }
     }
 
-    startupStatus('Loading Agent Gitu…');
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.destroy();
+    if (!signedIn) {
+      await openLauncherView('signin');
+      return;
     }
-    createMainWindow();
-    log('main window created');
-    dockManager.start();
-    updateRuntimeTray();
-    if (mainWindow && !mainWindow.isDestroyed() && cloudAgentManager.shouldAutoConnectOnLaunch()) {
-      mainWindow.webContents.once('did-finish-load', () => {
-        void cloudAgentManager.tryAutoConnectOnLaunch().catch(() => {});
-      });
-    }
-    void allowPhoneAccess().catch(() => { phoneFirewall = { allowed: false, pending: false, message: 'Use Phone access in Settings to allow the Windows permission request.' }; });
 
+    const pref = cloudAgentManager.getModePreference();
+    if ((pref.rememberChoice && pref.chosenMode === 'cloud') || pref.autoConnectCloud) {
+      const auto = await cloudAgentManager.tryAutoConnectOnLaunch().catch(() => ({ attempted: false }));
+      if (auto && auto.ok) {
+        dockManager.start();
+        updateRuntimeTray();
+        return;
+      }
+      await openLauncherView('cloud');
+      return;
+    }
+
+    if (pref.rememberChoice && pref.chosenMode === 'local') {
+      await startLocalMode({ fromCloudSwitch: false });
+      return;
+    }
+
+    await openLauncherView('choice');
   } catch (err) {
     log(`start() fatal error: ${err && err.stack ? err.stack : err}`);
     throw err;
@@ -1202,18 +1717,26 @@ if (!gotLock) {
       }
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
-    } else if (boundPort) {
+    } else if (activeAppUrl()) {
       log('second-instance: recreating main window');
-      createMainWindow();
+      createMainWindow(activeAppUrl());
     }
   });
   app.whenReady().then(()=>{createRuntimeTray();return start();}).catch(showStartupFailure);
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0 && boundPort) createMainWindow();
+    const target = activeAppUrl();
+    if (BrowserWindow.getAllWindows().length === 0) {
+      if (target) createMainWindow(target);
+      else void showStartupWindow();
+    }
   });
   app.on('before-quit', (event) => {
     log('app before-quit event fired');
     quitting=true;
+    stopLauncherPolling();
+    if (activeDownloadAbort) { activeDownloadAbort.abort(); activeDownloadAbort = null; }
+    if (activeOAuthFlow) { activeOAuthFlow.cancel(); activeOAuthFlow = null; }
+    void localPcBridge.dispose().catch(() => {});
     dockManager.destroy();
     if (keepEngineRunning) {
       engine?.disconnect();
@@ -1238,6 +1761,7 @@ if (!gotLock) {
   });
   app.on('will-quit', () => {
     log('app will-quit event fired');
+    void localPcBridge.dispose().catch(() => {});
     dockManager.destroy();
     engine?.disconnect();
   });

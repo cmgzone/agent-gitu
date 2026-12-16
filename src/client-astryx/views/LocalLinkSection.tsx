@@ -12,7 +12,11 @@ import {Switch} from '@astryxdesign/core/Switch';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useCallback, useEffect, useState} from 'react';
-import {getHostBridge} from '../bridge';
+import {
+  getDesktopLocalPcBridge,
+  getHostBridge,
+  type DesktopLocalPcStatus,
+} from '../bridge';
 import {
   AppIcon,
   Check,
@@ -31,6 +35,7 @@ interface LocalLinkPolicy {
   allowCommands: boolean;
   allowOpenUrl: boolean;
   allowAgentChat: boolean;
+  allowScreenControl?: boolean;
   allowedFolders: string[];
 }
 
@@ -73,9 +78,13 @@ interface PairCodePayload {
 
 export function LocalLinkSection() {
   const host = getHostBridge();
+  const desktopLocalPc = getDesktopLocalPcBridge();
   const isMobile = useMediaQuery('(max-width: 760px)');
 
   const [data, setData] = useState<LocalLinkStatusResponse | null>(null);
+  const [desktopPcStatus, setDesktopPcStatus] =
+    useState<DesktopLocalPcStatus | null>(null);
+  const [savingDesktopPc, setSavingDesktopPc] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -98,10 +107,14 @@ export function LocalLinkSection() {
       if (!host) return;
       if (!quiet) setLoading(true);
       try {
-        const res = await host.api<LocalLinkStatusResponse>(
-          '/api/local-link/status',
-        );
+        const [res, pcRes] = await Promise.all([
+          host.api<LocalLinkStatusResponse>('/api/local-link/status'),
+          desktopLocalPc
+            ? desktopLocalPc.status().catch(() => null)
+            : Promise.resolve(null),
+        ]);
         setData(res);
+        if (pcRes) setDesktopPcStatus(pcRes);
         if (!quiet) setErrorMsg('');
       } catch (err) {
         if (!quiet) {
@@ -115,7 +128,7 @@ export function LocalLinkSection() {
         if (!quiet) setLoading(false);
       }
     },
-    [host],
+    [host, desktopLocalPc],
   );
 
   useEffect(() => {
@@ -296,6 +309,49 @@ export function LocalLinkSection() {
     }
   };
 
+  const patchDesktopPcPolicy = async (patch: Record<string, unknown>) => {
+    if (!desktopLocalPc) return;
+    setSavingDesktopPc(true);
+    try {
+      const next = await desktopLocalPc.updatePolicy(patch);
+      setDesktopPcStatus(next);
+    } catch (err) {
+      host?.toast(
+        err instanceof Error ? err.message : 'Could not update Desktop PC permissions.',
+        true,
+      );
+    } finally {
+      setSavingDesktopPc(false);
+    }
+  };
+
+  const handleDesktopPickFolder = async () => {
+    if (!desktopLocalPc) return;
+    setSavingDesktopPc(true);
+    try {
+      const next = await desktopLocalPc.pickFolder();
+      setDesktopPcStatus(next);
+      if (next.added) {
+        host?.toast(`Shared folder added: ${next.added}`);
+      }
+    } catch (err) {
+      host?.toast(
+        err instanceof Error ? err.message : 'Could not add folder.',
+        true,
+      );
+    } finally {
+      setSavingDesktopPc(false);
+    }
+  };
+
+  const handleRemoveDesktopFolder = async (folder: string) => {
+    if (!desktopLocalPc || !desktopPcStatus) return;
+    const nextFolders = desktopPcStatus.policy.allowedFolders.filter(
+      f => f !== folder,
+    );
+    await patchDesktopPcPolicy({allowedFolders: nextFolders});
+  };
+
   const client = data?.client;
   const peers = data?.hub.peers ?? [];
 
@@ -339,6 +395,182 @@ export function LocalLinkSection() {
           title="Local PC Link notice"
           description={errorMsg}
         />
+      ) : null}
+
+      {desktopLocalPc && desktopPcStatus ? (
+        <Card padding={4}>
+          <VStack gap={3}>
+            <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+              <HStack gap={2} vAlign="center">
+                <StatusDot
+                  variant={
+                    desktopPcStatus.connected
+                      ? 'success'
+                      : desktopPcStatus.enabled && !desktopPcStatus.paused
+                        ? 'warning'
+                        : 'neutral'
+                  }
+                  isPulsing={
+                    desktopPcStatus.enabled &&
+                    !desktopPcStatus.paused &&
+                    !desktopPcStatus.connected
+                  }
+                  label={
+                    desktopPcStatus.connected
+                      ? 'Connected'
+                      : desktopPcStatus.paused
+                        ? 'Standby'
+                        : 'Connecting'
+                  }
+                />
+                <VStack gap={0}>
+                  <Heading level={4}>
+                    Desktop App PC Companion ({desktopPcStatus.deviceName})
+                  </Heading>
+                  <Text type="supporting" color="secondary">
+                    {desktopPcStatus.connected
+                      ? `Auto-paired to ${desktopPcStatus.cloudUrl || 'Cloud Agent'} — zero local server required`
+                      : desktopPcStatus.paused
+                        ? 'Standby while running Local Server mode'
+                        : desktopPcStatus.cloudUrl
+                          ? `Connecting to ${desktopPcStatus.cloudUrl}…`
+                          : 'Automatically pairs whenever you connect to a Cloud Server'}
+                  </Text>
+                </VStack>
+              </HStack>
+              <HStack gap={1.5}>
+                <Button
+                  label="Reconnect"
+                  variant="secondary"
+                  size="sm"
+                  isDisabled={savingDesktopPc || !desktopPcStatus.enabled}
+                  onClick={() => {
+                    void desktopLocalPc
+                      .reconnect()
+                      .then(setDesktopPcStatus)
+                      .catch(() => {});
+                  }}
+                />
+              </HStack>
+            </HStack>
+
+            {desktopPcStatus.lastError ? (
+              <Banner
+                status="warning"
+                title="PC Companion notice"
+                description={desktopPcStatus.lastError}
+              />
+            ) : null}
+
+            <Switch
+              label="Allow Cloud Server to control this PC"
+              description="Automatically pair this computer when signed into a Cloud Server."
+              labelPosition="start"
+              labelSpacing="spread"
+              width="100%"
+              value={desktopPcStatus.enabled}
+              isDisabled={savingDesktopPc}
+              onChange={val => void patchDesktopPcPolicy({enabled: val})}
+            />
+            <Switch
+              label="Live screen, mouse & keyboard control"
+              description="Let your Cloud Agent view your screen and click or type when needed."
+              labelPosition="start"
+              labelSpacing="spread"
+              width="100%"
+              value={desktopPcStatus.policy.allowScreenControl}
+              isDisabled={savingDesktopPc || !desktopPcStatus.enabled}
+              onChange={val =>
+                void patchDesktopPcPolicy({allowScreenControl: val})
+              }
+            />
+            <Switch
+              label="Read & search shared local folders"
+              description="Fast direct file listing, reading, search, and file pull."
+              labelPosition="start"
+              labelSpacing="spread"
+              width="100%"
+              value={desktopPcStatus.policy.allowReadFiles}
+              isDisabled={savingDesktopPc || !desktopPcStatus.enabled}
+              onChange={val => void patchDesktopPcPolicy({allowReadFiles: val})}
+            />
+            <Switch
+              label="Write & drop files into shared folders"
+              description="Lets Cloud Agent save files directly on this PC."
+              labelPosition="start"
+              labelSpacing="spread"
+              width="100%"
+              value={desktopPcStatus.policy.allowWrites}
+              isDisabled={savingDesktopPc || !desktopPcStatus.enabled}
+              onChange={val => void patchDesktopPcPolicy({allowWrites: val})}
+            />
+            <Switch
+              label="Run local shell commands"
+              description="Lets Cloud Agent execute bounded commands inside shared folders."
+              labelPosition="start"
+              labelSpacing="spread"
+              width="100%"
+              value={desktopPcStatus.policy.allowCommands}
+              isDisabled={savingDesktopPc || !desktopPcStatus.enabled}
+              onChange={val => void patchDesktopPcPolicy({allowCommands: val})}
+            />
+            <Switch
+              label="Open web links on this PC"
+              description="Open http/https URLs in this computer's default browser."
+              labelPosition="start"
+              labelSpacing="spread"
+              width="100%"
+              value={desktopPcStatus.policy.allowOpenUrl}
+              isDisabled={savingDesktopPc || !desktopPcStatus.enabled}
+              onChange={val => void patchDesktopPcPolicy({allowOpenUrl: val})}
+            />
+
+            <Divider />
+
+            <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+              <VStack gap={0}>
+                <Heading level={5}>Shared PC folders</Heading>
+                <Text type="supporting" color="secondary">
+                  Always includes your Agent Gitu Workspace. Settings &amp;
+                  credentials remain protected.
+                </Text>
+              </VStack>
+              <Button
+                label="Choose folder…"
+                variant="secondary"
+                size="sm"
+                icon={<AppIcon icon={Plus} size="sm" />}
+                isDisabled={savingDesktopPc}
+                onClick={() => void handleDesktopPickFolder()}
+              />
+            </HStack>
+
+            {desktopPcStatus.policy.allowedFolders.length > 0 ? (
+              <VStack gap={1.5}>
+                {desktopPcStatus.policy.allowedFolders.map(folder => (
+                  <Card key={folder} variant="muted" padding={2}>
+                    <HStack
+                      hAlign="between"
+                      vAlign="center"
+                      gap={2}
+                      wrap="wrap">
+                      <Text type="code" size="sm">
+                        {folder}
+                      </Text>
+                      <Button
+                        label="Remove"
+                        variant="ghost"
+                        size="sm"
+                        isDisabled={savingDesktopPc}
+                        onClick={() => void handleRemoveDesktopFolder(folder)}
+                      />
+                    </HStack>
+                  </Card>
+                ))}
+              </VStack>
+            ) : null}
+          </VStack>
+        </Card>
       ) : null}
 
       <Grid columns={isMobile ? 1 : 2} gap={4}>
@@ -614,6 +846,16 @@ export function LocalLinkSection() {
                   value={client.policy.allowOpenUrl}
                   isDisabled={savingPolicy}
                   onChange={val => void patchPolicy({allowOpenUrl: val})}
+                />
+                <Switch
+                  label="Control laptop screen, mouse & keyboard"
+                  description="Allow Cloud Agent to view screen and perform mouse/keyboard actions on this PC."
+                  labelPosition="start"
+                  labelSpacing="spread"
+                  width="100%"
+                  value={Boolean(client.policy.allowScreenControl)}
+                  isDisabled={savingPolicy}
+                  onChange={val => void patchPolicy({allowScreenControl: val})}
                 />
                 <Switch
                   label="Write & drop files into shared folders"

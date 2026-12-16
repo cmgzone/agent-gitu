@@ -9,8 +9,8 @@ export const UI_MODEL_CATALOG_JS = String.raw`
     if(!value||!value.updatedAt||S.savedSelectionAt===value.updatedAt)return;
     S.savedSelectionAt=value.updatedAt;
     if(value.provider&&value.model){
-      var hasPik = (S.models || []).some(function (p) { return p && p.id === 'pikrouter'; });
-      if (hasPik && value.provider !== 'pikrouter') {
+      var providerExists = !(S.models && S.models.length) || S.models.some(function (p) { return p && p.id === value.provider; });
+      if (!providerExists) {
         if (typeof ensureUsableModelSelection === 'function') ensureUsableModelSelection();
       } else {
         S.sel.model=value.provider+'::'+value.model;var active=S.sessions&&S.sessions[S.active];if(active)active.modelOverride=true;var select=$('model');if(select)select.value=S.sel.model;syncModelLabel();updateModelMeta();
@@ -36,8 +36,7 @@ export const UI_MODEL_CATALOG_JS = String.raw`
     var pending = api(force ? '/api/models?refresh=1' : '/api/models').then(function (data) {
       if (generation !== modelCatalogGeneration) return modelCatalogPending || S.models;
       if (!data || !Array.isArray(data.providers)) throw new Error('Invalid model catalog');
-      var pikOnly = data.providers.filter(function (p) { return p && p.id === 'pikrouter'; });
-      S.models = pikOnly.length ? pikOnly : data.providers;
+      S.models = data.providers;
       if(selectionRevision===modelChoiceRevision)applyRuntimeSelection(data.selection);
       S.modelsLoaded = true;
       modelCatalogLoadedAt = Date.now();

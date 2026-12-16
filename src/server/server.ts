@@ -151,6 +151,8 @@ import { readOnboarding, saveOnboarding, saveOnboardingTheme } from './onboardin
 import { evaluateChiefAuthority, type ChiefAuthorityPolicy, type ChiefResolverContext } from '../cowork/chief-resolver.js';
 import type { ToolContext } from '../tools/tools.js';
 import { chatgptSubscriptionInfo, chatgptLoginPending, chatgptLogout, startChatgptLogin, type ChatgptLoginStart, type ChatgptSubscriptionInfo } from '../llm/pi-chatgpt.js';
+import { claudeSubscriptionInfo, claudeLoginPending, claudeLogout, startClaudeLogin, submitClaudeLoginCode, type ClaudeLoginStart, type ClaudeSubscriptionInfo } from '../llm/pi-claude.js';
+import { antigravitySubscriptionInfo, antigravityLoginPending, antigravityLogout, startAntigravityLogin, submitAntigravityLoginCode, type AntigravityLoginStart, type AntigravitySubscriptionInfo } from '../llm/antigravity-subscription.js';
 import { PROVIDERS, ProviderError, allProviderSpecs, fetchModelCatalog, freeModelFallback, isFreeModel, modelCapabilityTier, modelMetadataFor, peekCachedLiveModels, peekModelCatalog, pickLiveDefaultModel, providerKey, resolveCachedImageSupport, resolveImageSupport, resolveLlm, usageCostUsd } from '../llm/providers.js';
 import { resolveModelCatalog } from '../llm/resolved-model-catalog.js';
 import { resolveEmbedder } from '../llm/providers.js';
@@ -516,6 +518,14 @@ export interface GituServerConfig {
   startChatgptLogin?: () => Promise<ChatgptLoginStart>;
   /** Injectable for tests; production removes the stored ChatGPT sign-in from pi. */
   chatgptLogout?: () => Promise<void>;
+  claudeSubscriptionInfo?: () => Promise<ClaudeSubscriptionInfo>;
+  startClaudeLogin?: () => Promise<ClaudeLoginStart>;
+  submitClaudeLoginCode?: (loginId: string, code: string) => Promise<boolean>;
+  claudeLogout?: () => Promise<void>;
+  antigravitySubscriptionInfo?: () => Promise<AntigravitySubscriptionInfo>;
+  startAntigravityLogin?: () => Promise<AntigravityLoginStart>;
+  submitAntigravityLoginCode?: (loginId: string, code: string) => Promise<boolean>;
+  antigravityLogout?: () => Promise<void>;
   /**
    * Delegated Chief-of-Staff authority. Absent means no automatic resolution:
    * every Cowork request stays open for the user, which is the default.
@@ -9967,7 +9977,11 @@ export class GituServer {
       ?? (mentioned.length === 1 ? mentioned[0]!.id : input.providerHint)
       ?? (selectedModelProvider && allProviderSpecs()[selectedModelProvider] ? selectedModelProvider : undefined);
     const modelProvider = providerHint ? allProviderSpecs()[providerHint] : undefined;
-    const modelCredential = !previous && mentioned.length === 0 && modelProvider?.auth !== 'chatgpt-subscription' && modelProvider?.keyEnvVars[0]
+    const isSubscriptionProvider =
+      modelProvider?.auth === 'chatgpt-subscription' ||
+      modelProvider?.auth === 'claude-subscription' ||
+      modelProvider?.auth === 'antigravity-subscription';
+    const modelCredential = !previous && mentioned.length === 0 && !isSubscriptionProvider && modelProvider?.keyEnvVars[0]
       && (session.provider === modelProvider.id || session.requestedProvider === modelProvider.id);
     const requirement: ConnectionRequirement = previous ?? (modelCredential ? {
       prerequisiteId: shortId('credential'),
@@ -11973,6 +11987,8 @@ export class GituServer {
       const forceRefresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
       this.sendJson(res, 200, {...await resolveModelCatalog({
         chatgptSubscriptionInfo: this.config.chatgptSubscriptionInfo,
+        claudeSubscriptionInfo: this.config.claudeSubscriptionInfo,
+        antigravitySubscriptionInfo: this.config.antigravitySubscriptionInfo,
         ...(forceRefresh ? { forceRefresh: true } : {}),
       }),selection:readRuntimeSelection()});
       return;
@@ -13012,6 +13028,64 @@ export class GituServer {
       return;
     }
 
+    if (method === 'GET' && path === '/api/claude-code/auth') {
+      const subscription = await (this.config.claudeSubscriptionInfo ?? claudeSubscriptionInfo)();
+      this.sendJson(res, 200, { ...subscription, loggedIn: subscription.signedIn, loginPending: claudeLoginPending() });
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/claude-code/login') {
+      try {
+        const login = await (this.config.startClaudeLogin ?? startClaudeLogin)();
+        this.sendJson(res, 202, { ...login, url: login.authUrl });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/claude-code/code') {
+      try {
+        const body = await this.readBody(req);
+        const loginId = typeof body['loginId'] === 'string' ? body['loginId'] : '';
+        const code = typeof body['code'] === 'string' ? body['code'] : '';
+        const loggedIn = await (this.config.submitClaudeLoginCode ?? submitClaudeLoginCode)(loginId, code);
+        this.sendJson(res, 200, { ok: loggedIn, loggedIn });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/antigravity/auth') {
+      const subscription = await (this.config.antigravitySubscriptionInfo ?? antigravitySubscriptionInfo)();
+      this.sendJson(res, 200, { ...subscription, loggedIn: subscription.signedIn, loginPending: antigravityLoginPending() });
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/antigravity/login') {
+      try {
+        const login = await (this.config.startAntigravityLogin ?? startAntigravityLogin)();
+        this.sendJson(res, 202, { ...login, url: login.authUrl });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/antigravity/code') {
+      try {
+        const body = await this.readBody(req);
+        const loginId = typeof body['loginId'] === 'string' ? body['loginId'] : '';
+        const code = typeof body['code'] === 'string' ? body['code'] : '';
+        const loggedIn = await (this.config.submitAntigravityLoginCode ?? submitAntigravityLoginCode)(loginId, code);
+        this.sendJson(res, 200, { ok: loggedIn, loggedIn });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
     if (method === 'POST' && path === '/api/pikrouter/login') {
       try {
         const body = await this.readBody(req);
@@ -13204,6 +13278,26 @@ export class GituServer {
         this.sendJson(res, 200, { ok: true, signedIn: false, loggedIn: false });
       } catch (err) {
         this.sendJson(res, 500, { error: `Could not sign out of ChatGPT: ${(err as Error).message}` });
+      }
+      return;
+    }
+
+    if (method === 'DELETE' && path === '/api/claude-code/auth') {
+      try {
+        await (this.config.claudeLogout ?? claudeLogout)();
+        this.sendJson(res, 200, { ok: true, signedIn: false, loggedIn: false });
+      } catch (err) {
+        this.sendJson(res, 500, { error: `Could not sign out of Claude Code: ${(err as Error).message}` });
+      }
+      return;
+    }
+
+    if (method === 'DELETE' && path === '/api/antigravity/auth') {
+      try {
+        await (this.config.antigravityLogout ?? antigravityLogout)();
+        this.sendJson(res, 200, { ok: true, signedIn: false, loggedIn: false });
+      } catch (err) {
+        this.sendJson(res, 500, { error: `Could not sign out of Antigravity: ${(err as Error).message}` });
       }
       return;
     }

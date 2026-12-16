@@ -1361,6 +1361,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         '</div>' +
         '<div class="cw-rail-search"><label class="cw-rail-search-field" for="cwSearch">' + cwIcon('search') + '<input type="search" id="cwSearch" placeholder="Search agents &amp; sessions…" autocomplete="off" aria-label="Search agents and sessions"></label></div>' +
         '<div class="cw-rail-scroll" id="cwRail"></div>' +
+        '<div class="gitu-sidebar-agent-slot" data-desktop-agent-slot="cowork"></div>' +
         '<div class="cw-rail-foot">' +
           '<button type="button" class="cw-rail-foot-icon" id="cwSidebarConn" title="Connections" aria-label="Connections">' + cwIcon('link') + '</button>' +
           '<button type="button" class="cw-rail-foot-icon" id="cwSidebarUsage" title="Usage &amp; credits" aria-label="Usage and credits">' + cwIcon('wallet') + '</button>' +
@@ -5624,8 +5625,8 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var existingByName = Object.create(null);
     (cw.agents || []).forEach(function (a) { if (a && a.name) existingByName[String(a.name).toLowerCase()] = a; });
     var selParts = String(S.sel && S.sel.model || '').split('::');
-    var activeProv = selParts[0] === 'pikrouter' ? 'pikrouter' : 'pikrouter';
-    var activeModel = selParts[0] === 'pikrouter' ? selParts.slice(1).join('::') : '';
+    var activeProv = selParts[0] || 'pikrouter';
+    var activeModel = selParts[0] ? selParts.slice(1).join('::') : '';
     var memberIds = [];
     var chiefId = '';
     var failedCount = 0;
@@ -5777,7 +5778,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       },
       pendingAvatarDataUrl: '',
       removeAvatar: false,
-      provider: agent ? (agent.provider || 'pikrouter') : ((S.models || []).some(function (p) { return p && p.id === 'pikrouter'; }) ? 'pikrouter' : (S.sel.model || '').split('::')[0]),
+      provider: agent ? (agent.provider || '') : ((S.sel.model || '').split('::')[0] || ((S.models || []).some(function (p) { return p && p.id === 'pikrouter'; }) ? 'pikrouter' : '')),
       model: agent ? (agent.model || '') : (S.sel.model || '').split('::').slice(1).join('::'),
       effort: agent ? (agent.effort || '') : '',
       skills: agent ? (agent.skills || []).slice() : ['browser-workflow'],
@@ -5818,7 +5819,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         (!isEdit ? '<label>Quick templates — fill role, instructions &amp; permissions</label><div class="cw-templates">' + CW_TEMPLATES.map(function (t, i) { return '<button type="button" data-template="' + i + '">' + esc(t.label) + '</button>'; }).join('') + '</div>' : '') +
         '<label>Personality &amp; instructions (the system prompt)</label><textarea id="cwAmPrompt" placeholder="Who is this agent, how does it think and answer?">' + esc(d.systemPrompt) + '</textarea>' +
         '</section><section class="cw-editor-section"><h2>Model &amp; capabilities</h2>' +
-        '<div class="cw-2col"><div><label>Model provider (PikRouter)</label><select id="cwAmProv"><option value="">Server default</option>' + (function () { var list = (S.models || []).filter(function (p) { return p && p.id === 'pikrouter'; }); return (list.length ? list : (S.models || [])).map(function (p) { return '<option value="' + esc(p.id) + '"' + (p.id === d.provider ? ' selected' : '') + '>' + esc(p.label || p.id) + '</option>'; }).join(''); })() + '</select></div>' +
+        '<div class="cw-2col"><div><label>Model provider</label><select id="cwAmProv"><option value="">Server default</option>' + (S.models || []).slice().sort(function (a, b) { return Number(providerIsUsable(b)) - Number(providerIsUsable(a)); }).map(function (p) { return '<option value="' + esc(p.id) + '"' + (p.id === d.provider ? ' selected' : '') + '>' + esc(p.label || p.id) + '</option>'; }).join('') + '</select></div>' +
         '<div><label for="cwAmModel">Model</label><input type="text" id="cwAmModelSearch" placeholder="Search models…" aria-label="Search models for the selected provider" aria-controls="cwAmModel" autocomplete="off" spellcheck="false" style="margin-bottom:6px"><select id="cwAmModel" aria-describedby="cwAmModelCount"><option value="">Provider default</option></select><div id="cwAmModelCount" class="meta" role="status" aria-live="polite"></div></div></div>' +
         '<div class="cw-2col"><div><label>Effort</label><select id="cwAmEffort"><option value="">default</option><option value="low"' + (d.effort === 'low' ? ' selected' : '') + '>low</option><option value="medium"' + (d.effort === 'medium' ? ' selected' : '') + '>medium</option><option value="high"' + (d.effort === 'high' ? ' selected' : '') + '>high</option><option value="max"' + (d.effort === 'max' ? ' selected' : '') + '>max</option></select></div>' +
         '<div><label>Chief of staff</label><div class="cw-check" style="margin-top:8px"><input type="checkbox" id="cwAmChief"' + (d.chiefOfStaff ? ' checked' : '') + '> <span>Preselect as chief in new groups</span></div><button type="button" class="btn ghost" id="cwAmChiefConfig" style="margin-top:6px;font-size:11.5px;padding:4px 8px">Authority &amp; decision log…</button></div></div>' +
@@ -5983,8 +5984,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       if (!modal.isConnected) return;
       var pid = provSel.value;
       d.model = modelSel.value || d.model;
-      var pikProvList = S.models.filter(function (p) { return p && p.id === 'pikrouter'; });
-      var provOptionsSource = pikProvList.length ? pikProvList : S.models;
+      var provOptionsSource = S.models.slice().sort(function (a, b) { return Number(providerIsUsable(b)) - Number(providerIsUsable(a)); });
       provSel.innerHTML = '<option value="">Server default</option>' + provOptionsSource.map(function (p) {
         return '<option value="' + esc(p.id) + '"' + (p.id === pid ? ' selected' : '') + '>' + esc(p.label || p.id) + '</option>';
       }).join('');

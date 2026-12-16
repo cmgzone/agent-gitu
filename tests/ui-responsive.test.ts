@@ -80,11 +80,15 @@ describe('UI — responsive task shell and trustworthy controls', () => {
     expect(UI_HTML).toContain('Connect a model provider');
   });
 
-  it('shows ChatGPT subscription state without treating it as an API key', () => {
-    expect(UI_HTML).toContain("p.auth === 'chatgpt-subscription'");
+  it('shows ChatGPT, Claude Code, and Antigravity subscription state without treating them as API keys', () => {
+    expect(UI_HTML).toContain("'chatgpt-subscription'");
+    expect(UI_HTML).toContain("'claude-subscription'");
+    expect(UI_HTML).toContain("'antigravity-subscription'");
     expect(UI_HTML).toContain('Your sign-in is stored on this device only; signing out removes it.');
     expect(UI_HTML).toContain('chatgptSignout');
-    expect(UI_HTML).toContain("api('/api/chatgpt/auth', { method: 'DELETE' })");
+    expect(UI_HTML).toContain("'/api/chatgpt'");
+    expect(UI_HTML).toContain("'/api/claude-code'");
+    expect(UI_HTML).toContain("'/api/antigravity'");
   });
 
   it('gives runtime recovery guidance instead of blaming the selected model', () => {

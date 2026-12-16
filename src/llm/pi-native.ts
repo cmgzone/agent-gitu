@@ -422,7 +422,8 @@ export class PiNativeRuntime implements NativeTaskRuntime {
           // and sign-in; registering Gitu's catalog over it would replace both.
           const signedIn = (await modelRuntime.listCredentials()).some((credential) => credential.providerId === this.options.target.providerId);
           if (!signedIn) {
-            throw new LlmError('Sign in to ChatGPT in Settings → Providers to use your subscription.', { kind: 'auth' });
+            const label = this.options.target.providerId === 'anthropic' ? 'Claude Code' : 'ChatGPT';
+            throw new LlmError(`Sign in to ${label} in Settings → Providers to use your subscription.`, { kind: 'auth' });
           }
         } else {
           modelRuntime.registerProvider(this.options.target.providerId, piProviderConfig({ ...this.options.target, vision: dynamicVision }));

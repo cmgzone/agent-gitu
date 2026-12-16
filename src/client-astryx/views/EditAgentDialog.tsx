@@ -136,8 +136,7 @@ export function EditAgentDialog({
 
   const providerOptions = useMemo(() => {
     const raw = host?.getState()?.models || [];
-    const pik = raw.filter(p => p?.id === 'pikrouter');
-    const source = pik.length ? pik : raw;
+    const source = [...raw].sort((a, b) => Number(Boolean(b?.usable)) - Number(Boolean(a?.usable)));
     return [
       {value: '', label: 'Server default'},
       ...source.map(p => ({value: p.id, label: p.label || p.id})),

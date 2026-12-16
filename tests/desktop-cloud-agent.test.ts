@@ -276,11 +276,15 @@ describe('desktop cloud-agent manager', () => {
 
   it('desktop cloud switcher UI renders only when getDesktopCloudBridge() is present', () => {
     const barSrc = readFileSync(new URL('../src/client-astryx/views/DesktopAgentBar.tsx', import.meta.url), 'utf8');
+    const cssSrc = readFileSync(new URL('../src/client-astryx/styles/astryx-host.css', import.meta.url), 'utf8');
     const dialogSrc = readFileSync(new URL('../src/client-astryx/views/CloudAgentDialog.tsx', import.meta.url), 'utf8');
     const mainSrc = readFileSync(new URL('../src/client-astryx/main.tsx', import.meta.url), 'utf8');
     const settingsSrc = readFileSync(new URL('../src/client-astryx/views/SettingsConsoleView.tsx', import.meta.url), 'utf8');
 
     expect(barSrc).toContain('if (!cloudBridge) return null;');
+    expect(barSrc).toContain('[data-desktop-agent-slot="cowork"]');
+    expect(barSrc).toContain('[data-desktop-agent-slot="code"]');
+    expect(cssSrc).not.toContain('right: 152px;');
     expect(dialogSrc).toContain('if (!cloudBridge) return null;');
     expect(mainSrc).toContain('const desktopCloudBridge = getDesktopCloudBridge();');
     expect(settingsSrc).toContain('{getDesktopCloudBridge() ? (');

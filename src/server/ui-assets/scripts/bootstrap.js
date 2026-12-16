@@ -266,9 +266,7 @@
     return (S.models || []).some(providerIsUsable);
   }
   function ensureUsableModelSelection() {
-    var pikEntry = (S.models || []).filter(function(p){return p&&p.id==='pikrouter';})[0];
     var current = String(S.sel.model || '');
-    if (pikEntry && current.indexOf('pikrouter::') !== 0) current = '';
     var hasPikCredits = Boolean(
       typeof window !== 'undefined' &&
       window.__pikRouterCredits &&
@@ -280,13 +278,13 @@
     }
     var found = false;
     (S.models || []).forEach(function (p) {
-      if (pikEntry && p.id !== 'pikrouter') return;
       if (!providerIsUsable(p)) return;
       (p.models || []).forEach(function (m) { if (current === p.id + '::' + m.id) found = true; });
     });
     if (found) { S.sel.model = current; return; }
     var pikProvider = (S.models || []).filter(function(p){return p.id==='pikrouter'&&providerIsUsable(p);})[0];
-    var firstProvider = pikProvider || (pikEntry ? null : (S.models || []).filter(function(p){return p.id!=='alibaba'&&providerIsUsable(p);})[0]);
+    var subProvider = (S.models || []).filter(function(p){return (p.auth==='chatgpt-subscription'||p.auth==='claude-subscription'||p.auth==='antigravity-subscription')&&providerIsUsable(p);})[0];
+    var firstProvider = pikProvider || subProvider || (S.models || []).filter(function(p){return p.id!=='alibaba'&&providerIsUsable(p);})[0];
     if (!firstProvider) { S.sel.model = ''; return; }
     var firstModel = (firstProvider.models || []).filter(function (m) { return m.id === firstProvider.defaultModel; })[0]
       || (firstProvider.models || []).filter(function (m) { return !/(?:[:\/-]free$|^big-pickle$)/i.test(m.id || ''); })[0]

@@ -27,62 +27,47 @@ const releaseName = `Agent Gitu v${version}`;
 const setupName = `Agent-Gitu-Setup-${version}.exe`;
 const portableName = `Agent-Gitu-Portable-${version}.exe`;
 const blockmapName = `${setupName}.blockmap`;
-const setupShaName = `${setupName}.sha256`;
-const serverArchiveName = `agent-gitu-${version}-win32-x64.tar.gz`;
-const serverShaName = `${serverArchiveName}.sha256`;
+const appImageName = `Agent-Gitu-${version}-x86_64.AppImage`;
+const debName = `Agent-Gitu-${version}-amd64.deb`;
+const installScriptName = 'install-desktop.sh';
+
+const winServerArchiveName = `agent-gitu-${version}-win32-x64.tar.gz`;
+const winServerShaName = `${winServerArchiveName}.sha256`;
+const linuxServerArchiveName = `agent-gitu-${version}-linux-x64.tar.gz`;
+const linuxServerShaName = `${linuxServerArchiveName}.sha256`;
 
 const setupPath = path.join('release', setupName);
 const portablePath = path.join('release', portableName);
 const blockmapPath = path.join('release', blockmapName);
+const appImagePath = path.join('release', appImageName);
+const debPath = path.join('release', debName);
+const installScriptPath = path.join('scripts', installScriptName);
 const sumsPath = path.join('release', 'SHA256SUMS.txt');
-const setupShaPath = path.join('release', setupShaName);
-const serverArchivePath = path.join('.release', serverArchiveName);
-const serverShaPath = path.join('.release', serverShaName);
 
-async function main() {
-  for (const required of [setupPath, portablePath, blockmapPath]) {
-    if (!existsSync(required)) throw new Error(`Missing release artifact: ${required}. Run npm run dist first.`);
+const winServerArchivePath = path.join('.release', winServerArchiveName);
+const winServerShaPath = path.join('.release', winServerShaName);
+const linuxServerArchivePath = path.join('.release', linuxServerArchiveName);
+const linuxServerShaPath = path.join('.release', linuxServerShaName);
+
+async function getOrCreateRelease(headers, body) {
+  const tagRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases/tags/${encodeURIComponent(tag)}`, {
+    method: 'GET',
+    headers,
+  });
+  if (tagRes.ok) {
+    const existing = await tagRes.json();
+    console.log(`Reusing existing release ${tag}: ${existing.html_url} (ID: ${existing.id})`);
+    return existing;
   }
-
-  const setupSha = await sha256File(setupPath);
-  const portableSha = await sha256File(portablePath);
-
-  writeFileSync(setupShaPath, `${setupSha} *${setupName}\n`, 'utf8');
-  writeFileSync(sumsPath, `${setupSha} *${setupName}\n${portableSha} *${portableName}\n`, 'utf8');
-
-  const body = `## What's Changed in Agent Gitu v${version}
-
-- **Astryx UI & Pikpam Console Redesign:** Upgraded Workspace, Cowork, Agents, Connections, Profile, and Settings views with Astryx components, Cowork-first navigation, cleaner coding reports, and collapsed tool stage file/line counts.
-- **PikRouter & Pikpam Cloud Integration:** Added Pikpam hosted OAuth sign-in/register and credit top-up flow, dynamic live model catalog search, credit usage display, Composio connections, and verified Pikpam Cloud operations.
-- **Chief of Staff & Workspace Cleanup:** Added persisted Chief of Staff authority controls, standing answer rules, and decision log; removed legacy Company mode and Company-only storage subsystem.
-- **Cowork Teams & Live Voice:** Enabled parallel Cowork sub-agents, group handoffs, selected-project awareness, proactive P.A onboarding/app learning, and LiveKit voice mode with aura visualizer and background voice suppression.
-- **Mobile Companion & Pairing:** Added QR phone pairing, third-party framing protection, and synced workspace theme support.
-- **Desktop Startup & Large-Project Performance:** Faster Electron startup, hardened large-project indexing, and improved worktree recovery.
-
-### Windows x64 Downloads
-
-- **Setup Installer:** \`${setupName}\`
-- **Portable Executable:** \`${portableName}\`
-
-### Verification Checksums (SHA-256)
-\`\`\`
-${setupSha} *${setupName}
-${portableSha} *${portableName}
-\`\`\`
-`;
-
-  const token = getGitToken();
-  const headers = {
-    Authorization: `token ${token}`,
-    Accept: 'application/vnd.github.v3+json',
-    'Content-Type': 'application/json',
-    'User-Agent': 'agent-gitu-releaser',
-  };
+  if (tagRes.status !== 404) {
+    const errText = await tagRes.text();
+    throw new Error(`Failed to check existing release ${tag}: ${tagRes.status} ${errText}`);
+  }
 
   console.log(`Creating release ${tag}...`);
   const createRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases`, {
     method: 'POST',
-    headers,
+    headers: { ...headers, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       tag_name: tag,
       target_commitish: 'main',
@@ -97,28 +82,116 @@ ${portableSha} *${portableName}
   if (!createRes.ok) {
     throw new Error(`Failed to create release: ${createRes.status} ${JSON.stringify(release)}`);
   }
-
   console.log(`Release created: ${release.html_url} (ID: ${release.id})`);
+  return release;
+}
+
+async function main() {
+  for (const required of [setupPath, portablePath, blockmapPath]) {
+    if (!existsSync(required)) throw new Error(`Missing release artifact: ${required}. Run npm run dist first.`);
+  }
+
+  const desktopInstallers = [
+    { name: setupName, file: setupPath, contentType: 'application/octet-stream' },
+    { name: portableName, file: portablePath, contentType: 'application/octet-stream' },
+    ...(existsSync(appImagePath) ? [{ name: appImageName, file: appImagePath, contentType: 'application/octet-stream' }] : []),
+    ...(existsSync(debPath) ? [{ name: debName, file: debPath, contentType: 'application/octet-stream' }] : []),
+  ];
+
+  const checksumLines = [];
+  const generatedShaFiles = [];
+  const shaByName = new Map();
+
+  for (const item of desktopInstallers) {
+    const sha = await sha256File(item.file);
+    shaByName.set(item.name, sha);
+    const line = `${sha}  ${item.name}`;
+    checksumLines.push(line);
+    const shaPath = `${item.file}.sha256`;
+    writeFileSync(shaPath, `${line}\n`, 'utf8');
+    generatedShaFiles.push({ name: `${item.name}.sha256`, file: shaPath, contentType: 'text/plain; charset=utf-8' });
+  }
+
+  writeFileSync(sumsPath, `${checksumLines.join('\n')}\n`, 'utf8');
+
+  const linuxSection =
+    existsSync(appImagePath) || existsSync(debPath)
+      ? `
+### Linux x64 Downloads
+
+${existsSync(appImagePath) ? `- **AppImage:** \`${appImageName}\`\n` : ''}${existsSync(debPath) ? `- **Debian/Ubuntu (.deb):** \`${debName}\`\n` : ''}${existsSync(installScriptPath) ? `- **Installer Script:** \`curl -fsSL https://github.com/${owner}/${repo}/releases/latest/download/${installScriptName} | sh\`\n` : ''}`
+      : '';
+
+  const body = `## What's Changed in Agent Gitu v${version}
+
+- **Sidebar Local / Cloud Switcher:** Moved the Local / Cloud switcher into compact buttons at the bottom of the left sidebar across Workspace and Cowork.
+- **Subscription Providers:** Added built-in subscription sign-in and routing for ChatGPT, Claude Code (Claude Pro/Max), and Google Antigravity (\`agy\` CLI) alongside PikRouter and API-key providers.
+- **Cloud Real Chrome Browser:** Streamed a real Google Chrome window in the cloud browser panel via Xvfb + Openbox + noVNC and fixed container browser startup.
+- **Linux Packaging Metadata:** Added \`author\` and \`linux.maintainer\` metadata so \`.deb\` packages build cleanly alongside \`.AppImage\`.
+
+### Windows x64 Downloads
+
+- **Setup Installer:** \`${setupName}\`
+- **Portable Executable:** \`${portableName}\`
+${linuxSection}
+### Verification Checksums (SHA-256)
+\`\`\`
+${checksumLines.join('\n')}
+\`\`\`
+`;
+
+  const token = getGitToken();
+  const headers = {
+    Authorization: `token ${token}`,
+    Accept: 'application/vnd.github.v3+json',
+    'User-Agent': 'agent-gitu-releaser',
+  };
+
+  const release = await getOrCreateRelease(headers, body);
+  const existingAssets = new Map((release.assets || []).map((asset) => [asset.name, asset]));
 
   const files = [
-    { file: setupPath, contentType: 'application/octet-stream' },
-    { file: portablePath, contentType: 'application/octet-stream' },
-    { file: blockmapPath, contentType: 'application/octet-stream' },
-    { file: sumsPath, contentType: 'text/plain; charset=utf-8' },
-    { file: setupShaPath, contentType: 'text/plain; charset=utf-8' },
-    ...(existsSync(serverArchivePath) && existsSync(serverShaPath)
+    ...desktopInstallers,
+    { name: blockmapName, file: blockmapPath, contentType: 'application/octet-stream' },
+    ...generatedShaFiles,
+    { name: 'SHA256SUMS.txt', file: sumsPath, contentType: 'text/plain; charset=utf-8' },
+    ...(existsSync(installScriptPath)
+      ? [{ name: installScriptName, file: installScriptPath, contentType: 'text/x-shellscript; charset=utf-8' }]
+      : []),
+    ...(existsSync(winServerArchivePath) && existsSync(winServerShaPath)
       ? [
-          { file: serverArchivePath, contentType: 'application/gzip' },
-          { file: serverShaPath, contentType: 'text/plain; charset=utf-8' },
+          { name: winServerArchiveName, file: winServerArchivePath, contentType: 'application/gzip' },
+          { name: winServerShaName, file: winServerShaPath, contentType: 'text/plain; charset=utf-8' },
+        ]
+      : []),
+    ...(existsSync(linuxServerArchivePath) && existsSync(linuxServerShaPath)
+      ? [
+          { name: linuxServerArchiveName, file: linuxServerArchivePath, contentType: 'application/gzip' },
+          { name: linuxServerShaName, file: linuxServerShaPath, contentType: 'text/plain; charset=utf-8' },
         ]
       : []),
   ];
 
-  for (const { file, contentType } of files) {
-    const filename = path.basename(file);
+  for (const { name: filename, file, contentType } of files) {
     const stats = statSync(file);
-    console.log(`Uploading ${filename} (${stats.size} bytes)...`);
+    const existing = existingAssets.get(filename);
+    if (existing) {
+      if (existing.size === stats.size) {
+        console.log(`Skipping ${filename} (already uploaded with matching ${stats.size} bytes).`);
+        continue;
+      }
+      console.log(`Deleting mismatched existing asset ${filename} (id=${existing.id}, oldSize=${existing.size}, newSize=${stats.size})...`);
+      const delRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases/assets/${existing.id}`, {
+        method: 'DELETE',
+        headers,
+      });
+      if (!delRes.ok) {
+        const delText = await delRes.text();
+        throw new Error(`Failed to delete existing asset ${filename}: ${delRes.status} ${delText}`);
+      }
+    }
 
+    console.log(`Uploading ${filename} (${stats.size} bytes)...`);
     const uploadUrl = `https://uploads.github.com/repos/${owner}/${repo}/releases/${release.id}/assets?name=${encodeURIComponent(filename)}`;
     const buffer = readFileSync(file);
 

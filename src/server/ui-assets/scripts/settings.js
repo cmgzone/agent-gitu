@@ -458,19 +458,69 @@
       }
       renderConnections();
     } else if (S.setSection === 'providers') {
-      b.innerHTML = '<h1>PikRouter Provider</h1>' +
-        '<p style="color:var(--muted);font-size:12.5px">PikRouter (pikpam.com) is the active AI provider for all tasks and agents. Connect your account and choose your default model.</p>' +
-        '<div class="setcard" id="provBody"><div class="meta">loading PikRouter…</div></div>';
+      var subMetaByAuth = {
+        'chatgpt-subscription': {
+          name: 'ChatGPT',
+          eyebrow: 'CONNECT CHATGPT',
+          apiBase: '/api/chatgpt',
+          signInId: 'chatgptSignin',
+          signOutId: 'chatgptSignout',
+          signInLabel: 'Sign in with ChatGPT',
+          signOutLabel: 'Sign out of ChatGPT',
+          connectedHint: 'Connected to your ChatGPT plan',
+          disconnectedHint: 'Opens the secure ChatGPT sign-in flow. It uses the models included with your ChatGPT plan instead of an API key.',
+        },
+        'claude-subscription': {
+          name: 'Claude Code',
+          eyebrow: 'CONNECT CLAUDE CODE',
+          apiBase: '/api/claude-code',
+          signInLabel: 'Sign in with Claude Code',
+          signOutLabel: 'Sign out of Claude Code',
+          connectedHint: 'Connected to your Claude Pro/Max subscription',
+          disconnectedHint: 'Opens the Claude Pro/Max OAuth sign-in flow. No Anthropic API key needed.',
+        },
+        'antigravity-subscription': {
+          name: 'Antigravity',
+          eyebrow: 'CONNECT ANTIGRAVITY',
+          apiBase: '/api/antigravity',
+          signInLabel: 'Sign in with Antigravity',
+          signOutLabel: 'Sign out of Antigravity',
+          connectedHint: 'Connected via your Google Antigravity (agy CLI) session',
+          disconnectedHint: 'Sign in with your Google Antigravity subscription using the official agy CLI.',
+        },
+      };
+      b.innerHTML = '<h1>AI Providers &amp; Subscriptions</h1>' +
+        '<p style="color:var(--muted);font-size:12.5px">Use PikRouter, your own subscriptions (ChatGPT, Claude Code, Google Antigravity), or API keys. Ready providers appear in the model picker.</p>' +
+        '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">' +
+          '<input id="providerFilter" type="search" placeholder="Search providers…" aria-label="Search providers" autocomplete="off" style="flex:1;min-width:180px;max-width:340px">' +
+          '<span class="meta" id="providerSummary"></span>' +
+        '</div>' +
+        '<div class="setcard" id="provBody"><div class="meta">loading providers…</div></div>';
       Promise.all([loadModelCatalog(), api('/api/keys').catch(function () { return { stored: [] }; })]).then(function (res) {
         var stored = (res[1] && res[1].stored) || [];
         var body = $('provBody');
         if (!body || S.setSection !== 'providers') return;
         var cur = S.sel.model || '';
-        var pikOnly = S.models.filter(function (p) { return p && p.id === 'pikrouter'; });
-        var prov = pikOnly.length ? pikOnly : S.models.slice(0, 1);
+        var isSub = function (p) { return Boolean(p && subMetaByAuth[p.auth]); };
+        var pikList = S.models.filter(function (p) { return p && p.id === 'pikrouter'; });
+        var subOrder = { chatgpt: 0, 'claude-code': 1, antigravity: 2 };
+        var subList = S.models.filter(isSub).sort(function (a, b) {
+          return (subOrder[a.id] ?? 9) - (subOrder[b.id] ?? 9);
+        });
+        var keyList = S.models.filter(function (p) { return p && p.id !== 'pikrouter' && !isSub(p); }).sort(function (a, b) {
+          return Number(providerIsUsable(b)) - Number(providerIsUsable(a));
+        });
+        var prov = pikList.concat(subList, keyList);
         var readyCount = prov.filter(providerIsUsable).length;
         if ($('providerSummary')) $('providerSummary').textContent = readyCount + ' ready · ' + (prov.length - readyCount) + ' need setup';
+        var lastGroup = '';
         body.innerHTML = prov.map(function (p, i) {
+          var groupLabel = p.id === 'pikrouter' ? 'Default Router' : isSub(p) ? 'Subscriptions' : 'API Key Providers';
+          var groupHeader = groupLabel !== lastGroup
+            ? '<div class="sect" style="padding:10px 14px 4px;margin:0;font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)">' + esc(groupLabel) + '</div>'
+            : '';
+          lastGroup = groupLabel;
+          var sub = subMetaByAuth[p.auth];
           var storedVar = (p.keyEnvVars || []).filter(function (v) { return stored.indexOf(v) >= 0; })[0];
           var usable = providerIsUsable(p);
           var defaultChip = p.id === 'pikrouter' ? '<span class="chip ok">default</span> ' : '';
@@ -481,21 +531,30 @@
           var selInProv = cur.indexOf(p.id + '::') === 0 ? cur.split('::')[1] : '';
           var activeChip = selInProv ? '<span class="chip ok">active</span>' : '';
           var btnModel = titleCase(selInProv || p.defaultModel);
-          if (p.auth === 'chatgpt-subscription') {
-            // pi keeps this credential; the page only receives safe
-            // signed-in / plan state and never sees a token or email address.
+          if (sub) {
             keyChip = usable
               ? '<span class="chip ok">signed in' + (p.planType ? ' · ' + esc(p.planType) : '') + '</span>'
-              : '<span class="chip bad">' + (p.available === false ? 'unavailable' : 'not signed in') + '</span>';
+              : '<span class="chip bad">' + (p.available === false ? 'CLI not installed' : 'not signed in') + '</span>';
           }
-          var setupLabel = (p.auth === 'chatgpt-subscription' || p.id === 'pikrouter') ? 'Sign in first' : 'Add key first';
+          var setupLabel = (sub || p.id === 'pikrouter') ? 'Sign in first' : 'Add key first';
           var modelTitle = usable ? 'Search ' + esc(p.label) + ' models' : setupLabel;
-          var manageTitle = p.auth === 'chatgpt-subscription' ? 'manage ChatGPT sign-in' : p.id === 'pikrouter' ? 'sign in or create a PikRouter account' : (storedVar || p.hasKey ? 'manage' : 'add') + ' the API key';
-          return '<div class="setrow" data-provider-row="' + esc((p.label + ' ' + p.id).toLowerCase()) + '" style="align-items:flex-start"><div class="grow">' +
+          var manageTitle = sub ? 'manage ' + sub.name + ' sign-in' : p.id === 'pikrouter' ? 'sign in or create a PikRouter account' : (storedVar || p.hasKey ? 'manage' : 'add') + ' the API key';
+          var subControls = '';
+          if (sub) {
+            if (usable) {
+              subControls = '<button type="button" class="btn ghost"' + (sub.signOutId ? ' id="' + sub.signOutId + '"' : '') + ' data-sub-signout="' + esc(p.id) + '">' + esc(sub.signOutLabel) + '</button>' +
+                '<div class="hint">' + esc(sub.connectedHint) + (p.planType ? ' (' + esc(p.planType) + ')' : '') + '. Your sign-in is stored on this device only; signing out removes it.</div>';
+            } else {
+              var unavailableNote = p.available === false && p.error ? p.error : sub.disconnectedHint;
+              subControls = '<button type="button" class="btn dark"' + (sub.signInId ? ' id="' + sub.signInId + '"' : '') + ' data-sub-signin="' + esc(p.id) + '"' + (p.available === false ? ' disabled' : '') + '>' + esc(sub.signInLabel) + '</button>' +
+                '<div class="hint">' + esc(unavailableNote) + '</div>';
+            }
+          }
+          return groupHeader + '<div class="setrow" data-provider-row="' + esc((p.label + ' ' + p.id + ' ' + groupLabel).toLowerCase()) + '" style="align-items:flex-start"><div class="grow">' +
             '<div class="prov-head" data-provhead="' + i + '" role="button" tabindex="0" aria-expanded="false" title="Tap to ' + manageTitle + '">' +
               '<span class="prov-chev">&#9654;</span>' +
               '<div><div class="t">' + esc(p.label) + ' <span class="meta">(' + esc(p.id) + ')</span> ' + defaultChip + keyChip + storedChip + ' ' + liveChip + activeChip + '</div>' +
-              '<div class="d">' + models.length + ' models' + (p.keyEnvVars && !p.hasKey ? ' · env: ' + esc(p.keyEnvVars.join(' | ')) : '') + '</div></div>' +
+              '<div class="d">' + models.length + ' models' + (p.keyEnvVars && p.keyEnvVars.length && !p.hasKey ? ' · env: ' + esc(p.keyEnvVars.join(' | ')) : '') + '</div></div>' +
             '</div>' +
             '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px">' +
               '<div class="pm-wrap" data-pmwrap="' + i + '">' +
@@ -520,12 +579,8 @@
                     '<button class="btn ghost" data-eye="' + i + '" title="show or hide the key">Show</button>' +
                     (storedVar ? '<button class="btn ghost" data-delkey="' + esc(storedVar) + '">Remove stored key</button>' : '') +
                   '</div>'
-                : p.auth === 'chatgpt-subscription'
-                ? (usable
-                    ? '<button type="button" class="btn ghost" id="chatgptSignout">Sign out of ChatGPT</button>' +
-                      '<div class="hint">Connected to your ChatGPT plan' + (p.planType ? ' (' + esc(p.planType) + ')' : '') + '. Your sign-in is stored on this device only; signing out removes it.</div>'
-                    : '<button type="button" class="btn dark" id="chatgptSignin">Sign in with ChatGPT</button>' +
-                      '<div class="hint">Opens the secure ChatGPT sign-in flow. It uses the models included with your ChatGPT plan instead of an API key.</div>')
+                : sub
+                ? subControls
                 : '<input type="password" id="keyin-' + i + '" placeholder="paste ' + esc(p.id) + ' API key"' + (p.keyEnvVars && p.keyEnvVars.length ? ' title="stored locally as env var ' + esc(p.keyEnvVars.join(' or ')) + '"' : '') + ' style="margin:0;max-width:280px">' +
                   '<button class="btn dark" data-savekey="' + i + '">Save key</button>' +
                   '<button class="btn ghost" data-eye="' + i + '" title="show or hide the key">Show</button>' +
@@ -551,38 +606,60 @@
             toast(((e && e.message) || 'Could not disconnect PikRouter AI'), true);
           });
         };
-        var cgSignin = $('chatgptSignin');
-        if (cgSignin) cgSignin.onclick = function () {
-          cgSignin.disabled = true;
-          cgSignin.textContent = 'Opening sign-in…';
-          api('/api/chatgpt/login', { method: 'POST' }).then(function (r) {
-            if (r && r.alreadySignedIn) { renderSettings(); return; }
-            cgSignin.textContent = 'Waiting for sign-in…';
-            showChatgptSignIn(cgSignin.parentElement, r, {
-              onConnected: function () { toast('ChatGPT connected'); renderSettings(); },
-              onEnded: function () { cgSignin.disabled = false; cgSignin.textContent = 'Sign in with ChatGPT'; },
-              onRetry: function () { cgSignin.click(); }
+        body.querySelectorAll('[data-sub-signin]').forEach(function (btn) {
+          btn.onclick = function () {
+            var pid = btn.getAttribute('data-sub-signin');
+            var p = prov.filter(function (entry) { return entry.id === pid; })[0];
+            var sub = p && subMetaByAuth[p.auth];
+            if (!sub) return;
+            btn.disabled = true;
+            btn.textContent = 'Opening sign-in…';
+            api(sub.apiBase + '/login', { method: 'POST' }).then(function (r) {
+              if (r && r.alreadySignedIn) {
+                loadModelCatalog(true).then(function () { renderSettings(); });
+                return;
+              }
+              btn.textContent = 'Waiting for sign-in…';
+              showSubscriptionSignIn(btn.parentElement, r, {
+                providerLabel: sub.name,
+                eyebrow: sub.eyebrow,
+                statusEndpoint: sub.apiBase + '/auth',
+                codeEndpoint: sub.apiBase === '/api/chatgpt' ? '' : sub.apiBase + '/code',
+                onConnected: function () {
+                  toast(sub.name + ' connected');
+                  loadModelCatalog(true).then(function () { renderSettings(); });
+                },
+                onEnded: function () { btn.disabled = false; btn.textContent = sub.signInLabel; },
+                onRetry: function () { btn.click(); },
+              });
+            }).catch(function (e) {
+              btn.disabled = false;
+              btn.textContent = sub.signInLabel;
+              toast(sub.name + ' sign-in failed: ' + ((e && e.message) || e), true);
             });
-          }).catch(function (e) {
-            cgSignin.disabled = false;
-            cgSignin.textContent = 'Sign in with ChatGPT';
-            toast('ChatGPT sign-in failed: ' + ((e && e.message) || e), true);
-          });
-        };
-        var cgSignout = $('chatgptSignout');
-        if (cgSignout) cgSignout.onclick = function () {
-          if (!window.confirm('Sign out of ChatGPT? Tasks that use your subscription will stop until you sign in again.')) return;
-          cgSignout.disabled = true;
-          cgSignout.textContent = 'Signing out…';
-          api('/api/chatgpt/auth', { method: 'DELETE' }).then(function () {
-            toast('Signed out of ChatGPT');
-            renderSettings();
-          }).catch(function (e) {
-            cgSignout.disabled = false;
-            cgSignout.textContent = 'Sign out of ChatGPT';
-            toast('ChatGPT sign-out failed: ' + ((e && e.message) || e), true);
-          });
-        };
+          };
+        });
+        body.querySelectorAll('[data-sub-signout]').forEach(function (btn) {
+          btn.onclick = function () {
+            var pid = btn.getAttribute('data-sub-signout');
+            var p = prov.filter(function (entry) { return entry.id === pid; })[0];
+            var sub = p && subMetaByAuth[p.auth];
+            if (!sub) return;
+            if (!window.confirm('Sign out of ' + sub.name + '? Tasks that use your subscription will stop until you sign in again.')) return;
+            btn.disabled = true;
+            btn.textContent = 'Signing out…';
+            api(sub.apiBase + '/auth', { method: 'DELETE' }).then(function () {
+              toast('Signed out of ' + sub.name);
+              return loadModelCatalog(true);
+            }).then(function () {
+              renderSettings();
+            }).catch(function (e) {
+              btn.disabled = false;
+              btn.textContent = sub.signOutLabel;
+              toast(sub.name + ' sign-out failed: ' + ((e && e.message) || e), true);
+            });
+          };
+        });
         body.querySelectorAll('[data-testprofile]').forEach(function (btn) {
           btn.onclick = function () {
             var id = btn.getAttribute('data-testprofile');
@@ -644,6 +721,7 @@
         function pickProvModel(val) {
           S.sel.model = val;
           persist();
+          if (typeof rememberModelSelection === 'function') rememberModelSelection(val);
           toast('Default model: ' + modelLabelText(val));
           closeAllPm();
           renderSettings();

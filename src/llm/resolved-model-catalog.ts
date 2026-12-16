@@ -1,4 +1,6 @@
 import { chatgptSubscriptionInfo } from './pi-chatgpt.js';
+import { claudeSubscriptionInfo } from './pi-claude.js';
+import { antigravitySubscriptionInfo } from './antigravity-subscription.js';
 import { modelBrandFor } from './model-brand.js';
 import {
   allProviderSpecs,
@@ -21,6 +23,8 @@ export interface ModelCatalogDependencies {
   cachedLiveModels: typeof cachedLiveModels;
   fetchModelCatalog: typeof fetchModelCatalog;
   chatgptSubscriptionInfo: typeof chatgptSubscriptionInfo;
+  claudeSubscriptionInfo: typeof claudeSubscriptionInfo;
+  antigravitySubscriptionInfo: typeof antigravitySubscriptionInfo;
 }
 
 export interface ResolveModelCatalogOptions extends Partial<ModelCatalogDependencies> {
@@ -56,12 +60,19 @@ function normalizeModels(models: readonly ModelInfo[]): ModelInfo[] {
 export async function resolveModelCatalog(deps: ResolveModelCatalogOptions = {}) {
   const forceRefresh = Boolean(deps.forceRefresh);
   const catalogPromise = (deps.fetchModelCatalog ?? fetchModelCatalog)();
-  const subscriptionPromise = (deps.chatgptSubscriptionInfo ?? chatgptSubscriptionInfo)();
+  const chatgptSubPromise = (deps.chatgptSubscriptionInfo ?? chatgptSubscriptionInfo)();
+  const claudeSubPromise = (deps.claudeSubscriptionInfo ?? claudeSubscriptionInfo)();
+  const antigravitySubPromise = (deps.antigravitySubscriptionInfo ?? antigravitySubscriptionInfo)();
   const providerRowsPromise = Promise.all(
     Object.values((deps.allProviderSpecs ?? allProviderSpecs)()).map(async (spec) => {
-      const subscription = spec.auth === 'chatgpt-subscription' ? await subscriptionPromise : undefined;
+      const isSub = spec.auth === 'chatgpt-subscription' || spec.auth === 'claude-subscription' || spec.auth === 'antigravity-subscription';
+      const subscription: { available: boolean; signedIn: boolean; planType?: string; error?: string; models: { id: string; displayName?: string; vision: boolean; isDefault: boolean; contextTokens?: number }[] } | undefined =
+        spec.auth === 'chatgpt-subscription' ? await chatgptSubPromise
+        : spec.auth === 'claude-subscription' ? await claudeSubPromise
+        : spec.auth === 'antigravity-subscription' ? await antigravitySubPromise
+        : undefined;
       // Subscription auth must never consult or expose API keys.
-      const keyInfo = spec.auth === 'chatgpt-subscription' ? undefined : (deps.providerKey ?? providerKey)(spec);
+      const keyInfo = isSub ? undefined : (deps.providerKey ?? providerKey)(spec);
       let discovered: ModelInfo[] | undefined;
       if (subscription) {
         discovered = subscription.models;
@@ -103,6 +114,7 @@ export async function resolveModelCatalog(deps: ResolveModelCatalogOptions = {})
     signedIn: subscription?.signedIn ?? false,
     planType: subscription?.planType,
     available: subscription?.available ?? true,
+    ...(subscription?.error ? { error: subscription.error } : {}),
     usable: Boolean(keyInfo) || Boolean(subscription?.signedIn),
     publicModels: Boolean(spec.publicModels),
     live,

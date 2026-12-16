@@ -447,7 +447,7 @@ describe('PikRouter integration', () => {
     expect(url).toBe('https://pikpam.com/oauth/topup?client_id=client_gitu_agent&token=jwt_user_token_123&redirect_uri=https%3A%2F%2Fyour-app.com%2Fdashboard');
   });
 
-  it('keeps only pikrouter active in UI catalog and model selection when other providers are returned', async () => {
+  it('keeps all providers in UI catalog, preserves usable selections, and defaults to pikrouter when empty', async () => {
     const context = createContext({
       S: {
         sel: { model: 'openai::gpt-4.1-mini' },
@@ -483,7 +483,10 @@ describe('PikRouter integration', () => {
     const ensureEnd = bootstrapSrc.indexOf('  function startPikRouterOAuth');
     new Script(bootstrapSrc.slice(ensureStart, ensureEnd) + '\n' + UI_MODEL_CATALOG_JS).runInContext(context);
     await context.loadModelCatalog(true);
-    expect(context.S.models.map((p: any) => p.id)).toEqual(['pikrouter']);
+    expect(context.S.models.map((p: any) => p.id)).toEqual(['pikrouter', 'openai', 'alibaba']);
+    expect(context.S.sel.model).toBe('openai::gpt-4.1-mini');
+    context.S.sel.model = '';
+    context.ensureUsableModelSelection();
     expect(context.S.sel.model).toBe('pikrouter::DeepSeek-V4.1-Flash');
   });
 });

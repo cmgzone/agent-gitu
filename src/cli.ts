@@ -21,6 +21,8 @@ import {
   type ProviderSpec,
 } from './llm/providers.js';
 import { chatgptLogout, chatgptSubscriptionInfo, startChatgptLogin, waitForChatgptLogin } from './llm/pi-chatgpt.js';
+import { claudeSubscriptionInfo } from './llm/pi-claude.js';
+import { antigravitySubscriptionInfo } from './llm/antigravity-subscription.js';
 import { loginPikRouter, registerPikRouter } from './llm/pikrouter.js';
 import { mergedEnv } from './llm/keys.js';
 import { getVault } from './vault/vault.js';
@@ -153,11 +155,18 @@ function askLine(question: string): Promise<string> {
 }
 
 async function listProviderModels(spec: ProviderSpec, pick: boolean): Promise<void> {
-  if (spec.auth === 'chatgpt-subscription') {
-    const status = await chatgptSubscriptionInfo();
+  if (spec.auth === 'chatgpt-subscription' || spec.auth === 'claude-subscription' || spec.auth === 'antigravity-subscription') {
+    const status =
+      spec.auth === 'chatgpt-subscription'
+        ? await chatgptSubscriptionInfo()
+        : spec.auth === 'claude-subscription'
+          ? await claudeSubscriptionInfo()
+          : await antigravitySubscriptionInfo();
     const ids = status.models.length > 0 ? status.models.map((model) => model.id) : [...spec.models];
     console.log(`\n${spec.id} — ${spec.label}`);
-    console.log(`source: ${status.signedIn ? 'models available through your ChatGPT sign-in' : 'built-in list (run gitu login to use this provider)'}`);
+    console.log(
+      `source: ${status.signedIn ? 'models available through your subscription sign-in' : 'built-in list (sign in via Settings → Providers to use this provider)'}`,
+    );
     ids.forEach((id, i) => {
       const marker = id === spec.defaultModel ? '  (default)' : '';
       console.log(`  ${String(i + 1).padStart(3)}. ${id}${marker}`);

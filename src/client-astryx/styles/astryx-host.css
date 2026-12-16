@@ -57,12 +57,54 @@ body:has(.gitu-astryx-dashboard-host) #mascotWrap {
   color: var(--color-text-primary);
 }
 
+.gitu-sidebar-agent-slot {
+  padding: var(--spacing-1) var(--spacing-2);
+  border-top: 1px solid var(--border, var(--color-border));
+  flex: none;
+}
+
+.gitu-sidebar-agent-slot:empty {
+  display: none;
+}
+
 .gitu-desktop-agent-bar {
-  position: fixed;
-  top: var(--spacing-3);
-  right: 152px;
-  z-index: 35;
   -webkit-app-region: no-drag;
+}
+
+.gitu-desktop-agent-bar button {
+  min-height: 24px;
+  height: 24px;
+  padding: 0 var(--spacing-2);
+  font-size: 11px;
+  line-height: 1;
+  gap: var(--spacing-1);
+  white-space: nowrap;
+}
+
+.gitu-desktop-agent-bar button svg {
+  width: 12px;
+  height: 12px;
+}
+
+.gitu-desktop-agent-bar--sidebar {
+  width: 100%;
+  box-shadow: none;
+}
+
+.gitu-desktop-agent-bar--sidebar button {
+  width: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  justify-content: center;
+}
+
+.gitu-desktop-agent-bar--floating {
+  position: fixed;
+  bottom: var(--spacing-3);
+  left: var(--spacing-3);
+  z-index: 35;
 }
 
 /* ---- Shared Cowork-style pane chrome (Agent profile, Settings) ---- */

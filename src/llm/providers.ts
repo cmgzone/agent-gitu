@@ -1,6 +1,8 @@
 import { OpenAiCompatClient, type LlmClient } from './llm.js';
 import { PiNativeRuntime } from './pi-native.js';
 import { CHATGPT_PI_PROVIDER, subscriptionModelContextWindow } from './pi-chatgpt.js';
+import { CLAUDE_PI_PROVIDER } from './pi-claude.js';
+import { AntigravitySubscriptionClient } from './antigravity-client.js';
 import { PiSubscriptionClient } from './pi-subscription-client.js';
 import { selectedRuntime } from './runtime-mode.js';
 import type { NativeTaskRuntime } from './native-task.js';
@@ -80,8 +82,8 @@ export interface ProviderSpec {
   modelsUrl?: string;
   /** When true and live discovery succeeds, live models replace offline seeds and drive defaultModel. */
   authoritativeLiveModels?: boolean;
-  /** This provider uses pi's managed ChatGPT sign-in (OAuth), never an API key. */
-  auth?: 'api-key' | 'chatgpt-subscription';
+  /** This provider uses managed subscription sign-in (OAuth or CLI), never an API key. */
+  auth?: 'api-key' | 'chatgpt-subscription' | 'claude-subscription' | 'antigravity-subscription';
   /** Saved user profile, not a built-in catalog entry. */
   custom?: boolean;
   /** Hint for the first action protocol attempt. `auto` starts native. */
@@ -239,6 +241,33 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
     effortLevels: ['low', 'medium', 'high', 'max'],
     maxEffort: 'distinct',
     auth: 'chatgpt-subscription',
+  },
+  'claude-code': {
+    id: 'claude-code',
+    label: 'Claude Code subscription (Claude Pro/Max)',
+    baseUrl: 'https://api.anthropic.com',
+    keyEnvVars: [],
+    defaultModel: 'claude-sonnet-4-5',
+    models: ['claude-sonnet-4-5', 'claude-opus-4-6', 'claude-haiku-4-5', 'claude-fable-5'],
+    effortLevels: ['low', 'medium', 'high', 'max'],
+    maxEffort: 'distinct',
+    auth: 'claude-subscription',
+  },
+  antigravity: {
+    id: 'antigravity',
+    label: 'Google Antigravity subscription (agy CLI)',
+    baseUrl: 'https://antigravity.google',
+    keyEnvVars: [],
+    defaultModel: 'gemini-4-carbon',
+    models: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen'],
+    effortLevels: ['low', 'medium', 'high', 'max'],
+    maxEffort: 'distinct',
+    auth: 'antigravity-subscription',
+    modelLabels: {
+      'gemini-4-neon': 'Gemini 4 Neon',
+      'gemini-4-carbon': 'Gemini 4 Carbon',
+      'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
+    },
   },
   'opencode-zen': {
     id: 'opencode-zen',
@@ -972,7 +1001,7 @@ export function resolveCachedImageSupport(opts: {
 }): boolean {
   const providerId = opts.providerId?.toLowerCase().replace(/^gitu-/, '');
   const spec = providerId ? providerSpec(providerId) : undefined;
-  if (spec?.auth === 'chatgpt-subscription') return true;
+  if (spec?.auth === 'chatgpt-subscription' || spec?.auth === 'claude-subscription' || spec?.auth === 'antigravity-subscription') return true;
   const env = opts.env ?? mergedEnv();
   const baseUrl =
     opts.baseUrl ??
@@ -1014,7 +1043,7 @@ export async function resolveImageSupport(opts: {
   // Codex's subscription picker reports image support for every available
   // model. The local runtime receives those images directly rather than via a
   // provider /models endpoint.
-  if (provider?.auth === 'chatgpt-subscription') return true;
+  if (provider?.auth === 'chatgpt-subscription' || provider?.auth === 'claude-subscription' || provider?.auth === 'antigravity-subscription') return true;
   const env = opts.env ?? mergedEnv();
   const baseUrl =
     provider?.baseUrl ?? (providerId === 'custom' ? env['HERMES_BASE_URL'] ?? env['OPENAI_BASE_URL'] : undefined);
@@ -1232,6 +1261,43 @@ export function resolveLlm(opts: ResolveOptions = {}): ResolvedLlm {
         rateLimitKey: 'chatgpt:subscription:chat',
       };
     }
+    if (spec.auth === 'claude-subscription') {
+      const model = opts.model ?? env['HERMES_MODEL'] ?? spec.defaultModel;
+      const client = new PiSubscriptionClient(model, CLAUDE_PI_PROVIDER, 'Claude Code');
+      client.nativeTask = new PiNativeRuntime({
+        agentDir: ensureGituHome().root,
+        target: {
+          providerId: CLAUDE_PI_PROVIDER,
+          builtin: true,
+          label: spec.label,
+          baseUrl: spec.baseUrl,
+          apiKey: '',
+          modelId: model,
+        },
+      });
+      return {
+        client,
+        providerId: spec.id,
+        baseUrl: spec.baseUrl,
+        model,
+        keyEnvVar: 'CLAUDE_SUBSCRIPTION',
+        toolMode: 'native',
+        rateLimitKey: 'claude-code:subscription:chat',
+      };
+    }
+    if (spec.auth === 'antigravity-subscription') {
+      const model = opts.model ?? env['HERMES_MODEL'] ?? spec.defaultModel;
+      const client = new AntigravitySubscriptionClient(model);
+      return {
+        client,
+        providerId: spec.id,
+        baseUrl: spec.baseUrl,
+        model,
+        keyEnvVar: 'ANTIGRAVITY_SUBSCRIPTION',
+        toolMode: 'auto',
+        rateLimitKey: 'antigravity:subscription:chat',
+      };
+    }
     const keyEnvVar = spec.keyEnvVars.find((v) => env[v]);
     if (!keyEnvVar) {
       throw new ProviderError(
@@ -1282,8 +1348,8 @@ export function resolveLlm(opts: ResolveOptions = {}): ResolvedLlm {
   }
 
   const providerHints = Object.values(allProviderSpecs())
-    .map((p) => p.auth === 'chatgpt-subscription'
-      ? `  ${p.id}: sign in through Agent Gitu Settings → Providers or run hermes login`
+    .map((p) => (p.auth === 'chatgpt-subscription' || p.auth === 'claude-subscription' || p.auth === 'antigravity-subscription')
+      ? `  ${p.id}: sign in through Agent Gitu Settings → Providers`
       : `  ${p.id}: set ${p.keyEnvVars.join(' or ')}`)
     .join('\n');
   throw new ProviderError(

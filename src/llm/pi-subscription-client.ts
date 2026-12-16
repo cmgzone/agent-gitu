@@ -38,12 +38,18 @@ export function subscriptionUserTurn(messages: LlmMessage[]): { text: string; im
 
 export class PiSubscriptionClient implements LlmClient {
   readonly name: string;
-  readonly rateLimitKey = 'chatgpt:subscription:chat';
+  readonly rateLimitKey: string;
   nativeTask?: NativeTaskRuntime;
   lastReasoning?: string;
 
-  constructor(private readonly model: string) {
-    this.name = `chatgpt-subscription:${model}`;
+  constructor(
+    private readonly model: string,
+    private readonly piProviderId: string = CHATGPT_PI_PROVIDER,
+    private readonly displayName = 'ChatGPT',
+  ) {
+    const prefix = piProviderId === CHATGPT_PI_PROVIDER ? 'chatgpt-subscription' : `${piProviderId}-subscription`;
+    this.name = `${prefix}:${model}`;
+    this.rateLimitKey = `${prefix}:chat`;
   }
 
   async complete(messages: LlmMessage[], opts: LlmOptions = {}): Promise<string> {
@@ -51,11 +57,11 @@ export class PiSubscriptionClient implements LlmClient {
     if (opts.signal?.aborted) throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
     try {
       const runtime = await piModelRuntime();
-      if (!(await runtime.listCredentials()).some((credential) => credential.providerId === CHATGPT_PI_PROVIDER)) {
-        throw new LlmError('Sign in to ChatGPT in Settings → Providers to use your subscription.', { kind: 'auth' });
+      if (!(await runtime.listCredentials()).some((credential) => credential.providerId === this.piProviderId)) {
+        throw new LlmError(`Sign in to ${this.displayName} in Settings → Providers to use your subscription.`, { kind: 'auth' });
       }
-      const model = runtime.getModel(CHATGPT_PI_PROVIDER, this.model);
-      if (!model) throw new LlmError(`The model "${this.model}" is not part of the ChatGPT subscription catalog.`, { kind: 'provider_unavailable' });
+      const model = runtime.getModel(this.piProviderId, this.model);
+      if (!model) throw new LlmError(`The model "${this.model}" is not part of the ${this.displayName} subscription catalog.`, { kind: 'provider_unavailable' });
 
       const system = messages.filter((message) => message.role === 'system').map((message) => contentText(message.content));
       if (opts.json) system.push('Reply with a single valid JSON value and nothing else.');
@@ -89,7 +95,7 @@ export class PiSubscriptionClient implements LlmClient {
       return response.content.map((part) => (part.type === 'text' ? (part.text ?? '') : '')).join('');
     } catch (error) {
       if (opts.signal?.aborted) throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
-      throw classifyPiError(error, CHATGPT_PI_PROVIDER);
+      throw classifyPiError(error, this.piProviderId);
     }
   }
 

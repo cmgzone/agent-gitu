@@ -212,8 +212,8 @@ ${existsSync(appImagePath) ? `- **AppImage:** \`${appImageName}\`\n` : ''}${exis
 
   const body = `## What's Changed in Agent Gitu v${version}
 
-- **Pikpam-Only Desktop Sign-In:** Removed the offline local bypass from the desktop launcher so all sessions sign in via Pikpam before choosing Cloud Server or Local Server.
-- **Reliable Cloud Server & Credit Loading:** Routed desktop launcher requests through Electron's Chromium network stack with \`no-cache\` headers, resolved \`safeStorage\` lazily after \`app.whenReady()\`, preserved Cloud Server instances across partial API failures, displayed full \`available\` credits, and fixed OAuth \`tokenVersion\` consistency so Cloud Agents always appear immediately after sign-in.
+- **Fix Cloud Server Connection Crash:** Cached \`codingActivity\` in the desktop floating dock manager (\`desktop/dock-manager.cjs\`) to fix \`ReferenceError: codingActivity is not defined\` when connecting to a Cloud Server.
+- **Guarded Cloud/Local Target Switching:** Wrapped \`onTargetChange\` notifications in \`desktop/cloud-agent.cjs\` so tray/dock UI errors cannot block connecting to Cloud or switching to Local.
 
 ### Windows x64 Downloads
 

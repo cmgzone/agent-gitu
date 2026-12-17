@@ -13,6 +13,17 @@ import {
 } from '../bridge';
 import {AppIcon, Cloud, Layers, Monitor} from '../components/AppIcons';
 
+function isSidebarSlotHostVisible(slot: HTMLElement | null): boolean {
+  if (!slot || !slot.isConnected) return false;
+  const host = slot.parentElement;
+  if (!host || !host.isConnected) return false;
+  if (host.hidden || host.getAttribute('aria-hidden') === 'true') return false;
+  const style = window.getComputedStyle(host);
+  if (style.display === 'none' || style.visibility === 'hidden') return false;
+  const rect = host.getBoundingClientRect();
+  return rect.width > 40 && rect.height > 40 && rect.right > 0;
+}
+
 function findVisibleSidebarSlot(): HTMLElement | null {
   if (typeof document === 'undefined') return null;
   const isCowork = document.body.classList.contains('cowork');
@@ -20,16 +31,14 @@ function findVisibleSidebarSlot(): HTMLElement | null {
     ? '[data-desktop-agent-slot="cowork"]'
     : '[data-desktop-agent-slot="code"]';
   const candidate = document.querySelector<HTMLElement>(selector);
-  if (candidate && candidate.isConnected && candidate.offsetParent !== null) {
+  if (isSidebarSlotHostVisible(candidate)) {
     return candidate;
   }
   const fallbackSelector = isCowork
     ? '[data-desktop-agent-slot="code"]'
     : '[data-desktop-agent-slot="cowork"]';
   const fallback = document.querySelector<HTMLElement>(fallbackSelector);
-  return fallback && fallback.isConnected && fallback.offsetParent !== null
-    ? fallback
-    : null;
+  return isSidebarSlotHostVisible(fallback) ? fallback : null;
 }
 
 function useSidebarAgentSlot(enabled: boolean): HTMLElement | null {

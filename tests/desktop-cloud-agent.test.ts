@@ -284,7 +284,11 @@ describe('desktop cloud-agent manager', () => {
     expect(barSrc).toContain('if (!cloudBridge) return null;');
     expect(barSrc).toContain('[data-desktop-agent-slot="cowork"]');
     expect(barSrc).toContain('[data-desktop-agent-slot="code"]');
+    expect(barSrc).toContain('isSidebarSlotHostVisible');
+    expect(barSrc).toContain('slot.parentElement');
+    expect(barSrc).not.toContain('candidate.offsetParent');
     expect(cssSrc).not.toContain('right: 152px;');
+    expect(cssSrc).toContain('body.cowork .gitu-desktop-agent-bar--floating');
     expect(dialogSrc).toContain('if (!cloudBridge) return null;');
     expect(mainSrc).toContain('const desktopCloudBridge = getDesktopCloudBridge();');
     expect(settingsSrc).toContain('{getDesktopCloudBridge() ? (');

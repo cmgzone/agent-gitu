@@ -93,6 +93,7 @@ body:has(.gitu-astryx-dashboard-host) #mascotWrap {
 
 .gitu-desktop-agent-bar--sidebar button {
   width: auto;
+  max-width: 100%;
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -105,6 +106,10 @@ body:has(.gitu-astryx-dashboard-host) #mascotWrap {
   bottom: var(--spacing-3);
   left: var(--spacing-3);
   z-index: 35;
+}
+
+body.cowork .gitu-desktop-agent-bar--floating {
+  left: calc(56px + var(--spacing-3));
 }
 
 /* ---- Shared Cowork-style pane chrome (Agent profile, Settings) ---- */

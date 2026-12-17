@@ -212,8 +212,8 @@ ${existsSync(appImagePath) ? `- **AppImage:** \`${appImageName}\`\n` : ''}${exis
 
   const body = `## What's Changed in Agent Gitu v${version}
 
-- **Fix Cloud Server Connection Crash:** Cached \`codingActivity\` in the desktop floating dock manager (\`desktop/dock-manager.cjs\`) to fix \`ReferenceError: codingActivity is not defined\` when connecting to a Cloud Server.
-- **Guarded Cloud/Local Target Switching:** Wrapped \`onTargetChange\` notifications in \`desktop/cloud-agent.cjs\` so tray/dock UI errors cannot block connecting to Cloud or switching to Local.
+- **Docked Local/Cloud Switcher:** Fixed \`DesktopAgentBar\` sidebar slot visibility detection (\`isSidebarSlotHostVisible\`) so the Local / Cloud / PC / Dock bar docks inside the Cowork and Code sidebars above the footer instead of falling back to a floating bottom-left overlay.
+- **Sidebar Truncation & Collapsed Rail Offset:** Added \`max-width: 100%\` truncation for long Cloud Server names inside the sidebar and offset the collapsed-rail fallback bar in Cowork mode so it never covers footer icons.
 
 ### Windows x64 Downloads
 

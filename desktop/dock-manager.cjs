@@ -336,6 +336,7 @@ function createDockManager(options = {}) {
   let activeChatTarget = { mode: 'chat', agentId: '' }; // mode: 'chat' | 'manage' | 'coding'
   let cachedAgents = [];
   let cachedCodingActive = false;
+  let cachedCodingActivity = null;
   let shortcutRegistered = false;
   let hostDesktopStatus = null;
   let hostDesktopFingerprint = '';
@@ -584,6 +585,7 @@ function createDockManager(options = {}) {
         error: res.error,
         agents: cachedAgents,
         codingActive: cachedCodingActive,
+        codingActivity: cachedCodingActivity,
         codingCharacter: CODING_CHARACTER,
         codingSprite: resolveSpriteDataUrl(assetsDir, CODING_CHARACTER.character, spriteCache),
       };
@@ -592,7 +594,7 @@ function createDockManager(options = {}) {
     const busySet = new Set(Array.isArray(res.data?.busyAgentIds) ? res.data.busyAgentIds.map(String) : []);
     const waitingSet = new Set(Array.isArray(res.data?.waitingAgentIds) ? res.data.waitingAgentIds.map(String) : []);
     const agentActivities = res.data?.agentActivities && typeof res.data.agentActivities === 'object' ? res.data.agentActivities : {};
-    const codingActivity = res.data?.codingActivity && typeof res.data.codingActivity === 'object' ? res.data.codingActivity : null;
+    cachedCodingActivity = res.data?.codingActivity && typeof res.data.codingActivity === 'object' ? res.data.codingActivity : null;
     cachedCodingActive = Boolean(res.data?.codingActive);
     cachedAgents = await Promise.all(rawAgents.map((a, idx) => decorateAgent(a, idx, rawAgents, { busySet, waitingSet, agentActivities })));
     const p = readPrefs();
@@ -617,7 +619,7 @@ function createDockManager(options = {}) {
       origin: getActiveOrigin(),
       hostDesktop: hostDesktopStatus,
       codingActive: cachedCodingActive,
-      codingActivity,
+      codingActivity: cachedCodingActivity,
       codingCharacter: CODING_CHARACTER,
       codingSprite: resolveSpriteDataUrl(assetsDir, CODING_CHARACTER.character, spriteCache),
       space: cachedSpace,
@@ -653,7 +655,7 @@ function createDockManager(options = {}) {
       target: activeChatTarget,
       hostDesktop: hostDesktopStatus,
       codingActive: cachedCodingActive,
-      codingActivity,
+      codingActivity: cachedCodingActivity,
       codingCharacter: CODING_CHARACTER,
       space: cachedSpace,
       spaces: cachedSpaces,

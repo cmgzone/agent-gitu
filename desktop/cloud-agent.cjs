@@ -212,6 +212,14 @@ function createCloudAgentManager(options = {}) {
     }
   }
 
+  function notifyTargetChange() {
+    try {
+      onTargetChange();
+    } catch (err) {
+      log(`cloud-agent onTargetChange error: ${err && err.message ? err.message : err}`);
+    }
+  }
+
   function getTarget() {
     return activeTarget;
   }
@@ -280,11 +288,7 @@ function createCloudAgentManager(options = {}) {
         : null;
     if (rawInstances !== null) {
       cachedInstances = rawInstances.map(sanitizeInstance).filter(Boolean);
-      try {
-        onTargetChange();
-      } catch (err) {
-        log(`cloud-agent onTargetChange error: ${err && err.message ? err.message : err}`);
-      }
+      notifyTargetChange();
     }
 
     const credits = creditsRes.ok && creditsRes.data?.credits && typeof creditsRes.data.credits === 'object'
@@ -428,7 +432,7 @@ function createCloudAgentManager(options = {}) {
       chosenMode: 'cloud',
       activeCloudVpsId: activeTarget.vpsId,
     });
-    onTargetChange();
+    notifyTargetChange();
 
     await Promise.resolve(onCloudConnected(activeTarget, getSessionFetch())).catch(() => {});
     await navigateToUrl(`${validated.origin}/`);
@@ -445,12 +449,12 @@ function createCloudAgentManager(options = {}) {
     if (!localOrigin && onSwitchToLocalRequested) {
       activeTarget = { mode: 'local' };
       writePrefs({ lastMode: 'local', chosenMode: 'local' });
-      onTargetChange();
+      notifyTargetChange();
       return await onSwitchToLocalRequested();
     }
     activeTarget = { mode: 'local' };
     writePrefs({ lastMode: 'local', chosenMode: 'local' });
-    onTargetChange();
+    notifyTargetChange();
     await Promise.resolve(onLocalSwitched()).catch(() => {});
     if (navigate && localOrigin) {
       await navigateToUrl(`${localOrigin}/`);
@@ -493,7 +497,7 @@ function createCloudAgentManager(options = {}) {
     if (activeTarget.mode === 'local') return;
     activeTarget = { mode: 'local' };
     writePrefs({ lastMode: 'local' });
-    onTargetChange();
+    notifyTargetChange();
   }
 
   function shouldAutoConnectOnLaunch() {

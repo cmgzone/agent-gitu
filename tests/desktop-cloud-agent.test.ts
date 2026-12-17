@@ -395,4 +395,44 @@ describe('desktop cloud-agent manager', () => {
     expect(errState.instancesError).toBe('Database offline');
     expect(errState.error).toContain('Cloud servers: Database offline');
   });
+
+  it('connects to Cloud and switches to Local even when onTargetChange throws', async () => {
+    const navigations: string[] = [];
+    const logs: string[] = [];
+    const mockFetch = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/cloud/vps/instances/vps_1/access')) {
+        return new Response(
+          JSON.stringify({ ok: true, vpsId: 'vps_1', name: 'Cloud1', status: 'ACTIVE', agentUrl: 'https://cloud1.gitu.app' }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+    const sessionFetch = vi.fn(async (input: string | URL) => {
+      if (String(input).endsWith('/api/auth/status')) {
+        return new Response(JSON.stringify({ authenticated: true }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const mgr = createCloudAgentManager({
+      getLocalOrigin: () => 'http://127.0.0.1:8321',
+      getPikpamToken: async () => 'tok_123',
+      getSessionFetch: () => sessionFetch as unknown as typeof fetch,
+      fetchImpl: mockFetch as unknown as typeof fetch,
+      navigateToUrl: async (url: string) => { navigations.push(url); },
+      onTargetChange: () => { throw new Error('dock broadcast failed'); },
+      log: (msg: string) => { logs.push(msg); },
+    });
+
+    const connected = await mgr.connectCloud('vps_1');
+    expect(connected.ok).toBe(true);
+    expect(navigations).toEqual(['https://cloud1.gitu.app/']);
+
+    const switched = await mgr.switchToLocal();
+    expect(switched).toEqual({ ok: true, mode: 'local' });
+    expect(navigations).toEqual(['https://cloud1.gitu.app/', 'http://127.0.0.1:8321/']);
+    expect(logs.some((entry) => entry.includes('dock broadcast failed'))).toBe(true);
+  });
 });

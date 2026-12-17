@@ -167,4 +167,50 @@ describe('desktop floating agent dock manager', () => {
       }
     }
   });
+
+  it('caches codingActivity and broadcasts state on setTheme and refresh without throwing', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'gitu-dock-mgr-'));
+    const prefsFile = path.join(dir, 'desktop-dock.json');
+    let failAgentsFetch = false;
+    const mockFetch = async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/cowork/agents')) {
+        if (failAgentsFetch) {
+          return new Response(JSON.stringify({ error: 'Offline' }), { status: 503 });
+        }
+        return new Response(
+          JSON.stringify({
+            agents: [{ id: 'pa', name: 'P.A' }],
+            busyAgentIds: [],
+            waitingAgentIds: [],
+            agentActivities: {},
+            codingActive: true,
+            codingActivity: { tool: 'terminal', text: 'Running tests' },
+            space: { id: 'sp-1', name: 'Default' },
+            spaces: [{ id: 'sp-1', name: 'Default' }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const mgr = dock.createDockManager({
+      getActiveOrigin: () => 'http://127.0.0.1:8321',
+      getPrefsPath: () => prefsFile,
+      getSessionFetch: () => mockFetch as unknown as typeof fetch,
+    });
+
+    expect(() => mgr.setTheme('dark')).not.toThrow();
+    const first = await mgr.refresh();
+    expect(first.ok).toBe(true);
+    expect(first.codingActive).toBe(true);
+    expect(first.codingActivity).toEqual({ tool: 'terminal', text: 'Running tests' });
+
+    failAgentsFetch = true;
+    const fallback = await mgr.refresh();
+    expect(fallback.ok).toBe(false);
+    expect(fallback.codingActivity).toEqual({ tool: 'terminal', text: 'Running tests' });
+    expect(() => mgr.setTheme('light')).not.toThrow();
+  });
 });

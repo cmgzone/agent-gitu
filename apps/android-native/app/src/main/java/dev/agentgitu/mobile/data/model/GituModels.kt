@@ -2,8 +2,12 @@ package dev.agentgitu.mobile.data.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 
 // --- Auth & Server Status ---
 
@@ -311,6 +315,7 @@ data class TeammateRole(
     val title: String = "",
     val instructions: String = "",
     val description: String = "",
+    val responsibilities: String = "",
 )
 
 @Serializable
@@ -319,6 +324,7 @@ data class TeammatePersonality(
     val proactivity: String = "helpful",
     val communicationStyle: String = "concise",
     val habits: String = "",
+    val traits: List<String> = emptyList(),
 )
 
 @Serializable
@@ -699,6 +705,12 @@ data class CoworkCodingTask(
 )
 
 @Serializable
+data class CoworkSubAgentSpend(
+    val costUsd: Double = 0.0,
+    val turns: Int = 0,
+)
+
+@Serializable
 data class CoworkSubAgentNode(
     val id: String = "",
     val agentId: String? = null,
@@ -707,6 +719,7 @@ data class CoworkSubAgentNode(
     val status: String = "",
     val depth: Int = 0,
     val spentUsd: Double? = null,
+    val spend: CoworkSubAgentSpend? = null,
     val children: List<CoworkSubAgentNode> = emptyList(),
 )
 
@@ -720,8 +733,12 @@ data class CoworkWidget(
     val data: JsonObject = JsonObject(emptyMap()),
     val shared: Boolean = false,
     val archived: Boolean = false,
+    val archivedAt: String? = null,
     val order: Int = 0,
-)
+) {
+    val isArchived: Boolean
+        get() = archived || !archivedAt.isNullOrBlank()
+}
 
 @Serializable
 data class TeamView(
@@ -736,14 +753,29 @@ data class TeamView(
     val progresses: List<TeamProgress> = emptyList(),
     val workHistory: List<TeamWorkItem> = emptyList(),
     val codingTasks: List<CoworkCodingTask> = emptyList(),
-    val subAgents: List<CoworkSubAgentNode> = emptyList(),
+    val subAgents: JsonElement? = null,
     val requests: List<TeamRequest> = emptyList(),
     val missions: List<TeamMission> = emptyList(),
     val artifacts: List<TeamArtifact> = emptyList(),
     val space: CoworkSpace? = null,
     val spaces: List<CoworkSpace> = emptyList(),
     val deleted: Boolean = false,
-)
+) {
+    val subAgentNodes: List<CoworkSubAgentNode>
+        get() {
+            val raw = subAgents ?: return emptyList()
+            return runCatching {
+                when (raw) {
+                    is JsonArray -> lenientModelJson.decodeFromJsonElement<List<CoworkSubAgentNode>>(raw)
+                    is JsonObject -> {
+                        val nodesEl = raw["nodes"] ?: return emptyList()
+                        lenientModelJson.decodeFromJsonElement<List<CoworkSubAgentNode>>(nodesEl)
+                    }
+                    else -> emptyList()
+                }
+            }.getOrDefault(emptyList())
+        }
+}
 
 // --- Connected Apps & Custom Connections ---
 
@@ -893,13 +925,22 @@ data class ConversationFolderResponse(
 @Serializable
 data class AgentsResponse(
     val agents: List<Teammate> = emptyList(),
-    val availableSkills: List<String> = emptyList(),
+    val availableSkills: List<JsonElement> = emptyList(),
     val memoryCounts: Map<String, Int> = emptyMap(),
     val cloudServers: List<CloudServerItem> = emptyList(),
     val space: CoworkSpace? = null,
     val spaces: List<CoworkSpace> = emptyList(),
     val computers: List<AgentComputerStatus> = emptyList(),
-)
+) {
+    val availableSkillNames: List<String>
+        get() = availableSkills.mapNotNull { el ->
+            when (el) {
+                is JsonPrimitive -> el.contentOrNull?.takeIf { it.isNotBlank() }
+                is JsonObject -> (el["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                else -> null
+            }
+        }
+}
 
 @Serializable
 data class SaveTeammateResponse(

@@ -26,6 +26,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Native Android LiveKit voice call controller implementing Agent Gitu's full
@@ -57,6 +58,7 @@ class LiveKitVoiceManager(
     private var roomEventsJob: Job? = null
     private var timerJob: Job? = null
     private var readyWatchdogJob: Job? = null
+    private var updatesJob: Job? = null
 
     private val _state = MutableStateFlow(VoiceCallUiState())
     val state: StateFlow<VoiceCallUiState> = _state.asStateFlow()
@@ -408,6 +410,41 @@ class LiveKitVoiceManager(
                 // Start live call timer
                 startCallTimer(gen)
 
+                // Poll for proactive spoken announcements (background completions / approval prompts)
+                updatesJob?.cancel()
+                if (!useDirectPikpam) {
+                    updatesJob = scope.launch {
+                        while (isActive && gen == generationCounter.get() && activeRoom === room) {
+                            delay(2_500L)
+                            if (!workerReady) continue
+                            val updates = runCatching { client.voiceCallUpdates(callId) }.getOrNull().orEmpty()
+                            if (updates.isEmpty()) continue
+                            val agentIdentity = room.remoteParticipants.values
+                                .firstOrNull { it.kind == Participant.Kind.AGENT }
+                                ?.identity
+                            for ((annId, annText) in updates) {
+                                _state.update { it.copy(caption = annText) }
+                                runCatching { onReplyAccepted(activeTarget ?: target, activeTarget?.runId) }
+                                if (agentIdentity != null && agentIdentity.value.isNotBlank()) {
+                                    val rpcPayload = buildJsonObject {
+                                        put("callId", callId)
+                                        put("id", annId)
+                                        put("text", annText)
+                                    }.toString()
+                                    runCatching {
+                                        room.localParticipant.performRpc(
+                                            destinationIdentity = agentIdentity,
+                                            method = "gitu.voice.say",
+                                            payload = rpcPayload,
+                                            responseTimeout = 10_000.milliseconds,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 25s watchdog in case the LiveKit Cloud worker never joins
                 readyWatchdogJob?.cancel()
                 readyWatchdogJob = scope.launch {
@@ -738,6 +775,8 @@ class LiveKitVoiceManager(
         timerJob = null
         readyWatchdogJob?.cancel()
         readyWatchdogJob = null
+        updatesJob?.cancel()
+        updatesJob = null
 
         if (resetState) {
             _state.value = VoiceCallUiState()

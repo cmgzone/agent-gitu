@@ -1693,7 +1693,7 @@ private fun CoworkChatScreen(
             // Floating Topic Threads, Workbench & Tagged Folders Pills
             val taggedFolders = view?.folders.orEmpty()
             val workbenchCount = (view?.missions?.count { it.status == "running" || it.status == "blocked" } ?: 0) +
-                (view?.widgets?.count { !it.archived } ?: 0) +
+                (view?.widgets?.count { !it.isArchived } ?: 0) +
                 (view?.codingTasks?.count { it.status == "running" || it.needsAttention } ?: 0)
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),

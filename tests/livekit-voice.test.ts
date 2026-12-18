@@ -392,9 +392,185 @@ describe('LiveKit voice bridge', () => {
 
       const reply = await post('/api/voice/calls/' + call.callId + '/reply', { id: 'req-1', text: 'Can you check my emails?' });
       expect(reply.status).toBe(200);
-      expect(reply.data.text).toContain('kicked that off');
+      expect(reply.data.text).toBe('Checked your inbox: 2 unread emails.');
       for (let i = 0; i < 100 && !coworkerRan; i++) await new Promise(resolve => setTimeout(resolve, 20));
       expect(coworkerRan).toBe(true);
+    } finally {
+      await server.stop();
+      if (oldHome === undefined) delete process.env.AGENT_GITU_HOME; else process.env.AGENT_GITU_HOME = oldHome;
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  }, 20_000);
+
+  it('speaks live progress when a Cowork task outlasts the sync window and queues a completion announcement for /updates', async () => {
+    vi.spyOn(RoomServiceClient.prototype, 'createRoom').mockResolvedValue({} as never);
+    vi.spyOn(RoomServiceClient.prototype, 'deleteRoom').mockResolvedValue(undefined);
+    vi.spyOn(AgentDispatchClient.prototype, 'createDispatch').mockResolvedValue({} as never);
+    secrets.keys.GITU_LIVEKIT_CONFIG = JSON.stringify(config);
+    const home = mkdtempSync(path.join(tmpdir(), 'gitu-voice-sync-'));
+    const oldHome = process.env.AGENT_GITU_HOME; process.env.AGENT_GITU_HOME = home;
+    let releaseTask!: (text: string) => void;
+    const held = new Promise<string>(resolve => { releaseTask = resolve; });
+    const server = new GituServer({
+      cwd: home,
+      port: 0,
+      passwordRequired: false,
+      coworkCompletionProtocol: 'legacy',
+      voiceSyncWaitMs: 150,
+      llm: {
+        name: 'cowork-slow-test',
+        complete: async () => held,
+      },
+    });
+    try {
+      const base = 'http://127.0.0.1:' + await server.start();
+      const post = async (route: string, body?: unknown) => {
+        const res = await fetch(base + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+        return { status: res.status, data: await res.json() };
+      };
+      const agent = (await post('/api/cowork/agents', { name: 'Atlas', systemPrompt: 'Software engineer' })).data.agent;
+      const conv = (await post('/api/cowork/conversations', { kind: 'dm', memberIds: [agent.id] })).data.conversation;
+      const call = (await post('/api/voice/calls', { kind: 'cowork', conversationId: conv.id, agentId: agent.id })).data;
+
+      const reply = await post('/api/voice/calls/' + call.callId + '/reply', { id: 'slow-1', text: 'Audit the authentication flow.' });
+      expect(reply.status).toBe(200);
+      expect(reply.data.text).toMatch(/working on that|on it now/i);
+
+      releaseTask('Finished auditing auth: token refresh now validates expiry.');
+      let updates: Array<{ id: string; text: string }> = [];
+      for (let i = 0; i < 60; i++) {
+        const polled = await (await fetch(base + '/api/voice/calls/' + call.callId + '/updates')).json() as { announcements: Array<{ id: string; text: string }> };
+        if (polled.announcements.length > 0) {
+          updates = polled.announcements;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      expect(updates.length).toBe(1);
+      expect(updates[0]?.text).toContain('Finished auditing auth');
+      const secondPoll = await (await fetch(base + '/api/voice/calls/' + call.callId + '/updates')).json() as { announcements: unknown[] };
+      expect(secondPoll.announcements).toEqual([]);
+    } finally {
+      releaseTask('Done.');
+      await server.stop();
+      if (oldHome === undefined) delete process.env.AGENT_GITU_HOME; else process.env.AGENT_GITU_HOME = oldHome;
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  }, 20_000);
+
+  it('surfaces open Cowork permission cards in voice context and resolves them directly when approved by voice', async () => {
+    vi.spyOn(RoomServiceClient.prototype, 'createRoom').mockResolvedValue({} as never);
+    vi.spyOn(RoomServiceClient.prototype, 'deleteRoom').mockResolvedValue(undefined);
+    vi.spyOn(AgentDispatchClient.prototype, 'createDispatch').mockResolvedValue({} as never);
+    secrets.keys.GITU_LIVEKIT_CONFIG = JSON.stringify(config);
+    const home = mkdtempSync(path.join(tmpdir(), 'gitu-voice-prompt-'));
+    const oldHome = process.env.AGENT_GITU_HOME; process.env.AGENT_GITU_HOME = home;
+    const server = new GituServer({
+      cwd: home,
+      port: 0,
+      passwordRequired: false,
+      coworkCompletionProtocol: 'legacy',
+      voiceSyncWaitMs: 200,
+      llm: {
+        name: 'prompt-resolve-test',
+        complete: async () => 'Shell permission received — command finished cleanly.',
+      },
+    });
+    try {
+      const base = 'http://127.0.0.1:' + await server.start();
+      const post = async (route: string, body?: unknown) => {
+        const res = await fetch(base + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+        return { status: res.status, data: await res.json() };
+      };
+      const agent = (await post('/api/cowork/agents', { name: 'Atlas', systemPrompt: 'Engineer' })).data.agent;
+      const conv = (await post('/api/cowork/conversations', { kind: 'dm', memberIds: [agent.id] })).data.conversation;
+      const createdReq = (server as unknown as {
+        cowork: () => {
+          addRequest: (input: { conversationId: string; agentId: string; kind: 'permission'; title: string; detail: string; options: string[]; permission: 'shell' }) => { id: string };
+          getRequest: (id: string) => { status: string; resolvedByLabel?: string } | undefined;
+        };
+      }).cowork().addRequest({
+        conversationId: conv.id,
+        agentId: agent.id,
+        kind: 'permission',
+        title: 'Run shell checks',
+        detail: 'Need shell access to run vitest.',
+        options: ['Approve', 'Deny'],
+        permission: 'shell',
+      });
+
+      const ctx = (server as unknown as { voiceContext: (target: { kind: 'cowork'; conversationId: string; agentId: string }) => { openPrompts?: Array<{ id: string; title: string }> } })
+        .voiceContext({ kind: 'cowork', conversationId: conv.id, agentId: agent.id });
+      expect(ctx.openPrompts?.[0]?.id).toBe(createdReq.id);
+      expect(ctx.openPrompts?.[0]?.title).toBe('Run shell checks');
+
+      const call = (await post('/api/voice/calls', { kind: 'cowork', conversationId: conv.id, agentId: agent.id })).data;
+      const greeting = await post('/api/voice/calls/' + call.callId + '/reply', { id: 'greeting', text: '' });
+      expect(greeting.data.text).toContain('Run shell checks');
+
+      const approvedReply = await post('/api/voice/calls/' + call.callId + '/reply', { id: 'approve-1', text: 'Yes, approve it' });
+      expect(approvedReply.status).toBe(200);
+      expect(approvedReply.data.text).toMatch(/Approved|command finished/i);
+
+      const resolved = (server as unknown as { cowork: () => { getRequest: (id: string) => { status: string; resolvedByLabel?: string } | undefined } })
+        .cowork().getRequest(createdReq.id);
+      expect(resolved?.status).toBe('approved');
+      expect(resolved?.resolvedByLabel).toBe('Voice');
+    } finally {
+      await server.stop();
+      if (oldHome === undefined) delete process.env.AGENT_GITU_HOME; else process.env.AGENT_GITU_HOME = oldHome;
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  }, 20_000);
+
+  it('shares Cowork profile roles, personality, work history, and 20-turn memory across voice and text', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'gitu-voice-context-'));
+    const oldHome = process.env.AGENT_GITU_HOME; process.env.AGENT_GITU_HOME = home;
+    const server = new GituServer({
+      cwd: home,
+      port: 0,
+      passwordRequired: false,
+      llm: { name: 'ctx-test', complete: async () => 'Ok.' },
+    });
+    try {
+      const base = 'http://127.0.0.1:' + await server.start();
+      const post = async (route: string, body?: unknown) => {
+        const res = await fetch(base + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+        return { status: res.status, data: await res.json() };
+      };
+      const agent = (await post('/api/cowork/agents', {
+        name: 'Lyra',
+        systemPrompt: 'Security auditor.',
+        roles: [{ id: 'sec', name: 'AppSec Lead', responsibilities: 'Audit auth flows and tokens.' }],
+        primaryRoleId: 'sec',
+        personality: { traits: ['calm', 'thorough'], communicationStyle: 'direct', proactivity: 'proactive' },
+      })).data.agent;
+      const conv = (await post('/api/cowork/conversations', { kind: 'dm', memberIds: [agent.id] })).data.conversation;
+      const store = (server as unknown as {
+        cowork: () => {
+          appendMessage: (convId: string, msg: { role: 'user' | 'agent'; text: string; via: 'web'; agentId?: string; agentName?: string }) => void;
+          recordWork: (entry: { conversationId: string; agentId: string; tool: string; ok: boolean; output: string; publicUpdate?: string }) => void;
+        };
+      }).cowork();
+      for (let i = 1; i <= 15; i++) {
+        store.appendMessage(conv.id, { role: 'user', text: `Shared question ${i}`, via: 'web' });
+      }
+      store.recordWork({
+        conversationId: conv.id,
+        agentId: agent.id,
+        tool: 'read_file',
+        ok: true,
+        publicUpdate: 'Inspected auth middleware',
+        output: 'Verified JWT TTL check',
+      });
+
+      const ctx = (server as unknown as { voiceContext: (target: { kind: 'cowork'; conversationId: string; agentId: string }) => { instructions: string; state: string; history: Array<{ content: unknown }> } })
+        .voiceContext({ kind: 'cowork', conversationId: conv.id, agentId: agent.id });
+      expect(ctx.instructions).toContain('AppSec Lead');
+      expect(ctx.instructions).toContain('calm, thorough');
+      expect(ctx.state).toContain('Inspected auth middleware');
+      expect(ctx.history.length).toBe(15);
+      expect(String(ctx.history[0]?.content)).toBe('Shared question 1');
     } finally {
       await server.stop();
       if (oldHome === undefined) delete process.env.AGENT_GITU_HOME; else process.env.AGENT_GITU_HOME = oldHome;

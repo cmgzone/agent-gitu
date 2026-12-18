@@ -14,8 +14,28 @@ export interface VoiceTarget {
   kind: 'main' | 'cowork'; runId?: string; conversationId?: string; threadId?: string;
   agentId?: string; provider?: string; model?: string; projectPath?: string;
 }
-export interface VoiceContext { name: string; instructions: string; state: string; history: LlmMessage[]; busy: boolean; }
-export interface VoiceDecision { kind: 'question' | 'task' | 'steer' | 'queue' | 'stop'; reply: string; }
+export interface VoiceOpenPrompt {
+  id: string;
+  kind: 'approval' | 'question' | 'plan' | 'request';
+  title: string;
+  detail?: string;
+  options?: string[];
+  credentialOnly?: boolean;
+}
+export interface VoiceContext {
+  name: string;
+  instructions: string;
+  state: string;
+  history: LlmMessage[];
+  busy: boolean;
+  openPrompts?: VoiceOpenPrompt[];
+}
+export interface VoiceDecision {
+  kind: 'question' | 'task' | 'steer' | 'queue' | 'stop' | 'resolve_prompt';
+  reply: string;
+  promptAction?: 'approve' | 'deny' | 'answer';
+  promptAnswer?: string;
+}
 export interface LiveKitConfiguration { url: string; apiKey: string; apiSecret: string; agentName: string; }
 export interface PikpamVoiceStatus {
   available: boolean;
@@ -53,6 +73,9 @@ export interface VoiceCall {
   /** Final two-sided transcript captured by the voice client. */
   transcript?: { role: 'user' | 'agent'; text: string }[];
   greeted?: boolean;
+  /** Pending spoken updates queued when background work completes or asks input. */
+  announcements: Array<{ id: string; dedupKey: string; text: string; createdAt: number }>;
+  announcedKeys: Set<string>;
 }
 
 export class VoiceProviderError extends Error {
@@ -322,6 +345,34 @@ export class GituVoiceCalls {
     if (call) void this.end(id);
     return undefined;
   }
+  activeCalls(): VoiceCall[] {
+    const now = Date.now();
+    const active: VoiceCall[] = [];
+    for (const call of this.calls.values()) {
+      if (call.expiresAt > now) active.push(call);
+      else void this.end(call.id);
+    }
+    return active;
+  }
+  queueAnnouncement(callId: string, dedupKey: string, text: string): boolean {
+    const call = this.get(callId);
+    const cleaned = text.replace(/\s+/g, ' ').trim().slice(0, 600);
+    if (!call || !cleaned || !dedupKey || call.announcedKeys.has(dedupKey)) return false;
+    call.announcedKeys.add(dedupKey);
+    call.announcements.push({ id: randomUUID(), dedupKey, text: cleaned, createdAt: Date.now() });
+    if (call.announcements.length > 16) {
+      call.announcements.splice(0, call.announcements.length - 16);
+    }
+    return true;
+  }
+  consumeAnnouncement(callId: string, dedupKey: string): void {
+    const call = this.calls.get(callId);
+    if (!call || !dedupKey) return;
+    call.announcedKeys.add(dedupKey);
+    for (let i = call.announcements.length - 1; i >= 0; i--) {
+      if (call.announcements[i]?.dedupKey === dedupKey) call.announcements.splice(i, 1);
+    }
+  }
   async start(
     target: VoiceTarget,
     name: string,
@@ -342,7 +393,7 @@ export class GituVoiceCalls {
       try {
         // Job metadata carries no Gitu credentials, tools, paths or conversation text.
         await dispatch.createDispatch(room, config.agentName, { metadata: JSON.stringify({ participantIdentity: identity, callId: id }) });
-        this.calls.set(id, { id, room, identity, mode: 'byok', target: { ...target }, name, startedAt: Date.now(), expiresAt: Date.now() + VOICE_CALL_TTL_MS, responses: new Map(), history: [] });
+        this.calls.set(id, { id, room, identity, mode: 'byok', target: { ...target }, name, startedAt: Date.now(), expiresAt: Date.now() + VOICE_CALL_TTL_MS, responses: new Map(), history: [], announcements: [], announcedKeys: new Set() });
         return { callId: id, url: config.url, token: await token.toJwt(), name, mode: 'byok' };
       } catch {
         await rooms.deleteRoom(room).catch(() => undefined);
@@ -412,6 +463,8 @@ export class GituVoiceCalls {
       expiresAt: Date.now() + VOICE_CALL_TTL_MS,
       responses: new Map(),
       history: [],
+      announcements: [],
+      announcedKeys: new Set(),
     });
 
     return {
@@ -471,6 +524,21 @@ export async function decideVoiceTurn(llm: LlmClient, context: VoiceContext, tex
   const navAction = /^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please[,\s]+|i\s+(?:want|need)\s+you\s+to\s+|help\s+me\s+)?(?:take me to|navigate to|go to|open)\s+\S+(?![^?]*\b(?:or|if|whether|why|how|should)\b)/i;
   const verbAction = /^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please[,\s]+|i\s+(?:want|need)\s+you\s+to\s+|help\s+me\s+)?(?:build|create|make|write|edit|fix|update|change|add|remove|delete|rename|move|refactor|implement|run|execute|test|debug|install|publish|deploy|commit|push|pull|clone|send|email|reply|post|message|schedule|remind|search|find|look up|lookup|browse|check|inspect|read|list|fetch|download|upload|fill|submit|click|log in|login|sign in|start|restart|sync|configure|connect|set up|setup|generate|draft|research|analyze|audit|clean)\b(?!(?:\s+(?:a|an|the))?\s*(?:plan|idea|options?|comparison)\b[^.?]*[.?]?$)/i;
   const statusCheck = /\b(?:check|see)\s+(?:on\s+(?:the\s+)?|the\s+|my\s+|your\s+)?(?:status|progress)\b/i.test(plain);
+  const openPrompts = context.openPrompts ?? [];
+  if (openPrompts.length > 0 && !discussion && !statusCheck) {
+    const newestPrompt = openPrompts[openPrompts.length - 1]!;
+    if (/^(?:(?:yes|yeah|yep|yup|sure|ok|okay|alright)[,\s]+)?(?:yes|yeah|yep|yup|sure|ok|okay|alright|approve|approved|allow|accept|confirm|go ahead|do it|proceed|sounds good)(?:\s+(?:please|now|it|that|this|the\s+(?:request|action|plan|permission)))?(?:[,\s]+please)?[.!]?$/i.test(plain)) {
+      return { kind: 'resolve_prompt', promptAction: 'approve', reply: '' };
+    }
+    if (/^(?:(?:no|nope|nah)[,\s]+)?(?:no|nope|nah|deny|denied|reject|cancel|don't|do not|stop that|decline)(?:\s+(?:please|it|that|this|the\s+(?:request|action|plan|permission)))?(?:[,\s]+please)?[.!]?$/i.test(plain)) {
+      return { kind: 'resolve_prompt', promptAction: 'deny', reply: '' };
+    }
+    const isStop = /^(?:please[,\s]+)?(?:stop|cancel|abort)(?:\s+(?:the|your|my|this|current))?\s+(?:task|work|job|run|coding)\b/i.test(plain);
+    const isMetaQuestion = /^(?:what\s+(?:is|are)|why|how)\b/i.test(plain);
+    if (newestPrompt.kind === 'question' && !isStop && !isMetaQuestion && plain.length > 1) {
+      return { kind: 'resolve_prompt', promptAction: 'answer', promptAnswer: text.trim(), reply: '' };
+    }
+  }
   let kind: VoiceDecision['kind'] | undefined;
   if (!discussion && /^(?:please[,\s]+)?(?:stop|cancel|abort)(?:\s+(?:the|your|my|this|current))?\s+(?:task|work|job|run|coding)\b(?![^?]*\?)/i.test(plain)) kind = 'stop';
   else if (/^(?:hi|hello|hey|good (?:morning|evening|afternoon)|yo)\b(?![^.!?\n]*\b(?:open|go to|take me to|navigate|build|create|fix|run|deploy|check|send|search|find|email|push|install|make|write|edit|update|test|start)\b)|^(?:how (?:are you|you doing|is it going)|what(?:'s| is) your name)\b/i.test(plain)) kind = 'question';
@@ -510,11 +578,38 @@ export async function decideVoiceTurn(llm: LlmClient, context: VoiceContext, tex
   if (kind !== 'question') return { kind, reply: '' }; // Host acknowledges actual dispatch.
   const answer = await llm.complete([
     { role: 'system', content: context.instructions },
-    { role: 'system', content: `LIVE CONVERSATION: Your name is ${context.name}, and you are on a live voice call with the user. Jump straight into your answer—never repeat, announce, or prefix "${context.name}" (or start with "I'm ${context.name}" / "${context.name}:") unless the user specifically asks who you are. Speak warmly, naturally, and conversationally with everyday phrasing and contractions—usually one or two crisp spoken sentences unless asked for detail. Never read out markdown formatting, backticks, asterisks, bullet symbols, raw file syntax, or JSON/routing labels. While the user is discussing ideas, planning, or asking questions, just talk it through naturally without acting like you started a background task; wait for a clear go-ahead before executing work. You can act through your existing task runner when explicitly asked to run something, and active background work continues while you talk. Use current shared state as the authority over older claims.\nCurrent state:\n${context.state}` },
-    ...context.history.slice(-6).map(message => ({ ...message, content: typeof message.content === 'string' ? message.content.slice(-900) : message.content })),
+    { role: 'system', content: `LIVE CONVERSATION: Your name is ${context.name}, and you are on a live voice call with the user inside your shared conversation. Speak in the first person ("I checked", "I'm updating", "I already did that") as the exact same agent who owns this chat, memory, tools, and active work—never refer to yourself, "the background agent", or "the chat agent" as a separate third party. Jump straight into your answer—never repeat, announce, or prefix "${context.name}" (or start with "I'm ${context.name}" / "${context.name}:") unless the user specifically asks who you are. Speak warmly, naturally, and conversationally with everyday phrasing and contractions—usually one or two crisp spoken sentences unless asked for detail. Never read out markdown formatting, backticks, asterisks, bullet symbols, raw file syntax, or JSON/routing labels. While the user is discussing ideas, planning, or asking questions, just talk it through naturally without acting like you started a background task; wait for a clear go-ahead before executing work. You act directly with your tools and workspace when asked, and ongoing background work continues seamlessly while you talk. If there are open approvals or questions waiting on the user, mention them clearly so they can answer out loud. Use current shared state as the authority over older claims.\nCurrent state:\n${context.state}` },
+    ...context.history.slice(-16).map(message => ({ ...message, content: typeof message.content === 'string' ? message.content.slice(-1600) : message.content })),
     { role: 'user', content: text },
-  ], { temperature: 0.45, effort: 'low', outputBudgetTokens: 260, toolChoice: 'none', signal });
+  ], { temperature: 0.45, effort: 'low', outputBudgetTokens: 280, toolChoice: 'none', signal });
   const reply = cleanSpokenReply(answer, context.name);
   if (!reply) throw new Error('The model returned no conversational answer.');
   return { kind, reply: reply.slice(0, 1600) };
+}
+
+/** Convert a potentially detailed/markdown agent output into natural first-person spoken prose for TTS. */
+export async function summarizeForSpeech(
+  llm: LlmClient,
+  context: VoiceContext,
+  rawText: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const cleaned = cleanSpokenReply(rawText, context.name);
+  if (!cleaned) return '';
+  if (cleaned.length <= 420) return cleaned;
+  try {
+    const summary = await llm.complete([
+      { role: 'system', content: context.instructions },
+      {
+        role: 'system',
+        content: `You are ${context.name}, speaking on a live voice call. Summarize the exact result you just posted in chat into 2–3 natural, conversational first-person spoken sentences. Never prefix "${context.name}:", never use markdown/bullets/code syntax, and only report facts explicitly present in the message.`,
+      },
+      { role: 'user', content: cleaned.slice(0, 4000) },
+    ], { temperature: 0.3, effort: 'low', outputBudgetTokens: 180, toolChoice: 'none', signal });
+    const spoken = cleanSpokenReply(summary, context.name);
+    if (spoken) return spoken.slice(0, 700);
+  } catch {
+    // Fall back to cleaned truncation if summarization fails or times out.
+  }
+  return cleaned.slice(0, 420);
 }

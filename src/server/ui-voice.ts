@@ -371,7 +371,7 @@ export const VOICE_JS = String.raw`
   var VOICE_KEYBOARD=VOICE_SVG+'<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M9 13h6"/></svg>';
   var VOICE_AURA_VS='attribute vec3 aVertexPosition;void main(void){gl_Position=vec4(aVertexPosition,1.0);}';
   var VOICE_AURA_FS_SHADER=${JSON.stringify(VOICE_AURA_FS)};
-  var voiceState={ generation:0, room:null, callId:null, target:null, starting:false, mic:null, muted:false, sdk:null, readyTimer:null, workerReady:false, replyError:null, phase:'idle', stageMinimized:false, caption:'', transcript:[], audioCtx:null, meterRaf:0, micAnalyser:null, agentAnalyser:null, aura:null, dockedComposer:null };
+  var voiceState={ generation:0, room:null, callId:null, target:null, starting:false, mic:null, muted:false, sdk:null, readyTimer:null, updatesTimer:null, workerReady:false, replyError:null, phase:'idle', stageMinimized:false, caption:'', transcript:[], audioCtx:null, meterRaf:0, micAnalyser:null, agentAnalyser:null, aura:null, dockedComposer:null };
   function voicePhoneButton(id) { return '<button type="button" class="voice-phone" id="'+id+'" aria-label="Call this agent" title="Talk live" aria-pressed="false">'+VOICE_PHONE+'</button>'; }
   function voiceUpdateButtons() { document.querySelectorAll('.voice-phone').forEach(function(button){var target=voiceState.target,cw=S.cw,selected=Boolean(voiceState.callId&&target&&(button.id==='mainVoiceCall'?target.kind==='main'&&(target.runId||'home')===S.active:target.kind==='cowork'&&cw&&target.conversationId===cw.active&&(target.threadId||null)===(cw.threadId||null)));button.setAttribute('aria-pressed',String(selected));}); }
   function voiceAvatarMarkup(target) {
@@ -739,7 +739,9 @@ export const VOICE_JS = String.raw`
   async function voiceEnd() {
     var target=voiceState.target,transcript=(voiceState.transcript||[]).slice();
     ++voiceState.generation;var room=voiceState.room,id=voiceState.callId,mic=voiceState.mic;
-    clearTimeout(voiceState.readyTimer);voiceState.readyTimer=null;voiceState.workerReady=false;
+    clearTimeout(voiceState.readyTimer);voiceState.readyTimer=null;
+    if(typeof clearInterval==='function'&&voiceState.updatesTimer)clearInterval(voiceState.updatesTimer);voiceState.updatesTimer=null;
+    voiceState.workerReady=false;
     voiceStopMeters();
     if(voiceState.dockedComposer){voiceClearComposerDock(voiceState.dockedComposer);voiceState.dockedComposer=null;}
     voiceState.room=null;voiceState.callId=null;voiceState.mic=null;voiceState.target=null;voiceState.starting=false;voiceState.muted=false;voiceState.replyError=null;voiceState.phase='idle';voiceState.caption='';voiceState.transcript=[];voiceState.stageMinimized=false;
@@ -852,6 +854,22 @@ export const VOICE_JS = String.raw`
       if(generation!==voiceState.generation){await room.disconnect();return;}
       room.remoteParticipants.forEach(workerReady);
       if(!voiceState.workerReady)voiceState.readyTimer=setTimeout(function(){if(voiceState.room===room&&!voiceState.workerReady){voiceEnd();toast(call.mode==='pikpam'?'Pikpam voice worker did not join. Check Voice & Realtime in Pikpam Admin, then try again.':'The voice worker did not join. Deploy gitu-voice in your connected LiveKit project, then try again.',true);}},25000);
+      if(typeof setInterval==='function')voiceState.updatesTimer=setInterval(function(){
+        if(generation!==voiceState.generation||voiceState.room!==room||!voiceState.workerReady)return;
+        api('/api/voice/calls/'+encodeURIComponent(call.callId)+'/updates').then(function(res){
+          if(generation!==voiceState.generation||voiceState.room!==room||!res||!Array.isArray(res.announcements)||!res.announcements.length)return;
+          var agentId=null;room.remoteParticipants.forEach(function(p){if(!agentId&&p.isAgent)agentId=p.identity;});
+          try{if(target.kind==='cowork'&&S.cw&&S.cw.active===target.conversationId)Promise.resolve(cwPoll()).catch(function(){});else if(target.kind==='main'&&target.runId&&S.active===target.runId)Promise.resolve(openRun(target.runId)).catch(function(){});}catch(_){}
+          res.announcements.forEach(function(item){
+            if(!item||typeof item.text!=='string'||!item.text.trim())return;
+            voiceSetCaption(item.text);
+            voiceAppendTranscript('agent',item.text);
+            if(agentId&&room.localParticipant&&typeof room.localParticipant.performRpc==='function'){
+              room.localParticipant.performRpc({destinationIdentity:agentId,method:'gitu.voice.say',payload:JSON.stringify({callId:call.callId,id:item.id||'',text:item.text}),responseTimeout:10000}).catch(function(){});
+            }
+          });
+        }).catch(function(){});
+      },2500);
       await room.localParticipant.publishTrack(mic);
       await room.startAudio().catch(function(){if($('voiceEnableAudio'))$('voiceEnableAudio').hidden=false;if($('voiceStageAudio'))$('voiceStageAudio').hidden=false;});
     }catch(e){if(generation===voiceState.generation){await voiceEnd();var message=e.name==='NotAllowedError'?'Allow microphone access to start a call.':e.message;voiceShowBar('Live voice',message);$('gituVoiceBar').dataset.phase='failed';if($('gituVoiceBar'))$('gituVoiceBar').hidden=false;if($('gituVoiceStage'))$('gituVoiceStage').hidden=true;$('voiceMute').hidden=true;var retry=document.createElement('button');retry.type='button';retry.id='voiceRetry';retry.title='Retry call';retry.setAttribute('aria-label','Retry call');retry.innerHTML=VOICE_SVG+'<path d="M3 11a9 9 0 1 1 3 7M3 4v7h7"/></svg>';retry.onclick=function(){voiceEnd().then(function(){startGituVoice(target);});};$('gituVoiceBar').appendChild(retry);toast(message,true);}}

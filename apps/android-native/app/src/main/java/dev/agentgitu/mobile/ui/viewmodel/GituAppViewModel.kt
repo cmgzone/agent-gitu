@@ -856,7 +856,11 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                         handleApiError(err)
                         break
                     }
-                    _uiState.update { it.copy(offlineMode = true) }
+                    if (err is GituApiException && _uiState.value.activeRun == null) {
+                        handleApiError(err)
+                    } else {
+                        _uiState.update { it.copy(offlineMode = true) }
+                    }
                     delay(4_000L)
                 }
             }
@@ -1155,7 +1159,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update {
                     it.copy(
                         teammates = resp.agents,
-                        availableCoworkSkills = resp.availableSkills,
+                        availableCoworkSkills = resp.availableSkillNames,
                         agentMemoryCounts = resp.memoryCounts,
                         cloudServers = resp.cloudServers,
                         activeSpace = resp.space ?: it.activeSpace,
@@ -1340,7 +1344,11 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                         handleApiError(err)
                         break
                     }
-                    _uiState.update { it.copy(offlineMode = true) }
+                    if (err is GituApiException && _uiState.value.activeTeamView == null) {
+                        handleApiError(err)
+                    } else {
+                        _uiState.update { it.copy(offlineMode = true) }
+                    }
                     delay(4_000L)
                 }
             }

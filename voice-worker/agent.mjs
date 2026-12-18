@@ -68,6 +68,17 @@ export default defineAgent({
       room: ctx.room, record: false,
       inputOptions: cloud ? { noiseCancellation: BackgroundVoiceCancellation() } : undefined,
     });
+    if (typeof ctx.room.localParticipant?.registerRpcMethod === 'function') {
+      ctx.room.localParticipant.registerRpcMethod('gitu.voice.say', async data => {
+        if (data.callerIdentity !== metadata.participantIdentity) throw new Error('Unauthorized caller.');
+        const payload = JSON.parse(data.payload || '{}');
+        if (payload.callId !== metadata.callId) throw new Error('Wrong call.');
+        const text = typeof payload.text === 'string' ? payload.text.trim() : '';
+        if (!text) return JSON.stringify({ ok: false });
+        await session.say(text, { allowInterruptions: true });
+        return JSON.stringify({ ok: true });
+      });
+    }
     ctx.addShutdownCallback(async () => { await session.close(); });
     await session.generateReply();
   },

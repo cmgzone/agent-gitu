@@ -770,4 +770,87 @@ class GituApiClientTest {
         assertEquals("/api/host-desktop/control", r4.path)
         assertTrue(r4.body.readUtf8().contains(""""action":"pause""""))
     }
+
+    @Test
+    fun listAgentsResponseParsesSkillObjectsAndStrings() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "agents": [
+                    {
+                      "id": "ag_1",
+                      "name": "Nova",
+                      "tagline": "Chief",
+                      "skills": ["ai-prompt-research"]
+                    }
+                  ],
+                  "availableSkills": [
+                    {"name": "ai-prompt-research", "description": "Research prompts", "scope": "global"},
+                    "legacy-skill"
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        val client = GituApiClient(server.url("").toString().trimEnd('/'))
+        val resp = client.listAgentsResponse()
+        assertEquals(1, resp.agents.size)
+        assertEquals(listOf("ai-prompt-research", "legacy-skill"), resp.availableSkillNames)
+    }
+
+    @Test
+    fun teamChatParsesSubAgentsTreeObjectAndWidgets() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "messages": [
+                    {
+                      "id": "m1",
+                      "conversationId": "conv_1",
+                      "role": "agent",
+                      "text": "Hello from P.A",
+                      "ts": "2026-12-18T15:00:00Z"
+                    }
+                  ],
+                  "subAgents": {
+                    "conversationId": "conv_1",
+                    "nodes": [
+                      {
+                        "id": "sub_1",
+                        "role": "researcher",
+                        "objective": "Audit",
+                        "status": "running",
+                        "depth": 2,
+                        "spend": {"costUsd": 0.04, "turns": 2},
+                        "children": []
+                      }
+                    ],
+                    "totals": {"active": 1, "spendUsd": 0.04}
+                  },
+                  "widgets": [
+                    {
+                      "id": "w1",
+                      "conversationId": "conv_1",
+                      "title": "Notes",
+                      "kind": "text",
+                      "data": {"text": "hi"},
+                      "archivedAt": null
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        val client = GituApiClient(server.url("").toString().trimEnd('/'))
+        val view = client.teamChat("conv_1", "main")
+        assertEquals(1, view.messages.size)
+        assertEquals("Hello from P.A", view.messages.first().text)
+        assertEquals(1, view.subAgentNodes.size)
+        assertEquals("sub_1", view.subAgentNodes.first().id)
+        assertEquals(0.04, view.subAgentNodes.first().spend?.costUsd ?: 0.0, 0.0001)
+        assertEquals(1, view.widgets.size)
+        assertFalse(view.widgets.first().isArchived)
+    }
 }

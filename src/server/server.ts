@@ -134,9 +134,9 @@ import { LlmError, UsageTrackingClient, extractLastJsonObject } from '../llm/llm
 import { CoworkStore, MAX_ARTIFACT_BYTES, type CoworkBudgetData, type CoworkConversation, type CoworkMessage, type CoworkAgent, type CoworkWidgetKind, type CoworkMission, type CoworkRequest, type SubAgentInstance } from '../cowork/store.js';
 import { CoworkMemory } from '../cowork/memory.js';
 import { DEFAULT_SPACE_ID } from '../cowork/spaces.js';
-import type { AgentPersonality, AgentRole } from '../cowork/profile-config.js';
+import { agentProfileInstructions, type AgentPersonality, type AgentRole } from '../cowork/profile-config.js';
 import { runConversationTurn, runMissionSession, answerCoworkQuestion, reviewCoworkLearning, mentionNames, renderReferencedMessages, subAgentBridgeFor, type CoworkProgress, type CoworkTriggerMedia } from '../cowork/runner.js';
-import { GituVoiceCalls, VoiceProviderError, liveKitConfiguration, resolvePikpamVoiceToken, decideVoiceTurn, type VoiceCall, type VoiceTarget, type VoiceContext } from '../voice/livekit.js';
+import { GituVoiceCalls, VoiceProviderError, liveKitConfiguration, resolvePikpamVoiceToken, decideVoiceTurn, summarizeForSpeech, cleanSpokenReply, type VoiceCall, type VoiceTarget, type VoiceContext, type VoiceOpenPrompt } from '../voice/livekit.js';
 import { LiveKitCloudWorker } from '../voice/cloud-worker.js';
 import { buildSystemPrompt } from '../agent/prompt.js';
 import { MemoryStore } from '../memory/memory-store.js';
@@ -546,6 +546,8 @@ export interface GituServerConfig {
   localLinkAutoStart?: boolean;
   localLinkOpenUrl?: (url: string) => Promise<void>;
   coworkStorePath?: string;
+  /** Synchronous wait window (ms) for voice turns to speak fast completion directly. */
+  voiceSyncWaitMs?: number;
 }
 
 /**
@@ -2309,6 +2311,7 @@ export class GituServer {
 
   private publishCowork(conversationId: string, progressOnly = false): void {
     for (const send of this.coworkSubscribers.get(conversationId) ?? []) send(progressOnly);
+    if (!this.stopping && !progressOnly) this.notifyActiveVoiceCallsForCowork(conversationId);
     if (this.stopping || !this.appAuth.configured) return;
     if (progressOnly) {
       try {
@@ -10211,6 +10214,7 @@ export class GituServer {
       }
     }
     this.recordEvent(s, text, persistDb, typed);
+    if (!this.stopping) this.notifyActiveVoiceCallsForRun(s, text);
     if (!this.stopping && this.appAuth.configured) {
       const gateId = /^approval-required ([\w-]+)/.exec(text)?.[1]
         ?? (text.startsWith('plan-review ') ? s.planReview?.id : text.startsWith('ask-user waiting') ? s.questions?.id : undefined);
@@ -10371,32 +10375,257 @@ export class GituServer {
       if (!agent) throw new Error('This teammate is not in the selected chat.');
       target.agentId = agent.id;
       const run = this.coworkRuns.get(conversation.id), sameTopic = (run?.threadId ?? null) === (target.threadId ?? null);
-      const publicProgress = sameTopic ? Object.values(run?.progresses ?? {}).map(progress => `${progress.agentName}: ${progress.text || 'Working'}`).join('\n') : '';
+      const publicProgress = sameTopic ? Object.values(run?.progresses ?? {}).map(progress => `${progress.agentName}: ${progress.text || (progress.tool ? 'Using ' + progress.tool : 'Working')}`).join('\n') : '';
       const workers = store.subAgents({ conversationId: conversation.id }).filter(worker => (worker.threadId ?? null) === (target.threadId ?? null) && worker.parentAgentId === agent.id);
       const computer = this.coworkComputer(agent.id).status();
       const capabilities = `Computer: ${agent.useHostComputer ? 'user workspace' : agent.cloudConnectionId ? 'cloud desktop' : 'private desktop'}, ${computer.state}. Browser, files and shell are available through the normal task runner; shell ${agent.allowShell ? 'enabled' : 'disabled'}, file writes ${agent.allowWrites ? 'enabled' : 'disabled'}. ${computer.control === 'user' ? 'The user currently controls the desktop; wait for their handoff before operating it.' : 'The agent can use its computer subject to the existing permissions.'} A stopped desktop can be started for a requested task. Human sign-in or account verification stays with the user.`;
+
+      const openRequests = store.requests(conversation.id).filter(request => request.status === 'open');
+      const openPrompts: VoiceOpenPrompt[] = openRequests.map(request => ({
+        id: request.id,
+        kind: request.kind === 'question' ? 'question' : request.kind === 'permission' ? 'approval' : 'request',
+        title: request.title,
+        detail: request.detail,
+        options: request.options.length ? request.options : undefined,
+        credentialOnly: request.kind === 'credential' || request.kind === 'browser-auth' || Boolean(request.appConnection),
+      }));
+
+      const recentWork = store.workHistory(conversation.id, target.threadId ?? null)
+        .slice(-6)
+        .map(entry => `${entry.publicUpdate || `${entry.tool} (${entry.ok ? 'ok' : 'failed'})`}${entry.output ? ': ' + entry.output.slice(0, 120) : ''}`);
+      const missions = store.missions(conversation.id)
+        .slice(-3)
+        .map(mission => `${mission.goal.slice(0, 90)} [${mission.status}]`);
+      const folders = store.folders(conversation.id).map(folder => folder.label || folder.path);
+      const widgets = store.widgets(conversation.id).filter(widget => !widget.archivedAt).slice(-5).map(widget => widget.title);
+      const artifacts = store.artifacts(conversation.id).slice(-4).map(artifact => artifact.name);
+      const codingTasks = [...this.sessions.values()]
+        .filter(task => task.coworkTask?.conversationId === conversation.id)
+        .slice(-3)
+        .map(task => `${task.goal.slice(0, 90)} [${task.status}]`);
+
+      const rosterNote = members.length > 1
+        ? `Team chat "${conversation.title}" members: ${members.map(m => `${m.name}${m.tagline ? ` (${m.tagline})` : ''}`).join(', ')}.`
+        : '';
+      const profileInstructions = agentProfileInstructions(agent);
+      const stateSections = [
+        publicProgress || (run?.busy && sameTopic ? 'Work is continuing.' : 'No active task in this topic.'),
+        openPrompts.length ? 'Waiting for user decision:\n' + openPrompts.map(p => `- [${p.kind}] ${p.title}${p.detail ? ': ' + p.detail.slice(0, 160) : ''}`).join('\n') : '',
+        workers.length ? 'Workers: ' + workers.map(worker => `${worker.role}: ${worker.status}`).join(', ') : '',
+        recentWork.length ? 'Recent actions:\n' + recentWork.join('\n') : '',
+        missions.length ? 'Missions: ' + missions.join('; ') : '',
+        codingTasks.length ? 'Delegated coding tasks: ' + codingTasks.join('; ') : '',
+        folders.length ? 'Tagged folders: ' + folders.join(', ') : '',
+        widgets.length ? 'Live widgets: ' + widgets.join(', ') : '',
+        artifacts.length ? 'Shared artifacts: ' + artifacts.join(', ') : '',
+        capabilities,
+      ].filter(Boolean).join('\n');
+
+      const rawMessages = store.messages(conversation.id, 0, target.threadId ?? null).slice(-24);
+      const history: LlmMessage[] = [];
+      for (const message of rawMessages) {
+        if (message.role === 'system') {
+          const transcript = message.voiceCall?.transcript ?? [];
+          if (transcript.length > 0) {
+            const snippet = transcript.slice(-4).map(line => `${line.role === 'user' ? 'User' : agent.name}: ${line.text.slice(0, 180)}`).join(' | ');
+            history.push({ role: 'assistant', content: `[Earlier voice call summary: ${snippet}]` });
+          }
+          continue;
+        }
+        const toolsSuffix = message.tools?.length
+          ? ` [used: ${message.tools.slice(-4).map(t => t.name).join(', ')}]`
+          : '';
+        history.push({
+          role: message.role === 'user' ? 'user' as const : 'assistant' as const,
+          content: (message.agentId && message.agentId !== agent.id && message.agentName ? `[${message.agentName}] ` : '') + message.text + toolsSuffix,
+        });
+      }
+
       return {
         name: agent.name,
-        instructions: `You are ${agent.name}, ${agent.tagline || 'the user’s AI teammate'}. This is the voice channel of your existing conversation.\n${agent.systemPrompt}\n${this.coworkUserContext() ?? ''}\n${this.coworkMemoryFor(agent)}\nSpeak directly to the user without repeating or prefixing your own name ("${agent.name}:"), and never start background tasks when the user is just asking questions or discussing ideas.`,
-        state: (publicProgress || (run?.busy && sameTopic ? 'Work is continuing.' : 'No active task in this topic.')) + '\nWorkers: ' + workers.map(worker => `${worker.role}: ${worker.status}`).join(', ') + '\n' + capabilities,
+        instructions: [
+          `You are ${agent.name}, ${agent.tagline || 'the user’s AI teammate'}. This live voice call is the exact same conversation as the chat window—shared identity, shared memory, shared tools, and shared workspace.`,
+          agent.description ? `Role description: ${agent.description}` : '',
+          agent.systemPrompt,
+          profileInstructions,
+          rosterNote,
+          this.coworkUserContext() ?? '',
+          this.coworkMemoryFor(agent),
+          `Speak directly in first person ("I", "my") as ${agent.name} without repeating or prefixing "${agent.name}:". Never say background tasks belong to another agent; when you start or finish work, it is your own work. Never start background tasks when the user is only asking questions or discussing ideas.`,
+        ].filter(Boolean).join('\n'),
+        state: stateSections,
         busy: Boolean(run?.busy && sameTopic),
-        history: store.messages(conversation.id, 0, target.threadId ?? null).filter(message => message.role !== 'system').slice(-8).map(message => ({ role: message.role === 'user' ? 'user' as const : 'assistant' as const, content: (message.agentId && message.agentId !== agent.id && message.agentName ? `[${message.agentName}] ` : '') + message.text })),
+        openPrompts,
+        history: history.slice(-20),
       };
     }
     const session = target.runId ? this.sessions.get(target.runId) : undefined;
     if (target.runId && !session) throw new Error('The call’s task is unavailable.');
     const root = session?.worktreePath ?? session?.projectPath ?? target.projectPath ?? this.config.cwd;
     const projectLabel = session?.project ?? nodePath.basename(root);
+    let projectMemory = '';
+    try {
+      const memText = MemoryStore.forProject(root).renderForPrompt(projectLabel || 'project', 6);
+      if (memText && !memText.startsWith('(no stored memory')) projectMemory = `Workspace memory:\n${memText}`;
+    } catch {
+      /* best-effort memory read */
+    }
+    const openPrompts: VoiceOpenPrompt[] = [];
+    if (session) {
+      for (const approval of session.approvals.values()) {
+        openPrompts.push({ id: approval.id, kind: 'approval', title: `${approval.tool}: ${approval.why}`, detail: approval.summary });
+      }
+      if (session.planReview) {
+        openPrompts.push({ id: session.planReview.id, kind: 'plan', title: 'Plan review waiting for your approval' });
+      }
+      if (session.questions) {
+        const firstQ = session.questions.questions[0];
+        openPrompts.push({ id: session.questions.id, kind: 'question', title: firstQ?.question ?? 'Question waiting for your answer', options: firstQ?.options });
+      }
+    }
+    const codingStateParts = session ? [
+      `Task: ${session.goal}`,
+      `Status: ${session.status}${session.branch ? ` (branch ${session.branch})` : ''}`,
+      session.taggedFolders.length ? `Tagged folders: ${session.taggedFolders.join(', ')}` : '',
+      session.files.length ? `Files touched: ${session.files.slice(-8).map(f => f.path).join(', ')}` : '',
+      session.report?.summary ? `Report: ${session.report.summary}` : '',
+      openPrompts.length ? 'Waiting for user decision:\n' + openPrompts.map(p => `- [${p.kind}] ${p.title}`).join('\n') : '',
+      session.events.filter(event => /^(?:say |activity (?:tool|working)|done )/.test(event.text)).slice(-8).map(event => event.text).join('\n'),
+    ].filter(Boolean).join('\n') : 'No task has started yet.';
+    const codingHistory: LlmMessage[] = [];
+    for (const event of (session?.events ?? []).filter(e => /^(?:user-msg |live-chat |say |done )/.test(e.text)).slice(-20)) {
+      if (event.text.startsWith('live-chat ')) {
+        try {
+          const parsed = JSON.parse(event.text.slice(10)) as { role?: 'user' | 'assistant'; content?: string };
+          if (parsed.role && parsed.content) codingHistory.push({ role: parsed.role, content: parsed.content });
+          continue;
+        } catch { /* skip malformed legacy entries */ }
+      }
+      codingHistory.push({
+        role: event.text.startsWith('user-msg ') ? 'user' as const : 'assistant' as const,
+        content: event.text.replace(/^(?:user-msg |say |done )/, ''),
+      });
+    }
     return {
       name: 'Agent Gitu',
-      instructions: `You are Agent Gitu, the user’s engineering and workspace assistant${projectLabel ? ` working in ${projectLabel}` : ''}. Speak naturally and directly on this live voice call without repeating or prefixing your own name. Talk through questions and plans conversationally—only start background work on a clear execution command.`,
-      state: session ? `Task: ${session.goal}\nStatus: ${session.status}\n` + session.events.filter(event => /^(?:say |activity (?:tool|working)|done )/.test(event.text)).slice(-6).map(event => event.text).join('\n') : 'No task has started yet.',
-      busy: session?.status === 'running',
-      history: (session?.events ?? []).filter(event => /^(?:user-msg |live-chat |say )/.test(event.text)).slice(-12).map(event => {
-        if (event.text.startsWith('live-chat ')) { try { return JSON.parse(event.text.slice(10)) as { role: 'user' | 'assistant'; content: string }; } catch { /* skip malformed legacy entries */ } }
-        return { role: event.text.startsWith('say ') ? 'assistant' as const : 'user' as const, content: event.text.replace(/^(?:user-msg |say )/, '') };
-      }),
+      instructions: [
+        `You are Agent Gitu, the user’s engineering and workspace assistant${projectLabel ? ` working in ${projectLabel}` : ''}. Speak in first person ("I", "my") naturally and directly on this live voice call without repeating or prefixing your own name.`,
+        projectMemory,
+        'Talk through questions and plans conversationally—only start background work on a clear execution command. If an approval, plan review, or question is waiting, mention it concisely so the user can respond out loud.',
+      ].filter(Boolean).join('\n'),
+      state: codingStateParts,
+      busy: session?.status === 'running' || session?.status === 'waiting_for_model',
+      openPrompts,
+      history: codingHistory,
     };
+  }
+
+  private async waitForCoworkVoiceOutcome(
+    conversationId: string,
+    threadId: string | undefined,
+    prevSeq: number,
+    prevOpenIds: Set<string>,
+    waitMs: number,
+  ): Promise<{ type: 'reply'; text: string; dedupKey: string } | { type: 'request'; title: string; detail: string; kind: CoworkRequest['kind']; dedupKey: string } | { type: 'timeout' }> {
+    const store = this.cowork();
+    const deadline = Date.now() + Math.max(0, waitMs);
+    while (true) {
+      const run = this.coworkRuns.get(conversationId);
+      const newReq = store.requests(conversationId).find(r => r.status === 'open' && !prevOpenIds.has(r.id));
+      if (newReq) {
+        return { type: 'request', title: newReq.title, detail: newReq.detail, kind: newReq.kind, dedupKey: `req:${newReq.id}` };
+      }
+      const messages = store.messages(conversationId, 0, threadId ?? null);
+      const latestAgent = [...messages].reverse().find(m => m.role !== 'user' && m.seq > prevSeq && m.text.trim().length > 0 && m.delivery !== 'question');
+      if (latestAgent && (!run?.busy || latestAgent.status === 'sent')) {
+        return { type: 'reply', text: latestAgent.text, dedupKey: `msg:${latestAgent.id}` };
+      }
+      if (Date.now() >= deadline) return { type: 'timeout' };
+      await new Promise(resolve => setTimeout(resolve, 80));
+    }
+  }
+
+  private async waitForCodingVoiceOutcome(
+    session: RunSession,
+    prevEventCount: number,
+    waitMs: number,
+  ): Promise<{ type: 'reply'; text: string; dedupKey: string } | { type: 'gate'; title: string; dedupKey: string } | { type: 'timeout' }> {
+    const deadline = Date.now() + Math.max(0, waitMs);
+    while (true) {
+      const firstApproval = session.approvals.values().next().value;
+      if (firstApproval) {
+        return { type: 'gate', title: `${firstApproval.tool}: ${firstApproval.why}`, dedupKey: `gate:${firstApproval.id}` };
+      }
+      if (session.planReview) {
+        return { type: 'gate', title: 'my coding plan is ready for your approval', dedupKey: `plan:${session.planReview.id}` };
+      }
+      if (session.questions?.questions.length) {
+        return { type: 'gate', title: session.questions.questions[0]!.question, dedupKey: `q:${session.questions.id}` };
+      }
+      const recentSay = session.events.slice(prevEventCount).reverse().find(e => e.text.startsWith('say '));
+      if (session.status !== 'running' && session.status !== 'waiting_for_model') {
+        const text = recentSay ? recentSay.text.slice(4) : session.report?.summary ?? '';
+        if (text.trim()) {
+          return { type: 'reply', text, dedupKey: `run:${session.runId}:${session.finishedAt ?? session.events.length}` };
+        }
+        return { type: 'timeout' };
+      }
+      if (Date.now() >= deadline) return { type: 'timeout' };
+      await new Promise(resolve => setTimeout(resolve, 80));
+    }
+  }
+
+  private notifyActiveVoiceCallsForCowork(conversationId: string): void {
+    const store = this.cowork();
+    const calls = this.voiceCalls.activeCalls().filter(c => c.target.kind === 'cowork' && c.target.conversationId === conversationId);
+    if (!calls.length) return;
+    const run = this.coworkRuns.get(conversationId);
+    const openReqs = store.requests(conversationId).filter(r => r.status === 'open');
+    for (const call of calls) {
+      for (const req of openReqs) {
+        const createdMs = Date.parse(req.createdAt || '');
+        if (!Number.isFinite(createdMs) || createdMs >= call.startedAt - 1000) {
+          const promptText = req.kind === 'permission'
+            ? `Quick permission check: ${req.title}. Should I go ahead?`
+            : req.kind === 'question'
+              ? `Quick question: ${req.title}`
+              : `Waiting on you: ${req.title}`;
+          this.voiceCalls.queueAnnouncement(call.id, `req:${req.id}`, cleanSpokenReply(promptText, call.name));
+        }
+      }
+      if (run?.busy) continue;
+      const messages = store.messages(conversationId, 0, call.target.threadId ?? null);
+      const latestAgent = [...messages].reverse().find(m => {
+        if (m.role !== 'agent' || !m.text.trim() || m.delivery === 'question') return false;
+        const ts = Date.parse(m.ts || '');
+        return !Number.isFinite(ts) || ts >= call.startedAt - 500;
+      });
+      if (latestAgent) {
+        const spoken = cleanSpokenReply(latestAgent.text, call.name).slice(0, 420);
+        if (spoken) this.voiceCalls.queueAnnouncement(call.id, `msg:${latestAgent.id}`, spoken);
+      }
+    }
+  }
+
+  private notifyActiveVoiceCallsForRun(s: RunSession, eventText: string): void {
+    const calls = this.voiceCalls.activeCalls().filter(c => c.target.kind === 'main' && c.target.runId === s.runId);
+    if (!calls.length) return;
+    for (const call of calls) {
+      const approvalMatch = /^approval-required ([\w-]+)/.exec(eventText);
+      if (approvalMatch) {
+        const waiter = s.approvals.get(approvalMatch[1]!);
+        this.voiceCalls.queueAnnouncement(call.id, `gate:${approvalMatch[1]!}`, `Quick approval needed for ${waiter?.tool ?? 'a step'}: ${waiter?.why ?? ''}. Should I go ahead?`);
+      } else if (eventText.startsWith('plan-review ') && s.planReview) {
+        this.voiceCalls.queueAnnouncement(call.id, `plan:${s.planReview.id}`, 'My coding plan is ready for your approval. Should I proceed?');
+      } else if (eventText.startsWith('ask-user waiting') && s.questions?.questions.length) {
+        this.voiceCalls.queueAnnouncement(call.id, `q:${s.questions.id}`, `Quick question: ${s.questions.questions[0]!.question}`);
+      } else if (eventText.startsWith('run finished:') && ['completed', 'failed', 'blocked', 'stalled'].includes(s.status)) {
+        const lastSay = [...s.events].reverse().find(e => e.text.startsWith('say '))?.text.slice(4) || s.report?.summary || '';
+        const spoken = cleanSpokenReply(lastSay, call.name).slice(0, 420)
+          || (s.status === 'completed' ? 'I finished the coding task.' : `The coding task ${s.status}.`);
+        this.voiceCalls.queueAnnouncement(call.id, `run:${s.runId}:${s.finishedAt ?? s.events.length}`, spoken);
+      }
+    }
   }
 
   private async voiceTurn(call: VoiceCall, text: string, req: http.IncomingMessage, id = ''): Promise<Record<string, unknown>> {
@@ -10409,7 +10638,10 @@ export class GituServer {
     if (!text) {
       if (!call.greeted && (!id || id === 'greeting')) {
         call.greeted = true;
-        const greeting = `Hi, I’m ${context.name}. ${context.busy ? 'I’m still working—what would you like to talk about?' : 'How can I help?'}`;
+        const waitingPrompt = context.openPrompts?.[0];
+        const greeting = waitingPrompt
+          ? `Hi, I’m ${context.name}. I’m waiting on your input for ${waitingPrompt.title}—want to handle that first?`
+          : `Hi, I’m ${context.name}. ${context.busy ? 'I’m still working—what would you like to talk about?' : 'How can I help?'}`;
         if (desktopLive) this.hostDesktop.setBubble({ role: 'agent', agentName: context.name, text: greeting, speaking: true });
         return { text: greeting };
       }
@@ -10438,8 +10670,93 @@ export class GituServer {
       }
     }
     const target = call.target;
+    if (target.kind === 'cowork') {
+      try {
+        const awareness = await appAwareness(this.appHub, this.cowork(), target.agentId!);
+        if (awareness?.context) context.state += '\n' + awareness.context;
+      } catch {
+        /* best-effort app context */
+      }
+    }
     const llm = target.kind === 'cowork' ? this.coworkLlm(this.cowork().getAgent(target.agentId!)!) : this.config.llm ?? resolveLlm({ provider: this.sessions.get(target.runId ?? '')?.provider ?? target.provider, model: this.sessions.get(target.runId ?? '')?.model ?? target.model, workingDirectory: this.config.cwd }).client;
+    const syncWaitMs = this.config.voiceSyncWaitMs ?? 7000;
     const decision = await decideVoiceTurn(llm, context, text, AbortSignal.timeout(25_000));
+
+    if (decision.kind === 'resolve_prompt') {
+      if (target.kind === 'cowork') {
+        const store = this.cowork();
+        const openReqs = store.requests(target.conversationId!).filter(r => r.status === 'open');
+        const openReq = openReqs[openReqs.length - 1];
+        if (openReq) {
+          if (openReq.kind === 'credential' || openReq.kind === 'browser-auth' || Boolean(openReq.appConnection)) {
+            return { text: 'That step needs your secure sign-in—please complete the card in chat and I’ll continue right after.' };
+          }
+          const mappedAction = openReq.kind === 'permission'
+            ? (decision.promptAction === 'deny' ? 'deny' : 'approve')
+            : openReq.kind === 'recommendation'
+              ? (decision.promptAction === 'deny' ? 'dismiss' : 'accept')
+              : 'answer';
+          const answerText = mappedAction === 'answer' ? (decision.promptAnswer || text) : '';
+          const prevSeq = store.messages(target.conversationId!, 0, target.threadId ?? null).reduce((max, m) => Math.max(max, m.seq), 0);
+          const prevOpenIds = new Set(openReqs.map(r => r.id));
+          this.voiceCalls.consumeAnnouncement(call.id, `req:${openReq.id}`);
+          const resolved = this.resolveCoworkRequestAction(openReq.id, mappedAction, answerText, { resolvedBy: 'user', resolvedByLabel: 'Voice' });
+          if (resolved.ok) {
+            if (mappedAction === 'deny' || mappedAction === 'dismiss') {
+              const reply = `Got it—I denied that request (${openReq.title}).`;
+              if (desktopLive) this.hostDesktop.setBubble({ role: 'agent', agentName: context.name, text: reply, speaking: true });
+              return { text: reply };
+            }
+            const outcome = await this.waitForCoworkVoiceOutcome(target.conversationId!, target.threadId, prevSeq, prevOpenIds, Math.min(syncWaitMs, 4000));
+            if (outcome.type === 'reply') {
+              this.voiceCalls.consumeAnnouncement(call.id, outcome.dedupKey);
+              const spoken = await summarizeForSpeech(llm, context, outcome.text, AbortSignal.timeout(10_000));
+              if (spoken) {
+                if (desktopLive) this.hostDesktop.setBubble({ role: 'agent', agentName: context.name, text: spoken, speaking: true });
+                return { text: spoken };
+              }
+            }
+            const reply = mappedAction === 'answer' ? 'Got your answer—continuing now.' : `Approved ${openReq.title}—continuing now.`;
+            if (desktopLive) this.hostDesktop.setBubble({ role: 'agent', agentName: context.name, text: reply, speaking: true });
+            return { text: reply };
+          }
+        }
+      } else if (target.runId) {
+        const session = this.sessions.get(target.runId);
+        const runtime = session?.runtime;
+        if (session && runtime) {
+          const prevEvents = session.events.length;
+          const approved = decision.promptAction !== 'deny';
+          const firstApproval = session.approvals.values().next().value;
+          if (firstApproval) {
+            this.voiceCalls.consumeAnnouncement(call.id, `gate:${firstApproval.id}`);
+            this.pushEvent(session, `approval ${approved ? 'GRANTED' : 'DENIED'} for ${firstApproval.tool} (${firstApproval.why})`);
+            runtime.approve(firstApproval.id, approved);
+          } else if (session.planReview) {
+            const planId = session.planReview.id;
+            this.voiceCalls.consumeAnnouncement(call.id, `plan:${planId}`);
+            this.pushEvent(session, approved ? 'plan-review approved — building' : 'plan-review changes requested');
+            runtime.approvePlan(planId, { approved });
+          } else if (session.questions) {
+            const qId = session.questions.id;
+            this.voiceCalls.consumeAnnouncement(call.id, `q:${qId}`);
+            this.pushEvent(session, 'ask-user answered by user');
+            runtime.answerQuestions(qId, decision.promptAnswer || text);
+          }
+          const outcome = await this.waitForCodingVoiceOutcome(session, prevEvents, Math.min(syncWaitMs, 4000));
+          if (outcome.type === 'reply') {
+            this.voiceCalls.consumeAnnouncement(call.id, outcome.dedupKey);
+            const spoken = await summarizeForSpeech(llm, context, outcome.text, AbortSignal.timeout(10_000));
+            if (spoken) return { text: spoken, runId: session.runId };
+          }
+          return {
+            text: decision.promptAction === 'answer' ? 'Got your answer—continuing now.' : approved ? 'Approved—continuing now.' : 'Got it—I denied that step.',
+            runId: session.runId,
+          };
+        }
+      }
+    }
+
     if (decision.kind === 'question') {
       const answer = credentialChatInput(decision.reply).safeText;
       if (target.kind === 'cowork') {
@@ -10469,15 +10786,46 @@ export class GituServer {
         return { text: reply };
       }
       if (desktopLive && this.hostDesktop.status().control === 'user') this.hostDesktop.resume();
+      const store = this.cowork();
+      const prevSeq = store.messages(target.conversationId!, 0, target.threadId ?? null).reduce((max, m) => Math.max(max, m.seq), 0);
+      const prevOpenIds = new Set(store.requests(target.conversationId!).filter(r => r.status === 'open').map(r => r.id));
       const result = this.dispatchCoworkMessage(target.conversationId!, text, 'web', undefined, undefined, target.threadId, { id: 'voice-' + crypto.randomUUID(), mentionedAgentIds: [target.agentId!], delivery: decision.kind === 'steer' && context.busy ? 'steer' : 'queue' });
       if (!result.ok) throw new Error(result.error);
-      const reply = result.queued ? 'Got it—I’ve queued that up to run next while the current work finishes.' : result.steered ? 'Got it, I’ll adjust what I’m working on at the next safe step.' : 'On it—I’ve kicked that off in the background, and we can keep talking here.';
+      if (result.queued) {
+        const reply = 'Got it—I’ve queued that up to run next while my current work finishes.';
+        if (desktopLive) this.hostDesktop.setBubble({ role: 'agent', agentName: context.name, text: reply, speaking: true });
+        return { text: reply };
+      }
+      if (result.steered) {
+        const reply = 'Got it, I’ll adjust what I’m working on right at the next step.';
+        if (desktopLive) this.hostDesktop.setBubble({ role: 'agent', agentName: context.name, text: reply, speaking: true });
+        return { text: reply };
+      }
+      const outcome = await this.waitForCoworkVoiceOutcome(target.conversationId!, target.threadId, prevSeq, prevOpenIds, syncWaitMs);
+      let reply = '';
+      if (outcome.type === 'reply') {
+        this.voiceCalls.consumeAnnouncement(call.id, outcome.dedupKey);
+        reply = await summarizeForSpeech(llm, context, outcome.text, AbortSignal.timeout(12_000)) || 'Done—I updated our chat.';
+      } else if (outcome.type === 'request') {
+        this.voiceCalls.consumeAnnouncement(call.id, outcome.dedupKey);
+        const promptLine = outcome.kind === 'permission'
+          ? `Before I continue, should I go ahead with: ${outcome.title}?`
+          : `Quick question before I continue: ${outcome.title}`;
+        reply = cleanSpokenReply(promptLine, context.name);
+      } else {
+        const activeRun = this.coworkRuns.get(target.conversationId!);
+        const progressText = activeRun?.progress?.text || activeRun?.working;
+        reply = progressText
+          ? `I’m working on that now (${progressText.replace(/\s+/g, ' ').slice(0, 90)})—I’ll update you here as soon as I finish.`
+          : 'I’m on it now—I’ll tell you right here as soon as it’s ready.';
+      }
       if (desktopLive) this.hostDesktop.setBubble({ role: 'agent', agentName: context.name, text: reply, speaking: true });
       return { text: reply };
     }
     // Reuse the normal authenticated task APIs, including their permission and gate checks.
     const address = this.server?.address() as AddressInfo | undefined;
     if (!address) throw new Error('Gitu is stopping.');
+    const prevRunEvents = target.runId ? (this.sessions.get(target.runId)?.events.length ?? 0) : 0;
     const route = decision.kind === 'stop' ? target.runId ? `/api/runs/${target.runId}/stop` : undefined : target.runId ? `/api/runs/${target.runId}/message` : '/api/runs';
     if (!route) return { text: 'Nothing is running in the background right now.' };
     const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -10491,7 +10839,22 @@ export class GituServer {
       if (session) for (const message of call.history) this.pushEvent(session, 'live-chat ' + JSON.stringify(message));
       call.history = [];
     }
-    return { text: decision.kind === 'stop' ? 'Stopping the current task now.' : result.queued ? 'Got it—I’ve queued that up next while the current task wraps up.' : result.steered ? 'Got it, I’ll fold that into the active task at the next step.' : 'On it—I’ve kicked that off in the background, and we can keep talking here.', runId: target.runId };
+    if (decision.kind === 'stop') return { text: 'Stopping my current task now.', runId: target.runId };
+    if (result.queued) return { text: 'Got it—I’ve queued that up next while my current work wraps up.', runId: target.runId };
+    if (result.steered) return { text: 'Got it, I’ll fold that into what I’m building at the next step.', runId: target.runId };
+    const activeSession = target.runId ? this.sessions.get(target.runId) : undefined;
+    if (activeSession) {
+      const outcome = await this.waitForCodingVoiceOutcome(activeSession, prevRunEvents, Math.min(syncWaitMs, 5000));
+      if (outcome.type === 'reply') {
+        this.voiceCalls.consumeAnnouncement(call.id, outcome.dedupKey);
+        const spoken = await summarizeForSpeech(llm, context, outcome.text, AbortSignal.timeout(10_000));
+        if (spoken) return { text: spoken, runId: target.runId };
+      } else if (outcome.type === 'gate') {
+        this.voiceCalls.consumeAnnouncement(call.id, outcome.dedupKey);
+        return { text: `Before I continue, ${cleanSpokenReply(outcome.title, context.name)}. Should I go ahead?`, runId: target.runId };
+      }
+    }
+    return { text: 'I’m on it now—I’ll update you here as soon as I finish or need your input.', runId: target.runId };
   }
 
   private async handleVoiceApi(req: http.IncomingMessage, res: http.ServerResponse, path: string, method: string): Promise<void> {
@@ -10547,10 +10910,14 @@ export class GituServer {
         if (config) await this.voiceWorker.ensure(config);
         this.sendJson(res, 201, await this.voiceCalls.start(target, context.name, { pikpamToken: headerPikpamToken })); return;
       }
-      const match = path.match(/^\/api\/voice\/calls\/([\w-]+)(?:\/(reply|end|transcript))?$/);
+      const match = path.match(/^\/api\/voice\/calls\/([\w-]+)(?:\/(reply|end|transcript|updates))?$/);
       if (match) {
         const call = this.voiceCalls.get(match[1]!);
         if (!call) { this.sendJson(res, 404, { error: 'The call ended. Start another call to continue speaking.' }); return; }
+        if (method === 'GET' && match[2] === 'updates') {
+          this.sendJson(res, 200, { announcements: call.announcements.splice(0) });
+          return;
+        }
         if (method === 'DELETE' && !match[2] || method === 'POST' && match[2] === 'end') { await this.voiceCalls.end(call.id); this.sendJson(res, 200, { ok: true }); return; }
         if (method === 'POST' && match[2] === 'transcript') {
           const body = await this.readBody(req);

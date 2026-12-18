@@ -2088,6 +2088,18 @@ class GituApiClient(
         )
     }
 
+    suspend fun voiceCallUpdates(callId: String): List<Pair<String, String>> {
+        val raw = request<JsonObject>("/api/voice/calls/${encodeQuery(callId)}/updates")
+        val list = raw["announcements"] as? JsonArray ?: return emptyList()
+        return list.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val text = obj["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (text.isBlank()) return@mapNotNull null
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            id to text
+        }
+    }
+
     suspend fun endVoiceCall(callId: String): JsonElement = request(
         "/api/voice/calls/${encodeQuery(callId)}",
         method = "DELETE",

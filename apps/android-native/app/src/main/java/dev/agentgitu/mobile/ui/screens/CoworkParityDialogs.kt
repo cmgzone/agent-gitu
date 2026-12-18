@@ -464,7 +464,7 @@ fun CoworkWorkspaceInspectorDialog(
                         }
 
                         "widgets" -> {
-                            val widgets = view?.widgets.orEmpty().filterNot { it.archived }
+                            val widgets = view?.widgets.orEmpty().filterNot { it.isArchived }
                             if (widgets.isEmpty()) {
                                 Text("No widgets in this conversation yet.", style = MaterialTheme.typography.bodySmall, color = s.onSurfaceVariant)
                             } else {
@@ -515,7 +515,7 @@ fun CoworkWorkspaceInspectorDialog(
 
                         "coding" -> {
                             val coding = view?.codingTasks.orEmpty()
-                            val subs = view?.subAgents.orEmpty()
+                            val subs = view?.subAgentNodes.orEmpty()
                             if (coding.isEmpty() && subs.isEmpty()) {
                                 Text("No delegated coding tasks or subagents yet.", style = MaterialTheme.typography.bodySmall, color = s.onSurfaceVariant)
                             }

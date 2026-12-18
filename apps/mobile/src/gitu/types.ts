@@ -81,12 +81,21 @@ export interface TeamMessage {
   status: 'sending' | 'sent' | 'failed' | 'retrying';
   artifactIds?: string[];
 }
+export interface CoworkLocalAccessMeta {
+  scope: 'host_desktop' | 'local_pc' | 'agent_host';
+  peerId?: string;
+  deviceName?: string;
+  folderPath?: string;
+  needsPairing?: boolean;
+}
 export interface TeamRequest {
   id: string;
   agentId: string;
   kind: 'permission' | 'question' | 'recommendation' | 'credential';
   title: string;
   detail: string;
+  permission?: string;
+  localAccess?: CoworkLocalAccessMeta;
   options: string[];
   status: string;
 }

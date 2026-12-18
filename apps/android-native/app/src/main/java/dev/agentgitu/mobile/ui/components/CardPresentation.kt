@@ -20,13 +20,14 @@ import kotlinx.serialization.json.contentOrNull
  */
 
 data class CardPresentation(
-    val kind: String, // "question" | "approval" | "plan_review" | "computer"
+    val kind: String, // "question" | "approval" | "plan_review" | "computer" | "local_permission"
     val label: String,
     val openStateLabel: String,
     val title: String,
     val detail: String,
     val technical: String,
     val isComputer: Boolean = false,
+    val isLocalPermission: Boolean = false,
     val canRemember: Boolean = false,
 )
 
@@ -320,20 +321,49 @@ fun cardActionPresentation(tool: String?, why: String?, summary: String?): Actio
     return ActionPresentation(title = title, detail = detail, preview = preview)
 }
 
+private val LOCAL_COMPUTER_PERMISSION_KINDS = setOf(
+    "host",
+    "local_computer",
+    "local_screen",
+    "local_writes",
+    "local_commands",
+    "local_files",
+    "computer_switch",
+)
+
 fun cardRequestPresentation(request: TeamRequest): CardPresentation {
     val rawDetail = request.detail
     val rawTitle = request.title
-    val isComputer = request.desktopHandoff ||
-        request.permission == "host" ||
-        Regex("control over (the )?computer|return (desktop |computer )?control|take (desktop |computer )?control|computer control|desktop handoff", RegexOption.IGNORE_CASE)
-            .containsMatchIn("$rawTitle $rawDetail")
+    val isLocalPermission = request.kind == "permission" && (
+        request.localAccess != null ||
+            (request.permission != null && request.permission in LOCAL_COMPUTER_PERMISSION_KINDS)
+        )
+    val isComputer = request.desktopHandoff || (
+        !isLocalPermission &&
+            Regex("control over (the )?computer|return (desktop |computer )?control|take (desktop |computer )?control|computer control|desktop handoff", RegexOption.IGNORE_CASE)
+                .containsMatchIn("$rawTitle $rawDetail")
+        )
 
     val approvalMatch = Regex("^Approve\\s+([\\w.:-]+)", RegexOption.IGNORE_CASE).find(rawTitle)
-    val isApproval = !isComputer && (request.delegatedGate == "approval" || approvalMatch != null)
-    val isPlan = !isComputer && (request.delegatedGate == "plan_review" || Regex("^Review .*plan", RegexOption.IGNORE_CASE).containsMatchIn(rawTitle))
+    val isApproval = !isComputer && !isLocalPermission && (request.delegatedGate == "approval" || approvalMatch != null)
+    val isPlan = !isComputer && !isLocalPermission && (request.delegatedGate == "plan_review" || Regex("^Review .*plan", RegexOption.IGNORE_CASE).containsMatchIn(rawTitle))
     val isProjectPicker = rawTitle.trim().equals("Which project folder should I use?", ignoreCase = true)
 
     return when {
+        isLocalPermission -> {
+            val (cleanDetail, technical) = cardQuestionDetail(rawDetail)
+            CardPresentation(
+                kind = "local_permission",
+                label = "Local computer permission",
+                openStateLabel = if (request.localAccess?.needsPairing == true) "Setup or approval needed" else "Needs permission",
+                title = cardPlainText(rawTitle, "Allow local computer access?", 160),
+                detail = cleanDetail.ifBlank { "Approve to grant this capability right now without opening settings." },
+                technical = technical,
+                isComputer = false,
+                isLocalPermission = true,
+                canRemember = false,
+            )
+        }
         isApproval -> {
             val pres = cardActionPresentation(approvalMatch?.groupValues?.getOrNull(1), rawDetail.split(Regex("\\n\\s*\\n")).firstOrNull(), rawDetail)
             CardPresentation(

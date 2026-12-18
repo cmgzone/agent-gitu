@@ -362,6 +362,25 @@ export class LocalLinkClient {
       return;
     }
 
+    if (frame.type === 'policy_update') {
+      if (!this.config) return;
+      const patch = frame.patch && typeof frame.patch === 'object' ? frame.patch : {};
+      const currentFolders = this.config.policy.allowedFolders ?? [];
+      const baseFolders = Array.isArray(patch.allowedFolders) ? patch.allowedFolders : currentFolders;
+      const cleanFolder = typeof frame.addFolder === 'string' && frame.addFolder.trim() && !frame.addFolder.includes('\0') ? frame.addFolder.trim() : undefined;
+      const nextFolders = cleanFolder ? [...baseFolders, cleanFolder] : baseFolders;
+      this.updatePolicy({
+        ...(typeof patch.allowReadFiles === 'boolean' ? { allowReadFiles: patch.allowReadFiles } : {}),
+        ...(typeof patch.allowWrites === 'boolean' ? { allowWrites: patch.allowWrites } : {}),
+        ...(typeof patch.allowCommands === 'boolean' ? { allowCommands: patch.allowCommands } : {}),
+        ...(typeof patch.allowOpenUrl === 'boolean' ? { allowOpenUrl: patch.allowOpenUrl } : {}),
+        ...(typeof patch.allowAgentChat === 'boolean' ? { allowAgentChat: patch.allowAgentChat } : {}),
+        ...(typeof patch.allowScreenControl === 'boolean' ? { allowScreenControl: patch.allowScreenControl } : {}),
+        ...(nextFolders !== undefined ? { allowedFolders: nextFolders } : {}),
+      });
+      return;
+    }
+
     if (frame.type === 'request' && typeof frame.id === 'string') {
       try {
         const result = await this.deps.executor.execute(frame.action, frame.params ?? {}, {

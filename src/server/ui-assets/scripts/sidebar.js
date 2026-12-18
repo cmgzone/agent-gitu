@@ -170,50 +170,125 @@
     chip.title = effectiveProjectPath() ? 'Active project: ' + effectiveProjectPath() + ' — click to change' : 'Choose a project folder';
   }
 
-  function newProject() {
+  function newProject(initialMode) {
+    var mode = initialMode === 'new' ? 'new' : 'local';
+    var hasNativePicker = Boolean(window.gituDesktop && typeof window.gituDesktop.pickProjectFolder === 'function');
     var modal = document.createElement('div');
     modal.className = 'modal';
-    modal.innerHTML = '<div class="box" style="width:460px"><div class="bar"><span style="font-weight:600;font-size:13px">New project</span></div>' +
-      '<div style="padding:14px 16px">' +
-      '<input id="npName" placeholder="project name (e.g. my-app)" style="width:100%;border:1px solid var(--border2);border-radius:8px;background:var(--card2);color:var(--text);padding:8px 10px" autofocus>' +
-      '<div id="npWhere" style="margin-top:8px;color:var(--muted);font-size:12px">Created under the Agent Gitu Projects folder.</div>' +
+    modal.innerHTML = '<div class="box" style="width:480px"><div class="bar"><span style="font-weight:600;font-size:13px">Add project</span></div>' +
+      '<div style="padding:14px 16px;display:grid;gap:12px">' +
+      '<div style="display:flex;gap:6px;padding:3px;border-radius:10px;border:1px solid var(--border);background:var(--card2)">' +
+        '<button type="button" class="btn" id="npModeLocal" style="flex:1;justify-content:center;font-size:12px">Open local folder</button>' +
+        '<button type="button" class="btn" id="npModeNew" style="flex:1;justify-content:center;font-size:12px">Create new project</button>' +
       '</div>' +
-      '<div class="foot"><span style="flex:1"></span><button class="btn ghost" id="npCancel">Cancel</button><button class="btn dark" id="npGo">Create project</button></div></div>';
+      '<div id="npLocalPane" style="display:grid;gap:8px">' +
+        '<div style="display:flex;gap:6px">' +
+          '<input id="npPath" placeholder="C:\\Users\\...\\my-project or /path/to/project" style="flex:1;min-width:0;border:1px solid var(--border2);border-radius:8px;background:var(--card2);color:var(--text);padding:8px 10px;font-family:var(--mono);font-size:12px">' +
+          '<button type="button" class="btn ghost" id="npBrowse">Browse…</button>' +
+        '</div>' +
+        (hasNativePicker ? '<div><button type="button" class="btn ghost" id="npNativePick" style="font-size:12px">Choose folder from computer…</button></div>' : '') +
+        '<input id="npFolderName" placeholder="Optional display name (defaults to folder name)" style="width:100%;border:1px solid var(--border2);border-radius:8px;background:var(--card2);color:var(--text);padding:8px 10px">' +
+        '<div style="color:var(--muted);font-size:12px">Adds your existing local folder directly without copying or changing its files.</div>' +
+      '</div>' +
+      '<div id="npNewPane" style="display:grid;gap:8px" hidden>' +
+        '<input id="npName" placeholder="project name (e.g. my-app)" style="width:100%;border:1px solid var(--border2);border-radius:8px;background:var(--card2);color:var(--text);padding:8px 10px">' +
+        '<div id="npWhere" style="color:var(--muted);font-size:12px">Created under the Agent Gitu Projects folder.</div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="foot"><span style="flex:1"></span><button class="btn ghost" id="npCancel">Cancel</button><button class="btn dark" id="npGo">Add local folder</button></div></div>';
     document.body.appendChild(modal);
     var close = function () { document.removeEventListener('keydown', onKey); modal.remove(); };
     var onKey = function (e) { if (e.key === 'Escape') { e.preventDefault(); close(); } };
     document.addEventListener('keydown', onKey);
     modal.onclick = function (e) { if (e.target === modal) close(); };
-    api('/api/home').then(function (h) { var w = $('npWhere'); if (w) w.innerHTML = 'Created under <span style="font-family:var(--mono)">' + esc(h.projectsPath) + '</span>'; }).catch(function () {});
+    api('/api/home').then(function (h) { var w = modal.querySelector('#npWhere'); if (w) w.innerHTML = 'Created under <span style="font-family:var(--mono)">' + esc(h.projectsPath) + '</span>'; }).catch(function () {});
     var go = modal.querySelector('#npGo');
-    var create = function () {
-      var nameEl = $('npName');
-      var name = nameEl ? nameEl.value.trim() : '';
-      if (!name) { if (nameEl) nameEl.focus(); return; }
+    var localPane = modal.querySelector('#npLocalPane');
+    var newPane = modal.querySelector('#npNewPane');
+    var btnLocal = modal.querySelector('#npModeLocal');
+    var btnNew = modal.querySelector('#npModeNew');
+    var setMode = function (nextMode) {
+      mode = nextMode;
+      localPane.hidden = mode !== 'local';
+      newPane.hidden = mode !== 'new';
+      btnLocal.className = 'btn ' + (mode === 'local' ? 'dark' : 'ghost');
+      btnNew.className = 'btn ' + (mode === 'new' ? 'dark' : 'ghost');
+      if (go && !go.disabled) go.textContent = mode === 'local' ? 'Add local folder' : 'Create project';
+      setTimeout(function () {
+        var el = mode === 'local' ? modal.querySelector('#npPath') : modal.querySelector('#npName');
+        if (el) el.focus();
+      }, 0);
+    };
+    btnLocal.onclick = function () { setMode('local'); };
+    btnNew.onclick = function () { setMode('new'); };
+    var browseBtn = modal.querySelector('#npBrowse');
+    if (browseBtn) {
+      browseBtn.onclick = function () {
+        var pathEl = modal.querySelector('#npPath');
+        openFolderBrowser('add-project', (pathEl && pathEl.value.trim()) || '', function (picked) {
+          if (pathEl) pathEl.value = picked;
+        });
+      };
+    }
+    var nativeBtn = modal.querySelector('#npNativePick');
+    if (nativeBtn && hasNativePicker) {
+      nativeBtn.onclick = function () {
+        nativeBtn.disabled = true;
+        window.gituDesktop.pickProjectFolder().then(function (res) {
+          nativeBtn.disabled = false;
+          if (res && res.ok && res.path) {
+            var pathEl = modal.querySelector('#npPath');
+            if (pathEl) pathEl.value = res.path;
+          } else if (res && res.error) {
+            toast(res.error, true);
+          }
+        }).catch(function (err) {
+          nativeBtn.disabled = false;
+          toast((err && err.message) || 'Could not pick folder', true);
+        });
+      };
+    }
+    var submit = function () {
       if (go && go.disabled) return;
-      if (go) { go.disabled = true; go.textContent = 'Creating…'; }
-      api('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: name }) })
+      var payload;
+      if (mode === 'local') {
+        var pathEl = modal.querySelector('#npPath');
+        var folderNameEl = modal.querySelector('#npFolderName');
+        var localPath = pathEl ? pathEl.value.trim() : '';
+        if (!localPath) { if (pathEl) pathEl.focus(); return; }
+        var customName = folderNameEl ? folderNameEl.value.trim() : '';
+        payload = customName ? { path: localPath, name: customName } : { path: localPath };
+      } else {
+        var nameEl = modal.querySelector('#npName');
+        var name = nameEl ? nameEl.value.trim() : '';
+        if (!name) { if (nameEl) nameEl.focus(); return; }
+        payload = { name: name };
+      }
+      if (go) { go.disabled = true; go.textContent = mode === 'local' ? 'Adding…' : 'Creating…'; }
+      api('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
         .then(function (d) {
           close();
-          homeSelectProject({path:d.path,name:basename(d.path)});
+          homeSelectProject({path:d.path,name:d.name||basename(d.path)});
           api('/api/model-selection', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ projectPath: d.path }) }).catch(function () {});
-          if (typeof cwSyncActiveProject === 'function') cwSyncActiveProject(d.path, basename(d.path));
+          if (typeof cwSyncActiveProject === 'function') cwSyncActiveProject(d.path, d.name || basename(d.path));
           var cards = $('homeProjectCards');
           if (cards) cards._markup = null;
           updateProjChip();
           renderSidebar();
-          toast('Project created at ' + d.path);
+          toast((mode === 'local' ? 'Local project added: ' : 'Project created at ') + d.path);
           if (S.active !== 'cowork') openHome();
         })
         .catch(function (e) {
-          if (go) { go.disabled = false; go.textContent = 'Create project'; }
+          if (go) { go.disabled = false; go.textContent = mode === 'local' ? 'Add local folder' : 'Create project'; }
           toast(e.message, true);
         });
     };
     modal.querySelector('#npCancel').onclick = close;
-    if (go) go.onclick = create;
-    modal.querySelector('#npName').addEventListener('keydown', function (e) { if (e.key === 'Enter') create(); });
-    setTimeout(function () { var n = $('npName'); if (n) n.focus(); }, 0);
+    if (go) go.onclick = submit;
+    modal.querySelector('#npPath').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+    modal.querySelector('#npFolderName').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+    modal.querySelector('#npName').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+    setMode(mode);
   }
 
   function updateBulk() {

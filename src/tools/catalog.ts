@@ -441,8 +441,12 @@ export function coworkDenial(id: string, grants: CoworkAccessInput): string | un
   if (!route) return `${id} is not a Cowork capability.`;
   if (route.mcpWritePath && !(grants.allowConfig && grants.allowShell && grants.allowWrites))
     return `${id} needs configuration, shell and write permission together.`;
-  if (!gateOpen(route.gate, grants))
+  if (!gateOpen(route.gate, grants)) {
+    if (id === 'desktop_input' || id === 'desktop_screenshot' || id === 'local_pc' || id === 'switch_computer') {
+      return `${id} requires local computer permission. Call request_permission (for example permission: "local_screen", "local_computer", or "shell") to show an inline permission card to the user in chat.`;
+    }
     return `${id} is disabled for this agent. The user can enable it in the agent profile.`;
+  }
   return undefined;
 }
 

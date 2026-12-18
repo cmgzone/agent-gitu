@@ -78,6 +78,7 @@ export function EditAgentDialog({
   const [allowShell, setAllowShell] = useState(false);
   const [allowWrites, setAllowWrites] = useState(false);
   const [allowConfig, setAllowConfig] = useState(false);
+  const [allowComputerSwitch, setAllowComputerSwitch] = useState(true);
   const [computerMode, setComputerMode] = useState<'local' | 'cloud' | 'private'>(
     'local',
   );
@@ -117,6 +118,7 @@ export function EditAgentDialog({
     setAllowShell(Boolean(agent?.allowShell));
     setAllowWrites(Boolean(agent?.allowWrites));
     setAllowConfig(Boolean(agent?.allowConfig));
+    setAllowComputerSwitch(agent?.allowComputerSwitch !== false);
     setComputerMode(
       agent?.cloudConnectionId
         ? 'cloud'
@@ -311,6 +313,7 @@ export function EditAgentDialog({
             allowShell,
             allowWrites,
             allowConfig,
+            allowComputerSwitch,
             useHostComputer: computerMode === 'local',
             cloudConnectionId: computerMode === 'cloud' ? cloudConnectionId : '',
             chiefOfStaff,
@@ -722,6 +725,15 @@ export function EditAgentDialog({
                     description="Manage MCP servers, skills, and apps"
                     value={allowConfig}
                     onChange={setAllowConfig}
+                    labelPosition="start"
+                    labelSpacing="spread"
+                    width="100%"
+                  />
+                  <Switch
+                    label="Switch computers automatically"
+                    description="Let teammate switch between local, private, cloud, and linked PCs"
+                    value={allowComputerSwitch}
+                    onChange={setAllowComputerSwitch}
                     labelPosition="start"
                     labelSpacing="spread"
                     width="100%"

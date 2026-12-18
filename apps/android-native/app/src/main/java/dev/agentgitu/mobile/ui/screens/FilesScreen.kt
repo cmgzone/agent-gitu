@@ -17,10 +17,12 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -177,12 +179,9 @@ fun FilesScreen(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(s.surfaceContainerLow)
-                                        .clickable {
-                                            viewMode = "files"
-                                            vm.loadFiles(projectPath, fname)
-                                        }
+                                        .clickable { vm.openGitFileDiff(projectPath, fname) }
                                         .padding(horizontal = 12.dp, vertical = 9.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
@@ -192,6 +191,15 @@ fun FilesScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "Open",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = s.primary,
+                                        modifier = Modifier.clickable {
+                                            viewMode = "files"
+                                            vm.loadFiles(projectPath, fname)
+                                        },
                                     )
                                     Icon(Icons.Default.ChevronRight, contentDescription = null, tint = s.onSurfaceVariant, modifier = Modifier.size(16.dp))
                                 }
@@ -364,6 +372,54 @@ fun FilesScreen(
                     }
                 }
             }
+        }
+
+        if (state.fileDiffTitle != null) {
+            AlertDialog(
+                onDismissRequest = { vm.closeGitFileDiff() },
+                containerColor = s.surfaceContainerLowest,
+                title = {
+                    Text(
+                        text = state.fileDiffTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = s.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp)
+                            .verticalScroll(rememberScrollState())
+                            .horizontalScroll(rememberScrollState()),
+                    ) {
+                        state.fileDiffText.lines().take(350).forEach { line ->
+                            val (bg, fg) = when {
+                                line.startsWith("@@") -> s.surfaceContainerLow to s.onSurfaceVariant
+                                line.startsWith("+") && !line.startsWith("+++") -> s.successContainer to s.onSuccessContainer
+                                line.startsWith("-") && !line.startsWith("---") -> s.errorContainer to s.onErrorContainer
+                                else -> s.surfaceContainerLowest to s.onSurfaceVariant
+                            }
+                            Text(
+                                text = line,
+                                color = fg,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(bg)
+                                    .padding(horizontal = 8.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { vm.closeGitFileDiff() }) {
+                        Text("Close", color = s.primary)
+                    }
+                },
+            )
         }
     }
 }

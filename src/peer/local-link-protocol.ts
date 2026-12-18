@@ -115,6 +115,11 @@ export type LocalLinkHubFrame =
       ts: number;
     }
   | {
+      type: 'policy_update';
+      patch: Partial<LocalLinkPolicy>;
+      addFolder?: string;
+    }
+  | {
       type: 'request';
       id: string;
       action: LocalLinkAction;

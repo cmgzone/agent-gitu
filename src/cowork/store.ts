@@ -513,6 +513,50 @@ export function coworkRequestAppAction(request: CoworkRequest): CoworkAppAction 
   } catch { return undefined; }
 }
 
+export type CoworkPermissionKind =
+  | 'shell'
+  | 'writes'
+  | 'config'
+  | 'host'
+  | 'local_computer'
+  | 'local_screen'
+  | 'local_writes'
+  | 'local_commands'
+  | 'local_files'
+  | 'computer_switch';
+
+export interface CoworkLocalAccessMeta {
+  scope: 'host_desktop' | 'local_pc' | 'agent_host';
+  peerId?: string;
+  deviceName?: string;
+  folderPath?: string;
+  needsPairing?: boolean;
+}
+
+function sanitizeLocalAccessMeta(value: unknown): CoworkLocalAccessMeta | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const src = value as Record<string, unknown>;
+  const scope = src['scope'] === 'host_desktop' || src['scope'] === 'local_pc' || src['scope'] === 'agent_host'
+    ? src['scope']
+    : undefined;
+  if (!scope) return undefined;
+  const cleanStr = (raw: unknown, max = 512): string | undefined => {
+    if (typeof raw !== 'string') return undefined;
+    const t = raw.replace(/[\r\n\0]/g, ' ').trim();
+    return t ? t.slice(0, max) : undefined;
+  };
+  const peerId = cleanStr(src['peerId'], 120);
+  const deviceName = cleanStr(src['deviceName'], 120);
+  const folderPath = cleanStr(src['folderPath'], 1024);
+  return {
+    scope,
+    ...(peerId ? { peerId } : {}),
+    ...(deviceName ? { deviceName } : {}),
+    ...(folderPath ? { folderPath } : {}),
+    ...(src['needsPairing'] === true ? { needsPairing: true } : {}),
+  };
+}
+
 export interface CoworkRequest {
   id: string;
   conversationId: string;
@@ -530,8 +574,10 @@ export interface CoworkRequest {
   options: string[];
   /** The suggested answer the agent recommends; always one of `options`. */
   recommended?: string;
-  /** Permission requests can enable one existing per-agent capability. */
-  permission?: 'shell' | 'writes' | 'config' | 'host';
+  /** Permission requests enable an agent capability, local computer control, or Local PC access. */
+  permission?: CoworkPermissionKind;
+  /** Structured metadata for local computer / Local PC permission cards. */
+  localAccess?: CoworkLocalAccessMeta;
   /** Credential requests carry connection metadata only — never the secret. */
   credential?: CoworkRequestCredential;
   /** A desktop handoff opens the requesting teammate's computer in the UI. */
@@ -2095,7 +2141,7 @@ export class CoworkStore {
     return this.load().requests.find((request) => request.id === id);
   }
 
-  addRequest(input: { conversationId: string; agentId: string; kind: CoworkRequest['kind']; title: string; detail: string; browserAuth?: BrowserAuthCard; appAction?: CoworkAppAction; appConnection?: AppSuggestion; options?: string[]; recommended?: string; permission?: CoworkRequest['permission']; credential?: CoworkRequestCredential; desktopHandoff?: boolean; delegatedGate?: CoworkRequest['delegatedGate'] }): CoworkRequest {
+  addRequest(input: { conversationId: string; agentId: string; kind: CoworkRequest['kind']; title: string; detail: string; browserAuth?: BrowserAuthCard; appAction?: CoworkAppAction; appConnection?: AppSuggestion; options?: string[]; recommended?: string; permission?: CoworkRequest['permission']; localAccess?: CoworkLocalAccessMeta; credential?: CoworkRequestCredential; desktopHandoff?: boolean; delegatedGate?: CoworkRequest['delegatedGate'] }): CoworkRequest {
     const data = this.load();
     const conversation = data.conversations.find((candidate) => candidate.id === input.conversationId);
     if (!conversation?.memberIds.includes(input.agentId)) throw new Error('Requesting agent is not in this conversation');
@@ -2109,6 +2155,7 @@ export class CoworkStore {
     if (input.kind === 'credential' && !credential) throw new Error('Credential requests need a provider and a base URL (or an existing connection to re-authorize)');
     const appAction = input.appAction === undefined ? undefined : sanitizeAppAction(input.appAction);
     if (input.appAction !== undefined && (input.kind !== 'recommendation' || !appAction)) throw new Error('Invalid app action review');
+    const localAccess = input.kind === 'permission' ? sanitizeLocalAccessMeta(input.localAccess) : undefined;
     const requestOptions = [...new Set((input.options ?? []).map((option) => String(option).trim()).filter(Boolean))];
     const recommended = input.kind === 'question' && input.recommended !== undefined && requestOptions.includes(String(input.recommended).trim()) ? String(input.recommended).trim() : undefined;
     const request: CoworkRequest = {
@@ -2123,6 +2170,7 @@ export class CoworkStore {
       options: requestOptions,
       ...(recommended ? { recommended } : {}),
       permission: input.permission,
+      ...(localAccess ? { localAccess } : {}),
       credential,
       browserAuth,
       desktopHandoff: input.kind === 'question' && input.desktopHandoff === true ? true : undefined,

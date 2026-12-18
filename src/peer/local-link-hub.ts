@@ -688,6 +688,63 @@ export class LocalLinkHub {
     };
   }
 
+  /** Push an owner-approved policy update or shared folder grant to an online Local PC peer. */
+  updatePeerPolicy(
+    peerId: string | undefined,
+    patch: Partial<LocalLinkPolicy>,
+    addFolder?: string,
+  ): { ok: boolean; peer?: LocalLinkPeerStatus; error?: string } {
+    if (this.closed) return { ok: false, error: 'Local link hub is closed.' };
+    const resolved = this.resolveTargetPeer(peerId);
+    if (!resolved.session || !resolved.peer) {
+      return { ok: false, error: resolved.error ?? 'No online Local PC available.' };
+    }
+
+    const cleanPatch: Partial<LocalLinkPolicy> = {
+      ...(typeof patch.allowReadFiles === 'boolean' ? { allowReadFiles: patch.allowReadFiles } : {}),
+      ...(typeof patch.allowWrites === 'boolean' ? { allowWrites: patch.allowWrites } : {}),
+      ...(typeof patch.allowCommands === 'boolean' ? { allowCommands: patch.allowCommands } : {}),
+      ...(typeof patch.allowOpenUrl === 'boolean' ? { allowOpenUrl: patch.allowOpenUrl } : {}),
+      ...(typeof patch.allowAgentChat === 'boolean' ? { allowAgentChat: patch.allowAgentChat } : {}),
+      ...(typeof patch.allowScreenControl === 'boolean' ? { allowScreenControl: patch.allowScreenControl } : {}),
+      ...(Array.isArray(patch.allowedFolders) ? { allowedFolders: patch.allowedFolders } : {}),
+    };
+    const cleanFolder = typeof addFolder === 'string' && addFolder.trim() && !addFolder.includes('\0') ? addFolder.trim() : undefined;
+    const frame: LocalLinkHubFrame = {
+      type: 'policy_update',
+      patch: cleanPatch,
+      ...(cleanFolder ? { addFolder: cleanFolder } : {}),
+    };
+    if (!this.sendFrame(resolved.session.socket, frame)) {
+      return { ok: false, error: `Could not reach Local PC "${resolved.peer.deviceName}".` };
+    }
+
+    const basePolicy = resolved.session.policy ?? normalizeLocalLinkPolicy({});
+    const nextFolders = cleanFolder
+      ? [...(cleanPatch.allowedFolders ?? basePolicy.allowedFolders), cleanFolder]
+      : (cleanPatch.allowedFolders ?? basePolicy.allowedFolders);
+    const mergedPolicy = normalizeLocalLinkPolicy({
+      ...basePolicy,
+      ...cleanPatch,
+      allowedFolders: nextFolders,
+    });
+    resolved.session.policy = mergedPolicy;
+    if (resolved.session.sharedFolders) {
+      const seen = new Set(resolved.session.sharedFolders);
+      if (cleanFolder && !seen.has(cleanFolder)) {
+        resolved.session.sharedFolders = [...resolved.session.sharedFolders, cleanFolder];
+      }
+      if (Array.isArray(cleanPatch.allowedFolders)) {
+        resolved.session.sharedFolders = [...mergedPolicy.allowedFolders];
+      }
+    } else {
+      resolved.session.sharedFolders = [...mergedPolicy.allowedFolders];
+    }
+    this.emitChange();
+    const peer = this.status().peers.find((entry) => entry.id === resolved.peer!.id);
+    return { ok: true, ...(peer ? { peer } : {}) };
+  }
+
   revokePeer(peerId: string): { ok: boolean; removed: boolean } {
     const idx = this.peers.findIndex((p) => p.id === peerId);
     if (idx < 0) return { ok: false, removed: false };

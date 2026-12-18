@@ -1,18 +1,27 @@
 
 
-  function openFolderBrowser(mode,targetPath) {
+  function openFolderBrowser(mode,targetPath,onPicked) {
     S.browseInspect=mode==='inspect';
+    S.browsePickCallback=typeof onPicked==='function'?onPicked:null;
     $('browseUse').hidden=S.browseInspect;
     S.browseTagRun = mode === 'tag' && S.active !== 'home' ? S.active : null;
     if ($('browseNewProject')) {
-      $('browseNewProject').hidden = Boolean(S.browseInspect || S.browseTagRun);
+      $('browseNewProject').hidden = Boolean(S.browseInspect || S.browseTagRun || S.browsePickCallback);
       $('browseNewProject').onclick = function () {
         $('browseModal').hidden = true;
-        if (typeof newProject === 'function') newProject();
+        if (typeof newProject === 'function') newProject('local');
+      };
+    }
+    var pathForm = $('browsePathForm'), pathInput = $('browsePathInput');
+    if (pathForm && pathInput) {
+      pathForm.onsubmit = function (e) {
+        e.preventDefault();
+        var typed = pathInput.value.trim();
+        browseTo(typed || '');
       };
     }
     if ($('browseClear')) {
-      $('browseClear').hidden = Boolean(S.browseInspect || S.browseTagRun);
+      $('browseClear').hidden = Boolean(S.browseInspect || S.browseTagRun || S.browsePickCallback);
       $('browseClear').onclick = function () {
         S.settings.projectPath = '';
         S.lastProjectPath = '';
@@ -26,7 +35,7 @@
         if (S.active === 'home') openHome();
       };
     }
-    $('browseTitle').textContent = S.browseInspect?'Project folder':S.browseTagRun ? 'Tag a read-only reference folder' : 'Choose a project folder';
+    $('browseTitle').textContent = S.browseInspect?'Project folder':S.browseTagRun ? 'Tag a read-only reference folder' : 'Choose a local folder';
     $('browseUse').textContent = S.browseTagRun ? 'Tag folder' : 'Use this folder';
     $('browseModal').hidden = false;
     var sess = S.browseTagRun && S.sessions[S.browseTagRun];
@@ -56,6 +65,7 @@
     if (!d.atRoot && !(d.dirs || []).length) html += '<div class="empty" style="padding:6px 10px">no subfolders</div>';
     box.innerHTML = html;
     $('browseCrumb').textContent = d.atRoot ? 'This computer' : d.path;
+    if ($('browsePathInput')) $('browsePathInput').value = d.atRoot ? '' : (d.path || '');
     $('browseProjChip').style.display = d.isProject ? '' : 'none';
     box.querySelectorAll('[data-dir]').forEach(function (el) {
       el.onclick = function () {
@@ -87,11 +97,25 @@
           }).catch(function (error) { toast(error.message, true); });
         return;
       }
-      homeSelectProject({path:d.path,name:basename(d.path)});
-      api('/api/model-selection', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ projectPath: d.path }) }).catch(function () {});
-      if (typeof cwSyncActiveProject === 'function') cwSyncActiveProject(d.path, basename(d.path));
-      $('browseModal').hidden = true;
-      toast('Project set to ' + d.path);
-      if (S.active === 'home') openHome();
+      if (S.browsePickCallback) {
+        var cb = S.browsePickCallback;
+        S.browsePickCallback = null;
+        $('browseModal').hidden = true;
+        cb(d.path);
+        return;
+      }
+      api('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: d.path }) })
+        .catch(function () {})
+        .finally(function () {
+          homeSelectProject({path:d.path,name:basename(d.path)});
+          api('/api/model-selection', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ projectPath: d.path }) }).catch(function () {});
+          if (typeof cwSyncActiveProject === 'function') cwSyncActiveProject(d.path, basename(d.path));
+          var cards = $('homeProjectCards');
+          if (cards) cards._markup = null;
+          $('browseModal').hidden = true;
+          toast('Project set to ' + d.path);
+          if (typeof renderSidebar === 'function') renderSidebar();
+          if (S.active === 'home') openHome();
+        });
     };
   }

@@ -2323,6 +2323,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     cwRenderTeammateSwitcher();
     $('cwVoiceCall').onclick=function(){if(typeof startGituVoice==='function')startGituVoice({kind:'cowork',conversationId:cw.active,threadId:cw.threadId||undefined,agentId:cw.selectedAgentId||(conv.kind==='dm'?conv.memberIds[0]:conv.chiefId||conv.memberIds[0])});};
     if(typeof voiceUpdateButtons==='function')voiceUpdateButtons();
+    if(typeof voiceSyncComposerDock==='function')voiceSyncComposerDock();
     $('cwDelivery').querySelectorAll('[data-cwdelivery]').forEach(function(button){button.onclick=function(){cw.delivery=button.getAttribute('data-cwdelivery');cwRenderComposerAction();};});
     cwSyncPanels();
     cwRenderWidgets();
@@ -2733,10 +2734,29 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var agent = cwAgentById(request.agentId);
     if(request.kind==='question'&&!request.appAction)return '<div class="cw-row cw-request-row'+(opts&&opts.grouped?' cw-grouped':'')+'" data-cwrequest-row="'+esc(request.id)+'">'+cwAva(agent)+'<div class="cw-bubble"><div class="cw-meta"><span class="nm">'+esc(agent?agent.name:'Teammate')+'</span><span class="tg">'+cwTime(request.createdAt)+'</span></div>'+chatQuestionHtml(request,cw,'cowork:'+(request.conversationId||cw.active),opts)+'</div></div>';
     var appApproval = cwAppApprovalPresentation(request), presentation = cardRequestPresentation(request);
-    var label = appApproval ? 'App approval' : request.kind === 'permission' ? 'Permission request' : request.kind === 'question' ? 'Question' : request.kind === 'credential' ? 'Secure credential request' : 'Recommendation';
+    var isLocalPermission = request.kind === 'permission' && (
+      request.permission === 'host' ||
+      request.permission === 'local_computer' ||
+      request.permission === 'local_screen' ||
+      request.permission === 'local_writes' ||
+      request.permission === 'local_commands' ||
+      request.permission === 'local_files' ||
+      request.permission === 'computer_switch' ||
+      Boolean(request.localAccess)
+    );
+    var label = appApproval ? 'App approval' : isLocalPermission ? 'Local computer permission' : request.kind === 'permission' ? 'Permission request' : request.kind === 'question' ? 'Question' : request.kind === 'credential' ? 'Secure credential request' : 'Recommendation';
+    var localScopeText = '';
+    if (isLocalPermission && request.localAccess) {
+      var scopeBits = [];
+      if (request.localAccess.deviceName) scopeBits.push('PC: ' + request.localAccess.deviceName);
+      else if (request.localAccess.scope === 'host_desktop') scopeBits.push('This computer');
+      else if (request.localAccess.scope === 'local_pc') scopeBits.push('Linked Local PC');
+      if (request.localAccess.folderPath) scopeBits.push('Folder: ' + request.localAccess.folderPath);
+      if (scopeBits.length) localScopeText = '<div class="d" style="font-family:var(--mono);font-size:11px;margin-top:4px">' + esc(scopeBits.join(' · ')) + '</div>';
+    }
     var controls = '';
     if (request.status !== 'open') controls = '<span class="cw-request-result">' + (appApproval && request.response === 'Always allowed' ? 'Always allowed' : esc(request.status.charAt(0).toUpperCase() + request.status.slice(1)) + (request.response ? ' · ' + esc(request.response) : '')) + '</span>';
-    else if (request.kind === 'permission') controls = '<button class="btn dark" data-cwrequest="' + esc(request.id) + '" data-action="approve">Allow</button><button class="btn ghost" data-cwrequest="' + esc(request.id) + '" data-action="deny">Deny</button>';
+    else if (request.kind === 'permission') controls = '<button class="btn dark" data-cwrequest="' + esc(request.id) + '" data-action="approve">Allow</button><button class="btn ghost" data-cwrequest="' + esc(request.id) + '" data-action="deny">Deny</button>' + (isLocalPermission && request.localAccess && request.localAccess.needsPairing ? '<button class="btn ghost" type="button" data-cwlocallink="1">Open Local PC Link</button>' : '');
     else if (request.kind === 'recommendation') controls = '<button class="btn dark" data-cwrequest="' + esc(request.id) + '" data-action="accept">Accept</button><button class="btn ghost" data-cwrequest="' + esc(request.id) + '" data-action="dismiss">Dismiss</button>';
     else if (request.kind === 'credential') controls = cwCredentialFormHtml(request);
     else controls = (request.options || []).map(function (option) { var isRec = Boolean(request.recommended && request.recommended === option); return '<button class="btn ' + (isRec ? 'dark' : 'ghost') + '" data-cwrequest="' + esc(request.id) + '" data-action="answer" data-response="' + esc(option) + '">' + (isRec ? '★ ' : '') + esc(option) + '</button>'; }).join('') + '<input data-cwanswer="' + esc(request.id) + '" aria-label="Answer: ' + esc(request.title) + '" placeholder="Type your answer"><button class="btn dark" data-cwrequest="' + esc(request.id) + '" data-action="answer">Send</button>';
@@ -2751,7 +2771,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     return '<div class="cw-row cw-request-row" data-cwrequest-row="' + esc(request.id) + '">' + cwAva(agent) + '<div class="cw-bubble">' +
       '<div class="cw-meta"><span class="nm">' + esc(agent ? agent.name : 'Teammate') + '</span><span class="tg">' + cwTime(request.createdAt) + '</span></div>' +
       '<div class="cw-request"><div class="k">' + label + '</div><div class="t">' + esc(appApproval ? appApproval.title : presentation.title) + '</div>' +
-      (appApproval ? appApproval.html : (presentation.detail ? '<div class="d">' + esc(presentation.detail) + '</div>' : '') + cardTechnicalDetails(presentation.technical, request.id)) + '<div class="cw-actions">' + controls + '</div></div></div></div>';
+      (appApproval ? appApproval.html : (presentation.detail ? '<div class="d">' + esc(presentation.detail) + '</div>' : '') + localScopeText + cardTechnicalDetails(presentation.technical, request.id)) + '<div class="cw-actions">' + controls + '</div></div></div></div>';
   }
 
   function cwRenderWork() {
@@ -2801,6 +2821,9 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     if (typeof cwShowAppConnectionPrompt === 'function') cwShowAppConnectionPrompt();
     el.querySelectorAll('[data-cwhandoff]').forEach(function (button) {
       button.onclick = function () { cwOpenDesktop(button.getAttribute('data-cwhandoff')); };
+    });
+    el.querySelectorAll('[data-cwlocallink]').forEach(function (button) {
+      button.onclick = function () { if (typeof openSettings === 'function') openSettings('local-link'); };
     });
     el.querySelectorAll('[data-cwrequest]').forEach(function (button) {
       button.onclick = function () {

@@ -6,11 +6,18 @@ import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -91,6 +98,10 @@ fun CoworkScreen(
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(HubFilter.ALL) }
+    var showSpacesDialog by remember { mutableStateOf(false) }
+    var showGlobalSearchDialog by remember { mutableStateOf(false) }
+    var showTemplatesDialog by remember { mutableStateOf(false) }
+    var deletingConversation by remember { mutableStateOf<TeamConversation?>(null) }
 
     val profileAgent = state.selectedProfileAgentId?.let { id -> state.teammates.firstOrNull { it.id == id } }
     if (profileAgent != null) {
@@ -116,6 +127,7 @@ fun CoworkScreen(
             state = state,
             onBack = { showRoster = false },
             onNewTeammate = { showCreateTeammate = true },
+            onOpenTemplates = { showTemplatesDialog = true },
             onEditTeammate = { editingTeammate = it },
             onOpenProfile = { vm.openAgentProfile(it.id) },
             onStartDm = { ag ->
@@ -148,6 +160,9 @@ fun CoworkScreen(
             onInviteInbox = { showInboxInviteDialog = true },
             onOpenInboxMembers = { showInboxMembersSheet = true },
             onOpenInboxInvites = { showInboxInvitesSheet = true },
+            onOpenSpaces = { showSpacesDialog = true },
+            onOpenGlobalSearch = { showGlobalSearchDialog = true },
+            onDeleteConversation = { deletingConversation = it },
         )
     }
 
@@ -212,11 +227,13 @@ fun CoworkScreen(
     if (showCreateTeammate || editingTeammate != null) {
         SaveTeammateDialog(
             initial = editingTeammate,
+            refiningPrompt = state.refiningPrompt,
+            onRefinePrompt = { text, cb -> vm.refinePrompt(text, "instruction", cb) },
             onDismiss = {
                 showCreateTeammate = false
                 editingTeammate = null
             },
-            onSave = { id, name, tagline, prompt, color, shape, allowShell, allowWrites, chief, pendingAvatarDataUrl, removeAvatar ->
+            onSave = { id, name, tagline, description, prompt, color, shape, allowShell, allowWrites, allowConfig, useHostComputer, allowComputerSwitch, delegateOnly, chief, pendingAvatarDataUrl, removeAvatar ->
                 showCreateTeammate = false
                 editingTeammate = null
                 vm.saveTeammate(
@@ -231,7 +248,67 @@ fun CoworkScreen(
                     chiefOfStaff = chief,
                     pendingAvatarDataUrl = pendingAvatarDataUrl,
                     removeAvatar = removeAvatar,
+                    description = description,
+                    allowConfig = allowConfig,
+                    useHostComputer = useHostComputer,
+                    allowComputerSwitch = allowComputerSwitch,
+                    delegateOnly = delegateOnly,
                 )
+            },
+        )
+    }
+
+    if (showSpacesDialog) {
+        CoworkSpacesDialog(state = state, vm = vm, onDismiss = { showSpacesDialog = false })
+    }
+
+    if (showGlobalSearchDialog) {
+        CoworkSearchDialog(state = state, vm = vm, onDismiss = { showGlobalSearchDialog = false })
+    }
+
+    if (showTemplatesDialog) {
+        CoworkTemplatesDialog(
+            hasTeammates = state.teammates.isNotEmpty(),
+            onCreateTemplate = { tpl ->
+                vm.saveTeammate(
+                    id = null,
+                    name = tpl.name,
+                    tagline = tpl.tagline,
+                    systemPrompt = tpl.systemPrompt,
+                    color = tpl.color,
+                    shape = tpl.shape,
+                    allowShell = tpl.allowShell,
+                    allowWrites = tpl.allowWrites,
+                    chiefOfStaff = tpl.chiefOfStaff,
+                )
+            },
+            onDeleteAll = { vm.deleteAllTeammates() },
+            onDismiss = { showTemplatesDialog = false },
+        )
+    }
+
+    val targetDeleteConv = deletingConversation
+    if (targetDeleteConv != null) {
+        AlertDialog(
+            onDismissRequest = { deletingConversation = null },
+            containerColor = LocalStitchPalette.current.surfaceContainerLowest,
+            title = { Text("Delete conversation?", color = LocalStitchPalette.current.onSurface) },
+            text = {
+                Text(
+                    text = "Remove \"${targetDeleteConv.title.ifBlank { "Conversation" }}\" and its history?",
+                    color = LocalStitchPalette.current.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteConversation(targetDeleteConv.id)
+                    deletingConversation = null
+                }) { Text("Delete", color = LocalStitchPalette.current.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingConversation = null }) {
+                    Text("Cancel", color = LocalStitchPalette.current.onSurfaceVariant)
+                }
             },
         )
     }
@@ -254,6 +331,9 @@ private fun CoworkHubContent(
     onInviteInbox: () -> Unit,
     onOpenInboxMembers: () -> Unit,
     onOpenInboxInvites: () -> Unit,
+    onOpenSpaces: () -> Unit,
+    onOpenGlobalSearch: () -> Unit,
+    onDeleteConversation: (TeamConversation) -> Unit,
 ) {
     val s = LocalStitchPalette.current
     val hostLabel = remember(state.serverUrl, state.connectedAgentName) {
@@ -306,7 +386,32 @@ private fun CoworkHubContent(
                     .weight(1f)
                     .clickable { vm.selectTab(MainTab.SETTINGS) },
             ) {
-                Text("Cowork", style = MaterialTheme.typography.headlineMedium, color = s.onSurface)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Cowork", style = MaterialTheme.typography.headlineMedium, color = s.onSurface)
+                    Surface(
+                        shape = CircleShape,
+                        color = s.surfaceContainerLow,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, s.outlineVariant),
+                        modifier = Modifier.clickable { onOpenSpaces() },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Default.Layers, contentDescription = "Spaces", tint = s.primary, modifier = Modifier.size(12.dp))
+                            Text(
+                                text = state.activeSpace?.name ?: "Personal",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = s.onSurface,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -353,12 +458,25 @@ private fun CoworkHubContent(
         }
 
         if (showSearch) {
-            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                StitchInputField(
-                    value = searchQuery,
-                    onValueChange = onSearchChange,
-                    label = "Filter threads",
-                    placeholder = "Search chats or inbox rooms…",
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    StitchInputField(
+                        value = searchQuery,
+                        onValueChange = onSearchChange,
+                        label = "Filter threads",
+                        placeholder = "Search chats or inbox rooms…",
+                    )
+                }
+                StitchSecondaryButton(
+                    text = "Deep search",
+                    outlined = true,
+                    onClick = onOpenGlobalSearch,
                 )
             }
         }
@@ -657,6 +775,17 @@ private fun CoworkHubContent(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = s.onSurfaceVariant,
                                         )
+                                        IconButton(
+                                            onClick = { onDeleteConversation(conv) },
+                                            modifier = Modifier.size(26.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Default.DeleteOutline,
+                                                contentDescription = "Delete conversation",
+                                                tint = s.onSurfaceVariant,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
                                     }
                                     Text(
                                         text = if (conv.kind == "group") {
@@ -787,6 +916,7 @@ private fun TeammatesRosterScreen(
     state: AppUiState,
     onBack: () -> Unit,
     onNewTeammate: () -> Unit,
+    onOpenTemplates: () -> Unit,
     onEditTeammate: (Teammate) -> Unit,
     onOpenProfile: (Teammate) -> Unit,
     onStartDm: (Teammate) -> Unit,
@@ -813,7 +943,10 @@ private fun TeammatesRosterScreen(
                     Text("${state.teammates.size} active profiles", style = MaterialTheme.typography.labelSmall, color = s.onSurfaceVariant)
                 }
             }
-            StitchPrimaryButton(text = "New", icon = Icons.Default.PersonAdd, onClick = onNewTeammate)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StitchSecondaryButton(text = "Templates", outlined = true, onClick = onOpenTemplates)
+                StitchPrimaryButton(text = "New", icon = Icons.Default.PersonAdd, onClick = onNewTeammate)
+            }
         }
         HorizontalDivider(color = s.outlineVariant)
 
@@ -945,10 +1078,12 @@ private fun CoworkChatScreen(
     val conv = state.conversations.firstOrNull { it.id == convId }
     val view = state.activeTeamView
     val context = LocalContext.current
+    val voiceState by vm.voiceState.collectAsStateWithLifecycle()
     var composer by remember { mutableStateOf("") }
     var delivery by remember(convId) { mutableStateOf("steer") }
     var showNewThreadDialog by remember { mutableStateOf(false) }
     var showTagFolderDialog by remember { mutableStateOf(false) }
+    var showWorkbenchDialog by remember { mutableStateOf(false) }
     var inlineMailAgentId by remember { mutableStateOf<String?>(null) }
     var inlineApiKeyConnect by remember { mutableStateOf<Triple<String, ConnectedServiceItem, String>?>(null) }
     var editingMessage by remember { mutableStateOf<TeamMessage?>(null) }
@@ -1275,6 +1410,7 @@ private fun CoworkChatScreen(
                                     onOpenAuthUrl = { url -> runCatching { uriHandler.openUri(url) } },
                                     onManageApps = { agentId -> vm.openConnections(agentId) },
                                     onOpenComputer = { agentId, _ -> vm.openInlineComputer(agentId) },
+                                    onOpenLocalLinkSettings = { vm.openLocalLinkSettings() },
                                     onSubmitCredential = { reqId, label, provider, baseUrl, token, valPath, setupJson, values ->
                                         vm.submitInlineCredential(
                                             requestId = reqId,
@@ -1335,6 +1471,8 @@ private fun CoworkChatScreen(
                             onLaunchApp = { app -> vm.launchComputerApp(computerAgent.id, app) },
                             onServerBrowserControl = { action -> vm.performServerBrowserControl(computerAgent.id, action) },
                             onHostDesktopAction = { action -> vm.performHostDesktopAction(action, agentId = computerAgent.id) },
+                            teachingActive = state.teachingAgentId == computerAgent.id,
+                            onToggleTeach = { cancel -> vm.toggleTeacherMode(computerAgent.id, cancel) },
                             onExpandFullscreen = { vm.openLiveDesktop(computerAgent.id, computerAgent.name) },
                             onClose = { vm.closeInlineComputer(autoComputerDismissKey) },
                             screenHeight = 330.dp,
@@ -1537,29 +1675,90 @@ private fun CoworkChatScreen(
                             primary = true,
                             size = 36.dp,
                             onClick = {
-                                vm.startCoworkVoiceCall(
-                                    conversationId = state.selectedConversationId,
-                                    threadId = state.selectedThreadId,
-                                    agentId = primaryAgent?.id,
-                                )
+                                if (voiceState.active && voiceState.minimized) {
+                                    vm.setVoiceMinimized(false)
+                                } else {
+                                    vm.startCoworkVoiceCall(
+                                        conversationId = state.selectedConversationId,
+                                        threadId = state.selectedThreadId,
+                                        agentId = primaryAgent?.id,
+                                    )
+                                }
                             },
                         )
                     }
                 }
             }
 
-            // Floating Topic Threads & Tagged Folders Pills (always visible so users can create a first thread)
+            // Floating Topic Threads, Workbench & Tagged Folders Pills
             val taggedFolders = view?.folders.orEmpty()
+            val workbenchCount = (view?.missions?.count { it.status == "running" || it.status == "blocked" } ?: 0) +
+                (view?.widgets?.count { !it.archived } ?: 0) +
+                (view?.codingTasks?.count { it.status == "running" || it.needsAttention } ?: 0)
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Surface(
+                    shape = CircleShape,
+                    color = s.surfaceContainerLowest.copy(alpha = 0.92f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, if (workbenchCount > 0) s.primary else s.outlineVariant),
+                    shadowElevation = 3.dp,
+                    modifier = Modifier.stitchPressBounce(pressedScale = 0.93f) { showWorkbenchDialog = true },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Default.DashboardCustomize, contentDescription = "Workbench", tint = s.primary, modifier = Modifier.size(13.dp))
+                        Text(
+                            text = if (workbenchCount > 0) "Workbench ($workbenchCount)" else "Workbench",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = s.primary,
+                        )
+                    }
+                }
+                view?.codingTasks?.firstOrNull { it.status == "running" || it.needsAttention }?.let { codingTask ->
+                    Surface(
+                        shape = CircleShape,
+                        color = if (codingTask.needsAttention) s.tertiaryContainer else s.primary.copy(alpha = 0.14f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, if (codingTask.needsAttention) s.tertiary else s.primary),
+                        shadowElevation = 3.dp,
+                        modifier = Modifier.clickable { vm.openCodingRunFromCowork(codingTask.runId) },
+                    ) {
+                        Text(
+                            text = if (codingTask.needsAttention) "Coding needs input →" else "Coding: running →",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = if (codingTask.needsAttention) s.onTertiaryContainer else s.primary,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                }
                 uniqueThreads.forEach { thread ->
-                    StitchThreadPill(
-                        label = "#${thread.title}",
-                        selected = state.selectedThreadId == thread.id,
-                    ) { vm.switchThread(thread.id) }
+                    val selected = state.selectedThreadId == thread.id
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        StitchThreadPill(
+                            label = "#${thread.title}",
+                            selected = selected,
+                        ) { vm.switchThread(thread.id) }
+                        if (selected && thread.id != "main") {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(s.surfaceContainerLow)
+                                    .clickable { vm.deleteTeamThread(convId, thread.id) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Delete topic", tint = s.error, modifier = Modifier.size(12.dp))
+                            }
+                        }
+                    }
                 }
                 if (uniqueThreads.size == 1) {
                     Surface(
@@ -1794,6 +1993,32 @@ private fun CoworkChatScreen(
                         Text("Tag folder", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = s.onSurfaceVariant)
                     }
                 }
+                if (composer.isNotBlank()) {
+                    Surface(
+                        shape = CircleShape,
+                        color = s.surfaceContainerLowest.copy(alpha = 0.92f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, s.primary),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.stitchPressBounce(pressedScale = 0.94f) {
+                            if (!state.refiningPrompt) {
+                                vm.refinePrompt(composer, "chat") { composer = it }
+                            }
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = s.primary, modifier = Modifier.size(13.dp))
+                            Text(
+                                text = if (state.refiningPrompt) "Refining…" else "Refine",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = s.primary,
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.weight(1f))
                 Surface(
                     shape = CircleShape,
@@ -1801,11 +2026,15 @@ private fun CoworkChatScreen(
                     border = androidx.compose.foundation.BorderStroke(1.dp, s.outlineVariant),
                     shadowElevation = 2.dp,
                     modifier = Modifier.stitchPressBounce(pressedScale = 0.94f) {
-                        vm.startCoworkVoiceCall(
-                            conversationId = state.selectedConversationId,
-                            threadId = state.selectedThreadId,
-                            agentId = primaryAgent?.id,
-                        )
+                        if (voiceState.active && voiceState.minimized) {
+                            vm.setVoiceMinimized(false)
+                        } else {
+                            vm.startCoworkVoiceCall(
+                                conversationId = state.selectedConversationId,
+                                threadId = state.selectedThreadId,
+                                agentId = primaryAgent?.id,
+                            )
+                        }
                     },
                 ) {
                     Row(
@@ -1819,124 +2048,189 @@ private fun CoworkChatScreen(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
-                    StitchCircleIconButton(
-                        icon = Icons.Default.AttachFile,
-                        contentDescription = "Attach photo, video, or file",
-                        outlined = true,
-                        size = 38.dp,
-                        onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
-                    )
-                }
-                Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
-                    StitchCircleIconButton(
-                        icon = Icons.Default.PhotoCamera,
-                        contentDescription = "Take a photo",
-                        outlined = true,
-                        size = 38.dp,
-                        onClick = { showCamera = true },
-                    )
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = s.surfaceContainerLowest.copy(alpha = 0.95f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, s.outlineVariant),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.weight(1f),
+            if (composer.startsWith("/")) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        // Delivery choice appears as soon as you type; it only applies mid-run.
-                        if (composer.isNotBlank()) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                listOf(
-                                    "steer" to "Steer",
-                                    "queue" to "Queue",
-                                    "question" to "Ask",
-                                ).forEach { (value, label) ->
-                                    val active = delivery == value
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = if (active) s.primary else s.surfaceContainerLow,
-                                        border = if (active) null else androidx.compose.foundation.BorderStroke(1.dp, s.outlineVariant),
-                                        modifier = Modifier.stitchPressBounce(pressedScale = 0.94f) { delivery = value },
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (active) s.onPrimary else s.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        Box {
-                            if (composer.isEmpty()) {
-                                Text(
-                                    text = if (view?.busy == true) {
-                                        when (delivery) {
-                                            "queue" -> "Queue a follow-up…"
-                                            "question" -> "Ask while the team works…"
-                                            else -> "Steer the team…"
-                                        }
-                                    } else {
-                                        "What can I do for you?"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = s.onSurfaceVariant,
-                                )
-                            }
-                            BasicTextField(
-                                value = composer,
-                                onValueChange = { composer = it },
-                                textStyle = MaterialTheme.typography.bodySmall.copy(color = s.onSurface),
-                                cursorBrush = SolidColor(s.primary),
-                                maxLines = 4,
-                                modifier = Modifier.fillMaxWidth(),
+                    listOf(
+                        "/mission " to "Mission",
+                        "/research " to "Research",
+                        "/code " to "Coding task",
+                        "/status" to "Status check",
+                    ).forEach { (cmd, desc) ->
+                        Surface(
+                            shape = CircleShape,
+                            color = s.surfaceContainerLow,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, s.outlineVariant),
+                            modifier = Modifier.clickable { composer = cmd },
+                        ) {
+                            Text(
+                                text = "$cmd · $desc",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = s.primary,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                             )
                         }
                     }
                 }
-                // Animated Send <-> Stop morphing button
-                val attachmentsUploading = state.pendingAttachments.any { it.uploadId.isNullOrBlank() || it.progress < 1f }
-                val attachmentsFailed = state.pendingAttachments.any { it.error != null }
-                val canSend = (composer.isNotBlank() || state.pendingAttachments.isNotEmpty()) && !attachmentsUploading && !attachmentsFailed
-                val showStop = view?.busy == true && !canSend
-                Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
-                    AnimatedContent(
-                        targetState = showStop,
-                        transitionSpec = { (fadeIn() + scaleIn(initialScale = 0.82f)) togetherWith (fadeOut() + scaleOut(targetScale = 0.82f)) },
-                        label = "sendStopMorph",
-                    ) { stopping ->
-                        StitchCircleIconButton(
-                            icon = if (stopping) Icons.Default.Stop else Icons.Default.ArrowUpward,
-                            contentDescription = if (stopping) "Stop agent" else "Send",
-                            primary = !stopping && canSend,
-                            outlined = !stopping && !canSend,
-                            danger = stopping,
-                            size = 38.dp,
-                            onClick = {
-                                if (stopping) {
-                                    vm.stopTeamChat()
-                                } else if (canSend) {
-                                    vm.sendTeamMessage(composer, if (view?.busy == true) delivery else null)
-                                    composer = ""
+            }
+
+            AnimatedVisibility(visible = voiceState.active && voiceState.minimized) {
+                InlineVoiceActiveRibbon(
+                    voiceState = voiceState,
+                    onExpand = { vm.setVoiceMinimized(false) },
+                    onToggleMute = { vm.toggleVoiceMute() },
+                    onEndCall = { vm.endVoiceCall() },
+                )
+            }
+
+            AnimatedContent(
+                targetState = voiceState.active && !voiceState.minimized,
+                transitionSpec = {
+                    (fadeIn(tween(240)) + expandVertically(
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
+                        expandFrom = Alignment.Bottom,
+                    )) togetherWith (fadeOut(tween(180)) + shrinkVertically(
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        shrinkTowards = Alignment.Bottom,
+                    ))
+                },
+                label = "coworkVoiceComposerMorph",
+            ) { voiceInlineActive ->
+                if (voiceInlineActive) {
+                    AnimatedInlineVoiceComposer(
+                        voiceState = voiceState,
+                        onToggleMute = { vm.toggleVoiceMute() },
+                        onToggleSpeaker = { vm.toggleVoiceSpeaker() },
+                        onSwitchToTyping = { vm.setVoiceMinimized(true) },
+                        onEndCall = { vm.endVoiceCall() },
+                        onRetry = { vm.retryVoiceCall() },
+                        onOpenByokSetup = { vm.openLiveKitByokSetup() },
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
+                            StitchCircleIconButton(
+                                icon = Icons.Default.AttachFile,
+                                contentDescription = "Attach photo, video, or file",
+                                outlined = true,
+                                size = 38.dp,
+                                onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                            )
+                        }
+                        Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
+                            StitchCircleIconButton(
+                                icon = Icons.Default.PhotoCamera,
+                                contentDescription = "Take a photo",
+                                outlined = true,
+                                size = 38.dp,
+                                onClick = { showCamera = true },
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = s.surfaceContainerLowest.copy(alpha = 0.95f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, s.outlineVariant),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                // Delivery choice appears as soon as you type; it only applies mid-run.
+                                if (composer.isNotBlank()) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        listOf(
+                                            "steer" to "Steer",
+                                            "queue" to "Queue",
+                                            "question" to "Ask",
+                                        ).forEach { (value, label) ->
+                                            val active = delivery == value
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = if (active) s.primary else s.surfaceContainerLow,
+                                                border = if (active) null else androidx.compose.foundation.BorderStroke(1.dp, s.outlineVariant),
+                                                modifier = Modifier.stitchPressBounce(pressedScale = 0.94f) { delivery = value },
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (active) s.onPrimary else s.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
-                            },
-                        )
+                                Box {
+                                    if (composer.isEmpty()) {
+                                        Text(
+                                            text = if (view?.busy == true) {
+                                                when (delivery) {
+                                                    "queue" -> "Queue a follow-up…"
+                                                    "question" -> "Ask while the team works…"
+                                                    else -> "Steer the team…"
+                                                }
+                                            } else {
+                                                "What can I do for you?"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = s.onSurfaceVariant,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = composer,
+                                        onValueChange = { composer = it },
+                                        textStyle = MaterialTheme.typography.bodySmall.copy(color = s.onSurface),
+                                        cursorBrush = SolidColor(s.primary),
+                                        maxLines = 4,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
+                        // Animated Send <-> Stop morphing button
+                        val attachmentsUploading = state.pendingAttachments.any { it.uploadId.isNullOrBlank() || it.progress < 1f }
+                        val attachmentsFailed = state.pendingAttachments.any { it.error != null }
+                        val canSend = (composer.isNotBlank() || state.pendingAttachments.isNotEmpty()) && !attachmentsUploading && !attachmentsFailed
+                        val showStop = view?.busy == true && !canSend
+                        Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
+                            AnimatedContent(
+                                targetState = showStop,
+                                transitionSpec = { (fadeIn() + scaleIn(initialScale = 0.82f)) togetherWith (fadeOut() + scaleOut(targetScale = 0.82f)) },
+                                label = "sendStopMorph",
+                            ) { stopping ->
+                                StitchCircleIconButton(
+                                    icon = if (stopping) Icons.Default.Stop else Icons.Default.ArrowUpward,
+                                    contentDescription = if (stopping) "Stop agent" else "Send",
+                                    primary = !stopping && canSend,
+                                    outlined = !stopping && !canSend,
+                                    danger = stopping,
+                                    size = 38.dp,
+                                    onClick = {
+                                        if (stopping) {
+                                            vm.stopTeamChat()
+                                        } else if (canSend) {
+                                            vm.sendTeamMessage(composer, if (view?.busy == true) delivery else null)
+                                            composer = ""
+                                        }
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1944,6 +2238,16 @@ private fun CoworkChatScreen(
     }
 
     // Edit user message dialog (from ... -> Edit)
+    if (showWorkbenchDialog) {
+        CoworkWorkspaceInspectorDialog(
+            state = state,
+            vm = vm,
+            conversationId = convId,
+            members = members,
+            onDismiss = { showWorkbenchDialog = false },
+        )
+    }
+
     editingMessage?.let { targetMsg ->
         var editText by remember(targetMsg.id, targetMsg.revision) { mutableStateOf(targetMsg.text) }
         AlertDialog(
@@ -2806,16 +3110,23 @@ private fun CreateConversationDialog(
 @Composable
 private fun SaveTeammateDialog(
     initial: Teammate?,
+    refiningPrompt: Boolean,
+    onRefinePrompt: (String, (String) -> Unit) -> Unit,
     onDismiss: () -> Unit,
     onSave: (
         id: String?,
         name: String,
         tagline: String,
+        description: String,
         prompt: String,
         color: String,
         shape: String,
         allowShell: Boolean,
         allowWrites: Boolean,
+        allowConfig: Boolean,
+        useHostComputer: Boolean,
+        allowComputerSwitch: Boolean,
+        delegateOnly: Boolean,
         chief: Boolean,
         pendingAvatarDataUrl: String?,
         removeAvatar: Boolean,
@@ -2831,6 +3142,7 @@ private fun SaveTeammateDialog(
     }
     var name by remember { mutableStateOf(initial?.name.orEmpty()) }
     var tagline by remember { mutableStateOf(initial?.tagline.orEmpty()) }
+    var description by remember { mutableStateOf(initial?.description.orEmpty()) }
     var prompt by remember { mutableStateOf(initial?.systemPrompt.orEmpty()) }
     var selectedShape by remember { mutableStateOf(initialSpec.shape) }
     var selectedColor by remember { mutableStateOf(initialColor) }
@@ -2843,6 +3155,10 @@ private fun SaveTeammateDialog(
     var removeAvatar by remember(initial) { mutableStateOf(false) }
     var allowShell by remember { mutableStateOf(initial?.allowShell ?: false) }
     var allowWrites by remember { mutableStateOf(initial?.allowWrites ?: false) }
+    var allowConfig by remember { mutableStateOf(initial?.allowConfig ?: false) }
+    var useHostComputer by remember { mutableStateOf(initial?.useHostComputer ?: true) }
+    var allowComputerSwitch by remember { mutableStateOf(initial?.allowComputerSwitch ?: true) }
+    var delegateOnly by remember { mutableStateOf(initial?.delegateOnly ?: false) }
     var chief by remember { mutableStateOf(initial?.chiefOfStaff ?: false) }
 
     val selectedSpec = OFFICIAL_AI_CHARACTERS.firstOrNull { it.shape == selectedShape } ?: OFFICIAL_AI_CHARACTERS.first()
@@ -3007,6 +3323,20 @@ private fun SaveTeammateDialog(
                 }
                 StitchInputField(value = name, onValueChange = { name = it }, label = "Name", placeholder = "Kai")
                 StitchInputField(value = tagline, onValueChange = { tagline = it }, label = "Role", placeholder = "Staff Engineer")
+                StitchInputField(value = description, onValueChange = { description = it }, label = "Short bio (optional)", placeholder = "Specializes in debugging and deployments")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("System instructions", style = MaterialTheme.typography.labelMedium, color = s.onSurfaceVariant)
+                    TextButton(
+                        enabled = prompt.isNotBlank() && !refiningPrompt,
+                        onClick = { onRefinePrompt(prompt) { prompt = it } },
+                    ) {
+                        Text(if (refiningPrompt) "Refining…" else "Refine", color = s.primary)
+                    }
+                }
                 StitchInputField(value = prompt, onValueChange = { prompt = it }, label = "System instructions", singleLine = false, minLines = 3)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                     Text("Allow shell", color = s.onSurface)
@@ -3015,6 +3345,22 @@ private fun SaveTeammateDialog(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                     Text("Allow writes", color = s.onSurface)
                     Switch(checked = allowWrites, onCheckedChange = { allowWrites = it })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text("Allow self-config", color = s.onSurface)
+                    Switch(checked = allowConfig, onCheckedChange = { allowConfig = it })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text("Use host local computer", color = s.onSurface)
+                    Switch(checked = useHostComputer, onCheckedChange = { useHostComputer = it })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text("Allow computer switching", color = s.onSurface)
+                    Switch(checked = allowComputerSwitch, onCheckedChange = { allowComputerSwitch = it })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text("Delegate only", color = s.onSurface)
+                    Switch(checked = delegateOnly, onCheckedChange = { delegateOnly = it })
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                     Text("Chief of staff", color = s.onSurface)
@@ -3029,11 +3375,16 @@ private fun SaveTeammateDialog(
                         initial?.id,
                         name,
                         tagline,
+                        description,
                         prompt,
                         selectedColor,
                         selectedSpec.shape,
                         allowShell,
                         allowWrites,
+                        allowConfig,
+                        useHostComputer,
+                        allowComputerSwitch,
+                        delegateOnly,
                         chief,
                         pendingAvatarDataUrl,
                         removeAvatar,

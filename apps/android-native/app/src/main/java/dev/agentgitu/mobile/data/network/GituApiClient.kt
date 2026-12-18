@@ -229,13 +229,18 @@ class GituApiClient(
 
     suspend fun homeInfo(): HomeInfo = request("/api/home")
 
+    suspend fun browseDirectory(path: String = ""): BrowseResponse =
+        request("/api/browse?path=${encodeQuery(path)}")
+
     suspend fun listProjects(): List<Project> {
+        val serverProjects = runCatching { request<ProjectsResponse>("/api/projects").projects }.getOrNull()
+        if (serverProjects != null) return serverProjects
         val current = runCatching { projectInfo() }.getOrNull()
         val home = runCatching { homeInfo() }.getOrNull()
         val runs = runCatching { listRuns() }.getOrElse { emptyList() }
         val dirs = if (!home?.projectsPath.isNullOrBlank()) {
             runCatching {
-                request<BrowseResponse>("/api/browse?path=${encodeQuery(home!!.projectsPath)}").dirs
+                browseDirectory(home!!.projectsPath).dirs
             }.getOrElse { emptyList() }
         } else {
             emptyList()
@@ -294,6 +299,25 @@ class GituApiClient(
         "/api/projects",
         method = "POST",
         body = buildJsonObject { put("name", name.trim()) },
+    )
+
+    suspend fun registerProjectFolder(path: String, name: String? = null): Project = request(
+        "/api/projects",
+        method = "POST",
+        body = buildJsonObject {
+            put("path", path.trim())
+            if (!name.isNullOrBlank()) put("name", name.trim())
+        },
+    )
+
+    suspend fun deleteProject(path: String, name: String? = null, deleteFiles: Boolean = false): JsonElement = request(
+        "/api/projects",
+        method = "DELETE",
+        body = buildJsonObject {
+            if (path.isNotBlank()) put("path", path.trim())
+            if (!name.isNullOrBlank()) put("name", name.trim())
+            put("deleteFiles", deleteFiles)
+        },
     )
 
     suspend fun listFiles(root: String, path: String = ""): FileListing =
@@ -384,6 +408,27 @@ class GituApiClient(
     suspend fun deleteRun(runId: String): JsonElement =
         request("/api/runs/${encodeQuery(runId)}", method = "DELETE")
 
+    suspend fun addRunFolder(runId: String, path: String): RunFoldersResponse = request(
+        "/api/runs/${encodeQuery(runId)}/folders",
+        method = "POST",
+        body = buildJsonObject { put("path", path.trim()) },
+    )
+
+    suspend fun setRunFolderWritable(runId: String, path: String, writable: Boolean): RunFoldersResponse = request(
+        "/api/runs/${encodeQuery(runId)}/folders",
+        method = "PATCH",
+        body = buildJsonObject {
+            put("path", path.trim())
+            put("writable", writable)
+        },
+    )
+
+    suspend fun removeRunFolder(runId: String, path: String): RunFoldersResponse = request(
+        "/api/runs/${encodeQuery(runId)}/folders",
+        method = "DELETE",
+        body = buildJsonObject { put("path", path.trim()) },
+    )
+
     suspend fun resolveApproval(approvalId: String, approved: Boolean): JsonElement =
         request(
             "/api/approvals/${encodeQuery(approvalId)}",
@@ -447,7 +492,9 @@ class GituApiClient(
 
     // --- Cowork / AI Teams ---
 
-    suspend fun listTeammates(): List<Teammate> = request<AgentsResponse>("/api/cowork/agents").agents
+    suspend fun listAgentsResponse(): AgentsResponse = request("/api/cowork/agents")
+
+    suspend fun listTeammates(): List<Teammate> = listAgentsResponse().agents
 
     suspend fun saveTeammate(
         id: String?,
@@ -463,6 +510,16 @@ class GituApiClient(
         model: String? = null,
         effort: String? = null,
         updateModel: Boolean = false,
+        description: String? = null,
+        allowConfig: Boolean? = null,
+        useHostComputer: Boolean? = null,
+        allowComputerSwitch: Boolean? = null,
+        delegateOnly: Boolean? = null,
+        cloudConnectionId: String? = null,
+        skills: List<String>? = null,
+        personality: TeammatePersonality? = null,
+        roles: List<TeammateRole>? = null,
+        primaryRoleId: String? = null,
     ): Teammate = request<SaveTeammateResponse>(
         "/api/cowork/agents",
         method = "POST",
@@ -470,6 +527,7 @@ class GituApiClient(
             if (!id.isNullOrBlank()) put("id", id)
             put("name", name)
             put("tagline", tagline)
+            if (description != null) put("description", description)
             put("systemPrompt", systemPrompt)
             put(
                 "avatar",
@@ -480,7 +538,41 @@ class GituApiClient(
             )
             put("allowShell", allowShell)
             put("allowWrites", allowWrites)
+            if (allowConfig != null) put("allowConfig", allowConfig)
+            if (useHostComputer != null) put("useHostComputer", useHostComputer)
+            if (allowComputerSwitch != null) put("allowComputerSwitch", allowComputerSwitch)
+            if (delegateOnly != null) put("delegateOnly", delegateOnly)
+            if (cloudConnectionId != null) put("cloudConnectionId", cloudConnectionId)
             put("chiefOfStaff", chiefOfStaff)
+            if (skills != null) put("skills", JsonArray(skills.map { JsonPrimitive(it) }))
+            if (personality != null) {
+                put(
+                    "personality",
+                    buildJsonObject {
+                        put("tone", personality.tone)
+                        put("proactivity", personality.proactivity)
+                        put("communicationStyle", personality.communicationStyle)
+                        put("habits", personality.habits)
+                    },
+                )
+            }
+            if (roles != null) {
+                put(
+                    "roles",
+                    JsonArray(
+                        roles.map { r ->
+                            buildJsonObject {
+                                if (r.id.isNotBlank()) put("id", r.id)
+                                put("name", r.name)
+                                put("title", r.title)
+                                put("instructions", r.instructions)
+                                put("description", r.description)
+                            }
+                        },
+                    ),
+                )
+            }
+            if (primaryRoleId != null) put("primaryRoleId", primaryRoleId)
             if (updateModel) {
                 if (provider.isNullOrBlank()) put("provider", JsonNull) else put("provider", provider)
                 if (model.isNullOrBlank()) put("model", JsonNull) else put("model", model)
@@ -491,6 +583,145 @@ class GituApiClient(
             if (!effort.isNullOrBlank()) put("effort", effort)
         },
     ).agent
+
+    suspend fun deleteAllTeammates(): JsonElement = request(
+        "/api/cowork/agents",
+        method = "DELETE",
+        body = buildJsonObject {},
+    )
+
+    suspend fun listCloudServers(): List<CloudServerItem> =
+        runCatching { request<CloudServersResponse>("/api/cowork/cloud-servers").servers }.getOrElse { emptyList() }
+
+    suspend fun refinePrompt(text: String, kind: String = "chat"): String = request<RefinePromptResponse>(
+        "/api/cowork/refine",
+        method = "POST",
+        body = buildJsonObject {
+            put("text", text)
+            put("kind", kind)
+        },
+    ).text
+
+    // --- Spaces ---
+
+    suspend fun listSpaces(): SpacesResponse = request("/api/spaces")
+
+    suspend fun createSpace(name: String, copyAgentIds: List<String> = emptyList()): SpacesResponse = request(
+        "/api/spaces",
+        method = "POST",
+        body = buildJsonObject {
+            put("name", name.trim())
+            if (copyAgentIds.isNotEmpty()) put("copyAgentIds", JsonArray(copyAgentIds.map { JsonPrimitive(it) }))
+        },
+    )
+
+    suspend fun activateSpace(id: String): SpacesResponse = request(
+        "/api/spaces/activate",
+        method = "POST",
+        body = buildJsonObject { put("id", id) },
+    )
+
+    suspend fun renameSpace(id: String, name: String): SpacesResponse = request(
+        "/api/spaces/rename",
+        method = "POST",
+        body = buildJsonObject {
+            put("id", id)
+            put("name", name.trim())
+        },
+    )
+
+    suspend fun deleteSpace(id: String): SpacesResponse = request(
+        "/api/spaces",
+        method = "DELETE",
+        body = buildJsonObject { put("id", id) },
+    )
+
+    // --- Agent Memory ---
+
+    suspend fun listAgentMemory(agentId: String, query: String = ""): AgentMemoryListResponse =
+        request("/api/cowork/agents/${encodeQuery(agentId)}/memory?q=${encodeQuery(query)}")
+
+    suspend fun getAgentMemoryDetail(agentId: String, memoryId: String): AgentMemoryDetailResponse =
+        request("/api/cowork/agents/${encodeQuery(agentId)}/memory/${encodeQuery(memoryId)}")
+
+    suspend fun updateAgentMemory(agentId: String, memoryId: String, claim: String, expectedUpdatedAt: String? = null): JsonElement = request(
+        "/api/cowork/agents/${encodeQuery(agentId)}/memory/${encodeQuery(memoryId)}",
+        method = "PATCH",
+        body = buildJsonObject {
+            put("claim", claim)
+            if (!expectedUpdatedAt.isNullOrBlank()) put("expectedUpdatedAt", expectedUpdatedAt)
+        },
+    )
+
+    suspend fun deleteAgentMemory(agentId: String, memoryId: String): JsonElement = request(
+        "/api/cowork/agents/${encodeQuery(agentId)}/memory/${encodeQuery(memoryId)}",
+        method = "DELETE",
+    )
+
+    suspend fun clearAgentMemory(agentId: String): JsonElement = request(
+        "/api/cowork/agents/${encodeQuery(agentId)}/memory",
+        method = "DELETE",
+    )
+
+    // --- Cowork Conversations, Missions, Widgets, Search ---
+
+    suspend fun deleteConversation(conversationId: String): JsonElement =
+        request("/api/cowork/conversations/${encodeQuery(conversationId)}", method = "DELETE")
+
+    suspend fun deleteTeamThread(conversationId: String, threadId: String): JsonElement =
+        request("/api/cowork/conversations/${encodeQuery(conversationId)}/threads/${encodeQuery(threadId)}", method = "DELETE")
+
+    suspend fun searchCowork(query: String, limit: Int = 15): CoworkSearchResponse =
+        request("/api/cowork/search?q=${encodeQuery(query)}&limit=$limit")
+
+    suspend fun createMission(
+        conversationId: String,
+        goal: String,
+        agentId: String? = null,
+        maxTurns: Int = 12,
+        budgetUsd: Double? = null,
+    ): JsonElement = request(
+        "/api/cowork/conversations/${encodeQuery(conversationId)}/missions",
+        method = "POST",
+        body = buildJsonObject {
+            put("goal", goal.trim())
+            if (!agentId.isNullOrBlank()) put("agentId", agentId)
+            put("maxTurns", maxTurns.coerceAtLeast(1))
+            if (budgetUsd != null && budgetUsd > 0) put("budgetUsd", budgetUsd)
+        },
+    )
+
+    suspend fun raiseMissionBudget(missionId: String, budgetUsd: Double): JsonElement = request(
+        "/api/cowork/missions/${encodeQuery(missionId)}/budget",
+        method = "POST",
+        body = buildJsonObject { put("budgetUsd", budgetUsd) },
+    )
+
+    suspend fun cancelMission(missionId: String): JsonElement =
+        request("/api/cowork/missions/${encodeQuery(missionId)}", method = "DELETE")
+
+    suspend fun createWidget(conversationId: String, title: String, kind: String, data: JsonObject): JsonElement = request(
+        "/api/cowork/conversations/${encodeQuery(conversationId)}/widgets",
+        method = "POST",
+        body = buildJsonObject {
+            put("title", title)
+            put("kind", kind)
+            put("data", data)
+        },
+    )
+
+    suspend fun toggleWidgetChecklistItem(widgetId: String, index: Int, done: Boolean): JsonElement = request(
+        "/api/cowork/widgets/${encodeQuery(widgetId)}",
+        method = "PATCH",
+        body = buildJsonObject {
+            put("op", "toggle")
+            put("index", index)
+            put("done", done)
+        },
+    )
+
+    suspend fun deleteWidget(widgetId: String): JsonElement =
+        request("/api/cowork/widgets/${encodeQuery(widgetId)}", method = "DELETE")
 
     suspend fun listConversations(): List<TeamConversation> =
         request<ConversationsResponse>("/api/cowork/conversations").conversations
@@ -1575,6 +1806,164 @@ class GituApiClient(
 
     suspend fun localLinkStatus(): LocalLinkStatusResponse =
         request("/api/local-link/status")
+
+    suspend fun createLocalLinkPairCode(): LocalLinkPairCodeResponse = request(
+        "/api/local-link/pair-code",
+        method = "POST",
+        body = buildJsonObject {},
+    )
+
+    suspend fun testLocalLinkPeer(peerId: String? = null): LocalLinkTestResponse = request(
+        "/api/local-link/test",
+        method = "POST",
+        body = buildJsonObject {
+            if (!peerId.isNullOrBlank()) put("peerId", peerId)
+        },
+    )
+
+    suspend fun revokeLocalLinkPeer(peerId: String): JsonElement = request(
+        "/api/local-link/peers/${encodeQuery(peerId)}",
+        method = "DELETE",
+    )
+
+    suspend fun updateLocalLinkPeerPolicy(
+        peerId: String,
+        allowReadFiles: Boolean? = null,
+        allowWrites: Boolean? = null,
+        allowCommands: Boolean? = null,
+        allowOpenUrl: Boolean? = null,
+        allowScreenControl: Boolean? = null,
+        allowAgentChat: Boolean? = null,
+        addFolder: String? = null,
+    ): JsonElement = request(
+        "/api/local-link/peers/${encodeQuery(peerId)}/policy",
+        method = "PATCH",
+        body = buildJsonObject {
+            if (allowReadFiles != null) put("allowReadFiles", allowReadFiles)
+            if (allowWrites != null) put("allowWrites", allowWrites)
+            if (allowCommands != null) put("allowCommands", allowCommands)
+            if (allowOpenUrl != null) put("allowOpenUrl", allowOpenUrl)
+            if (allowScreenControl != null) put("allowScreenControl", allowScreenControl)
+            if (allowAgentChat != null) put("allowAgentChat", allowAgentChat)
+            if (!addFolder.isNullOrBlank()) put("addFolder", addFolder.trim())
+        },
+    )
+
+    suspend fun listHostDesktopWindows(): HostDesktopWindowsResponse =
+        request("/api/host-desktop/windows")
+
+    suspend fun setHostDesktopScope(scopeMode: String, hwnd: Long? = null): HostDesktopStatusResponse = request(
+        "/api/host-desktop/control",
+        method = "POST",
+        body = buildJsonObject {
+            put("action", "scope")
+            put("scopeMode", scopeMode)
+            if (hwnd != null) put("hwnd", hwnd)
+        },
+    )
+
+    suspend fun getUsage(): UsageSummaryResponse = request("/api/usage")
+
+    suspend fun getPikRouterTopupUrl(redirectUri: String): PikRouterTopupResponse =
+        request("/api/pikrouter/topup-url?redirect_uri=${encodeQuery(redirectUri)}")
+
+    suspend fun listChiefDecisions(limit: Int = 50): List<ChiefDecisionItem> =
+        request<ChiefDecisionsResponse>("/api/chief/decisions?limit=$limit").decisions
+
+    suspend fun addChiefAnswerRule(pattern: String, answer: String): ChiefSettingsResponse = request(
+        "/api/chief/rules/answers",
+        method = "POST",
+        body = buildJsonObject {
+            put("pattern", pattern.trim())
+            put("answer", answer.trim())
+        },
+    )
+
+    suspend fun deleteChiefAnswerRule(ruleId: String): ChiefSettingsResponse = request(
+        "/api/chief/rules/answers/${encodeQuery(ruleId)}",
+        method = "DELETE",
+    )
+
+    suspend fun addChiefCommandRule(prefix: String): ChiefSettingsResponse = request(
+        "/api/chief/rules/commands",
+        method = "POST",
+        body = buildJsonObject { put("prefix", prefix.trim()) },
+    )
+
+    suspend fun deleteChiefCommandRule(ruleId: String): ChiefSettingsResponse = request(
+        "/api/chief/rules/commands/${encodeQuery(ruleId)}",
+        method = "DELETE",
+    )
+
+    suspend fun revokeChiefDecision(decisionId: String, reason: String = "Revoked by user"): JsonElement = request(
+        "/api/chief/decisions/${encodeQuery(decisionId)}/revoke",
+        method = "POST",
+        body = buildJsonObject { put("reason", reason) },
+    )
+
+    suspend fun getCoworkLearning(): CoworkLearningResponse = request("/api/cowork/learning")
+
+    suspend fun setCoworkLearningMode(mode: String): CoworkLearningResponse = request(
+        "/api/cowork/learning",
+        method = "POST",
+        body = buildJsonObject { put("mode", mode) },
+    )
+
+    suspend fun listPendingSkills(): List<PendingSkillItem> =
+        runCatching { request<PendingSkillsResponse>("/api/cowork/skills/pending").pending }.getOrElse { emptyList() }
+
+    suspend fun resolvePendingSkill(id: String, approve: Boolean): JsonElement = request(
+        "/api/cowork/skills/pending/${encodeQuery(id)}/${if (approve) "approve" else "reject"}",
+        method = "POST",
+        body = buildJsonObject {},
+    )
+
+    suspend fun getTeamProfile(): TeamProfileData = request<TeamProfileResponse>("/api/cowork/profile").profile
+
+    suspend fun saveTeamProfile(name: String, about: String, preferences: String): TeamProfileData = request<TeamProfileResponse>(
+        "/api/cowork/profile",
+        method = "POST",
+        body = buildJsonObject {
+            put("name", name)
+            put("about", about)
+            put("preferences", preferences)
+        },
+    ).profile
+
+    suspend fun listSkills(): List<SkillItem> = request<SkillsResponse>("/api/skills").skills
+
+    suspend fun saveSkill(name: String, description: String, instructions: String, global: Boolean = false, editingName: String? = null): JsonElement {
+        val url = if (!editingName.isNullOrBlank()) "/api/skills/${encodeQuery(editingName)}" else "/api/skills"
+        return request(
+            url,
+            method = "POST",
+            body = buildJsonObject {
+                if (editingName.isNullOrBlank()) put("name", name.trim())
+                put("description", description.trim())
+                put("instructions", instructions)
+                if (editingName.isNullOrBlank() && global) put("global", true)
+            },
+        )
+    }
+
+    suspend fun deleteSkill(name: String): JsonElement =
+        request("/api/skills/${encodeQuery(name)}", method = "DELETE")
+
+    suspend fun listMcpServers(): McpResponse = request("/api/mcp")
+
+    suspend fun addMcpServer(name: String, command: String, args: List<String>, global: Boolean = true): McpResponse = request(
+        "/api/mcp",
+        method = "POST",
+        body = buildJsonObject {
+            put("name", name.trim())
+            put("command", command.trim())
+            put("args", JsonArray(args.map { JsonPrimitive(it) }))
+            put("global", global)
+        },
+    )
+
+    suspend fun deleteMcpServer(name: String): JsonElement =
+        request("/api/mcp/${encodeQuery(name)}", method = "DELETE")
 
     suspend fun pushStatus(deviceId: String): PushStatus =
         request("/api/mobile/push?deviceId=${encodeQuery(deviceId)}")

@@ -45,7 +45,7 @@ import {
   piListFiles,
   piSearchFiles,
 } from '../tools/adapters/index.js';
-import type { CoworkAgent, CoworkAvatar, CoworkConversation, CoworkMessage, CoworkStore, CoworkThread, CoworkWidgetKind } from './store.js';
+import type { CoworkAgent, CoworkAvatar, CoworkConversation, CoworkLocalAccessMeta, CoworkMessage, CoworkPermissionKind, CoworkStore, CoworkThread, CoworkWidgetKind } from './store.js';
 import { COWORK_WIDGET_KINDS, MAX_ARTIFACT_BYTES } from './store.js';
 import type { CoworkDelegation } from './delegation.js';
 import type { CoworkMemory } from './memory.js';
@@ -401,7 +401,7 @@ export const COWORK_TOOLS: CoworkToolDoc[] = [
   },
   {
     name: 'request_permission',
-    doc: 'Ask the user to enable one capability for you. params: {"permission":"shell|writes|config|host","reason":"exact work that needs it"}. host means use the shared user workspace directly without Docker. Stop and wait after asking.',
+    doc: 'Post an inline permission card in chat so the user can approve a capability or local computer / Local PC permission with one tap (never tell the user to hunt in Agent Profile). params: {"permission":"shell|writes|config|host|local_computer|local_screen|local_writes|local_commands|local_files|computer_switch","reason":"exact work that needs it","folderPath":"optional local folder path for local_files/local_writes","peer":"optional linked PC id or name"}. Stop and wait after asking.',
   },
   {
     name: 'recommend',
@@ -527,7 +527,222 @@ export function coworkNativeTools(
 }
 
 function blocked(tool: string): ToolResult {
-  return { ok: false, output: `${tool} is disabled for this agent. The user can enable it in the agent profile.` };
+  return { ok: false, output: `${tool} is disabled for this agent. Call request_permission to show the user an inline permission card in chat instead of asking them to hunt in Settings or Agent Profile.` };
+}
+
+const VALID_COWORK_PERMISSIONS = new Set<CoworkPermissionKind>([
+  'shell',
+  'writes',
+  'config',
+  'host',
+  'local_computer',
+  'local_screen',
+  'local_writes',
+  'local_commands',
+  'local_files',
+  'computer_switch',
+]);
+
+function coworkPermissionTitle(permission: CoworkPermissionKind): string {
+  switch (permission) {
+    case 'shell':
+      return 'Allow shell commands';
+    case 'writes':
+      return 'Allow file writes';
+    case 'config':
+      return 'Allow tools & skills setup';
+    case 'host':
+    case 'local_computer':
+      return 'Allow local computer access';
+    case 'local_screen':
+      return 'Allow local screen & input control';
+    case 'local_writes':
+      return 'Allow writing local PC files';
+    case 'local_commands':
+      return 'Allow running local PC commands';
+    case 'local_files':
+      return 'Allow access to local PC folder';
+    case 'computer_switch':
+      return 'Allow automatic computer switching';
+  }
+}
+
+function defaultLocalAccessForPermission(
+  permission: CoworkPermissionKind,
+  scope: CoworkToolScope | undefined,
+  opts?: { folderPath?: string; peer?: string; needsPairing?: boolean },
+): CoworkLocalAccessMeta | undefined {
+  const cleanFolder = opts?.folderPath?.trim() || undefined;
+  const activePc = scope?.activeLocalPc;
+  if (permission === 'local_files' || permission === 'local_writes' || permission === 'local_commands' || activePc || opts?.peer || opts?.needsPairing) {
+    return {
+      scope: 'local_pc',
+      ...(activePc?.peerId ? { peerId: activePc.peerId } : opts?.peer ? { peerId: opts.peer.trim() } : {}),
+      ...(activePc?.deviceName ? { deviceName: activePc.deviceName } : {}),
+      ...(cleanFolder ? { folderPath: cleanFolder } : {}),
+      ...(opts?.needsPairing ? { needsPairing: true } : {}),
+    };
+  }
+  if (permission === 'local_screen' || permission === 'local_computer' || permission === 'host') {
+    return {
+      scope: 'host_desktop',
+      ...(cleanFolder ? { folderPath: cleanFolder } : {}),
+    };
+  }
+  if (permission === 'computer_switch') {
+    return { scope: 'agent_host' };
+  }
+  return undefined;
+}
+
+function postLocalPermissionCard(
+  scope: CoworkToolScope | undefined,
+  opts: {
+    permission: CoworkPermissionKind;
+    reason: string;
+    title?: string;
+    localAccess?: CoworkLocalAccessMeta;
+    ok?: boolean;
+    denialPrefix?: string;
+  },
+): ToolResult | undefined {
+  if (!scope?.conversationId || scope.isSubAgent || !scope.store?.requests) return undefined;
+  const reason = opts.reason.trim() || coworkPermissionTitle(opts.permission);
+  const existing = scope.store
+    .requests(scope.conversationId)
+    .find(
+      (req) =>
+        req.status === 'open' &&
+        !req.hiddenAt &&
+        req.kind === 'permission' &&
+        req.agentId === scope.agent.id &&
+        req.permission === opts.permission &&
+        (req.localAccess?.folderPath ?? '') === (opts.localAccess?.folderPath ?? ''),
+    );
+  const request =
+    existing ??
+    scope.store.addRequest({
+      conversationId: scope.conversationId,
+      agentId: scope.agent.id,
+      kind: 'permission',
+      title: opts.title?.trim() || coworkPermissionTitle(opts.permission),
+      detail: reason,
+      permission: opts.permission,
+      ...(opts.localAccess ? { localAccess: opts.localAccess } : {}),
+    });
+  const cardNotice = `Permission request ${request.id} posted (${request.title}). Stop working and wait for the user to approve or deny it in chat.`;
+  const prefix = opts.denialPrefix?.trim();
+  return {
+    ok: opts.ok ?? true,
+    output: prefix ? `${prefix}\n\n${cardNotice}` : cardNotice,
+  };
+}
+
+function folderSuggestionFromPath(rawPath: string): string | undefined {
+  const clean = rawPath.trim();
+  if (!clean) return undefined;
+  if (/[/\\]$/.test(clean) || !/\.[a-z0-9]{1,8}$/i.test(path.basename(clean))) return clean;
+  const parent = clean.includes('\\') ? path.win32.dirname(clean) : path.posix.dirname(clean);
+  return parent && parent !== '.' ? parent : clean;
+}
+
+function maybePostLocalLinkDeniedCard(
+  scope: CoworkToolScope | undefined,
+  action: string,
+  errorText: string,
+  params: Record<string, unknown>,
+  peerId?: string,
+): ToolResult | undefined {
+  const msg = String(errorText || '').trim();
+  if (!msg) return undefined;
+  const rawPath = String(params['path'] ?? params['file'] ?? params['filePath'] ?? params['cwd'] ?? '').trim();
+  const folderPath = folderSuggestionFromPath(rawPath);
+  if (/No Local PC is linked yet/i.test(msg)) {
+    return postLocalPermissionCard(scope, {
+      ok: false,
+      denialPrefix: msg,
+      permission: 'local_computer',
+      title: 'Connect your Local PC',
+      reason: 'A linked Local PC is needed for this action. Approve to enable local computer access or open Local PC Link settings.',
+      localAccess: { scope: 'local_pc', needsPairing: true, ...(folderPath ? { folderPath } : {}) },
+    });
+  }
+  if (/outside your shared local folders/i.test(msg)) {
+    return postLocalPermissionCard(scope, {
+      ok: false,
+      denialPrefix: msg,
+      permission: action === 'write_file' || action === 'drop_file' ? 'local_writes' : 'local_files',
+      title: action === 'write_file' || action === 'drop_file' ? 'Allow writing local PC folder' : 'Allow reading local PC folder',
+      reason: folderPath
+        ? `Allow access to "${folderPath}" on your linked Local PC.`
+        : 'Allow access to the requested local PC folder.',
+      localAccess: {
+        scope: 'local_pc',
+        ...(peerId ? { peerId } : {}),
+        ...(scope?.activeLocalPc?.deviceName ? { deviceName: scope.activeLocalPc.deviceName } : {}),
+        ...(folderPath ? { folderPath } : {}),
+      },
+    });
+  }
+  if (/Reading\/Searching\/Pulling local files is disabled|Reading local files is disabled|Searching local files is disabled|Pulling local files is disabled|allowReadFiles\s*=\s*false/i.test(msg)) {
+    return postLocalPermissionCard(scope, {
+      ok: false,
+      denialPrefix: msg,
+      permission: 'local_files',
+      reason: folderPath
+        ? `Allow reading files in "${folderPath}" on your linked Local PC.`
+        : 'Allow reading and searching files on your linked Local PC.',
+      localAccess: {
+        scope: 'local_pc',
+        ...(peerId ? { peerId } : {}),
+        ...(scope?.activeLocalPc?.deviceName ? { deviceName: scope.activeLocalPc.deviceName } : {}),
+        ...(folderPath ? { folderPath } : {}),
+      },
+    });
+  }
+  if (/Writing local files is disabled|allowWrites\s*=\s*false/i.test(msg)) {
+    return postLocalPermissionCard(scope, {
+      ok: false,
+      denialPrefix: msg,
+      permission: 'local_writes',
+      reason: folderPath
+        ? `Allow writing files inside "${folderPath}" on your linked Local PC.`
+        : 'Allow writing files on your linked Local PC.',
+      localAccess: {
+        scope: 'local_pc',
+        ...(peerId ? { peerId } : {}),
+        ...(scope?.activeLocalPc?.deviceName ? { deviceName: scope.activeLocalPc.deviceName } : {}),
+        ...(folderPath ? { folderPath } : {}),
+      },
+    });
+  }
+  if (/Running local commands is disabled|Opening URLs is disabled|allowCommands\s*=\s*false|allowOpenUrl\s*=\s*false/i.test(msg)) {
+    return postLocalPermissionCard(scope, {
+      ok: false,
+      denialPrefix: msg,
+      permission: 'local_commands',
+      reason: 'Allow running commands and opening apps/URLs on your linked Local PC.',
+      localAccess: {
+        scope: 'local_pc',
+        ...(peerId ? { peerId } : {}),
+        ...(scope?.activeLocalPc?.deviceName ? { deviceName: scope.activeLocalPc.deviceName } : {}),
+      },
+    });
+  }
+  if (/Screen,\s*mouse\s*&\s*keyboard control is disabled|allowScreenControl\s*=\s*false/i.test(msg)) {
+    return postLocalPermissionCard(scope, {
+      ok: false,
+      denialPrefix: msg,
+      permission: 'local_screen',
+      reason: 'Allow live screen, mouse, and keyboard control on your linked Local PC.',
+      localAccess: {
+        scope: 'local_pc',
+        ...(peerId ? { peerId } : {}),
+        ...(scope?.activeLocalPc?.deviceName ? { deviceName: scope.activeLocalPc.deviceName } : {}),
+      },
+    });
+  }
+  return undefined;
 }
 
 /**
@@ -638,7 +853,22 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
         profile: 'cowork',
         grants: perms,
       });
-      if (!decision.allowed) return { ok: false, output: decision.reason };
+      if (!decision.allowed) {
+        if ((tool === 'desktop_input' || tool === 'desktop_screenshot') && !scope?.isSubAgent) {
+          const card = postLocalPermissionCard(scope, {
+            ok: false,
+            denialPrefix: decision.reason,
+            permission: tool === 'desktop_input' && !perms.allowShell ? 'shell' : 'local_screen',
+            title: tool === 'desktop_input' && !perms.allowShell ? 'Allow local computer input & shell control' : undefined,
+            reason: tool === 'desktop_input'
+              ? 'Allow local computer input and shell actions so the teammate can click, type, and operate apps for this task.'
+              : 'Allow local computer screen access so the teammate can inspect the screen for this task.',
+            localAccess: defaultLocalAccessForPermission('local_screen', scope),
+          });
+          if (card) return card;
+        }
+        return { ok: false, output: decision.reason };
+      }
     }
     if (scope?.delegation && !scope.isSubAgent) {
       const target = String(params['path'] ?? params['file'] ?? params['filePath'] ?? '');
@@ -700,17 +930,37 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
       }
       const localReadActions = new Set<LocalLinkAction>(['status', 'list_files', 'read_file', 'search_files', 'pull_file']);
       const localWriteActions = new Set<LocalLinkAction>(['write_file', 'drop_file']);
-      if (localWriteActions.has(action)) {
-        if (!perms.allowWrites) return blocked(tool);
-      } else if (!localReadActions.has(action) && !perms.allowShell) {
-        return blocked(tool);
-      }
+      const requestedPath = String(params['path'] ?? params['file'] ?? params['filePath'] ?? params['cwd'] ?? '').trim();
+      const folderPath = folderSuggestionFromPath(requestedPath);
       const peer = typeof params['peer'] === 'string' && params['peer'].trim() ? params['peer'].trim() : undefined;
+      if (localWriteActions.has(action)) {
+        if (!perms.allowWrites) {
+          return postLocalPermissionCard(scope, {
+            ok: false,
+            denialPrefix: blocked(tool).output,
+            permission: 'local_writes',
+            reason: folderPath ? `Allow writing files inside "${folderPath}" on your Local PC.` : 'Allow writing files on your Local PC.',
+            localAccess: { scope: 'local_pc', ...(peer ? { peerId: peer } : {}), ...(folderPath ? { folderPath } : {}) },
+          }) ?? blocked(tool);
+        }
+      } else if (!localReadActions.has(action) && !perms.allowShell) {
+        return postLocalPermissionCard(scope, {
+          ok: false,
+          denialPrefix: blocked(tool).output,
+          permission: 'local_commands',
+          reason: `Allow running local PC action "${action}" on your Local PC.`,
+          localAccess: { scope: 'local_pc', ...(peer ? { peerId: peer } : {}) },
+        }) ?? blocked(tool);
+      }
       const res = await scope.localLink.request(action, params, {
         ...(peer ? { peer } : {}),
         fromAgent: scope.agent.name,
         signal: scope.signal,
       });
+      if (!res.ok) {
+        const card = maybePostLocalLinkDeniedCard(scope, action, res.error ?? res.output ?? '', params, peer);
+        if (card) return card;
+      }
       if (action === 'pull_file' && res.ok && typeof res.data?.['dataBase64'] === 'string') {
         const name = typeof res.data['name'] === 'string' && res.data['name'] ? res.data['name'] : 'local-file';
         const mime = typeof res.data['mime'] === 'string' ? res.data['mime'] : undefined;
@@ -808,16 +1058,6 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
         };
       }
 
-      if (scope?.agent.allowComputerSwitch === false) {
-        return {
-          ok: false,
-          output: 'Computer switching is disabled for this agent. Ask the user to enable "Switch between computers automatically" in Agent Profile.',
-        };
-      }
-      if (!['host', 'private', 'cloud', 'local_pc'].includes(targetRaw)) {
-        return { ok: false, output: 'switch_computer "target" must be one of: host, private, cloud, local_pc.' };
-      }
-      const target = targetRaw as CoworkComputerTargetKind;
       const connectionId = typeof params['connectionId'] === 'string' && params['connectionId'].trim()
         ? params['connectionId'].trim()
         : undefined;
@@ -828,6 +1068,23 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
         ? params['reason'].trim()
         : undefined;
 
+      if (scope?.agent.allowComputerSwitch === false) {
+        return postLocalPermissionCard(scope, {
+          ok: false,
+          denialPrefix: 'Computer switching is disabled for this agent.',
+          permission: 'computer_switch',
+          reason: reason || `Allow switching computers${targetRaw ? ` to ${targetRaw}` : ''} for this task.`,
+          localAccess: { scope: 'agent_host', ...(peer ? { peerId: peer } : {}) },
+        }) ?? {
+          ok: false,
+          output: 'Computer switching is not enabled for this agent yet. Call request_permission with permission: "computer_switch".',
+        };
+      }
+      if (!['host', 'private', 'cloud', 'local_pc'].includes(targetRaw)) {
+        return { ok: false, output: 'switch_computer "target" must be one of: host, private, cloud, local_pc.' };
+      }
+      const target = targetRaw as CoworkComputerTargetKind;
+
       if (scope?.computerSwitch) {
         const res = await scope.computerSwitch.switchTo({
           target,
@@ -835,7 +1092,37 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
           ...(peer ? { peer } : {}),
           ...(reason ? { reason } : {}),
         });
-        if (!res.ok) return { ok: false, output: res.output };
+        if (!res.ok) {
+          if (/Computer switching is disabled/i.test(res.output)) {
+            const card = postLocalPermissionCard(scope, {
+              ok: false,
+              denialPrefix: res.output,
+              permission: 'computer_switch',
+              reason: reason || `Allow switching computers to ${target}.`,
+              localAccess: { scope: 'agent_host' },
+            });
+            if (card) return card;
+          } else if (/No Local PC is linked yet/i.test(res.output)) {
+            const card = postLocalPermissionCard(scope, {
+              ok: false,
+              denialPrefix: res.output,
+              permission: 'local_computer',
+              title: 'Connect your Local PC',
+              reason: reason || 'Link your Local PC so the agent can access your local computer.',
+              localAccess: { scope: 'local_pc', needsPairing: true },
+            });
+            if (card) return card;
+          } else if (/requires shell access/i.test(res.output)) {
+            const card = postLocalPermissionCard(scope, {
+              ok: false,
+              denialPrefix: res.output,
+              permission: 'shell',
+              reason: reason || 'Allow shell access so the agent can operate this cloud computer.',
+            });
+            if (card) return card;
+          }
+          return { ok: false, output: res.output };
+        }
         if (res.agent) scope.agent = res.agent;
         if (res.active?.kind === 'local_pc' && res.active.peerId) {
           scope.activeLocalPc = {
@@ -908,16 +1195,33 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
           fromAgent: scope.agent.name,
           signal: scope.signal,
         });
+        if (!res.ok) {
+          const card = maybePostLocalLinkDeniedCard(scope, tool, res.error ?? res.output ?? '', forwarded, activePc.peerId);
+          if (card) return card;
+        }
         return { ok: res.ok, output: res.output ?? res.error ?? (res.ok ? 'Done.' : `${tool} failed on ${activePc.deviceName}.`) };
       }
       if (tool === 'write_file') {
-        if (!perms.allowWrites) return blocked(tool);
+        if (!perms.allowWrites) {
+          const fp = folderSuggestionFromPath(pcPath);
+          return postLocalPermissionCard(scope, {
+            ok: false,
+            denialPrefix: blocked(tool).output,
+            permission: 'local_writes',
+            reason: fp ? `Allow writing "${pcPath}" on ${activePc.deviceName}.` : `Allow writing files on ${activePc.deviceName}.`,
+            localAccess: { scope: 'local_pc', peerId: activePc.peerId, deviceName: activePc.deviceName, ...(fp ? { folderPath: fp } : {}) },
+          }) ?? blocked(tool);
+        }
         const forwarded = { ...params, ...(pcPath ? { path: pcPath } : {}) };
         const res = await scope.localLink.request('write_file', forwarded, {
           peer: activePc.peerId,
           fromAgent: scope.agent.name,
           signal: scope.signal,
         });
+        if (!res.ok) {
+          const card = maybePostLocalLinkDeniedCard(scope, 'write_file', res.error ?? res.output ?? '', forwarded, activePc.peerId);
+          if (card) return card;
+        }
         return { ok: res.ok, output: res.output ?? res.error ?? (res.ok ? 'Done.' : `write_file failed on ${activePc.deviceName}.`) };
       }
       if (tool === 'apply_edit') {
@@ -927,21 +1231,46 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
         };
       }
       if (tool === 'run_command') {
-        if (!perms.allowShell) return blocked(tool);
+        if (!perms.allowShell) {
+          return postLocalPermissionCard(scope, {
+            ok: false,
+            denialPrefix: blocked(tool).output,
+            permission: 'local_commands',
+            reason: `Allow running local commands on ${activePc.deviceName}.`,
+            localAccess: { scope: 'local_pc', peerId: activePc.peerId, deviceName: activePc.deviceName },
+          }) ?? blocked(tool);
+        }
         const res = await scope.localLink.request('run_command', params, {
           peer: activePc.peerId,
           fromAgent: scope.agent.name,
           signal: scope.signal,
         });
+        if (!res.ok) {
+          const card = maybePostLocalLinkDeniedCard(scope, 'run_command', res.error ?? res.output ?? '', params, activePc.peerId);
+          if (card) return card;
+        }
         return { ok: res.ok, output: res.output ?? res.error ?? (res.ok ? 'Done.' : `run_command failed on ${activePc.deviceName}.`) };
       }
       if (tool === 'share_file') {
-        if (!perms.allowWrites) return blocked(tool);
+        if (!perms.allowWrites) {
+          const fp = folderSuggestionFromPath(pcPath);
+          return postLocalPermissionCard(scope, {
+            ok: false,
+            denialPrefix: blocked(tool).output,
+            permission: 'local_writes',
+            reason: fp ? `Allow sharing "${pcPath}" from ${activePc.deviceName}.` : `Allow sharing files from ${activePc.deviceName}.`,
+            localAccess: { scope: 'local_pc', peerId: activePc.peerId, deviceName: activePc.deviceName, ...(fp ? { folderPath: fp } : {}) },
+          }) ?? blocked(tool);
+        }
         const res = await scope.localLink.request('pull_file', { path: pcPath }, {
           peer: activePc.peerId,
           fromAgent: scope.agent.name,
           signal: scope.signal,
         });
+        if (!res.ok) {
+          const card = maybePostLocalLinkDeniedCard(scope, 'pull_file', res.error ?? res.output ?? '', { path: pcPath }, activePc.peerId);
+          if (card) return card;
+        }
         if (res.ok && typeof res.data?.['dataBase64'] === 'string') {
           const name = typeof res.data['name'] === 'string' && res.data['name'] ? res.data['name'] : path.basename(pcPath) || 'local-file';
           const mime = typeof res.data['mime'] === 'string' ? res.data['mime'] : undefined;
@@ -966,15 +1295,27 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
       }
       if (tool === 'desktop_screenshot' || tool === 'desktop_input') {
         if (!ctx.hostDesktop?.supported) {
-          return {
+          return postLocalPermissionCard(scope, {
             ok: false,
-            output: `Screen control is unavailable or disabled on linked Local PC "${activePc.deviceName}". Ask the user to enable "Live screen, mouse & keyboard" in Settings -> Local PC Link.`,
+            denialPrefix: `Screen control is unavailable or disabled on linked Local PC "${activePc.deviceName}".`,
+            permission: 'local_screen',
+            reason: `Allow live screen, mouse, and keyboard control on "${activePc.deviceName}".`,
+            localAccess: { scope: 'local_pc', peerId: activePc.peerId, deviceName: activePc.deviceName },
+          }) ?? {
+            ok: false,
+            output: `Screen control is unavailable or disabled on linked Local PC "${activePc.deviceName}". Call request_permission (permission: "local_screen") to post an inline permission card.`,
           };
         }
         if (!ctx.hostDesktop.enabled) {
-          return {
+          return postLocalPermissionCard(scope, {
             ok: false,
-            output: 'Laptop computer control is turned off in Settings. Ask the user to enable "Allow agents to control my computer" in Settings.',
+            denialPrefix: 'Laptop computer control is turned off.',
+            permission: 'local_screen',
+            reason: 'Allow agents to view and control your local computer screen for this task.',
+            localAccess: { scope: 'host_desktop' },
+          }) ?? {
+            ok: false,
+            output: 'Laptop computer control is turned off. Call request_permission (permission: "local_screen") to post an inline permission card.',
           };
         }
         ctx.onComputerLocation?.('host');
@@ -1063,9 +1404,15 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
 
     const hostSupported = Boolean(ctx.hostDesktop?.supported && !scope?.isSubAgent && !scope?.agent.cloudConnectionId);
     if ((scope?.agent.useHostComputer || params['target'] === 'my_computer') && hostSupported && !ctx.hostDesktop?.enabled && (tool === 'desktop_screenshot' || tool === 'desktop_input')) {
-      return {
+      return postLocalPermissionCard(scope, {
         ok: false,
-        output: 'Laptop computer control is turned off in Settings. Ask the user to enable "Allow agents to control my computer" in Settings.',
+        denialPrefix: 'Laptop computer control is turned off.',
+        permission: 'local_screen',
+        reason: 'Allow agents to view and control your local computer screen and input for this task.',
+        localAccess: { scope: 'host_desktop' },
+      }) ?? {
+        ok: false,
+        output: 'Laptop computer control is turned off. Call request_permission (permission: "local_screen") to post an inline permission card.',
       };
     }
     const canUseNativeLaptop = Boolean(hostSupported && ctx.hostDesktop?.enabled);
@@ -1807,20 +2154,30 @@ async function coworkRequestCredential(ctx: ToolContext, scope: CoworkToolScope 
 
 function coworkRequestPermission(scope: CoworkToolScope | undefined, params: Record<string, unknown>): ToolResult {
   if (!scope?.conversationId) return { ok: false, output: 'request_permission requires a conversation.' };
-  const permission = String(params['permission'] ?? '').toLowerCase();
-  if (permission !== 'shell' && permission !== 'writes' && permission !== 'config' && permission !== 'host')
-    return { ok: false, output: 'permission must be shell, writes, config, or host.' };
+  const permissionRaw = String(params['permission'] ?? '').trim().toLowerCase() as CoworkPermissionKind;
+  if (!VALID_COWORK_PERMISSIONS.has(permissionRaw))
+    return {
+      ok: false,
+      output: 'permission must be one of: shell, writes, config, host, local_computer, local_screen, local_writes, local_commands, local_files, computer_switch.',
+    };
   try {
     const reason = String(params['reason'] ?? '').trim();
-    const request = scope.store.addRequest({
-      conversationId: scope.conversationId,
-      agentId: scope.agent.id,
-      kind: 'permission',
-      title: `Allow ${permission}`,
-      detail: reason,
-      permission,
+    const folderPath = typeof params['folderPath'] === 'string' && params['folderPath'].trim() ? params['folderPath'].trim() : undefined;
+    const peer = typeof params['peer'] === 'string' && params['peer'].trim() ? params['peer'].trim() : undefined;
+    const needsPairing =
+      (permissionRaw === 'local_files' || permissionRaw === 'local_writes' || permissionRaw === 'local_commands' || (permissionRaw === 'local_computer' && Boolean(peer || folderPath))) &&
+      scope.localLink &&
+      !scope.localLink.hasPairedPeer();
+    const localAccess = defaultLocalAccessForPermission(permissionRaw, scope, {
+      ...(folderPath ? { folderPath } : {}),
+      ...(peer ? { peer } : {}),
+      ...(needsPairing ? { needsPairing: true } : {}),
     });
-    return { ok: true, output: `Permission request ${request.id} posted. Stop working and wait for the user to approve or deny it.` };
+    return postLocalPermissionCard(scope, {
+      permission: permissionRaw,
+      reason,
+      ...(localAccess ? { localAccess } : {}),
+    }) ?? { ok: false, output: 'Permission request could not be posted.' };
   } catch (err) {
     return { ok: false, output: `request_permission failed: ${(err as Error).message}` };
   }

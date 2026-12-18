@@ -118,7 +118,7 @@ const schemas: Record<string, { fields: Fields; required?: string[] }> = {
   widget_manage: { fields: { action: text, id: text, title: text, kind: text, icon: text, data: object }, required: ['action'] },
   ask_user: { fields: { question: text, detail: text, options: strings, recommended: text }, required: ['question'] },
   request_credential: { fields: { prompt: text, provider: text, requestId: text, connectionId: text, baseUrl: text, label: text, validationPath: text, documentationUrl: text, auth: object }, required: ['prompt', 'provider'] },
-  request_permission: { fields: { permission: text, reason: text }, required: ['permission', 'reason'] },
+  request_permission: { fields: { permission: text, reason: text, folderPath: text, peer: text }, required: ['permission', 'reason'] },
   recommend: { fields: { title: text, reason: text, action: text }, required: ['title', 'reason', 'action'] },
   team_manage: {
     fields: {

@@ -212,6 +212,13 @@ export const VOICE_CSS = String.raw`
   .voice-phone[aria-pressed="true"] { color:var(--accent); }
   .voice-phone:focus-visible,.voice-bar button:focus-visible,.voice-stage button:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
   .voice-bar { position:fixed; z-index:150; bottom:90px; left:50%; transform:translateX(-50%); width:min(440px,calc(100vw - 32px)); display:flex; align-items:center; gap:10px; padding:10px 14px; border:1px solid var(--border2); border-radius:18px; background:var(--card); backdrop-filter:blur(18px); box-shadow:0 6px 24px #0000000b; color:var(--text); }
+  .voice-bar.voice-bar-inline {
+    position:relative; z-index:2; bottom:auto; left:auto; transform:none; width:100%; margin:0 0 8px 0;
+    border-radius:16px; border:1px solid color-mix(in srgb,var(--accent) 42%,var(--border2));
+    background:linear-gradient(120deg, color-mix(in srgb,var(--accent) 12%,var(--card)), var(--card) 58%, color-mix(in srgb,var(--accent) 8%,var(--card)));
+    box-shadow:0 8px 26px -14px color-mix(in srgb,var(--accent) 55%,transparent);
+    animation:voice-bar-enter .26s cubic-bezier(.22,1,.36,1);
+  }
   .voice-bar[hidden],.voice-stage[hidden] { display:none!important; }
   .voice-bar-info { min-width:0; flex:1; }
   .voice-bar-name { font-size:12px; font-weight:600; }
@@ -219,53 +226,120 @@ export const VOICE_CSS = String.raw`
   .voice-bar button { width:32px; height:32px; display:grid; place-items:center; border:0; background:transparent; color:var(--muted); border-radius:50%; cursor:pointer; }
   .voice-bar button:hover { background:var(--hover); }
   .voice-bar .voice-end,.voice-stage .voice-stage-end { color:var(--bad,#c84646); }
+  .cw-composer.voice-composer-active,
+  .composer.voice-composer-active {
+    position:relative;
+    transition:border-color .28s ease, box-shadow .28s ease, background .28s ease, min-height .28s cubic-bezier(.22,1,.36,1);
+  }
+  .cw-composer.voice-composer-active:not(.voice-composer-minimized),
+  .composer.voice-composer-active:not(.voice-composer-minimized) {
+    border-color:color-mix(in srgb,var(--accent) 55%,var(--border2));
+    box-shadow:
+      0 0 0 1px color-mix(in srgb,var(--accent) 32%,transparent),
+      0 12px 34px -16px color-mix(in srgb,var(--accent) 65%,transparent);
+    padding:0;
+    overflow:hidden;
+  }
+  .cw-composer.voice-composer-active[data-voice-phase="speaking"]:not(.voice-composer-minimized),
+  .composer.voice-composer-active[data-voice-phase="speaking"]:not(.voice-composer-minimized) {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb,var(--accent) calc(28% + var(--voice-amp, 0) * 48%),transparent),
+      0 14px 40px -14px color-mix(in srgb,var(--accent) 75%,transparent);
+  }
+  .cw-composer.voice-composer-active:not(.voice-composer-minimized) > :not(#gituVoiceStage),
+  .composer.voice-composer-active:not(.voice-composer-minimized) > :not(#gituVoiceStage) {
+    display:none!important;
+  }
   .voice-stage {
-    position:fixed; inset:0; z-index:160; display:flex; align-items:center; justify-content:center; padding:24px;
-    background:radial-gradient(circle at 50% 35%, color-mix(in srgb,var(--accent) 18%,transparent), transparent 62%), color-mix(in srgb,var(--bg) 82%,transparent);
-    backdrop-filter:blur(22px); color:var(--text);
+    position:fixed; left:50%; bottom:22px; transform:translateX(-50%); z-index:160;
+    width:min(540px,calc(100vw - 32px)); display:flex; align-items:center; justify-content:center;
+    color:var(--text); pointer-events:none;
   }
   .voice-stage-card {
-    position:relative; width:min(460px,100%); border:1px solid var(--border2); border-radius:28px;
-    background:color-mix(in srgb,var(--card) 90%,transparent); box-shadow:0 24px 64px -24px rgba(0,0,0,.45);
-    padding:24px 24px 22px; display:flex; flex-direction:column; align-items:center; text-align:center; gap:16px;
+    pointer-events:auto; position:relative; width:100%; border:1px solid color-mix(in srgb,var(--accent) 42%,var(--border2)); border-radius:22px;
+    background:color-mix(in srgb,var(--card) 94%,transparent); backdrop-filter:blur(20px);
+    box-shadow:0 18px 46px -20px color-mix(in srgb,var(--accent) 55%,rgba(0,0,0,.45));
+    padding:12px 16px; display:flex; align-items:center; gap:14px; overflow:hidden;
+    --voice-amp:0;
   }
-  .voice-stage-top { width:100%; display:flex; align-items:center; justify-content:flex-end; gap:10px; }
+  .voice-stage.voice-stage-inline {
+    position:relative; left:auto; bottom:auto; transform:none; z-index:1;
+    width:100%; pointer-events:auto; animation:voice-composer-morph .32s cubic-bezier(.22,1,.36,1);
+  }
+  .voice-stage.voice-stage-inline .voice-stage-card {
+    border:0; border-radius:inherit; box-shadow:none; background:transparent;
+    padding:10px 14px; min-height:74px;
+  }
+  .voice-stage-card::before {
+    content:''; position:absolute; inset:0; pointer-events:none; opacity:.55;
+    background:linear-gradient(110deg,
+      transparent 0%,
+      color-mix(in srgb,var(--accent) 16%,transparent) 35%,
+      color-mix(in srgb,var(--accent) 7%,transparent) 65%,
+      transparent 100%);
+    background-size:220% 100%;
+    animation:voice-shimmer 4.2s ease-in-out infinite;
+  }
+  .voice-stage[data-phase="speaking"] .voice-stage-card::before { opacity:.9; animation-duration:2.2s; }
+  .voice-stage[data-phase="thinking"] .voice-stage-card::before { opacity:.75; animation-duration:2.8s; }
   .voice-stage-orb-wrap {
-    position:relative; width:168px; height:168px; display:grid; place-items:center; margin:6px 0 2px;
+    position:relative; width:56px; height:56px; flex:none; display:grid; place-items:center;
     --voice-amp:0;
   }
   .voice-stage-orb-wrap::before {
-    content:''; position:absolute; inset:12%; border-radius:50%; pointer-events:none;
-    background:radial-gradient(circle, color-mix(in srgb,var(--accent) 30%,transparent), transparent 70%);
-    filter:blur(6px); opacity:calc(.32 + var(--voice-amp) * .4);
-    transition:opacity .12s ease;
+    content:''; position:absolute; inset:4%; border-radius:50%; pointer-events:none;
+    background:radial-gradient(circle, color-mix(in srgb,var(--accent) 42%,transparent), transparent 70%);
+    filter:blur(5px); opacity:calc(.35 + var(--voice-amp) * .55);
+    transform:scale(calc(0.96 + var(--voice-amp) * 0.24));
+    transition:opacity .1s ease, transform .1s ease;
   }
   .voice-stage-aura {
-    position:absolute; inset:-24px; width:calc(100% + 48px); height:calc(100% + 48px);
-    pointer-events:none; opacity:.92;
+    position:absolute; inset:-14px; width:calc(100% + 28px); height:calc(100% + 28px);
+    pointer-events:none; opacity:.94;
   }
-  .voice-stage[data-phase="thinking"] .voice-stage-aura { opacity:.8; }
-  .voice-stage[data-phase="speaking"] .voice-stage-avatar { animation:voice-talk-bob .55s ease-in-out infinite alternate; }
+  .voice-stage[data-phase="thinking"] .voice-stage-aura { opacity:.82; }
+  .voice-stage[data-phase="speaking"] .voice-stage-avatar { animation:voice-talk-bob .5s ease-in-out infinite alternate; }
   .voice-stage-avatar {
-    position:relative; z-index:1; width:44px; height:44px; border-radius:14px; display:grid; place-items:center;
-    background:var(--card2); border:1px solid var(--border2); overflow:hidden;
-    box-shadow:0 8px 18px -10px rgba(0,0,0,.35);
-    transform:scale(calc(1 + var(--voice-amp) * 0.08)); transition:transform .08s ease-out;
+    position:relative; z-index:1; width:40px; height:40px; border-radius:14px; display:grid; place-items:center;
+    background:var(--card2); border:1px solid color-mix(in srgb,var(--accent) 40%,var(--border2)); overflow:hidden;
+    box-shadow:0 6px 16px -8px color-mix(in srgb,var(--accent) 60%,rgba(0,0,0,.35));
+    transform:scale(calc(1 + var(--voice-amp) * 0.1)); transition:transform .08s ease-out;
   }
-  .voice-stage-character { width:38px; height:38px; }
+  .voice-stage-character { width:34px; height:34px; }
+  .voice-stage-main { position:relative; z-index:1; flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; text-align:left; }
+  .voice-stage-heading { display:flex; align-items:center; gap:8px; min-width:0; }
+  .voice-stage-name { font-size:13px; font-weight:600; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .voice-stage-state { font-size:11.5px; font-weight:600; color:var(--accent); white-space:nowrap; }
+  .voice-stage-glow {
+    height:3px; width:100%; max-width:220px; border-radius:99px; overflow:hidden;
+    background:color-mix(in srgb,var(--border2) 65%,transparent); position:relative;
+  }
+  .voice-stage-glow > i {
+    display:block; height:100%; width:calc(28% + var(--voice-amp, 0) * 72%);
+    border-radius:99px; background:linear-gradient(90deg, color-mix(in srgb,var(--accent) 60%,var(--text)), var(--accent));
+    transition:width .09s ease-out;
+  }
+  .voice-stage[data-phase="connecting"] .voice-stage-glow > i,
+  .voice-stage[data-phase="thinking"] .voice-stage-glow > i {
+    width:46%;
+    animation:voice-scan 1.3s ease-in-out infinite alternate;
+  }
   .voice-stage-caption {
-    width:100%; min-height:44px; max-height:110px; overflow-y:auto; padding:10px 14px; border-radius:14px;
-    background:var(--bg); border:1px solid var(--border); font-size:13px; line-height:1.5; color:var(--text);
+    width:100%; max-height:44px; overflow-y:auto; font-size:12.5px; line-height:1.4; color:var(--muted);
   }
-  .voice-stage-actions { display:flex; align-items:center; justify-content:center; gap:12px; padding-top:4px; }
+  .voice-stage-actions { position:relative; z-index:1; display:flex; align-items:center; gap:6px; flex:none; }
   .voice-stage-btn {
-    width:46px; height:46px; border-radius:50%; border:1px solid var(--border2); background:var(--card2);
-    color:var(--text); display:grid; place-items:center; cursor:pointer; transition:background .15s,transform .12s;
+    width:36px; height:36px; border-radius:50%; border:1px solid var(--border2); background:var(--card2);
+    color:var(--text); display:grid; place-items:center; cursor:pointer; transition:background .15s,transform .12s,border-color .15s;
   }
-  .voice-stage-btn:hover { background:var(--hover); }
+  .voice-stage-btn:hover { background:var(--hover); border-color:var(--border-strong); }
   .voice-stage-btn[aria-pressed="true"] { background:var(--accent-soft); color:var(--accent); border-color:var(--border-strong); }
-  .voice-stage-end { background:rgba(200,70,70,.12); border-color:rgba(200,70,70,.35); }
-  @keyframes voice-talk-bob { 0% { transform:translateY(0) scale(1); } 100% { transform:translateY(-3px) scale(1.03); } }
+  .voice-stage-end { background:rgba(200,70,70,.14); border-color:rgba(200,70,70,.38); }
+  @keyframes voice-talk-bob { 0% { transform:translateY(0) scale(1); } 100% { transform:translateY(-2.5px) scale(1.04); } }
+  @keyframes voice-shimmer { 0% { background-position:120% 0; } 50% { background-position:-20% 0; } 100% { background-position:120% 0; } }
+  @keyframes voice-scan { 0% { transform:translateX(-20%); } 100% { transform:translateX(135%); } }
+  @keyframes voice-composer-morph { 0% { opacity:0; transform:translateY(6px) scale(.98); } 100% { opacity:1; transform:translateY(0) scale(1); } }
+  @keyframes voice-bar-enter { 0% { opacity:0; transform:translateY(4px); } 100% { opacity:1; transform:translateY(0); } }
   .voice-setup { width:min(440px,calc(100vw - 32px)); max-height:85dvh; overflow:auto; border:1px solid var(--border); border-radius:20px; padding:24px; color:var(--text); background:var(--card); }
   .voice-setup::backdrop { background:#0004; backdrop-filter:blur(4px); }
   .voice-setup h2 { font-size:20px; margin:8px 0; } .voice-setup p { color:var(--muted); font-size:13px; line-height:1.6; }
@@ -278,10 +352,13 @@ export const VOICE_CSS = String.raw`
   .live-chat-exchange small { display:block; color:var(--muted); font-size:11px; margin-bottom:3px; }
   @media (max-width:720px) {
     .voice-bar { bottom:86px; gap:8px; padding:9px 12px; }
-    .voice-stage-card { padding:20px 16px; border-radius:22px; }
-    .voice-stage-aura { inset:-14px; width:calc(100% + 28px); height:calc(100% + 28px); }
+    .voice-stage-card { padding:10px 12px; border-radius:18px; gap:10px; }
+    .voice-stage.voice-stage-inline .voice-stage-card { padding:8px 10px; }
+    .voice-stage-orb-wrap { width:46px; height:46px; }
+    .voice-stage-avatar { width:34px; height:34px; }
+    .voice-stage-aura { inset:-10px; width:calc(100% + 20px); height:calc(100% + 20px); }
   }
-  @media (prefers-reduced-motion:reduce) { .voice-stage * { animation:none!important; transition:none!important; } .voice-phone,.voice-bar button { transition:none; } }
+  @media (prefers-reduced-motion:reduce) { .voice-stage *, .voice-bar, .cw-composer.voice-composer-active, .composer.voice-composer-active { animation:none!important; transition:none!important; } .voice-phone,.voice-bar button { transition:none; } }
 `;
 
 export const VOICE_JS = String.raw`
@@ -291,9 +368,10 @@ export const VOICE_JS = String.raw`
   var VOICE_END=VOICE_SVG+'<path d="M3 15v-4c5-5 13-5 18 0v4l-5-1v-3a14 14 0 0 0-8 0v3z"/></svg>';
   var VOICE_EXPAND=VOICE_SVG+'<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
   var VOICE_MINIMIZE=VOICE_SVG+'<path d="M6 9l6 6 6-6"/></svg>';
+  var VOICE_KEYBOARD=VOICE_SVG+'<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M9 13h6"/></svg>';
   var VOICE_AURA_VS='attribute vec3 aVertexPosition;void main(void){gl_Position=vec4(aVertexPosition,1.0);}';
   var VOICE_AURA_FS_SHADER=${JSON.stringify(VOICE_AURA_FS)};
-  var voiceState={ generation:0, room:null, callId:null, target:null, starting:false, mic:null, muted:false, sdk:null, readyTimer:null, workerReady:false, replyError:null, phase:'idle', stageMinimized:false, caption:'', transcript:[], audioCtx:null, meterRaf:0, micAnalyser:null, agentAnalyser:null, aura:null };
+  var voiceState={ generation:0, room:null, callId:null, target:null, starting:false, mic:null, muted:false, sdk:null, readyTimer:null, workerReady:false, replyError:null, phase:'idle', stageMinimized:false, caption:'', transcript:[], audioCtx:null, meterRaf:0, micAnalyser:null, agentAnalyser:null, aura:null, dockedComposer:null };
   function voicePhoneButton(id) { return '<button type="button" class="voice-phone" id="'+id+'" aria-label="Call this agent" title="Talk live" aria-pressed="false">'+VOICE_PHONE+'</button>'; }
   function voiceUpdateButtons() { document.querySelectorAll('.voice-phone').forEach(function(button){var target=voiceState.target,cw=S.cw,selected=Boolean(voiceState.callId&&target&&(button.id==='mainVoiceCall'?target.kind==='main'&&(target.runId||'home')===S.active:target.kind==='cowork'&&cw&&target.conversationId===cw.active&&(target.threadId||null)===(cw.threadId||null)));button.setAttribute('aria-pressed',String(selected));}); }
   function voiceAvatarMarkup(target) {
@@ -304,12 +382,64 @@ export const VOICE_JS = String.raw`
     if(typeof characterHtml==='function')return characterHtml('orb','#60a5fa','voice-stage-character');
     return VOICE_PHONE;
   }
+  function voiceFindComposer() {
+    if(!document||typeof document.querySelector!=='function')return null;
+    if(S&&S.active==='cowork')return document.querySelector('.cw-composer')||document.querySelector('.composer');
+    return document.querySelector('.composer')||document.querySelector('.cw-composer');
+  }
+  function voiceClearComposerDock(composer) {
+    if(!composer)return;
+    if(composer.classList){composer.classList.remove('voice-composer-active');composer.classList.remove('voice-composer-minimized');}
+    if(composer.dataset)delete composer.dataset.voicePhase;
+    if(composer.style&&typeof composer.style.removeProperty==='function')composer.style.removeProperty('--voice-amp');
+  }
+  function voiceSyncComposerDock() {
+    var stage=$('gituVoiceStage'),bar=$('gituVoiceBar');
+    var composer=voiceFindComposer();
+    if(voiceState.dockedComposer&&voiceState.dockedComposer!==composer){
+      voiceClearComposerDock(voiceState.dockedComposer);
+      voiceState.dockedComposer=null;
+    }
+    var hasCall=Boolean(stage||bar);
+    var failed=Boolean(bar&&bar.dataset&&bar.dataset.phase==='failed');
+    if(!hasCall||!composer){
+      if(voiceState.dockedComposer){voiceClearComposerDock(voiceState.dockedComposer);voiceState.dockedComposer=null;}
+      if(stage){
+        if(stage.classList)stage.classList.remove('voice-stage-inline');
+        if(document&&document.body&&stage.parentNode&&stage.parentNode!==document.body&&typeof document.body.appendChild==='function')document.body.appendChild(stage);
+      }
+      if(bar){
+        if(bar.classList)bar.classList.remove('voice-bar-inline');
+        if(document&&document.body&&bar.parentNode&&bar.parentNode!==document.body&&typeof document.body.appendChild==='function')document.body.appendChild(bar);
+      }
+      return;
+    }
+    voiceState.dockedComposer=composer;
+    if(stage){
+      if(stage.classList)stage.classList.add('voice-stage-inline');
+      if(stage.parentNode!==composer&&typeof composer.appendChild==='function')composer.appendChild(stage);
+    }
+    if(bar){
+      var wrap=(typeof composer.closest==='function'&&(composer.closest('.cw-composer-wrap')||composer.closest('.home-composer-wrap')))||composer.parentNode;
+      if(wrap&&typeof wrap.insertBefore==='function'){
+        if(bar.classList)bar.classList.add('voice-bar-inline');
+        if(bar.parentNode!==wrap||bar.nextSibling!==composer)wrap.insertBefore(bar,composer);
+      }
+    }
+    if(composer.classList){
+      composer.classList.add('voice-composer-active');
+      if(voiceState.stageMinimized||failed)composer.classList.add('voice-composer-minimized');
+      else composer.classList.remove('voice-composer-minimized');
+    }
+    if(composer.dataset)composer.dataset.voicePhase=String(voiceState.phase||'connecting');
+  }
   function voiceSyncStageVisibility() {
     var stage=$('gituVoiceStage'),bar=$('gituVoiceBar');
     var failed=bar&&bar.dataset&&bar.dataset.phase==='failed';
     if(stage)stage.hidden=Boolean(voiceState.stageMinimized||failed);
     if(bar&&stage)bar.hidden=Boolean(!voiceState.stageMinimized&&!failed);
     else if(bar)bar.hidden=false;
+    voiceSyncComposerDock();
   }
   function voiceStopMeters() {
     if(voiceState.meterRaf&&typeof cancelAnimationFrame==='function')cancelAnimationFrame(voiceState.meterRaf);
@@ -346,6 +476,8 @@ export const VOICE_JS = String.raw`
         level=0.35+0.35*Math.abs(Math.sin(Date.now()/180));
       }
       if(wrap&&wrap.style&&typeof wrap.style.setProperty==='function')wrap.style.setProperty('--voice-amp',level.toFixed(3));
+      if(voiceState.dockedComposer&&voiceState.dockedComposer.style&&typeof voiceState.dockedComposer.style.setProperty==='function')voiceState.dockedComposer.style.setProperty('--voice-amp',level.toFixed(3));
+      var card=$('voiceStageCard');if(card&&card.style&&typeof card.style.setProperty==='function')card.style.setProperty('--voice-amp',level.toFixed(3));
       voiceAuraVolume(level);
       voiceState.meterRaf=requestAnimationFrame(tick);
     }
@@ -574,9 +706,10 @@ export const VOICE_JS = String.raw`
     }
     var stage=$('gituVoiceStage');
     if(!stage){
-      stage=document.createElement('section');stage.className='voice-stage';stage.id='gituVoiceStage';stage.setAttribute('role','dialog');stage.setAttribute('aria-label','Live voice visualizer');
-      stage.innerHTML='<div class="voice-stage-card"><div class="voice-stage-top"><button type="button" id="voiceStageMin" class="voice-stage-btn" title="Minimize to bar" aria-label="Minimize visualizer">'+VOICE_MINIMIZE+'</button></div><div class="voice-stage-orb-wrap" id="voiceStageOrbWrap"><canvas class="voice-stage-aura" id="voiceStageAura" aria-hidden="true"></canvas><div class="voice-stage-avatar" id="voiceStageAvatar"></div></div><div class="voice-stage-caption" id="voiceStageCaption" aria-live="polite"></div><div class="voice-stage-actions"><button type="button" id="voiceStageAudio" class="voice-stage-btn" title="Enable audio" aria-label="Enable audio" hidden>'+VOICE_PHONE+'</button><button type="button" id="voiceStageMute" class="voice-stage-btn" title="Mute microphone" aria-label="Mute microphone" aria-pressed="false">'+VOICE_MIC+'</button><button type="button" id="voiceStageEnd" class="voice-stage-btn voice-stage-end" title="End call — work continues" aria-label="End call">'+VOICE_END+'</button></div></div>';
+      stage=document.createElement('section');stage.className='voice-stage';stage.id='gituVoiceStage';stage.setAttribute('role','region');stage.setAttribute('aria-label','Live voice composer');
+      stage.innerHTML='<div class="voice-stage-card" id="voiceStageCard"><div class="voice-stage-orb-wrap" id="voiceStageOrbWrap"><canvas class="voice-stage-aura" id="voiceStageAura" aria-hidden="true"></canvas><div class="voice-stage-avatar" id="voiceStageAvatar"></div></div><div class="voice-stage-main"><div class="voice-stage-heading"><span class="voice-stage-name" id="voiceStageName"></span><span class="voice-stage-state" id="voiceStageState" role="status" aria-live="polite"></span></div><div class="voice-stage-glow" aria-hidden="true"><i></i></div><div class="voice-stage-caption" id="voiceStageCaption" aria-live="polite"></div></div><div class="voice-stage-actions"><button type="button" id="voiceStageMin" class="voice-stage-btn" title="Type while talking" aria-label="Switch to typing">'+VOICE_KEYBOARD+'</button><button type="button" id="voiceStageAudio" class="voice-stage-btn" title="Enable audio" aria-label="Enable audio" hidden>'+VOICE_PHONE+'</button><button type="button" id="voiceStageMute" class="voice-stage-btn" title="Mute microphone" aria-label="Mute microphone" aria-pressed="false">'+VOICE_MIC+'</button><button type="button" id="voiceStageEnd" class="voice-stage-btn voice-stage-end" title="End call — work continues" aria-label="End call">'+VOICE_END+'</button></div></div>';
       document.body.appendChild(stage);
+      voiceSyncComposerDock();
       voiceAuraStart();
       if($('voiceStageMin'))$('voiceStageMin').onclick=function(){voiceState.stageMinimized=true;voiceSyncStageVisibility();};
       if($('voiceStageEnd'))$('voiceStageEnd').onclick=function(){voiceEnd();};
@@ -584,6 +717,7 @@ export const VOICE_JS = String.raw`
       if($('voiceStageMute')&&$('voiceMute'))$('voiceStageMute').onclick=$('voiceMute').onclick;
     }
     $('voiceName').textContent=name;$('voiceMute').hidden=false;
+    if($('voiceStageName'))$('voiceStageName').textContent=name;
     if($('voiceStageAvatar'))$('voiceStageAvatar').innerHTML=voiceAvatarMarkup(voiceState.target);
     voiceSetPhase(phase);
     voiceSetCaption(voiceState.caption);
@@ -597,6 +731,8 @@ export const VOICE_JS = String.raw`
     if(bar){if(bar.dataset)bar.dataset.phase=phase;$('voicePhase').textContent=label;$('voicePhase').title=label;}
     var stage=$('gituVoiceStage');
     if(stage&&stage.dataset)stage.dataset.phase=phase;
+    if($('voiceStageState'))$('voiceStageState').textContent=label;
+    if(voiceState.dockedComposer&&voiceState.dockedComposer.dataset)voiceState.dockedComposer.dataset.voicePhase=String(phase||'');
     if(!voiceState.caption&&$('voiceStageCaption'))voiceSetCaption('');
     voiceSyncStageVisibility();
   }
@@ -605,9 +741,11 @@ export const VOICE_JS = String.raw`
     ++voiceState.generation;var room=voiceState.room,id=voiceState.callId,mic=voiceState.mic;
     clearTimeout(voiceState.readyTimer);voiceState.readyTimer=null;voiceState.workerReady=false;
     voiceStopMeters();
+    if(voiceState.dockedComposer){voiceClearComposerDock(voiceState.dockedComposer);voiceState.dockedComposer=null;}
     voiceState.room=null;voiceState.callId=null;voiceState.mic=null;voiceState.target=null;voiceState.starting=false;voiceState.muted=false;voiceState.replyError=null;voiceState.phase='idle';voiceState.caption='';voiceState.transcript=[];voiceState.stageMinimized=false;
     var bar=$('gituVoiceBar');if(bar)bar.remove();
     var stage=$('gituVoiceStage');if(stage&&typeof stage.remove==='function')stage.remove();
+    voiceSyncComposerDock();
     voiceUpdateButtons();
     if(mic)mic.stop();if(room)await room.disconnect().catch(function(){});
     if(id)document.querySelectorAll('[data-gitu-voice-audio="'+id+'"]').forEach(function(audio){audio.remove();});
@@ -719,6 +857,6 @@ export const VOICE_JS = String.raw`
     }catch(e){if(generation===voiceState.generation){await voiceEnd();var message=e.name==='NotAllowedError'?'Allow microphone access to start a call.':e.message;voiceShowBar('Live voice',message);$('gituVoiceBar').dataset.phase='failed';if($('gituVoiceBar'))$('gituVoiceBar').hidden=false;if($('gituVoiceStage'))$('gituVoiceStage').hidden=true;$('voiceMute').hidden=true;var retry=document.createElement('button');retry.type='button';retry.id='voiceRetry';retry.title='Retry call';retry.setAttribute('aria-label','Retry call');retry.innerHTML=VOICE_SVG+'<path d="M3 11a9 9 0 1 1 3 7M3 4v7h7"/></svg>';retry.onclick=function(){voiceEnd().then(function(){startGituVoice(target);});};$('gituVoiceBar').appendChild(retry);toast(message,true);}}
     finally{if(generation===voiceState.generation)voiceState.starting=false;}
   }
-  function bindGituVoice() {var button=$('mainVoiceCall');if(!button)return;button.onclick=function(){var model=(S.sel.model||'').split('::');startGituVoice({kind:'main',runId:S.active==='home'?undefined:S.active,provider:model[0],model:model[1],projectPath:effectiveProjectPath()||undefined});};voiceUpdateButtons();}
+  function bindGituVoice() {var button=$('mainVoiceCall');if(button)button.onclick=function(){var model=(S.sel.model||'').split('::');startGituVoice({kind:'main',runId:S.active==='home'?undefined:S.active,provider:model[0],model:model[1],projectPath:effectiveProjectPath()||undefined});};voiceUpdateButtons();voiceSyncComposerDock();}
   window.addEventListener('pagehide',function(){if(voiceState.callId)navigator.sendBeacon('/api/voice/calls/'+encodeURIComponent(voiceState.callId)+'/end',new Blob(['{}'],{type:'application/json'}));});
 `;

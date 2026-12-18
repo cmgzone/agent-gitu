@@ -239,6 +239,8 @@ fun InChatComputerPanel(
     onLaunchApp: (app: String) -> Unit,
     onServerBrowserControl: (action: String) -> Unit,
     onHostDesktopAction: ((action: String) -> Unit)? = null,
+    teachingActive: Boolean = false,
+    onToggleTeach: ((cancel: Boolean) -> Unit)? = null,
     onExpandFullscreen: () -> Unit,
     onClose: (() -> Unit)? = null,
     screenHeight: Dp = 320.dp,
@@ -719,6 +721,25 @@ fun InChatComputerPanel(
                                 enabled = !busy,
                                 onClick = { onAction("sleep") },
                             )
+                            if (onToggleTeach != null) {
+                                ComputerActionChip(
+                                    label = if (teachingActive) "Stop & learn" else "Teach me",
+                                    icon = Icons.Default.School,
+                                    highlighted = teachingActive,
+                                    accent = agentAccent,
+                                    enabled = !busy,
+                                    onClick = { onToggleTeach(false) },
+                                )
+                                if (teachingActive) {
+                                    ComputerActionChip(
+                                        label = "Cancel teach",
+                                        icon = Icons.Default.Close,
+                                        danger = true,
+                                        enabled = !busy,
+                                        onClick = { onToggleTeach(true) },
+                                    )
+                                }
+                            }
                         } else if (!isStarting) {
                             ComputerActionChip(
                                 label = if (isSleeping) "Wake desktop" else "Start desktop",

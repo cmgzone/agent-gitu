@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -184,6 +184,13 @@ export interface WorkspaceSettings {
   maxFileBytes?: number | null;
   /** User-defined project marker filenames or basename globs for future stacks/tools. */
   customProjectMarkers?: CustomProjectMarkerRule[];
+  /** Existing local folders explicitly added as Coding projects outside `projectsDir()`. */
+  registeredProjects?: RegisteredProjectEntry[];
+}
+
+export interface RegisteredProjectEntry {
+  path: string;
+  name?: string;
 }
 
 export interface CustomProjectMarkerRule {
@@ -386,6 +393,7 @@ export function loadWorkspaceSettings(): WorkspaceSettings {
   const coworkLearning = sanitizeCoworkLearning(data['coworkLearning']);
   const autonomy = sanitizeAutonomy(data['autonomy']);
   const hostDesktop = sanitizeHostDesktop(data['hostDesktop']);
+  const registeredProjects = sanitizeRegisteredProjects(data['registeredProjects']);
   const maxFileBytes =
     data['maxFileBytes'] === null
       ? null
@@ -401,8 +409,34 @@ export function loadWorkspaceSettings(): WorkspaceSettings {
     ...(coworkLearning ? { coworkLearning } : {}),
     ...(autonomy ? { autonomy } : {}),
     ...(hostDesktop ? { hostDesktop } : {}),
+    ...(registeredProjects?.length ? { registeredProjects } : {}),
     ...(maxFileBytes !== undefined ? { maxFileBytes } : {}),
   };
+}
+
+function projectPathKey(p: string): string {
+  const normalized = path.resolve(p).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function sanitizeRegisteredProjects(value: unknown): RegisteredProjectEntry[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const out: RegisteredProjectEntry[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Record<string, unknown>;
+    const rawPath = typeof raw['path'] === 'string' ? raw['path'].trim() : '';
+    if (!rawPath || !path.isAbsolute(rawPath) || rawPath.includes('\0') || isDriveRoot(rawPath)) continue;
+    const resolved = path.resolve(rawPath);
+    const key = projectPathKey(resolved);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const rawName = typeof raw['name'] === 'string' ? raw['name'].replace(/[\r\n\t\0]/g, ' ').trim().slice(0, 120) : '';
+    out.push(rawName ? { path: resolved, name: rawName } : { path: resolved });
+    if (out.length >= 200) break;
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 export function updateWorkspaceSettings(patch: Partial<WorkspaceSettings>): WorkspaceSettings {
@@ -441,6 +475,11 @@ export function updateWorkspaceSettings(patch: Partial<WorkspaceSettings>): Work
     const hostDesktop = sanitizeHostDesktop(patch.hostDesktop);
     if (hostDesktop) merged.hostDesktop = hostDesktop;
     else delete merged.hostDesktop;
+  }
+  if ('registeredProjects' in patch) {
+    const registeredProjects = sanitizeRegisteredProjects(patch.registeredProjects ?? []);
+    if (registeredProjects && registeredProjects.length > 0) merged.registeredProjects = registeredProjects;
+    else delete merged.registeredProjects;
   }
   if ('maxFileBytes' in patch) {
     if (patch.maxFileBytes === undefined) delete merged.maxFileBytes;
@@ -510,13 +549,81 @@ export function createProject(name: string): { path: string; name: string } {
   return { path: dir, name: path.basename(dir) };
 }
 
-/** Managed projects include newly created folders that have no sessions yet. */
-export function listProjects(): { path: string; name: string }[] {
+/** Register an existing local folder as a Coding project without copying or mutating files. */
+export function registerProjectFolder(folderPath: string, name?: string): { path: string; name: string; external?: boolean } {
+  const trimmed = String(folderPath ?? '').trim();
+  if (!trimmed || trimmed.includes('\0')) throw new Error('A local folder path is required.');
+  if (!path.isAbsolute(trimmed)) throw new Error('Choose an absolute local folder path.');
+  let resolved: string;
+  try {
+    resolved = realpathSync(trimmed);
+  } catch {
+    throw new Error(`Folder does not exist: ${trimmed}`);
+  }
+  let isDir = false;
+  try {
+    isDir = statSync(resolved).isDirectory();
+  } catch {
+    isDir = false;
+  }
+  if (!isDir) throw new Error(`Not a folder: ${resolved}`);
+  if (isDriveRoot(resolved)) throw new Error('Choose a project folder inside a drive rather than a drive root.');
+
   const base = projectsDir();
-  return readdirSync(base, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
-    .map((entry) => ({ path: path.join(base, entry.name), name: entry.name }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const resolvedKey = projectPathKey(resolved);
+  const baseKey = projectPathKey(base);
+  const isManaged = resolvedKey.startsWith(`${baseKey}${path.sep.toLowerCase()}`) || resolvedKey.startsWith(`${baseKey}/`);
+  const cleanName = typeof name === 'string' ? name.replace(/[\r\n\t\0]/g, ' ').trim().slice(0, 120) : '';
+  const displayName = cleanName || path.basename(resolved) || resolved;
+
+  if (!isManaged) {
+    const current = loadWorkspaceSettings().registeredProjects ?? [];
+    const filtered = current.filter((entry) => projectPathKey(entry.path) !== resolvedKey);
+    filtered.push(cleanName ? { path: resolved, name: cleanName } : { path: resolved });
+    updateWorkspaceSettings({ registeredProjects: filtered });
+    return { path: resolved, name: displayName, external: true };
+  }
+  return { path: resolved, name: path.basename(resolved) };
+}
+
+/** Remove an external local folder registration without deleting any files on disk. */
+export function unregisterProjectFolder(folderPath: string): boolean {
+  const trimmed = String(folderPath ?? '').trim();
+  if (!trimmed) return false;
+  const targetKey = projectPathKey(trimmed);
+  const current = loadWorkspaceSettings().registeredProjects ?? [];
+  const next = current.filter((entry) => projectPathKey(entry.path) !== targetKey);
+  if (next.length === current.length) return false;
+  updateWorkspaceSettings({ registeredProjects: next });
+  return true;
+}
+
+/** Managed projects plus any user-added external local folders that still exist on disk. */
+export function listProjects(): Array<{ path: string; name: string; external?: boolean }> {
+  const base = projectsDir();
+  const out: Array<{ path: string; name: string; external?: boolean }> = [];
+  const seen = new Set<string>();
+
+  for (const entry of readdirSync(base, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const full = path.join(base, entry.name);
+    seen.add(projectPathKey(full));
+    out.push({ path: full, name: entry.name });
+  }
+
+  for (const reg of loadWorkspaceSettings().registeredProjects ?? []) {
+    const key = projectPathKey(reg.path);
+    if (seen.has(key)) continue;
+    try {
+      if (!existsSync(reg.path) || !statSync(reg.path).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    seen.add(key);
+    out.push({ path: reg.path, name: reg.name || path.basename(reg.path) || reg.path, external: true });
+  }
+
+  return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /** @deprecated Use GituHome. Kept for extensions compiled against Hermes. */

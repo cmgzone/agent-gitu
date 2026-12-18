@@ -2,12 +2,14 @@ package dev.agentgitu.mobile.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -185,10 +187,89 @@ fun DesktopScreen(
                             onLaunchApp = { app -> vm.launchComputerApp(selectedAgent.id, app) },
                             onServerBrowserControl = { action -> vm.performServerBrowserControl(selectedAgent.id, action) },
                             onHostDesktopAction = { action -> vm.performHostDesktopAction(action, agentId = selectedAgent.id) },
+                            teachingActive = state.teachingAgentId == selectedAgent.id,
+                            onToggleTeach = { cancel -> vm.toggleTeacherMode(selectedAgent.id, cancel) },
                             onExpandFullscreen = { vm.openLiveDesktop(selectedAgent.id, selectedAgent.name) },
                             screenHeight = 360.dp,
                             modifier = Modifier.animateItem(),
                         )
+                    }
+                }
+
+                // Laptop Agent Talk & Window Scope Console
+                if (state.hostDesktopStatus?.supported == true || state.hostDesktopSettings.supported) {
+                    item(key = "host_desktop_console") {
+                        var talkText by remember { mutableStateOf("") }
+                        StitchCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("Host Laptop Controls", style = MaterialTheme.typography.titleSmall, color = s.onSurface)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "Full screen",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (state.hostDesktopStatus?.scopeMode != "window") s.primary else s.onSurfaceVariant,
+                                            modifier = Modifier.clickable { vm.setHostDesktopScope("screen") },
+                                        )
+                                        Text(
+                                            text = "Refresh windows",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = s.primary,
+                                            modifier = Modifier.clickable { vm.refreshHostDesktopWindows() },
+                                        )
+                                    }
+                                }
+                                if (state.hostDesktopWindows.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        state.hostDesktopWindows.take(12).forEach { win ->
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = s.surfaceContainerLow,
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .clickable { vm.setHostDesktopScope("window", win.hwnd) },
+                                            ) {
+                                                Text(
+                                                    text = win.title.ifBlank { win.app ?: "Window" }.take(28),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = s.onSurface,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Bottom,
+                                ) {
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        StitchInputField(
+                                            value = talkText,
+                                            onValueChange = { talkText = it },
+                                            label = "Tell laptop agent what to do",
+                                            placeholder = "Open Chrome and check my calendar…",
+                                        )
+                                    }
+                                    StitchPrimaryButton(
+                                        text = "Send",
+                                        enabled = talkText.isNotBlank() && !state.hostDesktopBusy,
+                                        onClick = {
+                                            vm.talkHostDesktop(talkText, selectedAgent?.id)
+                                            talkText = ""
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 

@@ -66,6 +66,13 @@ fun SettingsScreen(
     var showLocalLinkDialog by remember { mutableStateOf(false) }
     var showSpendDialog by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.settingsFocusSection) {
+        if (state.settingsFocusSection == "local_link") {
+            showLocalLinkDialog = true
+            vm.clearSettingsFocusSection()
+        }
+    }
     var hasNotifPerm by remember { mutableStateOf(GituLiveActivityNotifier.hasNotificationPermission(context)) }
     var pendingPermAction by remember { mutableStateOf<String?>(null) } // "push" | "live"
     var showSystemSettingsHint by remember { mutableStateOf(false) }
@@ -539,77 +546,25 @@ fun SettingsScreen(
                 }
             }
 
+            DesktopWorkspaceParitySection(state = state, vm = vm)
+
             Spacer(Modifier.height(12.dp))
         }
     }
 
     if (showChiefDialog) {
-        AlertDialog(
-            onDismissRequest = { showChiefDialog = false },
-            containerColor = s.surfaceContainerLowest,
-            title = { Text("Chief of Staff Authority", color = s.onSurface) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (state.chiefSettings.presets.isEmpty()) {
-                        Text("Current policy: ${state.chiefSettings.settings.preset}", color = s.onSurfaceVariant)
-                    } else {
-                        state.chiefSettings.presets.forEach { preset ->
-                            val active = state.chiefSettings.settings.preset == preset.id
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(if (active) s.surfaceContainer else s.surfaceContainerLow)
-                                    .clickable {
-                                        vm.updateChiefPreset(preset.id)
-                                        showChiefDialog = false
-                                    }
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(preset.label, style = MaterialTheme.typography.titleSmall, color = s.onSurface)
-                                    Text(preset.description, style = MaterialTheme.typography.bodySmall, color = s.onSurfaceVariant)
-                                }
-                                if (active) StitchBadge(text = "Active", tone = BadgeTone.PRIMARY)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showChiefDialog = false }) { Text("Close", color = s.primary) } },
+        ChiefAuthorityFullDialog(
+            state = state,
+            vm = vm,
+            onDismiss = { showChiefDialog = false },
         )
     }
 
     if (showLocalLinkDialog) {
-        AlertDialog(
-            onDismissRequest = { showLocalLinkDialog = false },
-            containerColor = s.surfaceContainerLowest,
-            title = { Text("Local PC Link", color = s.onSurface) },
-            text = {
-                val peers = state.localLinkStatus?.hub?.peers.orEmpty()
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (peers.isEmpty()) {
-                        Text("No local PCs paired yet. Pair a computer in desktop Settings → Local PC Link.", color = s.onSurfaceVariant)
-                    } else {
-                        peers.forEach { peer ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(peer.deviceName, color = s.onSurface, style = MaterialTheme.typography.bodyMedium)
-                                StitchBadge(
-                                    text = if (peer.online) "Online" else "Offline",
-                                    tone = if (peer.online) BadgeTone.SUCCESS else BadgeTone.NEUTRAL,
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showLocalLinkDialog = false }) { Text("Close", color = s.primary) } },
+        LocalPcLinkFullDialog(
+            state = state,
+            vm = vm,
+            onDismiss = { showLocalLinkDialog = false },
         )
     }
 

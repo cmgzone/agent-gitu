@@ -175,7 +175,7 @@ import { UniversalCapabilityRegistry } from '../connections/runtime/universal-re
 import type { ModelContextAttachment } from '../context/model-context.js';
 import type { CompletionReport, ProjectIdentity, ProjectLock, RiskTier, ToolResult } from '../types.js';
 import { nowIso, sha256, shortId } from '../util.js';
-import { createProject, ensureGituHome, gituHomeRoot, isDriveRoot, listProjects, loadWorkspaceSettings, projectsDir, resolveHostDesktopSettings, sanitizeCustomProviders, setWorkspaceFileLimit, updateWorkspaceSettings, workspaceFileLimit } from '../workspace/home.js';
+import { createProject, ensureGituHome, gituHomeRoot, isDriveRoot, listProjects, loadWorkspaceSettings, projectsDir, registerProjectFolder, resolveHostDesktopSettings, sanitizeCustomProviders, setWorkspaceFileLimit, unregisterProjectFolder, updateWorkspaceSettings, workspaceFileLimit } from '../workspace/home.js';
 import { INBOX_HTML, UI_HTML } from './ui.js';
 import { credentialChatInput } from './credential-chat.js';
 import { coworkActivityView } from './cowork-activity.js';
@@ -2343,6 +2343,12 @@ export class GituServer {
         const isComputer = Boolean(
           request.desktopHandoff ||
           request.permission === 'host' ||
+          request.permission === 'local_computer' ||
+          request.permission === 'local_screen' ||
+          request.permission === 'local_writes' ||
+          request.permission === 'local_commands' ||
+          request.permission === 'local_files' ||
+          request.permission === 'computer_switch' ||
           /control over (the )?computer|return (desktop |computer )?control|take (desktop |computer )?control|computer control|desktop handoff/i.test(`${request.title} ${request.detail}`)
         );
         const title = isComputer ? `${teammateName} needs control over computer` : `${teammateName} needs input`;
@@ -6323,14 +6329,7 @@ export class GituServer {
     if (this.hostDesktop.status().handoffRequestId === request.id && !/^cancel/i.test(response ?? '')) this.hostDesktop.resume();
     const agent = store.getAgent(request.agentId);
     if (resolved.status === 'approved' && agent && request.permission) {
-      const patch = request.permission === 'shell' ? { allowShell: true }
-        : request.permission === 'writes' ? { allowWrites: true }
-          : request.permission === 'config' ? { allowConfig: true }
-            : { useHostComputer: true };
-      store.saveAgent({ ...agent, ...patch });
-      const context = this.coworkTools.get(this.coworkRuntimeKey(agent.id));
-      context?.mcp?.killAll();
-      this.coworkTools.delete(this.coworkRuntimeKey(agent.id));
+      this.applyApprovedCoworkPermission(store, request, agent);
     }
     const answer = response || status;
     store.appendMessage(request.conversationId, { role: 'system', via: 'web', text: `${request.kind === 'permission' ? 'Permission' : request.kind === 'question' ? 'Question' : 'Recommendation'} ${status}: ${answer}.` });
@@ -6340,6 +6339,69 @@ export class GituServer {
       store.addFollowUp({ conversationId: request.conversationId, agentId: request.agentId, note: instruction, dueAt: new Date().toISOString() });
     }
     return { ok: true, statusCode: 200, request: resolved, agent: agent ? store.getAgent(agent.id) : undefined, answer, status };
+  }
+
+  private applyApprovedCoworkPermission(
+    store: CoworkStore,
+    request: CoworkRequest,
+    agent: NonNullable<ReturnType<CoworkStore['getAgent']>>,
+  ): void {
+    const perm = request.permission;
+    if (!perm) return;
+    const localAccess = request.localAccess;
+    const peerId = localAccess?.peerId;
+    const folderPath = localAccess?.folderPath;
+
+    const patch: Partial<CoworkAgent> = {};
+    if (perm === 'shell') {
+      patch.allowShell = true;
+    } else if (perm === 'writes') {
+      patch.allowWrites = true;
+    } else if (perm === 'config') {
+      patch.allowConfig = true;
+    } else if (perm === 'computer_switch') {
+      patch.allowComputerSwitch = true;
+    } else if (perm === 'local_writes') {
+      patch.allowWrites = true;
+    } else if (perm === 'local_commands') {
+      patch.allowShell = true;
+    } else {
+      patch.useHostComputer = true;
+    }
+
+    if (perm === 'host' || perm === 'local_computer' || perm === 'local_screen') {
+      const currentHd = resolveHostDesktopSettings(loadWorkspaceSettings().hostDesktop);
+      if (!currentHd.enabled) {
+        updateWorkspaceSettings({ hostDesktop: { ...currentHd, enabled: true } });
+        this.hostDesktop.setEnabled(true);
+      }
+    }
+
+    if (
+      (perm === 'host' ||
+        perm === 'local_computer' ||
+        perm === 'local_screen' ||
+        perm === 'local_writes' ||
+        perm === 'local_commands' ||
+        perm === 'local_files') &&
+      this.localLinkHub.hasOnlinePeer()
+    ) {
+      const policyPatch: Record<string, unknown> =
+        perm === 'local_screen'
+          ? { allowScreenControl: true }
+          : perm === 'local_writes'
+            ? { allowWrites: true, allowReadFiles: true }
+            : perm === 'local_commands'
+              ? { allowCommands: true, allowOpenUrl: true }
+              : { allowReadFiles: true };
+      const updated = this.localLinkHub.updatePeerPolicy(peerId, policyPatch, folderPath);
+      if (updated.ok) this.publishComputers();
+    }
+
+    store.saveAgent({ ...agent, ...patch });
+    const context = this.coworkTools.get(this.coworkRuntimeKey(agent.id));
+    context?.mcp?.killAll();
+    this.coworkTools.delete(this.coworkRuntimeKey(agent.id));
   }
 
   /**
@@ -7796,6 +7858,19 @@ export class GituServer {
         this.sendJson(res, 200, {
           ok: result.ok,
           removed: result.removed,
+          hub: this.localLinkHub.status(),
+        });
+        return true;
+      }
+
+      const peerPolicyMatch = path.match(/^\/api\/local-link\/peers\/([\w-]+)\/policy$/);
+      if (peerPolicyMatch && method === 'PATCH') {
+        const body = await this.readBody(req, 16_384);
+        const addFolder = typeof body['addFolder'] === 'string' && body['addFolder'].trim() ? body['addFolder'].trim() : undefined;
+        const result = this.localLinkHub.updatePeerPolicy(decodeURIComponent(peerPolicyMatch[1]!), body, addFolder);
+        if (result.ok) this.publishComputers();
+        this.sendJson(res, result.ok ? 200 : 400, {
+          ...result,
           hub: this.localLinkHub.status(),
         });
         return true;
@@ -9515,14 +9590,7 @@ export class GituServer {
       if (resolved && handoffComputer.status().handoff?.requestId === request.id && !/^cancel/i.test(response ?? '')) handoffComputer.setControl('shared');
       const agent = store.getAgent(request.agentId);
       if (resolved?.status === 'approved' && agent && request.permission) {
-        const patch = request.permission === 'shell' ? { allowShell: true }
-          : request.permission === 'writes' ? { allowWrites: true }
-            : request.permission === 'config' ? { allowConfig: true }
-              : { useHostComputer: true };
-        store.saveAgent({ ...agent, ...patch });
-        const context = this.coworkTools.get(this.coworkRuntimeKey(agent.id));
-        context?.mcp?.killAll();
-        this.coworkTools.delete(this.coworkRuntimeKey(agent.id));
+        this.applyApprovedCoworkPermission(store, request, agent);
       }
       store.appendMessage(request.conversationId, { role: 'system', via: 'web', text: `${request.kind === 'permission' ? 'Permission' : request.kind === 'question' ? 'Question' : request.kind === 'credential' ? 'Credential' : 'Recommendation'} ${status}: ${answer}.` });
       this.publishCowork(request.conversationId);
@@ -11915,7 +11983,11 @@ export class GituServer {
     if (method === 'POST' && path === '/api/projects') {
       const body = await this.readBody(req);
       try {
-        const created = createProject(String(body['name'] ?? ''));
+        const localPath = typeof body['path'] === 'string' ? body['path'].trim() : '';
+        const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
+        const created = localPath
+          ? registerProjectFolder(localPath, name || undefined)
+          : createProject(name);
         this.sendJson(res, 200, created);
       } catch (err) {
         this.sendJson(res, 400, { error: (err as Error).message });
@@ -11956,6 +12028,7 @@ export class GituServer {
         }
       }
       const removed = this.db().deleteSessionsForProject({ path: projectPath, name });
+      if (projectPath) unregisterProjectFolder(projectPath);
       if (deleteFiles && projectPath) {
         try {
           rmSync(projectPath, { recursive: true, force: true });

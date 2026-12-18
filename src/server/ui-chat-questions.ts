@@ -223,7 +223,7 @@ export const CHAT_QUESTION_JS = String.raw`
   function chatQuestionHtml(request,owner,scope,opts){
     var presentation=cardRequestPresentation(request),state=chatQuestionState(owner,scope,request.id),closed=request.status!=='open'||state.answered,answer=state.answered?state.response:request.response,
       inputId='question-'+encodeURIComponent(scope)+'-'+encodeURIComponent(request.id),errorId=inputId+'-error',hintId=inputId+'-hint',pending=state.pending?' disabled':'';
-    var isComputer=Boolean(request.desktopHandoff||request.permission==='host'||/control over (the )?computer|return (desktop |computer )?control|take (desktop |computer )?control|computer control|desktop handoff/i.test(String(request.title||'')+' '+String(request.detail||'')));
+    var isComputer=Boolean(request.desktopHandoff||request.permission==='host'||request.permission==='local_computer'||request.permission==='local_screen'||request.permission==='local_writes'||request.permission==='local_commands'||request.permission==='local_files'||request.permission==='computer_switch'||/control over (the )?computer|return (desktop |computer )?control|take (desktop |computer )?control|computer control|desktop handoff/i.test(String(request.title||'')+' '+String(request.detail||'')));
     var isApproval=!isComputer&&presentation.kind==='approval';
     var isPlan=!isComputer&&presentation.kind==='plan_review';
     var isDelegated=Boolean(request.delegatedGate);

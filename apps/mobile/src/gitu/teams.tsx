@@ -483,11 +483,31 @@ function TeamRequestCard({
   perform: (work: () => Promise<unknown>) => Promise<void>;
 }) {
   const [answer, setAnswer] = useState('');
+  const localPerms = new Set(['host', 'local_computer', 'local_screen', 'local_writes', 'local_commands', 'local_files', 'computer_switch']);
+  const isLocalPermission = request.kind === 'permission' && (Boolean(request.localAccess) || (request.permission ? localPerms.has(request.permission) : false));
+  const localAccess = request.localAccess;
   return (
     <Card style={{ backgroundColor: colors.orange }}>
-      <Text style={s.label}>{agentName} needs you</Text>
+      <Text style={s.label}>{isLocalPermission ? 'Local computer permission' : `${agentName} needs you`}</Text>
       <Text style={[s.heading, { marginTop: 8 }]}>{request.title}</Text>
       <Text style={[s.muted, { marginVertical: 10 }]}>{request.detail}</Text>
+      {isLocalPermission && localAccess ? (
+        <View style={{ marginBottom: 10, gap: 4 }}>
+          <Text style={s.muted}>
+            {localAccess.deviceName
+              ? `PC: ${localAccess.deviceName}`
+              : localAccess.scope === 'local_pc'
+                ? 'Target: Linked Local PC'
+                : localAccess.scope === 'agent_host'
+                  ? 'Target: Agent computer mode'
+                  : 'Target: Host computer'}
+          </Text>
+          {localAccess.folderPath ? <Text style={s.muted}>Folder: {localAccess.folderPath}</Text> : null}
+          {localAccess.needsPairing ? (
+            <Text style={s.muted}>Pair your Local PC in Settings → Local PC Link if no machine is linked yet.</Text>
+          ) : null}
+        </View>
+      ) : null}
       {request.kind === 'credential' ? (
         <Text style={s.muted}>Open this conversation in desktop Cowork to provide the connection securely, then return here.</Text>
       ) : request.kind === 'question' ? (

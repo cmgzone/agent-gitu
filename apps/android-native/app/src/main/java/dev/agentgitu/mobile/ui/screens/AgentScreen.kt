@@ -1,5 +1,15 @@
 package dev.agentgitu.mobile.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,6 +45,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.agentgitu.mobile.data.model.*
 import dev.agentgitu.mobile.ui.components.*
 import dev.agentgitu.mobile.ui.theme.LocalStitchPalette
@@ -84,6 +95,7 @@ fun AgentScreen(
 ) {
     val s = LocalStitchPalette.current
     val clipboard = LocalClipboardManager.current
+    val voiceState by vm.voiceState.collectAsStateWithLifecycle()
     var sidebarOpen by remember { mutableStateOf(false) }
     var codingMode by remember { mutableStateOf("agent") } // "agent" | "chat"
     var effort by remember { mutableStateOf("high") }
@@ -93,6 +105,9 @@ fun AgentScreen(
     var showCheckpoints by remember { mutableStateOf(false) }
     var showCreateProjectDialog by remember { mutableStateOf(false) }
     var showTagFolderDialog by remember { mutableStateOf(false) }
+    var showRunFoldersDialog by remember { mutableStateOf(false) }
+    var projectToDelete by remember { mutableStateOf<Project?>(null) }
+    var runToDelete by remember { mutableStateOf<Run?>(null) }
     var showModelPicker by remember { mutableStateOf(false) }
     var fullViewBubbleText by remember { mutableStateOf<Pair<String, String>?>(null) }
 
@@ -1219,6 +1234,13 @@ fun AgentScreen(
                     selected = codingMode == "chat",
                     onClick = { codingMode = "chat" },
                 )
+                CodingFloatingPill(
+                    label = if (state.codingPermissions.access == "auto") "Access: Auto" else "Access: Ask",
+                    selected = state.codingPermissions.access == "auto",
+                    onClick = {
+                        vm.updateCodingPermissions(if (state.codingPermissions.access == "auto") "ask" else "auto")
+                    },
+                )
                 state.gitStatus?.takeIf { it.isRepo }?.let { git ->
                     val changes = git.changed.size + git.modified.size + git.untracked.size
                     CodingFloatingPill(
@@ -1228,6 +1250,11 @@ fun AgentScreen(
                     )
                 }
                 if (activeRun != null) {
+                    CodingFloatingPill(
+                        label = "Folders (${activeRun.taggedFolders.size})",
+                        selected = activeRun.taggedFolders.isNotEmpty(),
+                        onClick = { showRunFoldersDialog = true },
+                    )
                     CodingFloatingPill(
                         label = "+ New",
                         selected = false,
@@ -1333,7 +1360,13 @@ fun AgentScreen(
                     color = s.surfaceContainerLowest.copy(alpha = 0.92f),
                     border = BorderStroke(1.dp, s.outlineVariant),
                     shadowElevation = 2.dp,
-                    modifier = Modifier.clickable { vm.startCodingVoiceCall() },
+                    modifier = Modifier.clickable {
+                        if (voiceState.active && voiceState.minimized) {
+                            vm.setVoiceMinimized(false)
+                        } else {
+                            vm.startCodingVoiceCall()
+                        }
+                    },
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
@@ -1362,72 +1395,107 @@ fun AgentScreen(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = s.surfaceContainerLowest.copy(alpha = 0.95f),
-                    border = BorderStroke(1.dp, s.outlineVariant),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
+            AnimatedVisibility(visible = voiceState.active && voiceState.minimized) {
+                InlineVoiceActiveRibbon(
+                    voiceState = voiceState,
+                    onExpand = { vm.setVoiceMinimized(false) },
+                    onToggleMute = { vm.toggleVoiceMute() },
+                    onEndCall = { vm.endVoiceCall() },
+                )
+            }
+
+            AnimatedContent(
+                targetState = voiceState.active && !voiceState.minimized,
+                transitionSpec = {
+                    (fadeIn(tween(240)) + expandVertically(
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
+                        expandFrom = Alignment.Bottom,
+                    )) togetherWith (fadeOut(tween(180)) + shrinkVertically(
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        shrinkTowards = Alignment.Bottom,
+                    ))
+                },
+                label = "codingVoiceComposerMorph",
+            ) { voiceInlineActive ->
+                if (voiceInlineActive) {
+                    AnimatedInlineVoiceComposer(
+                        voiceState = voiceState,
+                        onToggleMute = { vm.toggleVoiceMute() },
+                        onToggleSpeaker = { vm.toggleVoiceSpeaker() },
+                        onSwitchToTyping = { vm.setVoiceMinimized(true) },
+                        onEndCall = { vm.endVoiceCall() },
+                        onRetry = { vm.retryVoiceCall() },
+                        onOpenByokSetup = { vm.openLiveKitByokSetup() },
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (composer.isEmpty()) {
-                            Text(
-                                text = if (activeRun?.isRunning == true) "Steer run or follow up…" else "What should we build or fix?",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = s.onSurfaceVariant,
+                        Surface(
+                            shape = CircleShape,
+                            color = s.surfaceContainerLowest.copy(alpha = 0.95f),
+                            border = BorderStroke(1.dp, s.outlineVariant),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                            ) {
+                                if (composer.isEmpty()) {
+                                    Text(
+                                        text = if (activeRun?.isRunning == true) "Steer run or follow up…" else "What should we build or fix?",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = s.onSurfaceVariant,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = composer,
+                                    onValueChange = { composer = it },
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(color = s.onSurface),
+                                    cursorBrush = SolidColor(s.primary),
+                                    maxLines = 4,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                        // Dynamic Send ↔ Stop button: Stop while working & empty, Send as soon as user starts typing!
+                        val showStop = activeRun?.isRunning == true && composer.isBlank()
+                        Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
+                            StitchCircleIconButton(
+                                icon = if (showStop) Icons.Default.Stop else Icons.Default.ArrowUpward,
+                                contentDescription = if (showStop) "Stop run" else "Send",
+                                primary = !showStop && composer.isNotBlank() && !state.startingRun,
+                                outlined = !showStop && (composer.isBlank() || state.startingRun),
+                                danger = showStop,
+                                size = 38.dp,
+                                onClick = {
+                                    if (showStop && activeRun != null) {
+                                        vm.stopRun(activeRun.runId)
+                                    } else if (!state.startingRun) {
+                                        val text = composer.trim()
+                                        if (text.isNotEmpty()) {
+                                            if (activeRun != null && activeRun.isRunning) {
+                                                vm.sendRunMessage(activeRun.runId, text)
+                                            } else {
+                                                vm.startRun(
+                                                    goal = text,
+                                                    mode = codingMode,
+                                                    provider = state.modelsCatalog.effectiveProvider,
+                                                    model = state.modelsCatalog.effectiveModel,
+                                                    effort = effort,
+                                                )
+                                            }
+                                            composer = ""
+                                        }
+                                    }
+                                },
                             )
                         }
-                        BasicTextField(
-                            value = composer,
-                            onValueChange = { composer = it },
-                            textStyle = MaterialTheme.typography.bodySmall.copy(color = s.onSurface),
-                            cursorBrush = SolidColor(s.primary),
-                            maxLines = 4,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                     }
-                }
-                // Dynamic Send ↔ Stop button: Stop while working & empty, Send as soon as user starts typing!
-                val showStop = activeRun?.isRunning == true && composer.isBlank()
-                Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
-                    StitchCircleIconButton(
-                        icon = if (showStop) Icons.Default.Stop else Icons.Default.ArrowUpward,
-                        contentDescription = if (showStop) "Stop run" else "Send",
-                        primary = !showStop && composer.isNotBlank() && !state.startingRun,
-                        outlined = !showStop && (composer.isBlank() || state.startingRun),
-                        danger = showStop,
-                        size = 38.dp,
-                        onClick = {
-                            if (showStop && activeRun != null) {
-                                vm.stopRun(activeRun.runId)
-                            } else if (!state.startingRun) {
-                                val text = composer.trim()
-                                if (text.isNotEmpty()) {
-                                    if (activeRun != null && activeRun.isRunning) {
-                                        vm.sendRunMessage(activeRun.runId, text)
-                                    } else {
-                                        vm.startRun(
-                                            goal = text,
-                                            mode = codingMode,
-                                            provider = state.modelsCatalog.effectiveProvider,
-                                            model = state.modelsCatalog.effectiveModel,
-                                            effort = effort,
-                                        )
-                                    }
-                                    composer = ""
-                                }
-                            }
-                        },
-                    )
                 }
             }
         }
@@ -1488,27 +1556,43 @@ fun AgentScreen(
                             }
                             SidebarTile(Icons.Default.Schedule, "Cron", Modifier.weight(1f)) {
                                 sidebarOpen = false
-                                vm.selectTab(MainTab.SETTINGS)
+                                vm.openSchedules()
                             }
                         }
                     }
 
-                    // Projects selector + Create Project
+                    // Projects selector + Add / Remove Project
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Projects (${state.projects.size})", style = MaterialTheme.typography.labelMedium, color = s.onSurfaceVariant)
-                        Text(
-                            text = "+ Create project",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = s.primary,
-                            modifier = Modifier.clickable {
-                                sidebarOpen = false
-                                showCreateProjectDialog = true
-                            },
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (selectedProject != null) {
+                                Text(
+                                    text = "Remove",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = s.error,
+                                    modifier = Modifier.clickable {
+                                        sidebarOpen = false
+                                        projectToDelete = selectedProject
+                                    },
+                                )
+                            }
+                            Text(
+                                text = "+ Add project",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = s.primary,
+                                modifier = Modifier.clickable {
+                                    sidebarOpen = false
+                                    showCreateProjectDialog = true
+                                },
+                            )
+                        }
                     }
                     if (state.projects.isNotEmpty()) {
                         Row(
@@ -1517,13 +1601,23 @@ fun AgentScreen(
                         ) {
                             state.projects.forEach { proj ->
                                 val sel = proj.path == state.selectedProjectPath
-                                Box(
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier
                                         .clip(CircleShape)
                                         .background(if (sel) s.primary else s.surfaceContainerLow)
                                         .clickable { vm.selectProject(proj.path) }
                                         .padding(horizontal = 10.dp, vertical = 5.dp),
                                 ) {
+                                    if (proj.external) {
+                                        Icon(
+                                            Icons.Default.FolderOpen,
+                                            contentDescription = "Local folder",
+                                            tint = if (sel) s.onPrimary else s.primary,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
                                     Text(proj.name, style = MaterialTheme.typography.labelSmall, color = if (sel) s.onPrimary else s.onSurface)
                                 }
                             }
@@ -1559,7 +1653,7 @@ fun AgentScreen(
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(projectRuns, key = { "sb_${it.runId}" }) { run ->
                             val isSel = run.runId == activeRun?.runId
-                            Column(
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
@@ -1569,22 +1663,36 @@ fun AgentScreen(
                                         vm.openRun(run.runId)
                                         sidebarOpen = false
                                     }
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = run.goal.ifBlank { "Untitled session" },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (isSel) s.onSecondaryContainer else s.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${run.status.replaceFirstChar { it.uppercase() }} • ${run.project ?: "workspace"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = s.onSurfaceVariant,
-                                    maxLines = 1,
-                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = run.goal.ifBlank { "Untitled session" },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isSel) s.onSecondaryContainer else s.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${run.status.replaceFirstChar { it.uppercase() }} • ${run.project ?: "workspace"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = s.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { runToDelete = run },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.DeleteOutline,
+                                        contentDescription = "Delete session",
+                                        tint = s.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1640,30 +1748,59 @@ fun AgentScreen(
     }
 
     if (showCreateProjectDialog) {
-        var projName by remember { mutableStateOf("") }
+        AddProjectDialog(
+            browseState = state.browseState,
+            browseLoading = state.browseLoading,
+            onBrowse = { vm.loadBrowseDirectory(it) },
+            onRegisterLocalFolder = { path, name -> vm.registerLocalProjectFolder(path, name) },
+            onCreateNewProject = { name -> vm.createProject(name) },
+            onDismiss = { showCreateProjectDialog = false },
+        )
+    }
+
+    val deletingProject = projectToDelete
+    if (deletingProject != null) {
+        DeleteProjectDialog(
+            project = deletingProject,
+            onDelete = { deleteFiles -> vm.deleteProject(deletingProject, deleteFiles) },
+            onDismiss = { projectToDelete = null },
+        )
+    }
+
+    val deletingRun = runToDelete
+    if (deletingRun != null) {
         AlertDialog(
-            onDismissRequest = { showCreateProjectDialog = false },
+            onDismissRequest = { runToDelete = null },
             containerColor = s.surfaceContainerLowest,
-            title = { Text("Create project", color = s.onSurface) },
+            title = { Text("Delete coding session?", color = s.onSurface) },
             text = {
-                StitchInputField(
-                    value = projName,
-                    onValueChange = { projName = it },
-                    label = "Project name",
-                    placeholder = "my-mobile-app",
-                    mono = true,
+                Text(
+                    text = deletingRun.goal.ifBlank { "This session" }.take(120),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = s.onSurfaceVariant,
                 )
             },
             confirmButton = {
-                TextButton(
-                    enabled = projName.isNotBlank(),
-                    onClick = {
-                        vm.createProject(projName)
-                        showCreateProjectDialog = false
-                    },
-                ) { Text("Create", color = s.primary) }
+                TextButton(onClick = {
+                    vm.deleteRun(deletingRun.runId)
+                    runToDelete = null
+                }) { Text("Delete", color = s.error) }
             },
-            dismissButton = { TextButton(onClick = { showCreateProjectDialog = false }) { Text("Cancel", color = s.onSurfaceVariant) } },
+            dismissButton = { TextButton(onClick = { runToDelete = null }) { Text("Cancel", color = s.onSurfaceVariant) } },
+        )
+    }
+
+    if (showRunFoldersDialog && activeRun != null) {
+        RunFoldersDialog(
+            taggedFolders = activeRun.taggedFolders,
+            writableFolders = activeRun.writableFolders,
+            browseState = state.browseState,
+            browseLoading = state.browseLoading,
+            onBrowse = { vm.loadBrowseDirectory(it) },
+            onAddFolder = { vm.addRunFolder(activeRun.runId, it) },
+            onSetWritable = { path, writable -> vm.setRunFolderWritable(activeRun.runId, path, writable) },
+            onRemoveFolder = { vm.removeRunFolder(activeRun.runId, it) },
+            onDismiss = { showRunFoldersDialog = false },
         )
     }
 

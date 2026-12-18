@@ -64,6 +64,7 @@ fun StitchTeamRequestCard(
     onOpenAuthUrl: (String) -> Unit,
     onManageApps: (agentId: String) -> Unit,
     onOpenComputer: (agentId: String, agentName: String) -> Unit = { _, _ -> },
+    onOpenLocalLinkSettings: () -> Unit = {},
     onSubmitCredential: (
         requestId: String,
         label: String,
@@ -900,11 +901,13 @@ fun StitchTeamRequestCard(
     val accentBarColor = when {
         settled && isChiefResolved -> agentAccent.copy(alpha = 0.7f)
         settled -> s.outlineVariant
+        presentation.isLocalPermission -> s.primary
         presentation.kind == "approval" || presentation.kind == "plan_review" || request.kind == "permission" -> s.tertiary
         presentation.isComputer -> s.primary
         else -> agentAccent
     }
     val cardKindLabel = when {
+        presentation.isLocalPermission -> presentation.label
         request.kind == "permission" -> "Permission request"
         request.kind == "recommendation" -> "Recommendation"
         else -> presentation.label
@@ -972,6 +975,7 @@ fun StitchTeamRequestCard(
                     ) {
                         Icon(
                             imageVector = when {
+                                presentation.isLocalPermission -> Icons.Default.Computer
                                 presentation.isComputer -> Icons.Default.DesktopWindows
                                 presentation.kind == "approval" || request.kind == "permission" -> Icons.Default.VerifiedUser
                                 presentation.kind == "plan_review" -> Icons.Default.Description
@@ -1011,6 +1015,60 @@ fun StitchTeamRequestCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = s.onSurfaceVariant,
                     )
+                }
+
+                // Local computer / Local PC metadata chips (device & shared folder)
+                val localMeta = request.localAccess
+                if (presentation.isLocalPermission && localMeta != null) {
+                    val scopeLabel = when {
+                        !localMeta.deviceName.isNullOrBlank() -> "PC: ${localMeta.deviceName}"
+                        localMeta.scope == "local_pc" -> "Linked Local PC"
+                        localMeta.scope == "agent_host" -> "Agent computer mode"
+                        else -> "Host computer"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = s.primary.copy(alpha = 0.12f),
+                        ) {
+                            Text(
+                                text = scopeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = s.primary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                        if (!localMeta.folderPath.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = s.surfaceContainerLow,
+                                border = BorderStroke(1.dp, s.outlineVariant),
+                            ) {
+                                Text(
+                                    text = localMeta.folderPath,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = s.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (!settled && (localMeta.needsPairing || localMeta.scope == "local_pc")) {
+                        StitchSecondaryButton(
+                            text = if (localMeta.needsPairing) "Open Local PC Link setup" else "Open Local PC Link",
+                            icon = Icons.Default.Devices,
+                            outlined = true,
+                            onClick = onOpenLocalLinkSettings,
+                        )
+                    }
                 }
 
                 // Collapsible Technical details (never dumps raw code/JSON inline)

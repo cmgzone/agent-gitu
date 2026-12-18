@@ -57,13 +57,29 @@ data class AutonomySettings(
 
 @Serializable
 data class BrowseResponse(
+    val path: String = "",
+    val parent: String = "",
     val dirs: List<String> = emptyList(),
+    val isProject: Boolean = false,
+    val atRoot: Boolean = false,
 )
 
 @Serializable
 data class Project(
     val name: String,
     val path: String,
+    val external: Boolean = false,
+)
+
+@Serializable
+data class ProjectsResponse(
+    val projects: List<Project> = emptyList(),
+)
+
+@Serializable
+data class RunFoldersResponse(
+    val folders: List<String> = emptyList(),
+    val writableFolders: List<String> = emptyList(),
 )
 
 @Serializable
@@ -223,6 +239,8 @@ data class Run(
     val usage: RunUsage? = null,
     val report: RunReport? = null,
     val files: List<RunFile> = emptyList(),
+    val taggedFolders: List<String> = emptyList(),
+    val writableFolders: List<String> = emptyList(),
 ) {
     val isRunning: Boolean
         get() = status == "running" || status == "waiting_for_model"
@@ -287,21 +305,45 @@ data class UploadAvatarResponse(
 )
 
 @Serializable
+data class TeammateRole(
+    val id: String = "",
+    val name: String = "",
+    val title: String = "",
+    val instructions: String = "",
+    val description: String = "",
+)
+
+@Serializable
+data class TeammatePersonality(
+    val tone: String = "warm",
+    val proactivity: String = "helpful",
+    val communicationStyle: String = "concise",
+    val habits: String = "",
+)
+
+@Serializable
 data class Teammate(
     val id: String = "",
     val name: String = "",
     val tagline: String = "",
+    val description: String = "",
     val systemPrompt: String = "",
     val avatar: TeammateAvatar = TeammateAvatar(),
     val provider: String? = null,
     val model: String? = null,
     val effort: String? = null,
     val skills: List<String> = emptyList(),
+    val roles: List<TeammateRole> = emptyList(),
+    val primaryRoleId: String? = null,
+    val personality: TeammatePersonality? = null,
     val allowShell: Boolean = false,
     val allowWrites: Boolean = false,
     val allowConfig: Boolean = false,
     val useHostComputer: Boolean = true,
+    val allowComputerSwitch: Boolean = true,
+    val cloudConnectionId: String? = null,
     val chiefOfStaff: Boolean = false,
+    val delegateOnly: Boolean = false,
 )
 
 @Serializable
@@ -503,6 +545,15 @@ private val lenientModelJson = kotlinx.serialization.json.Json {
 }
 
 @Serializable
+data class CoworkLocalAccessMeta(
+    val scope: String = "host_desktop",
+    val peerId: String? = null,
+    val deviceName: String? = null,
+    val folderPath: String? = null,
+    val needsPairing: Boolean = false,
+)
+
+@Serializable
 data class TeamRequest(
     val id: String = "",
     val agentId: String = "",
@@ -515,6 +566,7 @@ data class TeamRequest(
     val appAction: TeamAppAction? = null,
     val reviewedAction: TeamAppAction? = null,
     val permission: String? = null,
+    val localAccess: CoworkLocalAccessMeta? = null,
     val desktopHandoff: Boolean = false,
     val delegatedGate: String? = null,
     val options: List<String> = emptyList(),
@@ -577,8 +629,12 @@ data class TeamWorkItem(
 @Serializable
 data class TeamMission(
     val id: String = "",
+    val agentId: String = "",
     val goal: String = "",
     val status: String = "",
+    val turns: Int = 0,
+    val maxTurns: Int = 12,
+    val budgetSpentUsd: Double? = null,
 )
 
 @Serializable
@@ -616,19 +672,76 @@ data class PendingAttachment(
 )
 
 @Serializable
+data class CoworkSpace(
+    val id: String = "",
+    val name: String = "",
+    val slug: String = "",
+    val isDefault: Boolean = false,
+    val createdAt: String = "",
+)
+
+@Serializable
+data class SpacesResponse(
+    val spaces: List<CoworkSpace> = emptyList(),
+    val activeSpaceId: String? = null,
+    val space: CoworkSpace? = null,
+    val copiedAgentIds: List<String> = emptyList(),
+)
+
+@Serializable
+data class CoworkCodingTask(
+    val runId: String = "",
+    val goal: String = "",
+    val project: String? = null,
+    val status: String = "",
+    val startedAt: String = "",
+    val needsAttention: Boolean = false,
+)
+
+@Serializable
+data class CoworkSubAgentNode(
+    val id: String = "",
+    val agentId: String? = null,
+    val role: String = "",
+    val objective: String = "",
+    val status: String = "",
+    val depth: Int = 0,
+    val spentUsd: Double? = null,
+    val children: List<CoworkSubAgentNode> = emptyList(),
+)
+
+@Serializable
+data class CoworkWidget(
+    val id: String = "",
+    val conversationId: String = "",
+    val title: String = "",
+    val icon: String? = null,
+    val kind: String = "text",
+    val data: JsonObject = JsonObject(emptyMap()),
+    val shared: Boolean = false,
+    val archived: Boolean = false,
+    val order: Int = 0,
+)
+
+@Serializable
 data class TeamView(
     val messages: List<TeamMessage> = emptyList(),
     val threads: List<TeamThread> = emptyList(),
     val threadId: String? = null,
     val folders: List<TeamFolder> = emptyList(),
+    val widgets: List<CoworkWidget> = emptyList(),
     val busy: Boolean = false,
     val working: String? = null,
     val queued: Int = 0,
     val progresses: List<TeamProgress> = emptyList(),
     val workHistory: List<TeamWorkItem> = emptyList(),
+    val codingTasks: List<CoworkCodingTask> = emptyList(),
+    val subAgents: List<CoworkSubAgentNode> = emptyList(),
     val requests: List<TeamRequest> = emptyList(),
     val missions: List<TeamMission> = emptyList(),
     val artifacts: List<TeamArtifact> = emptyList(),
+    val space: CoworkSpace? = null,
+    val spaces: List<CoworkSpace> = emptyList(),
     val deleted: Boolean = false,
 )
 
@@ -780,6 +893,12 @@ data class ConversationFolderResponse(
 @Serializable
 data class AgentsResponse(
     val agents: List<Teammate> = emptyList(),
+    val availableSkills: List<String> = emptyList(),
+    val memoryCounts: Map<String, Int> = emptyMap(),
+    val cloudServers: List<CloudServerItem> = emptyList(),
+    val space: CoworkSpace? = null,
+    val spaces: List<CoworkSpace> = emptyList(),
+    val computers: List<AgentComputerStatus> = emptyList(),
 )
 
 @Serializable
@@ -1044,9 +1163,27 @@ data class ChiefPreset(
 )
 
 @Serializable
+data class ChiefAnswerRule(
+    val id: String = "",
+    val pattern: String = "",
+    val answer: String = "",
+    val scope: String = "global",
+    val createdAt: String = "",
+)
+
+@Serializable
+data class ChiefCommandRule(
+    val id: String = "",
+    val prefix: String = "",
+    val createdAt: String = "",
+)
+
+@Serializable
 data class ChiefSettingsData(
     val preset: String = "balanced",
     val advisorEnabled: Boolean = true,
+    val answerRules: List<ChiefAnswerRule> = emptyList(),
+    val commandRules: List<ChiefCommandRule> = emptyList(),
 )
 
 @Serializable
@@ -1142,12 +1279,26 @@ data class SchedulesResponse(
 )
 
 @Serializable
+data class LocalLinkPolicy(
+    val allowReadFiles: Boolean = true,
+    val allowWrites: Boolean = false,
+    val allowCommands: Boolean = false,
+    val allowOpenUrl: Boolean = true,
+    val allowScreenControl: Boolean = false,
+    val allowAgentChat: Boolean = true,
+    val allowedFolders: List<String> = emptyList(),
+)
+
+@Serializable
 data class LocalLinkPeer(
     val id: String = "",
     val deviceName: String = "",
     val online: Boolean = false,
     val platform: String? = null,
     val hostname: String? = null,
+    val sharedFolders: List<String> = emptyList(),
+    val policy: LocalLinkPolicy = LocalLinkPolicy(),
+    val lastSeenAt: String? = null,
 )
 
 @Serializable
@@ -1161,6 +1312,26 @@ data class LocalLinkClientStatus(
     val enabled: Boolean = false,
     val connected: Boolean = false,
     val deviceName: String = "",
+    val cloudUrl: String? = null,
+    val policy: LocalLinkPolicy = LocalLinkPolicy(),
+    val sharedFolders: List<String> = emptyList(),
+)
+
+@Serializable
+data class LocalLinkPairCodeResponse(
+    val ok: Boolean = false,
+    val code: String = "",
+    val bundle: String = "",
+    val cloudUrl: String = "",
+    val expiresAt: Long = 0L,
+    val error: String? = null,
+)
+
+@Serializable
+data class LocalLinkTestResponse(
+    val ok: Boolean = false,
+    val output: String? = null,
+    val error: String? = null,
 )
 
 @Serializable
@@ -1342,4 +1513,218 @@ data class PersonalVaultDetailResponse(
 data class PersonalVaultPolicyResponse(
     val ok: Boolean = true,
     val policy: PersonalVaultPolicy = PersonalVaultPolicy(),
+)
+
+// --- Desktop Parity Models ---
+
+@Serializable
+data class CoworkSearchHit(
+    val conversationId: String = "",
+    val conversationTitle: String = "",
+    val threadId: String? = null,
+    val threadTitle: String? = null,
+    val messageId: String = "",
+    val sender: String = "",
+    val text: String = "",
+    val ts: String = "",
+)
+
+@Serializable
+data class CoworkSearchResponse(
+    val query: String = "",
+    val hits: List<CoworkSearchHit> = emptyList(),
+)
+
+@Serializable
+data class AgentMemoryEntry(
+    val id: String = "",
+    val claim: String = "",
+    val type: String = "fact",
+    val status: String = "active",
+    val evidence: String? = null,
+    val sourceType: String? = null,
+    val source: String? = null,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class AgentMemoryListResponse(
+    val count: Int = 0,
+    val entries: List<AgentMemoryEntry> = emptyList(),
+)
+
+@Serializable
+data class AgentMemoryAuditEvent(
+    val event: String = "",
+    val at: String = "",
+    val reason: String? = null,
+)
+
+@Serializable
+data class AgentMemoryDetailResponse(
+    val entry: AgentMemoryEntry = AgentMemoryEntry(),
+    val audit: List<AgentMemoryAuditEvent> = emptyList(),
+)
+
+@Serializable
+data class CloudServerItem(
+    val id: String = "",
+    val label: String = "",
+    val host: String = "",
+    val hasCredential: Boolean = false,
+)
+
+@Serializable
+data class CloudServersResponse(
+    val servers: List<CloudServerItem> = emptyList(),
+)
+
+@Serializable
+data class RefinePromptResponse(
+    val ok: Boolean = true,
+    val text: String = "",
+)
+
+@Serializable
+data class ChiefDecisionPayload(
+    val action: String = "",
+    val answer: String? = null,
+    val reason: String? = null,
+    val note: String? = null,
+)
+
+@Serializable
+data class ChiefDecisionItem(
+    val id: String = "",
+    val at: String = "",
+    val surface: String = "",
+    val source: String = "",
+    val summary: String = "",
+    val decision: ChiefDecisionPayload = ChiefDecisionPayload(),
+    val revokedAt: String? = null,
+)
+
+@Serializable
+data class ChiefDecisionsResponse(
+    val decisions: List<ChiefDecisionItem> = emptyList(),
+)
+
+@Serializable
+data class UsageCredits(
+    val available: Double? = null,
+    val balance: Double? = null,
+    val creditRate: String? = null,
+    val lifetimeSpentCredits: Double? = null,
+)
+
+@Serializable
+data class UsageTokens(
+    val inputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val cachedTokens: Long = 0L,
+    val sessions: Int = 0,
+    val coworkTurns: Int = 0,
+)
+
+@Serializable
+data class UsageSummaryResponse(
+    val credits: UsageCredits? = null,
+    val tokens: UsageTokens = UsageTokens(),
+)
+
+@Serializable
+data class PikRouterTopupResponse(
+    val url: String? = null,
+)
+
+@Serializable
+data class CoworkLearningJob(
+    val id: String = "",
+    val every: String = "",
+    val enabled: Boolean = false,
+    val lastError: String? = null,
+)
+
+@Serializable
+data class CoworkLearningResponse(
+    val mode: String = "reactive",
+    val jobs: List<CoworkLearningJob> = emptyList(),
+)
+
+@Serializable
+data class PendingSkillItem(
+    val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    val agentName: String = "",
+    val source: String = "",
+    val createdAt: String = "",
+)
+
+@Serializable
+data class PendingSkillsResponse(
+    val pending: List<PendingSkillItem> = emptyList(),
+)
+
+@Serializable
+data class TeamProfileData(
+    val name: String = "",
+    val about: String = "",
+    val preferences: String = "",
+)
+
+@Serializable
+data class TeamProfileResponse(
+    val profile: TeamProfileData = TeamProfileData(),
+)
+
+@Serializable
+data class SkillItem(
+    val name: String = "",
+    val description: String = "",
+    val instructions: String = "",
+    val scope: String = "project",
+    val createdBy: String = "user",
+    val createdAt: String = "",
+)
+
+@Serializable
+data class SkillsResponse(
+    val skills: List<SkillItem> = emptyList(),
+)
+
+@Serializable
+data class McpServerItem(
+    val name: String = "",
+    val command: String = "",
+    val args: List<String> = emptyList(),
+)
+
+@Serializable
+data class McpToolItem(
+    val server: String = "",
+    val name: String = "",
+    val description: String? = null,
+)
+
+@Serializable
+data class McpResponse(
+    val servers: List<McpServerItem> = emptyList(),
+    val scopes: Map<String, String> = emptyMap(),
+    val tools: List<McpToolItem> = emptyList(),
+)
+
+@Serializable
+data class HostDesktopWindow(
+    val hwnd: Long = 0L,
+    val title: String = "",
+    val app: String? = null,
+)
+
+@Serializable
+data class HostDesktopWindowsResponse(
+    val windows: List<HostDesktopWindow> = emptyList(),
+    val status: HostDesktopStatus? = null,
+    val error: String? = null,
 )

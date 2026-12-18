@@ -198,4 +198,73 @@ describe('Live call lifecycle', () => {
     expect(u.elements.voicePhase.textContent).toContain('Pikpam Managed Voice');
     expect(u.context.toast).toHaveBeenCalledWith(expect.stringContaining('Pikpam Managed Voice'), true);
   });
+
+  it('docks voice mode inline inside the active composer instead of opening another page', async () => {
+    const u = voiceUi();
+    const wrapChildren: any[] = [];
+    const composerChildren: any[] = [];
+    const classSet = (list: any[]) => ({
+      add: (cls: string) => { if (!list.includes(cls)) list.push(cls); },
+      remove: (cls: string) => { const idx = list.indexOf(cls); if (idx >= 0) list.splice(idx, 1); },
+      contains: (cls: string) => list.includes(cls),
+    });
+    const composerClasses: string[] = ['cw-composer'];
+    const wrap: any = {
+      appendChild: (el: any) => { wrapChildren.push(el); el.parentNode = wrap; },
+      insertBefore: (el: any, ref: any) => {
+        const idx = wrapChildren.indexOf(ref);
+        if (idx >= 0) wrapChildren.splice(idx, 0, el);
+        else wrapChildren.push(el);
+        el.parentNode = wrap;
+        el.nextSibling = ref;
+      },
+    };
+    const composer: any = {
+      dataset: {},
+      classList: classSet(composerClasses),
+      style: { setProperty: vi.fn(), removeProperty: vi.fn() },
+      parentNode: wrap,
+      closest: (sel: string) => (sel === '.cw-composer-wrap' ? wrap : null),
+      appendChild: (el: any) => {
+        composerChildren.push(el);
+        el.parentNode = composer;
+      },
+    };
+    wrapChildren.push(composer);
+    u.context.document.querySelector = (sel: string) => (sel === '.cw-composer' ? composer : null);
+    u.context.document.createElement = () => {
+      const classes: string[] = [];
+      const el: any = {
+        dataset: {},
+        classList: classSet(classes),
+        appendChild: (child: any) => { u.elements[child.id] = child; },
+        setAttribute: vi.fn(),
+        remove: () => {
+          if (el.id === 'gituVoiceBar') delete u.elements.gituVoiceBar;
+          if (el.id === 'gituVoiceStage') delete u.elements.gituVoiceStage;
+          el.parentNode = null;
+        },
+      };
+      return el;
+    };
+
+    await u.context.startGituVoice({ kind: 'cowork', conversationId: 'atlas' });
+    expect(composerClasses).toContain('voice-composer-active');
+    expect(composerClasses).not.toContain('voice-composer-minimized');
+    expect(composer.dataset.voicePhase).toBe('listening');
+    expect(u.elements.gituVoiceStage.parentNode).toBe(composer);
+    expect(u.elements.gituVoiceStage.classList.contains('voice-stage-inline')).toBe(true);
+    expect(u.elements.gituVoiceBar.parentNode).toBe(wrap);
+    expect(u.elements.gituVoiceBar.classList.contains('voice-bar-inline')).toBe(true);
+
+    // Switching to typing keeps the call active with the ribbon above the composer
+    u.context.voiceState.stageMinimized = true;
+    u.context.voiceSyncStageVisibility();
+    expect(composerClasses).toContain('voice-composer-minimized');
+    expect(u.elements.gituVoiceBar.hidden).toBe(false);
+
+    await u.context.voiceEnd();
+    expect(composerClasses).not.toContain('voice-composer-active');
+    expect(composerClasses).not.toContain('voice-composer-minimized');
+  });
 });

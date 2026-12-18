@@ -1284,7 +1284,18 @@ function createMainWindow(initialUrl) {
     if (result.canceled || !Array.isArray(result.filePaths) || !result.filePaths.length) return null;
     return result.filePaths[0];
   };
-  require('./project-folder.cjs').registerProjectFolder(themedWindow.webContents, (origin) => Boolean(localOrigin() && origin === localOrigin()), (folderPath) => shell.openPath(folderPath));
+  const pickCodingProjectFolder = async () => {
+    const dialog = lazyElectronApi('dialog');
+    if (!dialog || typeof dialog.showOpenDialog !== 'function') return null;
+    const targetWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    const result = await dialog.showOpenDialog(targetWin, {
+      properties: ['openDirectory'],
+      title: 'Select a local project folder',
+    });
+    if (result.canceled || !Array.isArray(result.filePaths) || !result.filePaths.length) return null;
+    return result.filePaths[0];
+  };
+  require('./project-folder.cjs').registerProjectFolder(themedWindow.webContents, (origin) => Boolean(localOrigin() && origin === localOrigin()), (folderPath) => shell.openPath(folderPath), pickCodingProjectFolder);
   require('./app-sign-in.cjs').registerAppSignIn(themedWindow.webContents, (origin) => cloudAgentManager.isTrustedOrigin(origin), (url) => shell.openExternal(url));
   require('./app-sign-in.cjs').registerAuthBrowser(themedWindow.webContents, (origin) => cloudAgentManager.isTrustedOrigin(origin), (url) => shell.openExternal(url));
   registerPhoneAccess(themedWindow.webContents, (origin) => Boolean(localOrigin() && origin === localOrigin()), phoneAccessStatus, () => allowPhoneAccess(true));

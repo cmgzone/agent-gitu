@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProjectGuard } from '../src/guard/project-guard.js';
 import { ScriptedMockLlm } from '../src/llm/llm.js';
 import { HermesServer } from '../src/server/server.js';
-import { createProject, ensureHermesHome, isDriveRoot, listProjects, projectsDir } from '../src/workspace/home.js';
+import { createProject, ensureHermesHome, isDriveRoot, listProjects, projectsDir, registerProjectFolder, unregisterProjectFolder } from '../src/workspace/home.js';
 
 let homeDir: string;
 
@@ -106,6 +106,35 @@ describe('home API', () => {
       const customProject = createProject('new location');
       const customList = await fetch(`${base}/api/projects`).then((r) => r.json());
       expect(customList.projects).toEqual([customProject]);
+
+      const localRepo = path.join(homeDir, 'existing-local-app');
+      mkdirSync(localRepo, { recursive: true });
+      writeFileSync(path.join(localRepo, 'README.md'), '# local');
+      const registeredRes = await fetch(`${base}/api/projects`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: localRepo, name: 'Local Repo' }),
+      });
+      expect(registeredRes.status).toBe(200);
+      const registered = await registeredRes.json();
+      expect(registered).toEqual({ path: localRepo, name: 'Local Repo', external: true });
+      const withLocal = await fetch(`${base}/api/projects`).then((r) => r.json());
+      expect(withLocal.projects).toContainEqual(registered);
+
+      // Deleting an external registered project removes registration but never deletes user files
+      const delRes = await fetch(`${base}/api/projects`, {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: localRepo, deleteFiles: false }),
+      });
+      expect(delRes.status).toBe(200);
+      expect(existsSync(path.join(localRepo, 'README.md'))).toBe(true);
+      const afterDel = await fetch(`${base}/api/projects`).then((r) => r.json());
+      expect(afterDel.projects).not.toContainEqual(registered);
+
+      expect(() => registerProjectFolder('relative/path')).toThrow();
+      expect(() => registerProjectFolder('C:\\')).toThrow();
+      expect(unregisterProjectFolder(localRepo)).toBe(false);
     } finally {
       await server.stop();
     }

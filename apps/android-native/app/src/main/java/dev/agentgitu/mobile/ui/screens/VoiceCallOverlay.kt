@@ -50,6 +50,7 @@ import dev.agentgitu.mobile.voice.VoiceCallUiState
 @Composable
 fun VoiceCallHostOverlay(
     voiceState: VoiceCallUiState,
+    composerInlineHostActive: Boolean = false,
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
     onToggleMinimized: (Boolean) -> Unit,
@@ -71,9 +72,11 @@ fun VoiceCallHostOverlay(
         )
     }
 
-    // 2. Minimized floating pill bar at top of screen
+    // 2. Compact floating mini-bar shown only when user navigates outside the active
+    //    chat composer (e.g., Cowork Hub, Files, Desktop, or Settings). Inside chat
+    //    screens, the bottom composer itself animates seamlessly in-place.
     AnimatedVisibility(
-        visible = voiceState.active && voiceState.minimized,
+        visible = voiceState.active && !composerInlineHostActive,
         enter = slideInVertically { -it } + fadeIn(),
         exit = slideOutVertically { -it } + fadeOut(),
         modifier = modifier
@@ -86,24 +89,6 @@ fun VoiceCallHostOverlay(
             onExpand = { onToggleMinimized(false) },
             onToggleMute = onToggleMute,
             onEndCall = onEndCall,
-        )
-    }
-
-    // 3. Full-screen native LiveKit Call Stage
-    AnimatedVisibility(
-        visible = voiceState.active && !voiceState.minimized,
-        enter = fadeIn(tween(220)) + slideInVertically { it / 6 },
-        exit = fadeOut(tween(180)) + slideOutVertically { it / 6 },
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        VoiceCallFullStage(
-            voiceState = voiceState,
-            onToggleMute = onToggleMute,
-            onToggleSpeaker = onToggleSpeaker,
-            onMinimize = { onToggleMinimized(true) },
-            onEndCall = onEndCall,
-            onRetry = onRetryCall,
-            onOpenByokSetup = onOpenByokSetup,
         )
     }
 }

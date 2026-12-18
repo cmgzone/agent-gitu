@@ -252,9 +252,25 @@ private fun AgentGituRoot(vm: GituAppViewModel) {
                 }
             }
 
-            // Native LiveKit Voice Call Overlay (Full Stage, Minimized Floating Pill, and Setup Dialog)
+            val composerInlineHostActive = state.liveSurface == null &&
+                !state.showConnectionsScreen &&
+                !state.showSchedulesScreen &&
+                !state.showVaultScreen &&
+                (
+                    (state.activeTab == MainTab.CODING && !state.showFilesExplorer) ||
+                        (
+                            state.activeTab == MainTab.COWORK &&
+                                state.selectedConversationId != null &&
+                                state.selectedProfileAgentId == null &&
+                                state.selectedInboxRoomId == null
+                            )
+                    )
+
+            // Native LiveKit Voice Call Overlay (Setup dialog + off-chat floating mini bar;
+            // inside active chat screens the composer itself animates in place)
             VoiceCallHostOverlay(
                 voiceState = voiceState,
+                composerInlineHostActive = composerInlineHostActive,
                 onToggleMute = { vm.toggleVoiceMute() },
                 onToggleSpeaker = { vm.toggleVoiceSpeaker() },
                 onToggleMinimized = { vm.setVoiceMinimized(it) },

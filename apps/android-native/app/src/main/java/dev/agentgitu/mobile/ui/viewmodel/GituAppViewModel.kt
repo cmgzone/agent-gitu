@@ -174,9 +174,38 @@ data class AppUiState(
     val pushBusy: Boolean = false,
     val liveActivityEnabled: Boolean = false,
     val liveActivityShowPreview: Boolean = true,
+    val settingsFocusSection: String? = null,
 
     // Live Web Surface overlay (Desktop noVNC, Voice Call, Browser, Artifact Preview)
     val liveSurface: LiveSurfaceRequest? = null,
+
+    // Desktop Parity State
+    val browseState: BrowseResponse? = null,
+    val browseLoading: Boolean = false,
+    val fileDiffTitle: String? = null,
+    val fileDiffText: String = "",
+    val spaces: List<CoworkSpace> = emptyList(),
+    val activeSpace: CoworkSpace? = null,
+    val availableCoworkSkills: List<String> = emptyList(),
+    val cloudServers: List<CloudServerItem> = emptyList(),
+    val agentMemoryCounts: Map<String, Int> = emptyMap(),
+    val selectedAgentMemories: List<AgentMemoryEntry> = emptyList(),
+    val agentMemoryLoading: Boolean = false,
+    val selectedMemoryDetail: AgentMemoryDetailResponse? = null,
+    val coworkSearchHits: List<CoworkSearchHit> = emptyList(),
+    val coworkSearching: Boolean = false,
+    val refiningPrompt: Boolean = false,
+    val localLinkPairCode: LocalLinkPairCodeResponse? = null,
+    val localLinkBusy: Boolean = false,
+    val hostDesktopWindows: List<HostDesktopWindow> = emptyList(),
+    val teachingAgentId: String? = null,
+    val usageSummary: UsageSummaryResponse? = null,
+    val chiefDecisions: List<ChiefDecisionItem> = emptyList(),
+    val coworkLearning: CoworkLearningResponse = CoworkLearningResponse(),
+    val pendingSkills: List<PendingSkillItem> = emptyList(),
+    val teamProfile: TeamProfileData = TeamProfileData(),
+    val skills: List<SkillItem> = emptyList(),
+    val mcpServers: McpResponse = McpResponse(),
 )
 
 class GituAppViewModel(application: Application) : AndroidViewModel(application) {
@@ -1121,11 +1150,16 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         val client = api ?: return
         viewModelScope.launch {
             try {
-                val agents = client.listTeammates()
+                val resp = client.listAgentsResponse()
                 val convs = client.listConversations()
                 _uiState.update {
                     it.copy(
-                        teammates = agents,
+                        teammates = resp.agents,
+                        availableCoworkSkills = resp.availableSkills,
+                        agentMemoryCounts = resp.memoryCounts,
+                        cloudServers = resp.cloudServers,
+                        activeSpace = resp.space ?: it.activeSpace,
+                        spaces = resp.spaces.ifEmpty { it.spaces },
                         conversations = dedupeDirectConversations(convs),
                         offlineMode = false,
                     )
@@ -1148,6 +1182,17 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         chiefOfStaff: Boolean,
         pendingAvatarDataUrl: String? = null,
         removeAvatar: Boolean = false,
+        description: String? = null,
+        allowConfig: Boolean? = null,
+        useHostComputer: Boolean? = null,
+        allowComputerSwitch: Boolean? = null,
+        delegateOnly: Boolean? = null,
+        cloudConnectionId: String? = null,
+        effort: String? = null,
+        skills: List<String>? = null,
+        personality: TeammatePersonality? = null,
+        roles: List<TeammateRole>? = null,
+        primaryRoleId: String? = null,
     ) {
         val client = api ?: return
         viewModelScope.launch {
@@ -1162,6 +1207,17 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                     allowShell = allowShell,
                     allowWrites = allowWrites,
                     chiefOfStaff = chiefOfStaff,
+                    effort = effort,
+                    description = description,
+                    allowConfig = allowConfig,
+                    useHostComputer = useHostComputer,
+                    allowComputerSwitch = allowComputerSwitch,
+                    delegateOnly = delegateOnly,
+                    cloudConnectionId = cloudConnectionId,
+                    skills = skills,
+                    personality = personality,
+                    roles = roles,
+                    primaryRoleId = primaryRoleId,
                 )
                 when {
                     !pendingAvatarDataUrl.isNullOrBlank() && saved.id.isNotBlank() -> {
@@ -2453,6 +2509,14 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
             val sched = runCatching { client.schedules() }.getOrNull()
             val vault = runCatching { client.listVaultItems() }.getOrNull()
             val link = runCatching { client.localLinkStatus() }.getOrNull()
+            val usage = runCatching { client.getUsage() }.getOrNull()
+            val decisions = runCatching { client.listChiefDecisions() }.getOrNull()
+            val learning = runCatching { client.getCoworkLearning() }.getOrNull()
+            val pending = runCatching { client.listPendingSkills() }.getOrNull()
+            val profile = runCatching { client.getTeamProfile() }.getOrNull()
+            val skills = runCatching { client.listSkills() }.getOrNull()
+            val mcp = runCatching { client.listMcpServers() }.getOrNull()
+            val hdWindows = runCatching { client.listHostDesktopWindows().windows }.getOrNull()
             var push: PushStatus? = null
             var pushErr: String? = null
             if (deviceId.isNotBlank()) {
@@ -2469,6 +2533,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                     chiefSettings = chief ?: it.chiefSettings,
                     hostDesktopSettings = hdSettings ?: it.hostDesktopSettings,
                     hostDesktopStatus = hdStatus ?: hdSettings?.status ?: it.hostDesktopStatus,
+                    hostDesktopWindows = hdWindows ?: it.hostDesktopWindows,
                     cronJobs = cron,
                     schedules = sched?.items ?: it.schedules,
                     schedulesTimezone = sched?.timezone ?: it.schedulesTimezone,
@@ -2476,6 +2541,13 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                     vaultItems = vault?.items ?: it.vaultItems,
                     vaultPolicy = vault?.policy ?: it.vaultPolicy,
                     localLinkStatus = link ?: it.localLinkStatus,
+                    usageSummary = usage ?: it.usageSummary,
+                    chiefDecisions = decisions ?: it.chiefDecisions,
+                    coworkLearning = learning ?: it.coworkLearning,
+                    pendingSkills = pending ?: it.pendingSkills,
+                    teamProfile = profile ?: it.teamProfile,
+                    skills = skills ?: it.skills,
+                    mcpServers = mcp ?: it.mcpServers,
                     pushStatus = push ?: it.pushStatus,
                     pushStatusError = if (push != null) null else pushErr,
                 )
@@ -3766,6 +3838,816 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
     fun saveLiveKitConfig(url: String, apiKey: String, apiSecret: String) {
         val client = api ?: return
         voiceManager.saveLiveKitConfig(client, url, apiKey, apiSecret)
+    }
+
+    // --- Desktop Parity Actions: Projects, Run Folders, Git Diff ---
+
+    fun loadBrowseDirectory(path: String = "") {
+        val client = api ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(browseLoading = true) }
+            runCatching { client.browseDirectory(path) }
+                .onSuccess { res -> _uiState.update { it.copy(browseState = res, browseLoading = false) } }
+                .onFailure { err ->
+                    _uiState.update { it.copy(browseLoading = false) }
+                    handleApiError(err)
+                }
+        }
+    }
+
+    fun registerLocalProjectFolder(path: String, name: String? = null) {
+        val client = api ?: return
+        if (path.isBlank()) return
+        viewModelScope.launch {
+            runCatching { client.registerProjectFolder(path.trim(), name?.trim()?.takeIf { it.isNotBlank() }) }
+                .onSuccess { created ->
+                    runPollJob?.cancel()
+                    _uiState.update {
+                        it.copy(
+                            selectedProjectPath = created.path.ifBlank { it.selectedProjectPath },
+                            selectedRunId = null,
+                            activeRun = null,
+                            activeRunEvents = emptyList(),
+                            activeRunCursor = -1,
+                            activeCheckpoints = emptyList(),
+                            fileListing = null,
+                            bannerMessage = "Added local folder \"${created.name}\".",
+                        )
+                    }
+                    refreshAgentWorkspace()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun deleteProject(project: Project, deleteFiles: Boolean = false) {
+        val client = api ?: return
+        val effectiveDeleteFiles = !project.external && deleteFiles
+        viewModelScope.launch {
+            runCatching { client.deleteProject(project.path, project.name, effectiveDeleteFiles) }
+                .onSuccess {
+                    _uiState.update { state ->
+                        val remaining = state.projects.filterNot { it.path.equals(project.path, ignoreCase = true) }
+                        val nextPath = if (state.selectedProjectPath.equals(project.path, ignoreCase = true)) {
+                            remaining.firstOrNull()?.path.orEmpty()
+                        } else state.selectedProjectPath
+                        state.copy(
+                            projects = remaining,
+                            selectedProjectPath = nextPath,
+                            selectedRunId = if (nextPath != state.selectedProjectPath) null else state.selectedRunId,
+                            activeRun = if (nextPath != state.selectedProjectPath) null else state.activeRun,
+                            bannerMessage = if (project.external || !effectiveDeleteFiles) {
+                                "Removed \"${project.name}\" from projects (files on disk kept)."
+                            } else {
+                                "Deleted \"${project.name}\" and its files."
+                            },
+                        )
+                    }
+                    refreshAgentWorkspace()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun addRunFolder(runId: String, path: String) {
+        val client = api ?: return
+        if (path.isBlank()) return
+        viewModelScope.launch {
+            runCatching { client.addRunFolder(runId, path.trim()) }
+                .onSuccess { res ->
+                    _uiState.update { state ->
+                        val updatedRun = state.activeRun?.takeIf { it.runId == runId }?.copy(
+                            taggedFolders = res.folders,
+                            writableFolders = res.writableFolders,
+                        ) ?: state.activeRun
+                        state.copy(activeRun = updatedRun, bannerMessage = "Folder attached to run.")
+                    }
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun setRunFolderWritable(runId: String, path: String, writable: Boolean) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.setRunFolderWritable(runId, path, writable) }
+                .onSuccess { res ->
+                    _uiState.update { state ->
+                        val updatedRun = state.activeRun?.takeIf { it.runId == runId }?.copy(
+                            taggedFolders = res.folders,
+                            writableFolders = res.writableFolders,
+                        ) ?: state.activeRun
+                        state.copy(
+                            activeRun = updatedRun,
+                            bannerMessage = if (writable) "Folder set to writable." else "Folder set to read-only.",
+                        )
+                    }
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun removeRunFolder(runId: String, path: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.removeRunFolder(runId, path) }
+                .onSuccess { res ->
+                    _uiState.update { state ->
+                        val updatedRun = state.activeRun?.takeIf { it.runId == runId }?.copy(
+                            taggedFolders = res.folders,
+                            writableFolders = res.writableFolders,
+                        ) ?: state.activeRun
+                        state.copy(activeRun = updatedRun, bannerMessage = "Removed folder from run.")
+                    }
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun openGitFileDiff(projectPath: String, filePath: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.gitDiff(projectPath, filePath) }
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            fileDiffTitle = filePath,
+                            fileDiffText = res.diff.ifBlank { "(No diff available for $filePath)" },
+                        )
+                    }
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun closeGitFileDiff() {
+        _uiState.update { it.copy(fileDiffTitle = null, fileDiffText = "") }
+    }
+
+    // --- Desktop Parity Actions: Spaces, Cowork Tools, Memory ---
+
+    fun switchSpace(spaceId: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            teamPollJob?.cancel()
+            runCatching { client.activateSpace(spaceId) }
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            activeSpace = res.space ?: it.activeSpace,
+                            spaces = res.spaces.ifEmpty { it.spaces },
+                            selectedConversationId = null,
+                            activeTeamView = null,
+                            selectedProfileAgentId = null,
+                            bannerMessage = "Switched space to ${res.space?.name ?: "selected space"}.",
+                        )
+                    }
+                    refreshCowork()
+                    refreshAgentWorkspace()
+                    refreshSettings()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun createSpace(name: String, copyAgentIds: List<String> = emptyList()) {
+        val client = api ?: return
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            teamPollJob?.cancel()
+            runCatching { client.createSpace(name.trim(), copyAgentIds) }
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            activeSpace = res.space ?: it.activeSpace,
+                            spaces = res.spaces.ifEmpty { it.spaces },
+                            selectedConversationId = null,
+                            activeTeamView = null,
+                            selectedProfileAgentId = null,
+                            bannerMessage = "Created space \"${res.space?.name ?: name.trim()}\".",
+                        )
+                    }
+                    refreshCowork()
+                    refreshSettings()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun renameSpace(id: String, name: String) {
+        val client = api ?: return
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            runCatching { client.renameSpace(id, name.trim()) }
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            activeSpace = res.space?.takeIf { s -> s.id == it.activeSpace?.id } ?: it.activeSpace,
+                            spaces = res.spaces.ifEmpty { it.spaces },
+                            bannerMessage = "Space renamed.",
+                        )
+                    }
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun deleteSpace(id: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            teamPollJob?.cancel()
+            runCatching { client.deleteSpace(id) }
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            spaces = res.spaces,
+                            activeSpace = res.spaces.firstOrNull { s -> s.id == res.activeSpaceId } ?: it.activeSpace,
+                            selectedConversationId = null,
+                            activeTeamView = null,
+                            bannerMessage = "Space deleted.",
+                        )
+                    }
+                    refreshCowork()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun deleteAllTeammates() {
+        val client = api ?: return
+        viewModelScope.launch {
+            teamPollJob?.cancel()
+            runCatching { client.deleteAllTeammates() }
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            teammates = emptyList(),
+                            conversations = emptyList(),
+                            selectedConversationId = null,
+                            activeTeamView = null,
+                            selectedProfileAgentId = null,
+                            bannerMessage = "All teammates deleted.",
+                        )
+                    }
+                    refreshCowork()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun refinePrompt(text: String, kind: String = "chat", onResult: (String) -> Unit) {
+        val client = api ?: return
+        if (text.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(refiningPrompt = true) }
+            runCatching { client.refinePrompt(text, kind) }
+                .onSuccess { refined ->
+                    _uiState.update { it.copy(refiningPrompt = false) }
+                    if (refined.isNotBlank()) onResult(refined)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(refiningPrompt = false) }
+                    handleApiError(err)
+                }
+        }
+    }
+
+    fun loadAgentMemory(agentId: String, query: String = "") {
+        val client = api ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(agentMemoryLoading = true) }
+            runCatching { client.listAgentMemory(agentId, query) }
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            selectedAgentMemories = res.entries,
+                            agentMemoryCounts = it.agentMemoryCounts + (agentId to res.count),
+                            agentMemoryLoading = false,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(agentMemoryLoading = false) }
+                    handleApiError(err)
+                }
+        }
+    }
+
+    fun loadAgentMemoryDetail(agentId: String, memoryId: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.getAgentMemoryDetail(agentId, memoryId) }
+                .onSuccess { detail -> _uiState.update { it.copy(selectedMemoryDetail = detail) } }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun clearSelectedMemoryDetail() {
+        _uiState.update { it.copy(selectedMemoryDetail = null) }
+    }
+
+    fun updateAgentMemory(agentId: String, memoryId: String, claim: String, expectedUpdatedAt: String?) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.updateAgentMemory(agentId, memoryId, claim, expectedUpdatedAt) }
+                .onSuccess {
+                    _uiState.update { it.copy(selectedMemoryDetail = null, bannerMessage = "Memory updated.") }
+                    loadAgentMemory(agentId)
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun archiveAgentMemory(agentId: String, memoryId: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.deleteAgentMemory(agentId, memoryId) }
+                .onSuccess {
+                    _uiState.update { it.copy(selectedMemoryDetail = null, bannerMessage = "Memory archived.") }
+                    loadAgentMemory(agentId)
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun clearAgentMemory(agentId: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.clearAgentMemory(agentId) }
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            selectedAgentMemories = emptyList(),
+                            selectedMemoryDetail = null,
+                            agentMemoryCounts = it.agentMemoryCounts + (agentId to 0),
+                            bannerMessage = "All private memories cleared.",
+                        )
+                    }
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun deleteConversation(conversationId: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.deleteConversation(conversationId) }
+                .onSuccess {
+                    if (_uiState.value.selectedConversationId == conversationId) teamPollJob?.cancel()
+                    _uiState.update { st ->
+                        val wasSelected = st.selectedConversationId == conversationId
+                        st.copy(
+                            conversations = st.conversations.filterNot { it.id == conversationId },
+                            selectedConversationId = if (wasSelected) null else st.selectedConversationId,
+                            activeTeamView = if (wasSelected) null else st.activeTeamView,
+                            bannerMessage = "Conversation deleted.",
+                        )
+                    }
+                    refreshCowork()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun deleteTeamThread(conversationId: String, threadId: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.deleteTeamThread(conversationId, threadId) }
+                .onSuccess {
+                    if (_uiState.value.selectedThreadId == threadId) {
+                        openConversation(conversationId, "main")
+                    } else {
+                        refreshActiveConversationOnce()
+                    }
+                    _uiState.update { it.copy(bannerMessage = "Topic deleted.") }
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun searchCowork(query: String) {
+        val client = api ?: return
+        if (query.isBlank()) {
+            _uiState.update { it.copy(coworkSearchHits = emptyList(), coworkSearching = false) }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(coworkSearching = true) }
+            runCatching { client.searchCowork(query.trim()) }
+                .onSuccess { res -> _uiState.update { it.copy(coworkSearchHits = res.hits, coworkSearching = false) } }
+                .onFailure { err ->
+                    _uiState.update { it.copy(coworkSearching = false) }
+                    handleApiError(err)
+                }
+        }
+    }
+
+    fun createMission(conversationId: String, goal: String, agentId: String? = null, maxTurns: Int = 12, budgetUsd: Double? = null) {
+        val client = api ?: return
+        if (goal.isBlank()) return
+        viewModelScope.launch {
+            runCatching { client.createMission(conversationId, goal, agentId, maxTurns, budgetUsd) }
+                .onSuccess {
+                    _uiState.update { it.copy(bannerMessage = "Autonomous mission started.") }
+                    refreshActiveConversationOnce()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun raiseMissionBudget(missionId: String, newBudgetUsd: Double) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.raiseMissionBudget(missionId, newBudgetUsd) }
+                .onSuccess {
+                    _uiState.update { it.copy(bannerMessage = "Mission budget raised.") }
+                    refreshActiveConversationOnce()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun cancelMission(missionId: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.cancelMission(missionId) }
+                .onSuccess {
+                    _uiState.update { it.copy(bannerMessage = "Mission cancelled.") }
+                    refreshActiveConversationOnce()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun toggleWidgetChecklist(widgetId: String, index: Int, done: Boolean) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.toggleWidgetChecklistItem(widgetId, index, done) }
+                .onSuccess { refreshActiveConversationOnce() }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun deleteWidget(widgetId: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.deleteWidget(widgetId) }
+                .onSuccess {
+                    _uiState.update { it.copy(bannerMessage = "Widget removed.") }
+                    refreshActiveConversationOnce()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun openCodingRunFromCowork(runId: String) {
+        _uiState.update { it.copy(activeTab = MainTab.CODING, showFilesExplorer = false) }
+        refreshAgentWorkspace()
+        openRun(runId)
+    }
+
+    // --- Desktop Parity Actions: Local PC Link, Host Desktop, Settings ---
+
+    fun openLocalLinkSettings() {
+        _uiState.update {
+            it.copy(
+                activeTab = MainTab.SETTINGS,
+                showFilesExplorer = false,
+                showConnectionsScreen = false,
+                showSchedulesScreen = false,
+                showVaultScreen = false,
+                settingsFocusSection = "local_link",
+            )
+        }
+        refreshSettings()
+    }
+
+    fun clearSettingsFocusSection() {
+        _uiState.update { it.copy(settingsFocusSection = null) }
+    }
+
+    fun generateLocalLinkPairCode() {
+        val client = api ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(localLinkBusy = true) }
+            runCatching { client.createLocalLinkPairCode() }
+                .onSuccess { code ->
+                    _uiState.update {
+                        it.copy(
+                            localLinkPairCode = code,
+                            localLinkBusy = false,
+                            bannerMessage = if (code.ok) "Pair code generated." else (code.error ?: "Could not generate pair code."),
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(localLinkBusy = false) }
+                    handleApiError(err)
+                }
+        }
+    }
+
+    fun testLocalLinkPeer(peerId: String?) {
+        val client = api ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(localLinkBusy = true) }
+            runCatching { client.testLocalLinkPeer(peerId) }
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            localLinkBusy = false,
+                            bannerMessage = if (res.ok) (res.output ?: "Local PC link healthy.") else (res.error ?: "Local PC ping failed."),
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(localLinkBusy = false) }
+                    handleApiError(err)
+                }
+        }
+    }
+
+    fun revokeLocalLinkPeer(peerId: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(localLinkBusy = true) }
+            runCatching { client.revokeLocalLinkPeer(peerId) }
+                .onSuccess {
+                    _uiState.update { it.copy(localLinkBusy = false, bannerMessage = "Local PC access revoked.") }
+                    refreshSettings()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(localLinkBusy = false) }
+                    handleApiError(err)
+                }
+        }
+    }
+
+    fun updateLocalLinkPeerPolicy(
+        peerId: String,
+        allowReadFiles: Boolean? = null,
+        allowWrites: Boolean? = null,
+        allowCommands: Boolean? = null,
+        allowOpenUrl: Boolean? = null,
+        allowScreenControl: Boolean? = null,
+        allowAgentChat: Boolean? = null,
+        addFolder: String? = null,
+    ) {
+        val client = api ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(localLinkBusy = true) }
+            runCatching {
+                client.updateLocalLinkPeerPolicy(
+                    peerId = peerId,
+                    allowReadFiles = allowReadFiles,
+                    allowWrites = allowWrites,
+                    allowCommands = allowCommands,
+                    allowOpenUrl = allowOpenUrl,
+                    allowScreenControl = allowScreenControl,
+                    allowAgentChat = allowAgentChat,
+                    addFolder = addFolder,
+                )
+            }
+                .onSuccess {
+                    _uiState.update { it.copy(localLinkBusy = false, bannerMessage = "Local PC permissions updated.") }
+                    refreshSettings()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(localLinkBusy = false) }
+                    handleApiError(err)
+                }
+        }
+    }
+
+    fun refreshHostDesktopWindows() {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.listHostDesktopWindows() }
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            hostDesktopWindows = res.windows,
+                            hostDesktopStatus = res.status ?: it.hostDesktopStatus,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun setHostDesktopScope(scopeMode: String, hwnd: Long? = null) {
+        val client = api ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(hostDesktopBusy = true) }
+            runCatching { client.setHostDesktopScope(scopeMode, hwnd) }
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            hostDesktopStatus = res.status,
+                            hostDesktopBusy = false,
+                            bannerMessage = if (scopeMode == "window") "Scoped desktop control to selected window." else "Scoped desktop control to full screen.",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(hostDesktopBusy = false) }
+                    handleApiError(err)
+                }
+        }
+    }
+
+    fun toggleTeacherMode(agentId: String, cancel: Boolean = false) {
+        val client = api ?: return
+        val currentlyRecording = _uiState.value.teachingAgentId == agentId
+        val action = when {
+            currentlyRecording && cancel -> "teach-cancel"
+            currentlyRecording -> "teach-stop"
+            else -> "teach-start"
+        }
+        viewModelScope.launch {
+            runCatching { client.agentComputerAction(agentId, action) }
+                .onSuccess { res ->
+                    val nextId = if (action == "teach-start") agentId else null
+                    _uiState.update { state ->
+                        val cid = res.computer.agentId.ifBlank { agentId }
+                        state.copy(
+                            teachingAgentId = nextId,
+                            agentComputers = state.agentComputers + (cid to res.computer.copy(agentId = cid)),
+                            bannerMessage = when (action) {
+                                "teach-start" -> "Teacher Mode recording started. Demonstrate on the screen, then stop to learn a skill."
+                                "teach-cancel" -> "Teacher Mode cancelled."
+                                else -> "Teacher Mode saved demonstration."
+                            },
+                        )
+                    }
+                    refreshSettings()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun talkHostDesktop(text: String, agentId: String? = null, conversationId: String? = null) {
+        val client = api ?: return
+        if (text.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(hostDesktopBusy = true) }
+            runCatching { client.talkHostDesktop(text.trim(), agentId, conversationId) }
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            hostDesktopStatus = res.status ?: it.hostDesktopStatus,
+                            hostDesktopBusy = false,
+                            bannerMessage = res.reply.ifBlank { res.error ?: "Sent to laptop agent." }.take(180),
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(hostDesktopBusy = false) }
+                    handleApiError(err)
+                }
+        }
+    }
+
+    fun openPikRouterTopup(onUrl: (String) -> Unit) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.getPikRouterTopupUrl(_uiState.value.serverUrl) }
+                .onSuccess { res ->
+                    val url = res.url?.takeIf { it.isNotBlank() }
+                    if (url != null) onUrl(url) else _uiState.update { it.copy(errorMessage = "Top-up URL unavailable. Sign in to PikRouter first.") }
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun addChiefAnswerRule(pattern: String, answer: String) {
+        val client = api ?: return
+        if (pattern.isBlank() || answer.isBlank()) return
+        viewModelScope.launch {
+            runCatching { client.addChiefAnswerRule(pattern, answer) }
+                .onSuccess { res -> _uiState.update { it.copy(chiefSettings = res, bannerMessage = "Standing answer rule saved.") } }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun deleteChiefAnswerRule(ruleId: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.deleteChiefAnswerRule(ruleId) }
+                .onSuccess { res -> _uiState.update { it.copy(chiefSettings = res, bannerMessage = "Answer rule removed.") } }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun addChiefCommandRule(prefix: String) {
+        val client = api ?: return
+        if (prefix.isBlank()) return
+        viewModelScope.launch {
+            runCatching { client.addChiefCommandRule(prefix) }
+                .onSuccess { res -> _uiState.update { it.copy(chiefSettings = res, bannerMessage = "Command rule saved.") } }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun deleteChiefCommandRule(ruleId: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.deleteChiefCommandRule(ruleId) }
+                .onSuccess { res -> _uiState.update { it.copy(chiefSettings = res, bannerMessage = "Command rule removed.") } }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun revokeChiefDecision(decisionId: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.revokeChiefDecision(decisionId) }
+                .onSuccess {
+                    _uiState.update { it.copy(bannerMessage = "Chief decision revoked.") }
+                    refreshSettings()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun setCoworkLearningMode(mode: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.setCoworkLearningMode(mode) }
+                .onSuccess { res -> _uiState.update { it.copy(coworkLearning = res, bannerMessage = "Cowork learning set to ${res.mode}.") } }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun resolvePendingSkill(id: String, approve: Boolean) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.resolvePendingSkill(id, approve) }
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            pendingSkills = it.pendingSkills.filterNot { item -> item.id == id },
+                            bannerMessage = if (approve) "Skill approved and installed." else "Pending skill rejected.",
+                        )
+                    }
+                    refreshSettings()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun saveTeamProfile(name: String, about: String, preferences: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.saveTeamProfile(name, about, preferences) }
+                .onSuccess { saved -> _uiState.update { it.copy(teamProfile = saved, bannerMessage = "Team profile saved.") } }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun saveSkill(name: String, description: String, instructions: String, global: Boolean = false, editingName: String? = null) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.saveSkill(name, description, instructions, global, editingName) }
+                .onSuccess {
+                    _uiState.update { it.copy(bannerMessage = "Skill saved.") }
+                    refreshSettings()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun deleteSkill(name: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.deleteSkill(name) }
+                .onSuccess {
+                    _uiState.update { it.copy(bannerMessage = "Skill deleted.") }
+                    refreshSettings()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun addMcpServer(name: String, command: String, args: List<String>, global: Boolean = true) {
+        val client = api ?: return
+        if (name.isBlank() || command.isBlank()) return
+        viewModelScope.launch {
+            runCatching { client.addMcpServer(name, command, args, global) }
+                .onSuccess { res -> _uiState.update { it.copy(mcpServers = res, bannerMessage = "MCP server added.") } }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun deleteMcpServer(name: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.deleteMcpServer(name) }
+                .onSuccess {
+                    _uiState.update { it.copy(bannerMessage = "MCP server removed.") }
+                    refreshSettings()
+                }
+                .onFailure { handleApiError(it) }
+        }
     }
 
     private fun refreshActiveConversationOnce() {

@@ -3,6 +3,7 @@ package dev.agentgitu.mobile.ui.screens
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +26,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.agentgitu.mobile.data.model.Teammate
+import dev.agentgitu.mobile.data.model.TeammatePersonality
+import dev.agentgitu.mobile.data.model.TeammateRole
 import dev.agentgitu.mobile.ui.components.*
 import dev.agentgitu.mobile.ui.theme.LocalStitchPalette
 import dev.agentgitu.mobile.ui.viewmodel.AppUiState
@@ -51,6 +54,53 @@ fun AgentProfileScreen(
     }
     var confirmDelete by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
+    var promptDraft by remember(teammate.id, teammate.systemPrompt) { mutableStateOf(teammate.systemPrompt) }
+    var memoryQuery by remember(teammate.id) { mutableStateOf("") }
+    var confirmClearMemory by remember { mutableStateOf(false) }
+    var newRoleTitle by remember { mutableStateOf("") }
+    var newRoleInstr by remember { mutableStateOf("") }
+
+    LaunchedEffect(teammate.id) {
+        vm.loadAgentMemory(teammate.id)
+    }
+
+    fun savePatch(
+        allowShell: Boolean = teammate.allowShell,
+        allowWrites: Boolean = teammate.allowWrites,
+        allowConfig: Boolean = teammate.allowConfig,
+        useHostComputer: Boolean = teammate.useHostComputer,
+        allowComputerSwitch: Boolean = teammate.allowComputerSwitch,
+        delegateOnly: Boolean = teammate.delegateOnly,
+        cloudConnectionId: String = teammate.cloudConnectionId.orEmpty(),
+        effort: String? = teammate.effort,
+        skills: List<String> = teammate.skills,
+        personality: TeammatePersonality? = teammate.personality,
+        roles: List<TeammateRole> = teammate.roles,
+        systemPrompt: String = teammate.systemPrompt,
+    ) {
+        vm.saveTeammate(
+            id = teammate.id,
+            name = teammate.name,
+            tagline = teammate.tagline,
+            systemPrompt = systemPrompt,
+            color = resolveCharacterColorHex(teammate.avatar.shape, teammate.avatar.color, teammate.name),
+            shape = teammate.avatar.shape,
+            allowShell = allowShell,
+            allowWrites = allowWrites,
+            chiefOfStaff = teammate.chiefOfStaff,
+            description = teammate.description,
+            allowConfig = allowConfig,
+            useHostComputer = useHostComputer,
+            allowComputerSwitch = allowComputerSwitch,
+            delegateOnly = delegateOnly,
+            cloudConnectionId = cloudConnectionId,
+            effort = effort,
+            skills = skills,
+            personality = personality,
+            roles = roles,
+            primaryRoleId = teammate.primaryRoleId,
+        )
+    }
 
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
@@ -312,40 +362,390 @@ fun AgentProfileScreen(
                         }
                         Text("Change →", style = MaterialTheme.typography.labelMedium, color = s.primary)
                     }
-                    ProfileKeyValue("Effort", teammate.effort?.replaceFirstChar { it.uppercase() } ?: "Default")
-                    ProfileKeyValue("Shell access", if (teammate.allowShell) "Allowed" else "Read-only")
-                    ProfileKeyValue("File writes", if (teammate.allowWrites) "Allowed" else "Read-only")
-                    ProfileKeyValue("Self-config", if (teammate.allowConfig) "Allowed" else "Disabled")
 
-                    if (teammate.skills.isNotEmpty()) {
-                        HorizontalDivider(color = s.outlineVariant)
-                        Text("Skills", style = MaterialTheme.typography.labelMedium, color = s.onSurfaceVariant)
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Text("Reasoning effort", style = MaterialTheme.typography.labelSmall, color = s.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("low", "medium", "high", "max").forEach { ef ->
+                            val sel = (teammate.effort ?: "high").equals(ef, ignoreCase = true)
+                            Surface(
+                                shape = CircleShape,
+                                color = if (sel) s.primary else s.surfaceContainerLow,
+                                modifier = Modifier.clickable { savePatch(effort = ef) },
+                            ) {
+                                Text(
+                                    text = ef.replaceFirstChar { it.uppercase() },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (sel) s.onPrimary else s.onSurface,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Text("Computer runtime", style = MaterialTheme.typography.labelSmall, color = s.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val hostSelected = teammate.useHostComputer
+                        Surface(
+                            shape = CircleShape,
+                            color = if (hostSelected) s.primary else s.surfaceContainerLow,
+                            modifier = Modifier.clickable { savePatch(useHostComputer = true, cloudConnectionId = "") },
                         ) {
-                            teammate.skills.forEach { sk ->
-                                StitchBadge(text = sk, tone = BadgeTone.NEUTRAL, mono = true)
+                            Text(
+                                text = "Host / Local",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (hostSelected) s.onPrimary else s.onSurface,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                        val privateSelected = !teammate.useHostComputer && teammate.cloudConnectionId.isNullOrBlank()
+                        Surface(
+                            shape = CircleShape,
+                            color = if (privateSelected) s.primary else s.surfaceContainerLow,
+                            modifier = Modifier.clickable { savePatch(useHostComputer = false, cloudConnectionId = "") },
+                        ) {
+                            Text(
+                                text = "Private Linux",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (privateSelected) s.onPrimary else s.onSurface,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                        state.cloudServers.filter { it.hasCredential }.forEach { srv ->
+                            val srvSelected = !teammate.useHostComputer && teammate.cloudConnectionId == srv.id
+                            Surface(
+                                shape = CircleShape,
+                                color = if (srvSelected) s.primary else s.surfaceContainerLow,
+                                modifier = Modifier.clickable { savePatch(useHostComputer = false, cloudConnectionId = srv.id) },
+                            ) {
+                                Text(
+                                    text = srv.label.ifBlank { srv.host },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (srvSelected) s.onPrimary else s.onSurface,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = s.outlineVariant)
+                    ProfileToggleRow("Allow shell & terminal", teammate.allowShell) { savePatch(allowShell = it) }
+                    ProfileToggleRow("Allow file writes", teammate.allowWrites) { savePatch(allowWrites = it) }
+                    ProfileToggleRow("Allow self-config (tools/skills)", teammate.allowConfig) { savePatch(allowConfig = it) }
+                    ProfileToggleRow("Allow computer switching", teammate.allowComputerSwitch) { savePatch(allowComputerSwitch = it) }
+                    ProfileToggleRow("Delegate only (no direct tools)", teammate.delegateOnly) { savePatch(delegateOnly = it) }
+
+                    val allSkills = remember(state.availableCoworkSkills, teammate.skills) {
+                        (state.availableCoworkSkills + teammate.skills).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+                    }
+                    if (allSkills.isNotEmpty()) {
+                        HorizontalDivider(color = s.outlineVariant)
+                        Text("Assigned skills", style = MaterialTheme.typography.labelMedium, color = s.onSurfaceVariant)
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            allSkills.forEach { sk ->
+                                val active = sk in teammate.skills
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (active) s.primary.copy(alpha = 0.14f) else s.surfaceContainerLow,
+                                    border = BorderStroke(1.dp, if (active) s.primary else s.outlineVariant),
+                                    modifier = Modifier.clickable {
+                                        val nextSkills = if (active) teammate.skills - sk else teammate.skills + sk
+                                        savePatch(skills = nextSkills)
+                                    },
+                                ) {
+                                    Text(
+                                        text = if (active) "✓ $sk" else sk,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (active) s.primary else s.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // System Instructions Card
-            if (teammate.systemPrompt.isNotBlank()) {
-                StitchCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Personality & Roles Card
+            StitchCard(modifier = Modifier.fillMaxWidth()) {
+                val pers = teammate.personality ?: TeammatePersonality()
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Personality & Roles", style = MaterialTheme.typography.titleSmall, color = s.onSurface)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("warm", "direct", "playful", "executive").forEach { toneOpt ->
+                            val sel = pers.tone.equals(toneOpt, ignoreCase = true)
+                            Surface(
+                                shape = CircleShape,
+                                color = if (sel) s.primary else s.surfaceContainerLow,
+                                modifier = Modifier.clickable { savePatch(personality = pers.copy(tone = toneOpt)) },
+                            ) {
+                                Text(
+                                    text = "Tone: $toneOpt",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (sel) s.onPrimary else s.onSurface,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("reactive", "helpful", "proactive").forEach { pOpt ->
+                            val sel = pers.proactivity.equals(pOpt, ignoreCase = true)
+                            Surface(
+                                shape = CircleShape,
+                                color = if (sel) s.primary else s.surfaceContainerLow,
+                                modifier = Modifier.clickable { savePatch(personality = pers.copy(proactivity = pOpt)) },
+                            ) {
+                                Text(
+                                    text = "Initiative: $pOpt",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (sel) s.onPrimary else s.onSurface,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (teammate.roles.isNotEmpty()) {
+                        teammate.roles.forEach { role ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(s.surfaceContainerLow)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(role.title.ifBlank { role.name }, style = MaterialTheme.typography.labelMedium, color = s.onSurface)
+                                    if (role.instructions.isNotBlank()) {
+                                        Text(role.instructions, style = MaterialTheme.typography.bodySmall, color = s.onSurfaceVariant, maxLines = 2)
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { savePatch(roles = teammate.roles.filterNot { it == role }) },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Remove role", tint = s.error, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        }
+                    }
+                    StitchInputField(
+                        value = newRoleTitle,
+                        onValueChange = { newRoleTitle = it },
+                        label = "Add role title",
+                        placeholder = "Release Manager",
+                    )
+                    StitchInputField(
+                        value = newRoleInstr,
+                        onValueChange = { newRoleInstr = it },
+                        label = "Role focus (optional)",
+                        placeholder = "Check changelog and release readiness…",
+                    )
+                    StitchSecondaryButton(
+                        text = "Add role",
+                        outlined = true,
+                        enabled = newRoleTitle.isNotBlank(),
+                        onClick = {
+                            val added = TeammateRole(
+                                id = "role-${System.currentTimeMillis()}",
+                                name = newRoleTitle.trim(),
+                                title = newRoleTitle.trim(),
+                                instructions = newRoleInstr.trim(),
+                            )
+                            savePatch(roles = teammate.roles + added)
+                            newRoleTitle = ""
+                            newRoleInstr = ""
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            // System Instructions Card (editable + AI Refine)
+            StitchCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text("System Instructions", style = MaterialTheme.typography.titleSmall, color = s.onSurface)
-                        Text(
-                            text = teammate.systemPrompt,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = s.onSurfaceVariant,
+                        TextButton(
+                            enabled = promptDraft.isNotBlank() && !state.refiningPrompt,
+                            onClick = { vm.refinePrompt(promptDraft, "instruction") { promptDraft = it } },
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = s.primary, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (state.refiningPrompt) "Refining…" else "Refine", color = s.primary)
+                        }
+                    }
+                    StitchInputField(
+                        value = promptDraft,
+                        onValueChange = { promptDraft = it },
+                        label = "Instructions",
+                        singleLine = false,
+                        minLines = 3,
+                    )
+                    if (promptDraft != teammate.systemPrompt) {
+                        StitchPrimaryButton(
+                            text = "Save instructions",
+                            enabled = promptDraft.isNotBlank(),
+                            onClick = { savePatch(systemPrompt = promptDraft) },
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
             }
+
+            // Private Memory Card (search, inspect/correct, archive, clear all)
+            StitchCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Private Memory (${state.agentMemoryCounts[teammate.id] ?: state.selectedAgentMemories.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = s.onSurface,
+                        )
+                        if (state.selectedAgentMemories.isNotEmpty()) {
+                            TextButton(onClick = { confirmClearMemory = true }) {
+                                Text("Clear all", color = s.error)
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            StitchInputField(
+                                value = memoryQuery,
+                                onValueChange = {
+                                    memoryQuery = it
+                                    vm.loadAgentMemory(teammate.id, it)
+                                },
+                                label = "Search memories",
+                                placeholder = "Filter private memories…",
+                            )
+                        }
+                    }
+                    if (state.agentMemoryLoading) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    if (state.selectedAgentMemories.isEmpty()) {
+                        Text(
+                            text = "No private memories stored yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = s.onSurfaceVariant,
+                        )
+                    } else {
+                        state.selectedAgentMemories.take(25).forEach { mem ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(s.surfaceContainerLow)
+                                    .clickable { vm.loadAgentMemoryDetail(teammate.id, mem.id) }
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(mem.claim, style = MaterialTheme.typography.bodySmall, color = s.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text("${mem.type} · ${mem.updatedAt.take(10)}", style = MaterialTheme.typography.labelSmall, color = s.onSurfaceVariant)
+                                }
+                                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = s.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    val memDetail = state.selectedMemoryDetail
+    if (memDetail != null) {
+        var claimDraft by remember(memDetail.entry.id, memDetail.entry.updatedAt) { mutableStateOf(memDetail.entry.claim) }
+        AlertDialog(
+            onDismissRequest = { vm.clearSelectedMemoryDetail() },
+            containerColor = s.surfaceContainerLowest,
+            title = { Text("Memory Detail", color = s.onSurface) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StitchInputField(
+                        value = claimDraft,
+                        onValueChange = { claimDraft = it },
+                        label = "Memory claim",
+                        singleLine = false,
+                        minLines = 2,
+                    )
+                    Text(
+                        text = "${memDetail.entry.type} · ${memDetail.entry.status}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = s.onSurfaceVariant,
+                    )
+                    memDetail.entry.evidence?.takeIf { it.isNotBlank() }?.let { ev ->
+                        Text(ev, style = MaterialTheme.typography.bodySmall, color = s.onSurfaceVariant, maxLines = 4)
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = { vm.archiveAgentMemory(teammate.id, memDetail.entry.id) }) {
+                        Text("Archive", color = s.error)
+                    }
+                    TextButton(
+                        enabled = claimDraft.isNotBlank(),
+                        onClick = {
+                            vm.updateAgentMemory(
+                                agentId = teammate.id,
+                                memoryId = memDetail.entry.id,
+                                claim = claimDraft,
+                                expectedUpdatedAt = memDetail.entry.updatedAt,
+                            )
+                        },
+                    ) { Text("Save", color = s.primary) }
+                }
+            },
+            dismissButton = { TextButton(onClick = { vm.clearSelectedMemoryDetail() }) { Text("Close", color = s.onSurfaceVariant) } },
+        )
+    }
+
+    if (confirmClearMemory) {
+        AlertDialog(
+            onDismissRequest = { confirmClearMemory = false },
+            containerColor = s.surfaceContainerLowest,
+            title = { Text("Clear ${teammate.name}'s memories?", color = s.onSurface) },
+            text = { Text("This clears all private memories learned by ${teammate.name}.", color = s.onSurfaceVariant) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClearMemory = false
+                    vm.clearAgentMemory(teammate.id)
+                }) { Text("Clear all", color = s.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClearMemory = false }) { Text("Cancel", color = s.onSurfaceVariant) } },
+        )
     }
 
     if (confirmDelete) {
@@ -377,6 +777,23 @@ fun AgentProfileScreen(
             onSelect = { provider, model -> vm.updateTeammateModel(teammate, provider, model) },
             onDismiss = { showModelPicker = false },
         )
+    }
+}
+
+@Composable
+private fun ProfileToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val s = LocalStitchPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = s.onSurface)
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

@@ -795,6 +795,24 @@ function createLocalPcBridge(options = {}) {
           sendHello(ws, false);
           return;
         }
+        if (frame.type === 'policy_update') {
+          ensureLoaded();
+          if (!config) return;
+          const patch = frame.patch && typeof frame.patch === 'object' ? frame.patch : {};
+          const currentFolders = (config.policy && Array.isArray(config.policy.allowedFolders)) ? config.policy.allowedFolders : [];
+          const baseFolders = Array.isArray(patch.allowedFolders) ? patch.allowedFolders : currentFolders;
+          const cleanFolder = typeof frame.addFolder === 'string' && frame.addFolder.trim() && !frame.addFolder.includes('\0') ? frame.addFolder.trim() : undefined;
+          const nextFolders = cleanFolder ? [...baseFolders, cleanFolder] : baseFolders;
+          updatePolicy({
+            ...(typeof patch.allowReadFiles === 'boolean' ? { allowReadFiles: patch.allowReadFiles } : {}),
+            ...(typeof patch.allowWrites === 'boolean' ? { allowWrites: patch.allowWrites } : {}),
+            ...(typeof patch.allowCommands === 'boolean' ? { allowCommands: patch.allowCommands } : {}),
+            ...(typeof patch.allowOpenUrl === 'boolean' ? { allowOpenUrl: patch.allowOpenUrl } : {}),
+            ...(typeof patch.allowScreenControl === 'boolean' ? { allowScreenControl: patch.allowScreenControl } : {}),
+            ...(nextFolders !== undefined ? { allowedFolders: nextFolders } : {}),
+          });
+          return;
+        }
         if (frame.type === 'request' && typeof frame.id === 'string') {
           const result = await executeAction(frame.action, frame.params || {});
           sendFrame(ws, {

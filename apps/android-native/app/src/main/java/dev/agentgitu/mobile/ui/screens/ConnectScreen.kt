@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -40,10 +41,26 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.agentgitu.mobile.data.network.ConnectionMode
 import dev.agentgitu.mobile.data.network.PikpamCloudInstance
+import dev.agentgitu.mobile.data.network.PikpamCloudPlan
 import dev.agentgitu.mobile.ui.components.*
 import dev.agentgitu.mobile.ui.theme.LocalStitchPalette
 import dev.agentgitu.mobile.ui.viewmodel.AppUiState
 import kotlinx.coroutines.delay
+
+private val PAYSTACK_COUNTRIES = listOf(
+    "US" to "United States / Global",
+    "KE" to "Kenya (KES / M-Pesa)",
+    "NG" to "Nigeria (NGN)",
+    "GH" to "Ghana (GHS)",
+    "ZA" to "South Africa (ZAR)",
+    "GB" to "United Kingdom (GBP)",
+)
+
+private fun formatPlanNumber(value: Double): String =
+    if (value % 1.0 == 0.0) value.toInt().toString() else "%.1f".format(value)
+
+private fun planSpecs(plan: PikpamCloudPlan): String =
+    "${formatPlanNumber(plan.vCpus)} vCPU · ${formatPlanNumber(plan.ramGb)} GB RAM · ${formatPlanNumber(plan.storageGb)} GB ${plan.storageType}".trim()
 
 private enum class OnboardingMode {
     CLOUD,
@@ -151,12 +168,16 @@ fun ConnectScreen(
     onRefreshPikpamAgents: () -> Unit,
     onConnectPikpamAgent: (PikpamCloudInstance) -> Unit,
     onClaimFreeCloud: (name: String) -> Unit,
+    onBuyCloud: (planId: String, instanceName: String, paymentMethod: String, countryCode: String) -> Unit,
+    onVerifyCloudOrder: (reference: String) -> Unit,
+    onClearCheckoutUrl: () -> Unit,
     onConnectDirect: (url: String, mode: ConnectionMode, accessKey: String, email: String, password: String, usePikpamAuth: Boolean) -> Unit,
     onPing: (url: String) -> Unit,
     onPasteConnectLink: (String) -> Unit,
 ) {
     val s = LocalStitchPalette.current
     val haptics = LocalHapticFeedback.current
+    val uriHandler = LocalUriHandler.current
 
     var runMode by remember { mutableStateOf(OnboardingMode.CLOUD) }
     var directMode by remember { mutableStateOf(DirectServerMode.LOCAL) }
@@ -173,6 +194,24 @@ fun ConnectScreen(
     var showQrDialog by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
     var freeAgentName by remember { mutableStateOf("") }
+    var selectedPlanId by remember { mutableStateOf("") }
+    var buyInstanceName by remember { mutableStateOf("") }
+    var buyPaymentMethod by remember { mutableStateOf("WALLET") }
+    var buyCountryCode by remember { mutableStateOf("US") }
+
+    LaunchedEffect(state.pikpamPlans) {
+        if (state.pikpamPlans.isNotEmpty() && state.pikpamPlans.none { it.id == selectedPlanId }) {
+            selectedPlanId = (state.pikpamPlans.firstOrNull { it.isPopular } ?: state.pikpamPlans.first()).id
+        }
+    }
+
+    LaunchedEffect(state.pikpamCheckoutUrl) {
+        val url = state.pikpamCheckoutUrl
+        if (!url.isNullOrBlank() && url.startsWith("https://")) {
+            runCatching { uriHandler.openUri(url) }
+            onClearCheckoutUrl()
+        }
+    }
 
     // Gentle auto-advance on the welcome story slides until the user interacts
     LaunchedEffect(state.pikpamSignedIn, autoAdvance) {
@@ -638,6 +677,191 @@ fun ConnectScreen(
                                     enabled = !state.pikpamBusy,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
+                            }
+
+                            HorizontalDivider(color = s.outlineVariant)
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Buy a Cloud Agent",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = s.onSurface,
+                                    )
+                                    Text(
+                                        text = "Spendable wallet: $${ "%.2f".format(state.pikpamPaidWalletUsd) } USD",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = s.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        runCatching { uriHandler.openUri("https://pikpam.com/portal/ledger") }
+                                    },
+                                ) {
+                                    Text("Recharge wallet", style = MaterialTheme.typography.labelSmall, color = s.primary)
+                                }
+                            }
+
+                            if (state.pikpamPlans.isEmpty()) {
+                                Text(
+                                    text = "No Cloud plans are available right now. Tap refresh to try again.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = s.onSurfaceVariant,
+                                )
+                            } else {
+                                state.pikpamPlans.forEach { plan ->
+                                    val isSelected = plan.id == selectedPlanId
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(if (isSelected) s.primary.copy(alpha = 0.10f) else s.surfaceContainerLow)
+                                            .border(
+                                                if (isSelected) 1.5.dp else 1.dp,
+                                                if (isSelected) s.primary else s.outlineVariant,
+                                                RoundedCornerShape(14.dp),
+                                            )
+                                            .clickable { selectedPlanId = plan.id }
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = plan.name.ifBlank { "Cloud plan" },
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = s.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                if (plan.isPopular) {
+                                                    StitchBadge(text = "Popular", tone = BadgeTone.PRIMARY)
+                                                }
+                                                if (isSelected) {
+                                                    StitchBadge(text = "Selected", tone = BadgeTone.SUCCESS)
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = "$${ "%.2f".format(plan.priceUsd) }/mo",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = s.onSurface,
+                                        )
+                                        Text(
+                                            text = planSpecs(plan),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = s.onSurfaceVariant,
+                                        )
+                                        if (plan.includedCredits > 0) {
+                                            Text(
+                                                text = "Includes ${formatPlanNumber(plan.includedCredits)} AI credits",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = s.primary,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                val selectedPlan = state.pikpamPlans.firstOrNull { it.id == selectedPlanId }
+                                if (selectedPlan != null) {
+                                    StitchInputField(
+                                        value = buyInstanceName,
+                                        onValueChange = { buyInstanceName = it },
+                                        label = "Agent name (optional)",
+                                        placeholder = "my-cloud-agent",
+                                    )
+
+                                    Text(
+                                        text = "Payment method",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = s.onSurfaceVariant,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        QuickOptionChip(
+                                            label = "Pikpam Wallet",
+                                            selected = buyPaymentMethod == "WALLET",
+                                            onClick = { buyPaymentMethod = "WALLET" },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        QuickOptionChip(
+                                            label = "Card / M-Pesa",
+                                            selected = buyPaymentMethod == "PAYSTACK",
+                                            onClick = { buyPaymentMethod = "PAYSTACK" },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+
+                                    if (buyPaymentMethod == "PAYSTACK") {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            PAYSTACK_COUNTRIES.forEach { (code, label) ->
+                                                FilterChip(
+                                                    selected = buyCountryCode == code,
+                                                    onClick = { buyCountryCode = code },
+                                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    val insufficientWallet = buyPaymentMethod == "WALLET" &&
+                                        state.pikpamPaidWalletUsd + 0.000001 < selectedPlan.priceUsd
+                                    if (insufficientWallet) {
+                                        StitchBanner(
+                                            text = "${selectedPlan.name} costs $${ "%.2f".format(selectedPlan.priceUsd) } USD, but your spendable wallet has $${ "%.2f".format(state.pikpamPaidWalletUsd) } USD. Recharge the wallet or pay by card.",
+                                        )
+                                    }
+
+                                    val pendingReference = state.pikpamPendingReference
+                                    if (!pendingReference.isNullOrBlank()) {
+                                        StitchBanner(
+                                            text = "Complete checkout for $pendingReference in your browser, then tap Verify payment.",
+                                        )
+                                        StitchSecondaryButton(
+                                            text = if (state.pikpamBuyBusy) "Verifying…" else "Verify payment",
+                                            onClick = { onVerifyCloudOrder(pendingReference) },
+                                            enabled = !state.pikpamBuyBusy,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+
+                                    StitchPrimaryButton(
+                                        text = if (buyPaymentMethod == "WALLET") {
+                                            "Buy with Wallet ($${ "%.2f".format(selectedPlan.priceUsd) })"
+                                        } else {
+                                            "Continue to Checkout ($${ "%.2f".format(selectedPlan.priceUsd) })"
+                                        },
+                                        onClick = {
+                                            onBuyCloud(
+                                                selectedPlan.id,
+                                                buyInstanceName,
+                                                buyPaymentMethod,
+                                                buyCountryCode,
+                                            )
+                                        },
+                                        enabled = !insufficientWallet && !state.pikpamBuyBusy,
+                                        busy = state.pikpamBuyBusy,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                             }
                         }
                     } else {

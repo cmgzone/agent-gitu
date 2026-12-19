@@ -11,6 +11,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.UUID
 
 @Serializable
 data class PikpamUser(
@@ -30,6 +31,9 @@ data class PikpamCredits(
     val balance: Double = 0.0,
     val available: Double? = null,
     val currencyFormatted: String? = null,
+    val paidAvailableUsd: Double? = null,
+    val paidAvailable: Double? = null,
+    val bonusBalance: Double? = null,
 )
 
 @Serializable
@@ -84,6 +88,33 @@ data class PikpamFreeClaimResponse(
 )
 
 @Serializable
+data class PikpamCloudPlan(
+    val id: String = "",
+    val name: String = "",
+    val vCpus: Double = 0.0,
+    val ramGb: Double = 0.0,
+    val storageGb: Double = 0.0,
+    val storageType: String = "",
+    val priceUsd: Double = 0.0,
+    val includedCredits: Double = 0.0,
+    val isPopular: Boolean = false,
+    val description: String? = null,
+)
+
+@Serializable
+data class PikpamPlansResponse(
+    val plans: List<PikpamCloudPlan> = emptyList(),
+)
+
+@Serializable
+data class PikpamOrderResponse(
+    val ok: Boolean = false,
+    val paymentMethod: String? = null,
+    val reference: String? = null,
+    val authorizationUrl: String? = null,
+)
+
+@Serializable
 data class PikpamVoiceWallet(
     val spendableCredits: Double = 0.0,
     val eligible: Boolean = true,
@@ -113,6 +144,7 @@ data class PikpamAccountState(
     val credits: PikpamCredits?,
     val instances: List<PikpamCloudInstance>,
     val freeClaim: PikpamFreeClaimResponse?,
+    val plans: List<PikpamCloudPlan> = emptyList(),
 )
 
 class PikpamClient(
@@ -169,10 +201,14 @@ class PikpamClient(
         val freeClaimDef = async {
             runCatching { json.decodeFromString<PikpamFreeClaimResponse>(execute("/api/cloud/vps/free-claim", token = token)) }.getOrNull()
         }
+        val plansDef = async {
+            runCatching { json.decodeFromString<PikpamPlansResponse>(execute("/api/cloud/plans", token = token)) }.getOrNull()
+        }
 
         val creditsRes = creditsDef.await()
         val instancesRes = instancesDef.await()
         val freeClaim = freeClaimDef.await()
+        val plansRes = plansDef.await()
 
         PikpamAccountState(
             token = token,
@@ -180,6 +216,7 @@ class PikpamClient(
             credits = creditsRes?.credits,
             instances = instancesRes?.instances.orEmpty(),
             freeClaim = freeClaim,
+            plans = plansRes?.plans.orEmpty(),
         )
     }
 
@@ -194,6 +231,40 @@ class PikpamClient(
             if (!instanceName.isNullOrBlank()) put("instanceName", instanceName.trim().take(64))
         }
         execute("/api/cloud/vps/free-claim", method = "POST", token = token, body = body)
+    }
+
+    suspend fun fetchPlans(token: String): List<PikpamCloudPlan> {
+        val raw = execute("/api/cloud/plans", token = token)
+        return json.decodeFromString<PikpamPlansResponse>(raw).plans
+    }
+
+    suspend fun orderCloud(
+        token: String,
+        planId: String,
+        instanceName: String? = null,
+        paymentMethod: String = "WALLET",
+        countryCode: String? = null,
+    ): PikpamOrderResponse {
+        val method = paymentMethod.trim().uppercase()
+        val body = buildJsonObject {
+            put("planId", planId.trim())
+            if (!instanceName.isNullOrBlank()) put("instanceName", instanceName.trim().take(64))
+            put("paymentMethod", method)
+            if (method == "PAYSTACK") {
+                put("countryCode", countryCode?.trim()?.takeIf { it.isNotBlank() } ?: "US")
+            } else {
+                put("idempotencyKey", UUID.randomUUID().toString())
+            }
+        }
+        val raw = execute("/api/cloud/vps/order", method = "POST", token = token, body = body)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun verifyCloudOrder(token: String, reference: String) {
+        val body = buildJsonObject {
+            put("reference", reference.trim())
+        }
+        execute("/api/cloud/vps/verify-order", method = "POST", token = token, body = body)
     }
 
     suspend fun voiceStatus(token: String): PikpamVoiceStatusResponse {

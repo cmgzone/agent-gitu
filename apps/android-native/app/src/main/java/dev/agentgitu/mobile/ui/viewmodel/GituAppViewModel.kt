@@ -19,6 +19,7 @@ import dev.agentgitu.mobile.data.network.GituApiClient
 import dev.agentgitu.mobile.data.network.GituApiException
 import dev.agentgitu.mobile.data.network.PikpamClient
 import dev.agentgitu.mobile.data.network.PikpamCloudInstance
+import dev.agentgitu.mobile.data.network.PikpamCloudPlan
 import dev.agentgitu.mobile.data.network.ServerUrlValidator
 import dev.agentgitu.mobile.push.GituLiveActivityNotifier
 import dev.agentgitu.mobile.push.GituMessagingService
@@ -78,6 +79,11 @@ data class AppUiState(
     val pikpamCreditsLabel: String = "",
     val pikpamInstances: List<PikpamCloudInstance> = emptyList(),
     val pikpamFreeClaimEligible: Boolean = false,
+    val pikpamPlans: List<PikpamCloudPlan> = emptyList(),
+    val pikpamPaidWalletUsd: Double = 0.0,
+    val pikpamBuyBusy: Boolean = false,
+    val pikpamPendingReference: String? = null,
+    val pikpamCheckoutUrl: String? = null,
     val connectingInstanceId: String? = null,
     val themePreference: ThemePreference = ThemePreference.DARK,
     val deviceId: String = "",
@@ -296,7 +302,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                     liveActivityShowPreview = saved.liveActivityShowPreview,
                     activeRun = cachedRun?.run,
                     activeRunEvents = cachedRun?.events.orEmpty(),
-                    activeTeamView = cachedTeam?.view,
+                    activeTeamView = cachedTeam?.view?.let { boundTeamView(it) },
                     connected = restored,
                     connectedAgentName = "",
                     offlineMode = false,
@@ -488,6 +494,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
             if (formatted != null) "${"%.0f".format(avail)} credits ($formatted)" else "${"%.0f".format(avail)} credits"
         }.orEmpty()
         val eligible = account.freeClaim?.let { it.eligible && it.available && !it.claimed } == true
+        val paidWalletUsd = account.credits?.paidAvailableUsd ?: 0.0
         val discoveredCount = account.instances.size
         _uiState.update {
             it.copy(
@@ -499,6 +506,8 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 pikpamCreditsLabel = creditsLabel,
                 pikpamInstances = account.instances,
                 pikpamFreeClaimEligible = eligible,
+                pikpamPlans = account.plans.ifEmpty { it.pikpamPlans },
+                pikpamPaidWalletUsd = paidWalletUsd,
                 bannerMessage = if (discoveredCount > 0) {
                     "Found $discoveredCount Agent ${if (discoveredCount == 1) "instance" else "instances"} on your Pikpam account. Tap one to connect."
                 } else {
@@ -517,6 +526,11 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 pikpamInstances = emptyList(),
                 pikpamCreditsLabel = "",
                 pikpamFreeClaimEligible = false,
+                pikpamPlans = emptyList(),
+                pikpamPaidWalletUsd = 0.0,
+                pikpamBuyBusy = false,
+                pikpamPendingReference = null,
+                pikpamCheckoutUrl = null,
                 connectingInstanceId = null,
                 bannerMessage = "Signed out of Pikpam.",
                 errorMessage = null,
@@ -536,6 +550,101 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update { it.copy(pikpamBusy = false, errorMessage = err.message ?: "Could not claim free Cloud Agent.") }
             }
         }
+    }
+
+    fun buyPikpamCloud(
+        planId: String,
+        instanceName: String,
+        paymentMethod: String,
+        countryCode: String,
+    ) {
+        if (pikpamToken.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Sign in with Pikpam first.") }
+            return
+        }
+        if (planId.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Select a Cloud Agent plan.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(pikpamBuyBusy = true, errorMessage = null, bannerMessage = null) }
+            try {
+                val order = pikpam.orderCloud(
+                    token = pikpamToken,
+                    planId = planId,
+                    instanceName = instanceName.ifBlank { null },
+                    paymentMethod = paymentMethod,
+                    countryCode = countryCode,
+                )
+                if (paymentMethod.equals("PAYSTACK", ignoreCase = true)) {
+                    val checkoutUrl = order.authorizationUrl?.trim().orEmpty()
+                    if (!checkoutUrl.startsWith("https://")) {
+                        throw GituApiException("Pikpam did not return a valid checkout link.")
+                    }
+                    _uiState.update {
+                        it.copy(
+                            pikpamBuyBusy = false,
+                            pikpamPendingReference = order.reference?.takeIf { ref -> ref.isNotBlank() },
+                            pikpamCheckoutUrl = checkoutUrl,
+                            bannerMessage = "Finish payment in your browser, then tap Verify payment.",
+                        )
+                    }
+                    return@launch
+                }
+                loadPikpamAccountInternal(_uiState.value.pikpamEmail, _uiState.value.pikpamUserName)
+                _uiState.update {
+                    it.copy(
+                        pikpamBuyBusy = false,
+                        pikpamPendingReference = null,
+                        bannerMessage = "Cloud Agent purchased! It will appear active once provisioning finishes.",
+                    )
+                }
+            } catch (err: Exception) {
+                _uiState.update {
+                    it.copy(
+                        pikpamBuyBusy = false,
+                        errorMessage = err.message ?: "Cloud Agent order could not be placed.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun verifyPikpamCloudOrder(reference: String) {
+        if (pikpamToken.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Sign in with Pikpam first.") }
+            return
+        }
+        val cleanReference = reference.trim()
+        if (cleanReference.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Payment reference is missing.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(pikpamBuyBusy = true, errorMessage = null) }
+            try {
+                pikpam.verifyCloudOrder(pikpamToken, cleanReference)
+                loadPikpamAccountInternal(_uiState.value.pikpamEmail, _uiState.value.pikpamUserName)
+                _uiState.update {
+                    it.copy(
+                        pikpamBuyBusy = false,
+                        pikpamPendingReference = null,
+                        bannerMessage = "Payment confirmed. Cloud Agent provisioning started.",
+                    )
+                }
+            } catch (err: Exception) {
+                _uiState.update {
+                    it.copy(
+                        pikpamBuyBusy = false,
+                        errorMessage = err.message ?: "Payment verification failed.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearPikpamCheckoutUrl() {
+        _uiState.update { it.copy(pikpamCheckoutUrl = null) }
     }
 
     fun connectToPikpamAgent(instance: PikpamCloudInstance) {
@@ -1321,7 +1430,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
             var pollTick = 0
             while (isActive) {
                 try {
-                    val view = client.teamChat(conversationId, _uiState.value.selectedThreadId)
+                    val view = boundTeamView(client.teamChat(conversationId, _uiState.value.selectedThreadId))
                     _uiState.update { it.copy(activeTeamView = view, offlineMode = false) }
                     store.cacheTeamSnapshot(conversationId, _uiState.value.selectedThreadId, view)
                     syncLiveActivityFromTeamView(conversationId, _uiState.value.selectedThreadId, view)
@@ -3233,7 +3342,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true) }
             try {
-                val view = client.teamChat(convId, threadId)
+                val view = boundTeamView(client.teamChat(convId, threadId))
                 _uiState.update { it.copy(activeTeamView = view, offlineMode = false) }
                 store.cacheTeamSnapshot(convId, threadId, view)
                 if (primaryAgentId.isNotBlank()) {
@@ -4665,8 +4774,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             runCatching { client.teamChat(convId, threadId) }
                 .onSuccess { view ->
+                    val bounded = boundTeamView(view)
                     if (_uiState.value.selectedConversationId == convId) {
-                        _uiState.update { it.copy(activeTeamView = view) }
+                        _uiState.update { it.copy(activeTeamView = bounded) }
                     }
                 }
         }
@@ -4695,6 +4805,45 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     companion object {
+        const val MAX_TEAM_VIEW_MESSAGES = 300
+        const val MAX_TEAM_VIEW_REQUESTS = 100
+        const val MAX_TEAM_VIEW_ARTIFACTS = 300
+
+        /**
+         * Keeps a long chat light on memory and safe for list keys:
+         * one row per message id (newest revision wins) and only the newest rows.
+         */
+        fun boundTeamView(
+            view: TeamView,
+            maxMessages: Int = MAX_TEAM_VIEW_MESSAGES,
+            maxRequests: Int = MAX_TEAM_VIEW_REQUESTS,
+            maxArtifacts: Int = MAX_TEAM_VIEW_ARTIFACTS,
+        ): TeamView {
+            fun <T> dedupe(items: List<T>, key: (T) -> String): List<T> {
+                val out = LinkedHashMap<String, T>()
+                items.forEachIndexed { index, item ->
+                    val k = key(item).ifBlank { "index_$index" }
+                    val old = out[k] as? TeamMessage
+                    if (old == null || item !is TeamMessage || item.revision >= old.revision) {
+                        out[k] = item
+                    }
+                }
+                return out.values.toList()
+            }
+            val messages = dedupe(view.messages) { m ->
+                m.id.ifBlank { "seq_${m.seq}_ts_${m.ts}_rev_${m.revision}" }
+            }.takeLast(maxMessages.coerceAtLeast(1))
+            val requests = dedupe(view.requests) { it.id }.takeLast(maxRequests.coerceAtLeast(1))
+            val artifacts = dedupe(view.artifacts) { it.id }.takeLast(maxArtifacts.coerceAtLeast(1))
+            val threads = dedupe(view.threads) { it.id }
+            return view.copy(
+                messages = messages,
+                requests = requests,
+                artifacts = artifacts,
+                threads = threads,
+            )
+        }
+
         fun mergeRunEvents(previous: List<RunEvent>, incoming: List<RunEvent>): List<RunEvent> {
             if (incoming.isEmpty()) return previous
             val map = LinkedHashMap<Int, RunEvent>(previous.size + incoming.size)

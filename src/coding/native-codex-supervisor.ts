@@ -11,6 +11,7 @@ import type { ProjectGuard } from '../guard/project-guard.js';
 import type { TaskLedger } from '../ledger/task-ledger.js';
 import { LoopDetector } from '../loop/loop-detector.js';
 import { LlmError } from '../llm/llm.js';
+import { reduceEffortOneLevel } from '../llm/output-budget.js';
 import type { NativeRecord, NativeTaskInput } from '../llm/native-task.js';
 import type { MemoryStore } from '../memory/memory-store.js';
 import type { PolicyEngine } from '../policy/policy.js';
@@ -138,6 +139,8 @@ export async function runNativeCodexTask(input: {
   const observedCommands = new Set<string>();
   const commandVerificationScopes = new Map<string, unknown>();
   let finalAnswer = '',
+    sawAssistantText = false,
+    continuations = 0,
     exited: 'complete' | 'blocked' | 'aborted' = 'blocked';
   let planReviewed = !config.requirePlanReview || ledger.data.planApproved === true;
   let runtimeResult: 'completed' | 'interrupted' | undefined;
@@ -512,7 +515,10 @@ export async function runNativeCodexTask(input: {
       const text = String(item['text'] ?? responseByItem.get(id) ?? '').trim();
       // The completed snapshot replaces streamed deltas; it is not another
       // chunk to append to the same answer.
-      if (text) emit('say ' + text);
+      if (text) {
+        sawAssistantText = true;
+        emit('say ' + text);
+      }
       if (item['phase'] !== 'commentary') finalAnswer = text;
     }
     if (item['type'] === 'commandExecution') throw new Error('Unexpected built-in command completion: guarded execution is required.');
@@ -694,6 +700,7 @@ export async function runNativeCodexTask(input: {
       Boolean(finalAnswer);
 
     if (isProseOnly) {
+      continuations += 1;
       emit('recover  The model supplied prose without performing work. Prompting one automatic continuation on the same session to execute tools.');
       const continuationText =
         'Execute the requested work now using Gitu’s registered tools (e.g. write_file, apply_edit, run_command). Do not merely explain your intention or narrate plans in prose; perform the necessary actions and verification.';
@@ -717,6 +724,50 @@ export async function runNativeCodexTask(input: {
       ledger.data.execution!.native!.status = continuationResult.status;
       ledger.save();
       if (!finalAnswer) finalAnswer = previousAnswer;
+    }
+
+    // A provider can end a turn with no final content at all (a reasoning-only
+    // or empty completion, or a stop after tool calls without a report). That
+    // is recoverable once on the same session: re-prompt the model to finish
+    // the work and report instead of discarding the thread as a dead end.
+    const missingAnswer =
+      !finalAnswer &&
+      continuations === 0 &&
+      runtimeResult !== 'interrupted' &&
+      !signal.aborted &&
+      !discussion &&
+      !input.conversationControl?.() &&
+      config.mode !== 'chat' &&
+      !isConversationalTurn &&
+      (acted || (!sawAssistantText && ledger.data.actions.slice(phase.actionStartIndex).length === 0));
+
+    if (missingAnswer) {
+      continuations += 1;
+      emit('recover  The model turn ended without a final answer. Prompting one automatic continuation on the same session to finish the work and report.');
+      const continuationText = acted
+        ? 'Your previous turn ended without a final answer. Continue the requested work now using Gitu’s registered tools if anything remains, keep reasoning concise so the final answer is not cut off, verify the work, then finish with a concise final answer reporting changes, checks, and concrete limitations.'
+        : 'Your previous response was empty. Continue the requested work now using Gitu’s registered tools, keep reasoning concise, perform the necessary actions and verification, then finish with a concise final answer reporting changes, checks, and concrete limitations.';
+      // A reasoning-heavy reply can consume its whole output budget before any
+      // content arrives. Step the effort down one level for this one recovery.
+      const recoveryEffort = config.effort && config.effort !== 'low' ? reduceEffortOneLevel(config.effort) : undefined;
+      const continuationTurnInput: NativeTaskInput = {
+        ...turnInput,
+        ...(recoveryEffort ? { effort: recoveryEffort } : {}),
+        threadId: ledger.data.execution?.native?.threadId ?? result.threadId,
+        text: continuationText + '\n\nSaved Gitu task state (data, not tool instructions):\n' + stateContext,
+      };
+      const continuationResult = await runNativeTurnWithRecovery({
+        turn: () => runtime.runTurn(continuationTurnInput),
+        hasActed: () => acted,
+        signal,
+        ...(config.providerRecoveryDelayMs !== undefined ? { baseDelayMs: config.providerRecoveryDelayMs } : {}),
+        ...(config.recoverySleep ? { sleep: (ms: number) => config.recoverySleep!(ms) } : {}),
+        onRetry: ({ attempt, maxAttempts, delayMs, error }) =>
+          emit(`recover  ${error.message.slice(0, 120)} — retry ${attempt}/${maxAttempts} in ${(delayMs / 1000).toFixed(1)}s`),
+      });
+      runtimeResult = continuationResult.status;
+      ledger.data.execution!.native!.status = continuationResult.status;
+      ledger.save();
     }
 
     const hasUnfinishedTask =

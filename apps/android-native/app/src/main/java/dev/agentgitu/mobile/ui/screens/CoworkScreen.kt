@@ -25,6 +25,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -65,6 +66,12 @@ import dev.agentgitu.mobile.ui.theme.LocalStitchPalette
 import dev.agentgitu.mobile.ui.viewmodel.AppUiState
 import dev.agentgitu.mobile.ui.viewmodel.GituAppViewModel
 import dev.agentgitu.mobile.ui.viewmodel.MainTab
+
+private data class CoworkTimelineEntry(
+    val key: String,
+    val ts: String,
+    val entry: Any,
+)
 
 private enum class HubFilter {
     ALL,
@@ -1202,13 +1209,28 @@ private fun CoworkChatScreen(
             ((hasComputerHandoff || agentUsingDesktop) && state.inlineComputerDismissedKey != autoComputerDismissKey)
         )
 
-    // Interleave messages & open inline request cards chronologically
+    // Interleave messages & open inline request cards chronologically.
+    // Keys are forced unique so duplicate ids from the server never crash LazyColumn.
     val timelineEntries = remember(visibleMessages, visibleRequests) {
         val list = mutableListOf<Pair<String, Any>>()
         visibleMessages.forEach { m -> list.add((m.ts.ifBlank { "0" }) to m) }
         visibleRequests.forEach { r -> list.add((r.createdAt.ifBlank { "9999-12-31T23:59:59Z" }) to r) }
         list.sortBy { it.first }
-        list
+        val usedKeys = HashSet<String>(list.size)
+        list.map { (ts, entry) ->
+            val rawKey = when (entry) {
+                is TeamMessage -> "m_${entry.id}_${entry.revision}"
+                is TeamRequest -> "req_${entry.id}_${entry.status}"
+                else -> "entry_${entry.hashCode()}"
+            }
+            var key = rawKey
+            var suffix = 0
+            while (!usedKeys.add(key)) {
+                suffix++
+                key = "${rawKey}_$suffix"
+            }
+            CoworkTimelineEntry(key = key, ts = ts, entry = entry)
+        }
     }
 
     val uriHandler = LocalUriHandler.current
@@ -1229,7 +1251,8 @@ private fun CoworkChatScreen(
     LaunchedEffect(convId, state.selectedThreadId, timelineEntries.size, showInlineComputer) {
         val lastIdx = listState.layoutInfo.totalItemsCount - 1
         if (lastIdx >= 0 && (timelineEntries.isNotEmpty() || showInlineComputer)) {
-            listState.animateScrollToItem(lastIdx)
+            val firstVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: 0
+            if (lastIdx - firstVisible > 12) listState.scrollToItem(lastIdx) else listState.animateScrollToItem(lastIdx)
         }
     }
 
@@ -1269,14 +1292,9 @@ private fun CoworkChatScreen(
             ) {
                 items(
                     items = timelineEntries,
-                    key = { (_, entry) ->
-                        when (entry) {
-                            is TeamMessage -> "m_${entry.id}_${entry.revision}"
-                            is TeamRequest -> "req_${entry.id}_${entry.status}"
-                            else -> entry.hashCode().toString()
-                        }
-                    },
-                ) { (_, entry) ->
+                    key = { it.key },
+                ) { timelineEntry ->
+                    val entry = timelineEntry.entry
                     when (entry) {
                         is TeamMessage -> {
                             val attachedArtifacts = entry.artifactIds.orEmpty().mapNotNull { artifactById[it] }
@@ -1486,19 +1504,20 @@ private fun CoworkChatScreen(
                     !it.text.isNullOrBlank() || !it.tool.isNullOrBlank() || !it.appService.isNullOrBlank() || !it.webUrl.isNullOrBlank()
                 }
                 if (activeProgresses.isNotEmpty()) {
-                    activeProgresses.forEachIndexed { pIdx, prog ->
-                        item(key = "prog_${prog.agentId ?: pIdx}") {
-                            val progAgent = state.teammates.firstOrNull {
-                                it.id == prog.agentId || it.name.equals(prog.agentName, ignoreCase = true)
-                            }
-                            RichWorkingIndicator(
-                                agentName = prog.agentName.ifBlank { progAgent?.name ?: "AI" },
-                                accentHex = progAgent?.avatar?.color,
-                                shapeName = progAgent?.avatar?.shape,
-                                imageUrl = progAgent?.avatar?.imageUrl,
-                                progress = prog,
-                            )
+                    itemsIndexed(
+                        items = activeProgresses,
+                        key = { pIdx, prog -> "prog_${prog.agentId ?: "agent"}_$pIdx" },
+                    ) { _, prog ->
+                        val progAgent = state.teammates.firstOrNull {
+                            it.id == prog.agentId || it.name.equals(prog.agentName, ignoreCase = true)
                         }
+                        RichWorkingIndicator(
+                            agentName = prog.agentName.ifBlank { progAgent?.name ?: "AI" },
+                            accentHex = progAgent?.avatar?.color,
+                            shapeName = progAgent?.avatar?.shape,
+                            imageUrl = progAgent?.avatar?.imageUrl,
+                            progress = prog,
+                        )
                     }
                 } else if (view?.busy == true) {
                     item(key = "prog_busy") {

@@ -378,6 +378,8 @@ export class PiNativeRuntime implements NativeTaskRuntime {
   private running = false;
   private active?: { session: PiSession; sessionId: string; turnId: string };
   private turns = 0;
+  /** Item ids stay unique across turns so event consumers can dedupe safely. */
+  private messages = 0;
 
   constructor(private readonly options: PiRuntimeOptions) {}
 
@@ -528,7 +530,6 @@ export class PiNativeRuntime implements NativeTaskRuntime {
 
         let narration = '';
         let itemId = '';
-        let messageSeq = 0;
         let lastError: unknown;
 
         unsubscribe = session.subscribe((event: PiSessionEvent) => {
@@ -549,7 +550,7 @@ export class PiNativeRuntime implements NativeTaskRuntime {
           if (kind === 'message_start') {
             const message = record(event['message']);
             if (message['role'] === 'assistant') {
-              itemId = `pi-msg-${++messageSeq}`;
+              itemId = `pi-msg-${++this.messages}`;
               narration = '';
               emit('item/started', { item: { type: 'agentMessage', id: itemId } });
             }

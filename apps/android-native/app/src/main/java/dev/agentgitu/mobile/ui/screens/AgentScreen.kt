@@ -153,7 +153,8 @@ fun AgentScreen(
     LaunchedEffect(activeRun?.runId, parsedStream.chatItems.size, parsedStream.activityEvents.size) {
         val lastIdx = listState.layoutInfo.totalItemsCount - 1
         if (lastIdx >= 0 && (parsedStream.chatItems.isNotEmpty() || activeRun != null)) {
-            listState.animateScrollToItem(lastIdx)
+            val firstVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: 0
+            if (lastIdx - firstVisible > 12) listState.scrollToItem(lastIdx) else listState.animateScrollToItem(lastIdx)
         }
     }
 

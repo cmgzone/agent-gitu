@@ -11,7 +11,9 @@ import dev.agentgitu.mobile.data.model.Run
 import dev.agentgitu.mobile.data.model.RunEvent
 import dev.agentgitu.mobile.data.model.TeamView
 import dev.agentgitu.mobile.data.network.ConnectionMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -123,9 +125,11 @@ class SessionStore(private val context: Context) {
             events = events.takeLast(400),
             savedAtMs = System.currentTimeMillis(),
         )
-        runCatching {
-            val encoded = json.encodeToString(bounded)
-            context.gituDataStore.edit { it[KEY_CACHED_RUN] = encoded }
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val encoded = json.encodeToString(bounded)
+                context.gituDataStore.edit { it[KEY_CACHED_RUN] = encoded }
+            }
         }
     }
 
@@ -138,12 +142,17 @@ class SessionStore(private val context: Context) {
         val bounded = CachedTeamSnapshot(
             conversationId = conversationId,
             threadId = threadId,
-            view = view.copy(messages = view.messages.takeLast(200)),
+            view = view.copy(
+                messages = view.messages.takeLast(200),
+                requests = view.requests.takeLast(100),
+            ),
             savedAtMs = System.currentTimeMillis(),
         )
-        runCatching {
-            val encoded = json.encodeToString(bounded)
-            context.gituDataStore.edit { it[KEY_CACHED_TEAM] = encoded }
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val encoded = json.encodeToString(bounded)
+                context.gituDataStore.edit { it[KEY_CACHED_TEAM] = encoded }
+            }
         }
     }
 

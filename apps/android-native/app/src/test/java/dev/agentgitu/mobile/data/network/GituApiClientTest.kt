@@ -616,6 +616,7 @@ class GituApiClientTest {
         val body = req.body.readUtf8()
         assertTrue(body.contains(""""goal":"Fix session creation""""))
         assertTrue(body.contains(""""projectPath":"/workspace/app""""))
+        assertTrue(body.contains(""""review":false"""))
     }
 
     @Test

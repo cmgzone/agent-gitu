@@ -6,6 +6,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Before
 import org.junit.Test
 
@@ -24,6 +25,75 @@ class PikpamClientTest {
     fun tearDown() {
         pikpamServer.shutdown()
         cloudAgentServer.shutdown()
+    }
+
+    @Test
+    fun fetchesPlansOrdersAndVerifiesCloudPurchase() = runTest {
+        val pikpam = PikpamClient(pikpamServer.url("/").toString().trimEnd('/'))
+
+        pikpamServer.enqueue(
+            MockResponse().setBody(
+                """{"plans":[{"id":"starter","name":"Starter","priceUsd":12,"vCpus":4,"ramGb":6,"storageGb":100,"storageType":"NVMe","includedCredits":500,"isPopular":true}]}""",
+            ),
+        )
+        val plans = pikpam.fetchPlans("pik_jwt_token_123")
+        assertEquals(1, plans.size)
+        assertEquals("starter", plans[0].id)
+        assertEquals(12.0, plans[0].priceUsd, 0.001)
+        assertTrue(plans[0].isPopular)
+        val plansReq = pikpamServer.takeRequest()
+        assertEquals("/api/cloud/plans", plansReq.path)
+        assertEquals("Bearer pik_jwt_token_123", plansReq.getHeader("Authorization"))
+
+        pikpamServer.enqueue(
+            MockResponse().setBody("""{"ok":true,"paymentMethod":"WALLET"}"""),
+        )
+        val walletOrder = pikpam.orderCloud(
+            token = "pik_jwt_token_123",
+            planId = "starter",
+            instanceName = "ops",
+            paymentMethod = "WALLET",
+        )
+        assertTrue(walletOrder.ok)
+        val walletReq = pikpamServer.takeRequest()
+        assertEquals("/api/cloud/vps/order", walletReq.path)
+        assertEquals("Bearer pik_jwt_token_123", walletReq.getHeader("Authorization"))
+        val walletBody = walletReq.body.readUtf8()
+        assertTrue(walletBody.contains("\"planId\":\"starter\""))
+        assertTrue(walletBody.contains("\"instanceName\":\"ops\""))
+        assertTrue(walletBody.contains("\"paymentMethod\":\"WALLET\""))
+        assertTrue(walletBody.contains("\"idempotencyKey\""))
+        assertFalse(walletBody.contains("\"countryCode\""))
+
+        pikpamServer.enqueue(
+            MockResponse().setBody(
+                """{"ok":true,"reference":"pstk_1","authorizationUrl":"https://checkout.paystack.com/abc"}""",
+            ),
+        )
+        val cardOrder = pikpam.orderCloud(
+            token = "pik_jwt_token_123",
+            planId = "starter",
+            paymentMethod = "PAYSTACK",
+            countryCode = "KE",
+        )
+        assertEquals("pstk_1", cardOrder.reference)
+        assertEquals("https://checkout.paystack.com/abc", cardOrder.authorizationUrl)
+        val cardReq = pikpamServer.takeRequest()
+        val cardBody = cardReq.body.readUtf8()
+        assertTrue(cardBody.contains("\"paymentMethod\":\"PAYSTACK\""))
+        assertTrue(cardBody.contains("\"countryCode\":\"KE\""))
+        assertFalse(cardBody.contains("\"idempotencyKey\""))
+
+        pikpamServer.enqueue(MockResponse().setBody("""{"ok":true}"""))
+        pikpam.verifyCloudOrder("pik_jwt_token_123", "pstk_1")
+        val verifyReq = pikpamServer.takeRequest()
+        assertEquals("/api/cloud/vps/verify-order", verifyReq.path)
+        assertTrue(verifyReq.body.readUtf8().contains("\"reference\":\"pstk_1\""))
+
+        pikpamServer.enqueue(MockResponse().setResponseCode(402).setBody("""{"error":"Not enough wallet funds"}"""))
+        val failure = runCatching { pikpam.orderCloud("pik_jwt_token_123", "starter") }.exceptionOrNull()
+        assertEquals("Not enough wallet funds", failure?.message)
+        assertEquals("INSUFFICIENT_CREDITS", (failure as? GituApiException)?.code)
     }
 
     @Test

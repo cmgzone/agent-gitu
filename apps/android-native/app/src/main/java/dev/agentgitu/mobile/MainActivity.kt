@@ -154,6 +154,11 @@ private fun AgentGituRoot(vm: GituAppViewModel) {
             onRefreshPikpamAgents = { vm.refreshPikpamAgents() },
             onConnectPikpamAgent = { inst -> vm.connectToPikpamAgent(inst) },
             onClaimFreeCloud = { name -> vm.claimFreePikpamCloud(name) },
+            onBuyCloud = { planId, name, method, country ->
+                vm.buyPikpamCloud(planId, name, method, country)
+            },
+            onVerifyCloudOrder = { reference -> vm.verifyPikpamCloudOrder(reference) },
+            onClearCheckoutUrl = { vm.clearPikpamCheckoutUrl() },
             onConnectDirect = { url, mode, key, email, pass, usePikpam ->
                 vm.connect(url, mode, key, email, pass, usePikpam)
             },

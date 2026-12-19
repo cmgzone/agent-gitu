@@ -391,7 +391,9 @@ class GituApiClient(
             if (!model.isNullOrBlank()) put("model", model)
             if (!effort.isNullOrBlank()) put("effort", effort)
             put("autoApprove", false)
-            put("review", mode == "agent")
+            // Match web/desktop default: Plan review is off unless the user turns it on.
+            // Forcing it on creates default plan steps and can block a finished turn.
+            put("review", false)
         },
     )
 
@@ -2125,7 +2127,7 @@ class GituApiClient(
     ): T {
         val rawText = executeRawJson(path, method, body, overrideClient = overrideClient)
         return try {
-            json.decodeFromString<T>(rawText)
+            withContext(Dispatchers.IO) { json.decodeFromString<T>(rawText) }
         } catch (err: Exception) {
             throw GituApiException("Unexpected server response on $path: ${err.message}")
         }

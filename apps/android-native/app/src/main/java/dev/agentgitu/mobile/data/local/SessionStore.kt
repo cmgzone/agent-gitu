@@ -9,6 +9,7 @@ import dev.agentgitu.mobile.data.model.CachedRunSnapshot
 import dev.agentgitu.mobile.data.model.CachedTeamSnapshot
 import dev.agentgitu.mobile.data.model.Run
 import dev.agentgitu.mobile.data.model.RunEvent
+import dev.agentgitu.mobile.data.model.RunFrame
 import dev.agentgitu.mobile.data.model.TeamView
 import dev.agentgitu.mobile.data.network.ConnectionMode
 import kotlinx.coroutines.Dispatchers
@@ -119,10 +120,11 @@ class SessionStore(private val context: Context) {
         context.gituDataStore.edit { it[KEY_THEME] = theme.name }
     }
 
-    suspend fun cacheRunSnapshot(run: Run, events: List<RunEvent>) {
+    suspend fun cacheRunSnapshot(run: Run, events: List<RunEvent>, frames: List<RunFrame> = emptyList()) {
         val bounded = CachedRunSnapshot(
             run = run,
             events = events.takeLast(400),
+            frames = frames.takeLast(400),
             savedAtMs = System.currentTimeMillis(),
         )
         withContext(Dispatchers.IO) {

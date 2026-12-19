@@ -41,6 +41,7 @@ import { MailConnections } from '../connections/mail.js';
 import { InboxArrivalJournal, MailInboxMonitor, type InboxArrival } from '../connections/mail-inbox-monitor.js';
 import { ConnectionsHub, MAIL_SERVICE_SLUG, isNativeMailRead } from '../connections/provider.js';
 import { COMPANION_DIR, companionAsset } from './mobile-companion.js';
+import { frameWindow } from './mobile-frames.js';
 import os from 'node:os';
 import { appendFileSync, copyFileSync, cpSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import nodePath from 'node:path';
@@ -433,6 +434,12 @@ interface RunSession {
    * its own.
    */
   nativeFrames: NativeEventFrame[];
+  /**
+   * Total frames ever published for this session, including ones the bounded
+   * buffer already dropped. Native pollers use it as a stable cursor: the
+   * buffer's array index shifts when it trims, this count never goes backwards.
+   */
+  nativeFrameTotal?: number;
   subscribers: Set<(ev: StreamFrame) => void>;
   /** Views of the runtime's pending gates, kept for `sessionView()` only. The
    *  runtime holds the requests; nothing here can answer one. */
@@ -2365,7 +2372,7 @@ export class GituServer {
           body,
         });
       }
-      const message = store.messages(conversationId).filter(item => item.role === 'agent').at(-1);
+      const message = store.messages(conversationId).filter(item => item.role === 'agent' && item.via !== 'voice').at(-1);
       if (message) {
         const agent = message.agentId ? store.getAgent(message.agentId) : undefined;
         const conv = store.getConversation(conversationId);
@@ -2507,9 +2514,12 @@ export class GituServer {
     // existing rows, so a live client never renders a second copy of a message.
     const changes = store.messageChanges(conversationId, after, sinceChange, threadId);
     const subAgents = this.subAgents().tree({ conversationId, threadId });
+    // Voice-originated requests remain in conversation context for the agent,
+    // but normal chat surfaces only show work results and the phone-call card.
+    const visibleMessage = (message: CoworkMessage): boolean => message.via !== 'voice';
     return {
-      messages: store.messages(conversationId, after, threadId),
-      messageUpdates: changes.updates,
+      messages: store.messages(conversationId, after, threadId).filter(visibleMessage),
+      messageUpdates: changes.updates.filter(visibleMessage),
       removedMessageIds: changes.removed,
       messageChangeSeq: changes.changeSeq,
       threadId,
@@ -6843,7 +6853,7 @@ export class GituServer {
     threadId?: string,
     meta?: { id?: string; referencedMessageIds?: string[]; mentionedAgentIds?: string[]; widgetRequest?: CoworkMessage['widgetRequest']; delivery?: CoworkDelivery },
   ): { ok: boolean; queued?: boolean; steered?: boolean; answering?: boolean; error?: string; message?: CoworkMessage } {
-    if(via==='web'||via==='telegram'||via==='discord')this.codingReviewContext.delete(conversationId);
+    if(via==='web'||via==='telegram'||via==='discord'||via==='voice')this.codingReviewContext.delete(conversationId);
     const store = this.cowork();
     const conv = store.getConversation(conversationId);
     if (!conv) return { ok: false, error: 'conversation not found' };
@@ -6920,7 +6930,7 @@ export class GituServer {
           llm: this.coworkTrackedLlm(agent, conversation.id), userContext: this.coworkUserContext(), memory: this.coworkMemoryFor(agent), appContext: awareness.context, signal: AbortSignal.timeout(30_000),
         }));
         if (!store.getConversation(conversation.id) || !store.getMessage(conversation.id, trigger.id)) return;
-        store.appendMessage(conversation.id, { role: 'agent', agentId: agent.id, agentName: agent.name, text, via: 'web', threadId: trigger.threadId, delivery: 'question', referencedMessageIds: [trigger.id] });
+        store.appendMessage(conversation.id, { role: 'agent', agentId: agent.id, agentName: agent.name, text, via: trigger.via === 'voice' ? 'voice' : 'web', threadId: trigger.threadId, delivery: 'question', referencedMessageIds: [trigger.id] });
         store.setMessageStatus(conversation.id, trigger.id, 'sent');
       } catch {
         if (store.getMessage(conversation.id, trigger.id)) store.setMessageStatus(conversation.id, trigger.id, 'failed');
@@ -9168,6 +9178,66 @@ export class GituServer {
       return true;
     }
 
+    // Direct-Pikpam mobile calls never reach the server voice API, so the app
+    // posts the finished call's transcript here as the same expandable
+    // phone-call card the server records for browser/server calls.
+    const voiceCallCardMatch = path.match(/^\/api\/cowork\/conversations\/([\w-]+)\/voice-calls$/);
+    if (voiceCallCardMatch && method === 'POST') {
+      const convId = voiceCallCardMatch[1]!;
+      if (!store.getConversation(convId)) { this.sendJson(res, 404, { error: 'conversation not found' }); return true; }
+      const body = await this.readBody(req, 4_000_000);
+      const id = body['id'];
+      if (id !== undefined && (typeof id !== 'string' || !/^[\w-]{1,160}$/.test(id))) {
+        this.sendJson(res, 400, { error: 'Invalid message id' }); return true;
+      }
+      const prior = typeof id === 'string' ? store.getMessage(convId, id) : undefined;
+      if (prior) { this.sendJson(res, 200, { ok: true, message: prior }); return true; }
+      if (typeof id === 'string' && store.messageChanges(convId).removed.includes(id)) {
+        this.sendJson(res, 409, { error: 'Message was deleted' }); return true;
+      }
+      const rawThreadId = typeof body['threadId'] === 'string' && body['threadId'] && body['threadId'] !== 'main' ? body['threadId'] : undefined;
+      if (rawThreadId && !store.getThread(convId, rawThreadId)) {
+        this.sendJson(res, 400, { error: 'thread not found' }); return true;
+      }
+      const rawTranscript = Array.isArray(body['transcript']) ? (body['transcript'] as Record<string, unknown>[]) : [];
+      const transcript: { role: 'user' | 'agent'; text: string }[] = [];
+      for (const line of rawTranscript) {
+        const rawRole = line?.['role'];
+        const role = rawRole === 'user' || rawRole === 'agent' ? rawRole : null;
+        if (!role) continue;
+        const safe = credentialChatInput(String(line?.['text'] ?? '').replace(/\s+/g, ' ').trim());
+        const text = safe.safeText.trim().slice(0, 4000);
+        if (!text || (role === 'user' && safe.detected)) continue;
+        transcript.push({ role, text });
+      }
+      const cappedTranscript = transcript.slice(-200);
+      if (!cappedTranscript.length) { this.sendJson(res, 400, { error: 'transcript is required' }); return true; }
+      const seconds = Math.max(1, Math.min(Math.round(Number(body['durationSec']) || 0), 24 * 60 * 60));
+      const requestedAgentId = typeof body['agentId'] === 'string' && body['agentId'] ? body['agentId'] : undefined;
+      const agent = requestedAgentId ? store.getAgent(requestedAgentId) : undefined;
+      if (requestedAgentId && (!agent || !store.getConversation(convId)?.memberIds.includes(agent.id))) {
+        this.sendJson(res, 400, { error: 'agent not in this conversation' }); return true;
+      }
+      const fallbackName = typeof body['agentName'] === 'string' ? body['agentName'].replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+      try {
+        const message = store.appendMessage(convId, {
+          ...(typeof id === 'string' ? { id } : {}),
+          role: 'system',
+          via: 'web',
+          text: 'Phone call · ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'),
+          voiceCall: { durationSec: seconds, transcript: cappedTranscript },
+          threadId: rawThreadId,
+          agentId: agent?.id,
+          agentName: agent?.name ?? (fallbackName || undefined),
+        });
+        this.publishCowork(convId);
+        this.sendJson(res, 201, { ok: true, message });
+      } catch (error) {
+        this.sendJson(res, 400, { error: (error as Error).message });
+      }
+      return true;
+    }
+
     const messagesMatch = path.match(/^\/api\/cowork\/conversations\/([\w-]+)\/messages$/);
     if (messagesMatch) {
       const convId = messagesMatch[1]!;
@@ -9235,7 +9305,8 @@ export class GituServer {
           try { widgetRequest = { mode: mode as 'create' | 'edit' | 'action', widgetId: widget?.id, action, input: request['input'] ? widgetState(request['input']) : undefined }; }
           catch (error) { this.sendJson(res, 400, { error: (error as Error).message }); return true; }
         }
-        const result = this.dispatchCoworkMessage(convId, text, 'web', undefined, artifactIds.length ? artifactIds : undefined, threadId, {
+        const requestVia: CoworkMessage['via'] = body['via'] === 'voice' ? 'voice' : 'web';
+        const result = this.dispatchCoworkMessage(convId, text, requestVia, undefined, artifactIds.length ? artifactIds : undefined, threadId, {
           id: typeof id === 'string' ? id : undefined,
           referencedMessageIds: Array.isArray(body['referencedMessageIds']) ? body['referencedMessageIds'].map(String) : undefined,
           mentionedAgentIds: Array.isArray(body['mentionedAgentIds']) ? body['mentionedAgentIds'].map(String) : undefined,
@@ -10171,6 +10242,7 @@ export class GituServer {
    */
   private publishNativeEvent(s: RunSession, event: CodingEvent): void {
     const frame: NativeEventFrame = { seq: event.seq, t: event.at, typed: event };
+    s.nativeFrameTotal = (s.nativeFrameTotal ?? s.nativeFrames.length) + 1;
     s.nativeFrames.push(frame);
     if (s.nativeFrames.length > NATIVE_FRAME_CAPACITY) s.nativeFrames.splice(0, s.nativeFrames.length - NATIVE_FRAME_CAPACITY);
     // Best-effort like every other write here: a failed append must not break a run.
@@ -10339,6 +10411,15 @@ export class GituServer {
       });
     }
     return recent;
+  }
+
+  /** Add one spoken line to the in-progress call's phone-call transcript. */
+  private appendVoiceTranscript(call: VoiceCall, role: 'user' | 'agent', text: string): void {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 4000);
+    if (!clean) return;
+    const transcript = call.transcript ?? (call.transcript = []);
+    transcript.push({ role, text: clean });
+    if (transcript.length > 200) transcript.splice(0, transcript.length - 200);
   }
 
   /** Persist a finished voice call as an expandable phone-call card in its chat. */
@@ -10629,6 +10710,21 @@ export class GituServer {
   }
 
   private async voiceTurn(call: VoiceCall, text: string, req: http.IncomingMessage, id = ''): Promise<Record<string, unknown>> {
+    const userText = String(text ?? '').trim();
+    const safe = credentialChatInput(userText);
+    const result = await this.voiceTurnInner(call, userText, req, id);
+    const reply = typeof result.text === 'string' ? result.text.trim() : '';
+    if (reply) {
+      // Credentials stay out of the transcript; everything else spoken on the
+      // call belongs in the phone-call card, never in the normal chat.
+      if (userText && !safe.detected) this.appendVoiceTranscript(call, 'user', safe.safeText);
+      this.appendVoiceTranscript(call, 'agent', reply);
+    }
+    if (call.history.length > 24) call.history = call.history.slice(-24);
+    return result;
+  }
+
+  private async voiceTurnInner(call: VoiceCall, text: string, req: http.IncomingMessage, id = ''): Promise<Record<string, unknown>> {
     const context = this.voiceContext(call.target);
     context.history.push(...call.history);
     const desktopLive = (() => {
@@ -10759,19 +10855,10 @@ export class GituServer {
 
     if (decision.kind === 'question') {
       const answer = credentialChatInput(decision.reply).safeText;
-      if (target.kind === 'cowork') {
-        const store = this.cowork();
-        const user = store.appendMessage(target.conversationId!, { role: 'user', text, via: 'web', threadId: target.threadId, delivery: 'question', status: 'sent' });
-        store.appendMessage(target.conversationId!, { role: 'agent', agentId: target.agentId, agentName: context.name, text: answer, via: 'web', threadId: target.threadId, delivery: 'question', referencedMessageIds: [user.id] });
-        this.publishCowork(target.conversationId!);
-      } else if (target.runId) {
-        const session = this.sessions.get(target.runId)!;
-        this.pushEvent(session, 'live-chat ' + JSON.stringify({ role: 'user', content: text }));
-        this.pushEvent(session, 'live-chat ' + JSON.stringify({ role: 'assistant', content: answer }));
-      } else {
-        call.history.push({ role: 'user', content: text }, { role: 'assistant', content: answer });
-        call.history = call.history.slice(-24);
-      }
+      // Spoken Q&A lives in the call transcript and this call's history only;
+      // it never appends normal chat messages or live-chat run events.
+      call.history.push({ role: 'user', content: text }, { role: 'assistant', content: answer });
+      call.history = call.history.slice(-24);
       if (desktopLive) this.hostDesktop.setBubble({ role: 'agent', agentName: context.name, text: answer, speaking: true });
       return { text: answer };
     }
@@ -10789,7 +10876,7 @@ export class GituServer {
       const store = this.cowork();
       const prevSeq = store.messages(target.conversationId!, 0, target.threadId ?? null).reduce((max, m) => Math.max(max, m.seq), 0);
       const prevOpenIds = new Set(store.requests(target.conversationId!).filter(r => r.status === 'open').map(r => r.id));
-      const result = this.dispatchCoworkMessage(target.conversationId!, text, 'web', undefined, undefined, target.threadId, { id: 'voice-' + crypto.randomUUID(), mentionedAgentIds: [target.agentId!], delivery: decision.kind === 'steer' && context.busy ? 'steer' : 'queue' });
+      const result = this.dispatchCoworkMessage(target.conversationId!, text, 'voice', undefined, undefined, target.threadId, { id: 'voice-' + crypto.randomUUID(), mentionedAgentIds: [target.agentId!], delivery: decision.kind === 'steer' && context.busy ? 'steer' : 'queue' });
       if (!result.ok) throw new Error(result.error);
       if (result.queued) {
         const reply = 'Got it—I’ve queued that up to run next while my current work finishes.';
@@ -10833,12 +10920,7 @@ export class GituServer {
     const response = await fetch(`http://127.0.0.1:${address.port}` + route, { method: 'POST', headers, body: JSON.stringify(target.runId ? { text, delivery: decision.kind === 'queue' || decision.kind === 'task' && context.busy ? 'queue' : 'steer' } : { goal: text, provider: target.provider, model: target.model, projectPath: target.projectPath, mode: 'agent', autoApprove: false }), signal: AbortSignal.timeout(30_000) });
     const result = await response.json() as Record<string, unknown>;
     if (!response.ok) throw new Error(typeof result.error === 'string' ? result.error : 'The task could not be started.');
-    if (typeof result.runId === 'string') {
-      target.runId = result.runId;
-      const session = this.sessions.get(target.runId);
-      if (session) for (const message of call.history) this.pushEvent(session, 'live-chat ' + JSON.stringify(message));
-      call.history = [];
-    }
+    if (typeof result.runId === 'string') target.runId = result.runId;
     if (decision.kind === 'stop') return { text: 'Stopping my current task now.', runId: target.runId };
     if (result.queued) return { text: 'Got it—I’ve queued that up next while my current work wraps up.', runId: target.runId };
     if (result.steered) return { text: 'Got it, I’ll fold that into what I’m building at the next step.', runId: target.runId };
@@ -10915,18 +10997,25 @@ export class GituServer {
         const call = this.voiceCalls.get(match[1]!);
         if (!call) { this.sendJson(res, 404, { error: 'The call ended. Start another call to continue speaking.' }); return; }
         if (method === 'GET' && match[2] === 'updates') {
-          this.sendJson(res, 200, { announcements: call.announcements.splice(0) });
+          const announcements = call.announcements.splice(0);
+          for (const item of announcements) this.appendVoiceTranscript(call, 'agent', item.text);
+          this.sendJson(res, 200, { announcements });
           return;
         }
         if (method === 'DELETE' && !match[2] || method === 'POST' && match[2] === 'end') { await this.voiceCalls.end(call.id); this.sendJson(res, 200, { ok: true }); return; }
         if (method === 'POST' && match[2] === 'transcript') {
           const body = await this.readBody(req);
           const lines = Array.isArray(body.transcript) ? body.transcript : [];
-          call.transcript = lines
+          const clientTranscript = lines
             .filter((line): line is Record<string, unknown> => Boolean(line) && typeof line === 'object')
-            .map((line) => ({ role: line['role'] === 'user' ? 'user' as const : 'agent' as const, text: String(line['text'] ?? '').trim().slice(0, 4000) }))
+            .map((line) => ({ role: line['role'] === 'user' ? 'user' as const : 'agent' as const, text: String(line['text'] ?? '').replace(/\s+/g, ' ').trim().slice(0, 4000) }))
             .filter((line) => line.text)
             .slice(-200);
+          // The server records every spoken turn on the call itself. A client's
+          // live-captured transcript is only a fallback for calls where the
+          // server observed no turns, so a late client POST can never erase or
+          // duplicate the authoritative phone-call transcript.
+          if (clientTranscript.length && !(call.transcript && call.transcript.length)) call.transcript = clientTranscript;
           this.sendJson(res, 200, { ok: true }); return;
         }
         if (method === 'POST' && match[2]) {
@@ -11658,9 +11747,8 @@ export class GituServer {
         const decision = await decideVoiceTurn(llm, context, text, AbortSignal.timeout(25_000));
         if (decision.kind === 'question') {
           const answer = credentialChatInput(decision.reply).safeText;
-          const userMsg = store.appendMessage(conv.id, { role: 'user', text, via: 'web', threadId: 'main', delivery: 'question', status: 'sent' });
-          store.appendMessage(conv.id, { role: 'agent', agentId: targetAgent.id, agentName, text: answer, via: 'web', threadId: 'main', delivery: 'question', referencedMessageIds: [userMsg.id] });
-          this.publishCowork(conv.id);
+          // Spoken Q&A from the host HUD stays in the HUD; it never becomes
+          // normal chat messages. Only dispatched work results post to chat.
           this.hostDesktop.setBubble({ role: 'agent', agentName, text: answer, speaking: true });
           this.sendJson(res, 200, { ok: true, kind: 'question', reply: answer, agentName, conversationId: conv.id, speak: true, status: this.hostDesktop.status() });
           return;
@@ -11677,7 +11765,7 @@ export class GituServer {
         }
         if (this.hostDesktop.status().control === 'user') this.hostDesktop.resume();
         const delivery: CoworkDelivery = decision.kind === 'steer' && context.busy ? 'steer' : 'queue';
-        const dispatched = this.dispatchCoworkMessage(conv.id, text, 'web', undefined, undefined, 'main', {
+        const dispatched = this.dispatchCoworkMessage(conv.id, text, 'voice', undefined, undefined, 'main', {
           id: 'jarvis-' + crypto.randomUUID(),
           mentionedAgentIds: [targetAgent.id],
           delivery,
@@ -14124,10 +14212,14 @@ export class GituServer {
       const session = this.sessions.get(mobileEventsMatch[1]!);
       if (!session) { this.sendJson(res, 404, { error: 'run not found' }); return; }
       const after = Math.max(-1, Number(url.searchParams.get('after') ?? '-1'));
-      if (!Number.isFinite(after)) { this.sendJson(res, 400, { error: 'invalid cursor' }); return; }
+      const framesAfter = Math.max(-1, Math.trunc(Number(url.searchParams.get('framesAfter') ?? '-1')));
+      if (!Number.isFinite(after) || !Number.isFinite(framesAfter)) { this.sendJson(res, 400, { error: 'invalid cursor' }); return; }
       const events = session.events.filter(event => event.i > after).slice(0, 200);
       const cursor = events.at(-1)?.i ?? after;
-      this.sendJson(res, 200, { session: this.sessionView(session), events, cursor, more: session.events.some(event => event.i > cursor) });
+      // Frames carry no row cursor (they have no `i`), so the client tracks how
+      // many it has consumed from the ever-growing total; see frameWindow.
+      const window = frameWindow(session.nativeFrames, session.nativeFrameTotal ?? session.nativeFrames.length, framesAfter);
+      this.sendJson(res, 200, { session: this.sessionView(session), events, cursor, more: session.events.some(event => event.i > cursor), nativeFrames: window.frames, frameCursor: window.frameCursor });
       return;
     }
 

@@ -6,6 +6,7 @@ import dev.agentgitu.mobile.data.model.RunEvent
 import dev.agentgitu.mobile.data.model.TeamConversation
 import dev.agentgitu.mobile.data.model.TeamThread
 import dev.agentgitu.mobile.data.model.Teammate
+import dev.agentgitu.mobile.data.model.VoiceCallTranscriptLine
 import dev.agentgitu.mobile.ui.viewmodel.GituAppViewModel
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
@@ -127,6 +128,65 @@ class GituApiClientTest {
         client.sendTeamMessage("conv_1", "msg_2", "Just chatting", delivery = "bogus")
         val plain = server.takeRequest().body.readUtf8()
         assertFalse(plain.contains("delivery"))
+    }
+
+    @Test
+    fun sendTeamMessageMarksVoiceDispatchesOnlyForVoice() = runTest {
+        server.enqueue(MockResponse().setResponseCode(202).setBody("""{"ok":true}"""))
+        server.enqueue(MockResponse().setResponseCode(202).setBody("""{"ok":true}"""))
+        val client = GituApiClient(server.url("").toString().trimEnd('/'))
+        client.sendTeamMessage("conv_1", "voice_turn", "Check backups", via = "voice")
+        val voiceBody = server.takeRequest().body.readUtf8()
+        assertTrue(voiceBody.contains("\"via\":\"voice\""))
+        client.sendTeamMessage("conv_1", "text_turn", "Hello", via = "web")
+        val textBody = server.takeRequest().body.readUtf8()
+        assertFalse(textBody.contains("\"via\""))
+    }
+
+    @Test
+    fun teamChatParsesPhoneCallCardAndVoiceProvenance() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"messages":[{"id":"m1","seq":1,"role":"system","agentName":"Gitu","text":"Phone call · 1:05","voiceCall":{"durationSec":65,"transcript":[{"role":"user","text":"Hi"},{"role":"agent","text":"Done"}]}},{"id":"m2","seq":2,"role":"user","text":"hidden request","via":"voice"}],"busy":false}""",
+            ),
+        )
+        val client = GituApiClient(server.url("").toString().trimEnd('/'))
+        val view = client.teamChat("conv_1")
+        val card = view.messages.first().voiceCall
+        assertEquals(65, card?.durationSec ?: -1)
+        assertEquals("user", card?.transcript?.first()?.role)
+        assertEquals("Done", card?.transcript?.last()?.text)
+        assertTrue(view.messages.last().isVoiceOnly)
+        assertFalse(view.messages.first().isVoiceOnly)
+    }
+
+    @Test
+    fun recordVoiceCallCardPostsPhoneCallTranscript() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(201).setBody("""{"ok":true,"message":{"id":"voicecall_1"}}"""),
+        )
+        val client = GituApiClient(server.url("").toString().trimEnd('/'))
+        client.recordVoiceCallCard(
+            conversationId = "conv_1",
+            messageId = "voicecall_1",
+            durationSec = 65,
+            transcript = listOf(
+                VoiceCallTranscriptLine(role = "user", text = "Check backups"),
+                VoiceCallTranscriptLine(role = "agent", text = "All clean."),
+            ),
+            agentId = "agent_1",
+            agentName = "Gitu",
+        )
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/api/cowork/conversations/conv_1/voice-calls", req.path)
+        val body = req.body.readUtf8()
+        assertTrue(body.contains("\"id\":\"voicecall_1\""))
+        assertTrue(body.contains("\"durationSec\":65"))
+        assertTrue(body.contains("\"agentId\":\"agent_1\""))
+        assertTrue(body.contains("\"role\":\"user\""))
+        assertTrue(body.contains("\"text\":\"All clean.\""))
+        assertFalse(body.contains("\"threadId\":\"main\""))
     }
 
     @Test

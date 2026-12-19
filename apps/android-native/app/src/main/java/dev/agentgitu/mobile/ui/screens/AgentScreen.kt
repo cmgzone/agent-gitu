@@ -52,34 +52,6 @@ import dev.agentgitu.mobile.ui.theme.LocalStitchPalette
 import dev.agentgitu.mobile.ui.viewmodel.AppUiState
 import dev.agentgitu.mobile.ui.viewmodel.GituAppViewModel
 import dev.agentgitu.mobile.ui.viewmodel.MainTab
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
-
-private sealed interface CodingChatItem {
-    val key: String
-
-    data class UserBubble(
-        override val key: String,
-        val text: String,
-        val time: String,
-    ) : CodingChatItem
-
-    data class AgentBubble(
-        override val key: String,
-        val text: String,
-        val time: String,
-        val filesChanged: List<String> = emptyList(),
-        val verification: List<String> = emptyList(),
-        val blockers: List<String> = emptyList(),
-        val files: List<RunFile> = emptyList(),
-        val badge: String? = null,
-    ) : CodingChatItem
-
-    data class SystemPill(
-        override val key: String,
-        val text: String,
-    ) : CodingChatItem
-}
 
 /**
  * Coding Chat modeled directly after Cowork Chat:
@@ -101,7 +73,6 @@ fun AgentScreen(
     var effort by remember { mutableStateOf("high") }
     var composer by remember { mutableStateOf("") }
     var showReasoning by remember { mutableStateOf(false) }
-    var showActivity by remember { mutableStateOf(false) }
     var showCheckpoints by remember { mutableStateOf(false) }
     var showCreateProjectDialog by remember { mutableStateOf(false) }
     var showTagFolderDialog by remember { mutableStateOf(false) }
@@ -129,14 +100,16 @@ fun AgentScreen(
     val coderColor = codingTeammate?.avatar?.color ?: "#3fd68f"
     val coderImageUrl = codingTeammate?.avatar?.imageUrl
 
-    val reasoningText = remember(activeRun?.runId, state.activeRunEvents) {
-        if (activeRun == null) "" else GituAppViewModel.extractReasoningText(state.activeRunEvents)
+    // One chronological inline timeline, exactly like the web coding page:
+    // streamed replies, grouped tool cards, narration, evidence and refusals.
+    val parsedTimeline = remember(activeRun, state.activeRunEvents, state.activeRunFrames) {
+        buildCodingTimeline(
+            activeRun,
+            if (activeRun == null) emptyList() else state.activeRunEvents,
+            if (activeRun == null) emptyList() else state.activeRunFrames,
+        )
     }
-
-    // Separate conversational bubbles from step/tool activity so Coding chat reads cleanly like Cowork
-    val parsedStream = remember(activeRun, state.activeRunEvents) {
-        buildCodingStream(activeRun, if (activeRun == null) emptyList() else state.activeRunEvents)
-    }
+    val reasoningText = parsedTimeline.reasoning
 
     // Auto-select latest run ONLY for the current project (never another project's messages!)
     var userClearedRun by remember(state.selectedProjectPath) { mutableStateOf(false) }
@@ -150,9 +123,9 @@ fun AgentScreen(
     }
 
     val listState = rememberLazyListState()
-    LaunchedEffect(activeRun?.runId, parsedStream.chatItems.size, parsedStream.activityEvents.size) {
+    LaunchedEffect(activeRun?.runId, parsedTimeline.items.size, reasoningText.length) {
         val lastIdx = listState.layoutInfo.totalItemsCount - 1
-        if (lastIdx >= 0 && (parsedStream.chatItems.isNotEmpty() || activeRun != null)) {
+        if (lastIdx >= 0 && (parsedTimeline.items.isNotEmpty() || activeRun != null)) {
             val firstVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: 0
             if (lastIdx - firstVisible > 12) listState.scrollToItem(lastIdx) else listState.animateScrollToItem(lastIdx)
         }
@@ -236,10 +209,49 @@ fun AgentScreen(
                         }
                     }
                 } else {
-                    // Conversational bubbles (User goals/follow-ups & Agent replies/report)
-                    items(parsedStream.chatItems, key = { it.key }) { item ->
+                    // One chronological inline timeline (web parity): streamed
+                    // replies, grouped tool cards, narration, evidence, refusals.
+                    items(parsedTimeline.items, key = { it.key }) { item ->
                         when (item) {
-                            is CodingChatItem.UserBubble -> {
+                            is CodingTimelineItem.Hidden -> Unit
+
+                            is CodingTimelineItem.Tools -> CodingToolGroupRow(item)
+
+                            is CodingTimelineItem.Meta -> CodingMetaRow(item)
+
+                            is CodingTimelineItem.Evidence -> CodingEvidenceRow(item)
+
+                            is CodingTimelineItem.Policy -> CodingPolicyRow(item)
+
+                            is CodingTimelineItem.Intake -> CodingIntakeRow(item)
+
+                            is CodingTimelineItem.Agent -> CodingAgentRow(
+                                item = item,
+                                coderName = coderName,
+                                modelLabel = activeRun.model?.substringAfterLast('/')?.take(14),
+                                onQuote = { snippet ->
+                                    val cut = snippet.trim().take(120)
+                                    composer = if (composer.isBlank()) "> $cut\n\n" else "$composer\n> $cut\n"
+                                },
+                                onOpenFullView = { fullViewBubbleText = coderName to it },
+                                onSendAction = { prompt ->
+                                    if (activeRun.isRunning) {
+                                        vm.sendRunMessage(activeRun.runId, prompt)
+                                    } else {
+                                        vm.startRun(
+                                            goal = prompt,
+                                            mode = codingMode,
+                                            provider = state.modelsCatalog.effectiveProvider,
+                                            model = state.modelsCatalog.effectiveModel,
+                                            effort = effort,
+                                        )
+                                    }
+                                },
+                                onOpenRun = { runId -> vm.openRun(runId) },
+                                onCopy = { clipboard.setText(AnnotatedString(it)) },
+                            )
+
+                            is CodingTimelineItem.User -> {
                                 var menuOpen by remember(item.key) { mutableStateOf(false) }
                                 Column(
                                     modifier = Modifier
@@ -310,35 +322,7 @@ fun AgentScreen(
                                 }
                             }
 
-                            is CodingChatItem.SystemPill -> {
-                                val cleanSys = remember(item.text) { ChatMessageFilter.filterVisibleReply(item.text) }
-                                if (cleanSys.isNotBlank()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .animateItem(),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(s.surfaceContainerLow)
-                                                .border(1.dp, s.outlineVariant, RoundedCornerShape(12.dp))
-                                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                                        ) {
-                                            MarkdownTextContent(
-                                                text = cleanSys.take(200),
-                                                baseColor = s.onSurfaceVariant,
-                                                fontSizeSp = 11.5f,
-                                                lineHeightSp = 15f,
-                                                onOpenRun = { runId -> vm.openRun(runId) },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            is CodingChatItem.AgentBubble -> {
+                            is CodingTimelineItem.Report -> {
                                 var menuOpen by remember(item.key) { mutableStateOf(false) }
                                 Column(
                                     modifier = Modifier
@@ -357,17 +341,14 @@ fun AgentScreen(
                                             Text(
                                                 text = "• $badgeLabel",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                                color = if (item.badge == "Verified") s.success else s.onSurfaceVariant,
+                                                color = if (item.badge == "Verified" || item.status == "complete") s.success else s.onSurfaceVariant,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                         Spacer(Modifier.weight(1f))
-                                        activeRun.usage?.costUsd?.takeIf { item.badge == "Verified" }?.let { c ->
+                                        activeRun.usage?.costUsd?.takeIf { item.badge == "Verified" || item.status == "complete" }?.let { c ->
                                             Text("$${"%.2f".format(c)}", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = s.onSurfaceVariant)
-                                        }
-                                        if (item.time.isNotBlank()) {
-                                            Text(item.time, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = s.onSurfaceVariant)
                                         }
                                     }
 
@@ -541,8 +522,9 @@ fun AgentScreen(
                         }
                     }
 
-                    // Compact Expandable Reasoning & Tool Activity Pills (keeps chat clean like Cowork)
-                    if (reasoningText.isNotBlank() || parsedStream.activityEvents.isNotEmpty()) {
+                    // Reasoning & checkpoint pills. Tool activity is inline in the
+                    // timeline above (web parity), so there is no steps dump here.
+                    if (reasoningText.isNotBlank() || state.activeCheckpoints.isNotEmpty() || activeRun.status == "completed") {
                         item(key = "activity_pills") {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(
@@ -567,28 +549,6 @@ fun AgentScreen(
                                             Text("Reasoned • ${reasoningText.length} chars", style = MaterialTheme.typography.labelSmall, color = s.onSurfaceVariant)
                                             Icon(
                                                 if (showReasoning) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                                contentDescription = null,
-                                                tint = s.onSurfaceVariant,
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                        }
-                                    }
-
-                                    if (parsedStream.activityEvents.isNotEmpty()) {
-                                        Row(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(s.surfaceContainerLow)
-                                                .border(1.dp, s.outlineVariant, CircleShape)
-                                                .stitchPressBounce(pressedScale = 0.94f) { showActivity = !showActivity }
-                                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Icon(Icons.Default.Terminal, contentDescription = null, tint = s.primary, modifier = Modifier.size(14.dp))
-                                            Text("Steps • ${parsedStream.activityEvents.size}", style = MaterialTheme.typography.labelSmall, color = s.onSurfaceVariant)
-                                            Icon(
-                                                if (showActivity) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                                                 contentDescription = null,
                                                 tint = s.onSurfaceVariant,
                                                 modifier = Modifier.size(14.dp),
@@ -627,34 +587,6 @@ fun AgentScreen(
                                     }
                                 }
 
-                                if (showActivity && parsedStream.activityEvents.isNotEmpty()) {
-                                    StitchCard(modifier = Modifier.fillMaxWidth(), containerColor = s.surfaceContainerLow) {
-                                        Column(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            parsedStream.activityEvents.takeLast(40).forEach { ev ->
-                                                Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    verticalAlignment = Alignment.Top,
-                                                ) {
-                                                    Text(
-                                                        text = ev.t.ifBlank { "step" },
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                                        color = s.primary,
-                                                        maxLines = 1,
-                                                    )
-                                                    Text(
-                                                        text = ev.text.take(220),
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = s.onSurfaceVariant,
-                                                        modifier = Modifier.weight(1f),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
@@ -1004,24 +936,24 @@ fun AgentScreen(
                     // Live Working Indicator (rich animated clay character + active tool/app scanner)
                     if (activeRun.isRunning) {
                         item(key = "working_row") {
-                            val lastEv = parsedStream.activityEvents.lastOrNull()
-                            val inferredProgress = remember(lastEv, activeRun.project, selectedProject?.name) {
-                                val rawText = lastEv?.text?.trim().orEmpty()
-                                val rawType = lastEv?.typed?.get("type")?.jsonPrimitive?.contentOrNull
-                                    ?: lastEv?.t.orEmpty()
-                                val toolName = when {
-                                    rawType.contains("command", ignoreCase = true) || rawType.contains("shell", ignoreCase = true) -> "run_command"
-                                    rawType.contains("test", ignoreCase = true) -> "run_command"
-                                    rawType.contains("edit", ignoreCase = true) || rawType.contains("file_changed", ignoreCase = true) -> "apply_edit"
-                                    rawType.contains("read", ignoreCase = true) -> "read_file"
-                                    rawType.contains("browse", ignoreCase = true) || rawText.contains("http", ignoreCase = true) -> "browse"
-                                    else -> "gitu_task"
-                                }
+                            val groups = parsedTimeline.items.filterIsInstance<CodingTimelineItem.Tools>()
+                            val liveTool = groups.lastOrNull()?.rows?.lastOrNull { it.status == CodingToolStatus.RUNNING }
+                                ?: groups.lastOrNull()?.rows?.lastOrNull()
+                            val inferredProgress = remember(liveTool, parsedTimeline.workingText, activeRun.project, selectedProject?.name) {
                                 TeamProgress(
                                     agentName = coderName,
-                                    text = rawText.ifBlank { "Working in ${activeRun.project ?: selectedProject?.name ?: "workspace"}…" },
-                                    detail = rawText.take(100),
-                                    tool = toolName,
+                                    text = parsedTimeline.workingText
+                                        ?: liveTool?.summary
+                                        ?: "Working in ${activeRun.project ?: selectedProject?.name ?: "workspace"}…",
+                                    detail = liveTool?.reason?.takeIf { it.isNotBlank() }
+                                        ?: liveTool?.summary?.take(100).orEmpty(),
+                                    tool = when (liveTool?.kind) {
+                                        "shell" -> "run_command"
+                                        "edit" -> "apply_edit"
+                                        "read" -> "read_file"
+                                        "browser", "web" -> "browse"
+                                        else -> "gitu_task"
+                                    },
                                     phase = "working",
                                 )
                             }
@@ -1031,7 +963,6 @@ fun AgentScreen(
                                 shapeName = coderShape,
                                 imageUrl = coderImageUrl,
                                 progress = inferredProgress,
-                                onClick = { showActivity = true },
                             )
                         }
                     }
@@ -1870,91 +1801,6 @@ fun AgentScreen(
     }
 }
 
-private data class ParsedCodingStream(
-    val chatItems: List<CodingChatItem>,
-    val activityEvents: List<RunEvent>,
-)
-
-private fun buildCodingStream(run: Run?, events: List<RunEvent>): ParsedCodingStream {
-    if (run == null) return ParsedCodingStream(emptyList(), emptyList())
-    val chat = mutableListOf<CodingChatItem>()
-    val activity = mutableListOf<RunEvent>()
-
-    if (run.goal.isNotBlank()) {
-        chat.add(
-            CodingChatItem.UserBubble(
-                key = "goal_${run.runId}",
-                text = run.goal,
-                time = formatShortTime(run.startedAt),
-            ),
-        )
-    }
-
-    for (ev in events) {
-        val text = ev.text.trim()
-        if (text.isEmpty()) continue
-        val typedType = ev.typed?.get("type")?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
-        val rawKind = ev.t.trim().lowercase()
-
-        when {
-            typedType == "reasoning" || typedType == "thought_summary" || rawKind == "reasoning" || rawKind == "thought" -> {
-                // Already collected into the expandable "Reasoned" pill
-            }
-            rawKind == "user" || rawKind == "user_message" || rawKind == "steer" || typedType == "user_message" -> {
-                if (text != run.goal.trim()) {
-                    chat.add(CodingChatItem.UserBubble(key = "u_${ev.i}", text = text, time = ""))
-                }
-            }
-            rawKind == "assistant" || rawKind == "message" || rawKind == "reply" || rawKind == "text" ||
-                rawKind == "final" || rawKind == "answer" || rawKind == "chat" ||
-                typedType == "assistant_message" || typedType == "message" || typedType == "chat_reply" -> {
-                chat.add(CodingChatItem.AgentBubble(key = "a_${ev.i}", text = text, time = ""))
-            }
-            rawKind == "system" || rawKind == "info" -> {
-                if (text.length <= 160) {
-                    chat.add(CodingChatItem.SystemPill(key = "s_${ev.i}", text = text))
-                } else {
-                    activity.add(ev)
-                }
-            }
-            else -> {
-                activity.add(ev)
-            }
-        }
-    }
-
-    // Final verified report bubble (always shown cleanly as an Agent chat reply with changed files & verification)
-    val report = run.report
-    if (report != null && (report.summary.isNotBlank() || report.filesChanged.isNotEmpty() || report.verification.isNotEmpty())) {
-        chat.add(
-            CodingChatItem.AgentBubble(
-                key = "report_${run.runId}",
-                text = report.summary.ifBlank { "Task completed." },
-                time = "",
-                filesChanged = report.filesChanged,
-                verification = report.verification,
-                blockers = report.blockers.orEmpty(),
-                files = run.files,
-                badge = "Verified",
-            ),
-        )
-    } else if (!run.isRunning && chat.none { it is CodingChatItem.AgentBubble } && activity.isNotEmpty()) {
-        // Fallback so completed runs without an explicit assistant/report event still show a clean summary reply
-        val lastText = activity.last().text.trim()
-        if (lastText.isNotEmpty()) {
-            chat.add(
-                CodingChatItem.AgentBubble(
-                    key = "fallback_${run.runId}",
-                    text = lastText,
-                    time = "",
-                    files = run.files,
-                ),
-            )
-        }
-    }
-
-    return ParsedCodingStream(chatItems = chat, activityEvents = activity)
-}
 
 @Composable
 private fun CodingFloatingPill(

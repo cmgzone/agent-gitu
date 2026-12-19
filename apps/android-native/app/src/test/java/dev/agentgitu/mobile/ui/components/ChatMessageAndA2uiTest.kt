@@ -106,4 +106,11 @@ class ChatMessageAndA2uiTest {
         """.trimIndent()
         assertNull(A2uiProtocol.parse(deleted))
     }
+
+    @Test
+    fun formatsPhoneCallCardDurationsLikeTheWebCard() {
+        assertEquals("0:05", formatPhoneCallDuration(5))
+        assertEquals("2:05", formatPhoneCallDuration(125))
+        assertEquals("0:00", formatPhoneCallDuration(-3))
+    }
 }

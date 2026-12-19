@@ -102,7 +102,9 @@ data class AppUiState(
     val activeRun: Run? = null,
     val startingRun: Boolean = false,
     val activeRunEvents: List<RunEvent> = emptyList(),
+    val activeRunFrames: List<RunFrame> = emptyList(),
     val activeRunCursor: Int = -1,
+    val activeRunFrameCursor: Int = -1,
     val activeCheckpoints: List<RunCheckpoint> = emptyList(),
     val settledCodingGateIds: Set<String> = emptySet(),
     val gitStatus: GitStatus? = null,
@@ -254,6 +256,12 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 if (isError) it.copy(errorMessage = message) else it.copy(bannerMessage = message)
             }
         },
+        onCallFinished = { target ->
+            if (target.kind == "cowork") {
+                refreshActiveConversationOnce()
+                refreshCowork()
+            }
+        },
     )
 
     val voiceState: StateFlow<VoiceCallUiState> = voiceManager.state
@@ -302,6 +310,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                     liveActivityShowPreview = saved.liveActivityShowPreview,
                     activeRun = cachedRun?.run,
                     activeRunEvents = cachedRun?.events.orEmpty(),
+                    activeRunFrames = cachedRun?.frames.orEmpty(),
                     activeTeamView = cachedTeam?.view?.let { boundTeamView(it) },
                     connected = restored,
                     connectedAgentName = "",
@@ -845,7 +854,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 selectedRunId = if (sameProject) it.selectedRunId else null,
                 activeRun = if (sameProject) it.activeRun else null,
                 activeRunEvents = if (sameProject) it.activeRunEvents else emptyList(),
+                activeRunFrames = if (sameProject) it.activeRunFrames else emptyList(),
                 activeRunCursor = if (sameProject) it.activeRunCursor else -1,
+                activeRunFrameCursor = if (sameProject) it.activeRunFrameCursor else -1,
                 activeCheckpoints = if (sameProject) it.activeCheckpoints else emptyList(),
             )
         }
@@ -897,7 +908,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                             selectedRunId = started.runId,
                             activeRun = placeholder,
                             activeRunEvents = emptyList(),
+                            activeRunFrames = emptyList(),
                             activeRunCursor = -1,
+                            activeRunFrameCursor = -1,
                             runs = listOf(placeholder) + state.runs.filterNot { it.runId == started.runId },
                         )
                     }
@@ -921,23 +934,29 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 selectedRunId = runId,
                 activeRun = existing ?: it.activeRun?.takeIf { r -> r.runId == runId },
                 activeRunEvents = if (it.activeRun?.runId == runId) it.activeRunEvents else emptyList(),
+                activeRunFrames = if (it.activeRun?.runId == runId) it.activeRunFrames else emptyList(),
                 activeRunCursor = -1,
+                activeRunFrameCursor = -1,
                 activeCheckpoints = emptyList(),
             )
         }
         val client = api ?: return
         runPollJob = viewModelScope.launch {
             var cursor = -1
+            var frameCursor = -1
             while (isActive) {
                 try {
                     var more = true
                     var latestSession: Run? = null
                     var merged = _uiState.value.activeRunEvents
+                    var mergedFrames = _uiState.value.activeRunFrames
                     while (more && isActive) {
-                        val page = client.runEvents(runId, cursor)
+                        val page = client.runEvents(runId, cursor, frameCursor)
                         latestSession = page.session
                         merged = mergeRunEvents(merged, page.events)
+                        mergedFrames = mergeRunFrames(mergedFrames, page.nativeFrames)
                         cursor = maxOf(cursor, page.cursor)
+                        frameCursor = page.frameCursor
                         more = page.more
                     }
                     if (latestSession != null) {
@@ -946,7 +965,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                             state.copy(
                                 activeRun = session,
                                 activeRunEvents = merged,
+                                activeRunFrames = mergedFrames,
                                 activeRunCursor = cursor,
+                                activeRunFrameCursor = frameCursor,
                                 runs = if (state.runs.any { it.runId == session.runId }) {
                                     state.runs.map { if (it.runId == session.runId) session else it }
                                 } else {
@@ -955,7 +976,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                                 offlineMode = false,
                             )
                         }
-                        store.cacheRunSnapshot(session, merged)
+                        store.cacheRunSnapshot(session, merged, mergedFrames)
                         syncLiveActivityFromRun(session, merged)
                     }
                     val intervalMs = if (_uiState.value.activeRun?.isRunning == true) 1_500L else 5_000L
@@ -984,7 +1005,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 selectedRunId = null,
                 activeRun = null,
                 activeRunEvents = emptyList(),
+                activeRunFrames = emptyList(),
                 activeRunCursor = -1,
+                activeRunFrameCursor = -1,
                 activeCheckpoints = emptyList(),
             )
         }
@@ -1751,7 +1774,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                             selectedRunId = null,
                             activeRun = null,
                             activeRunEvents = emptyList(),
+                            activeRunFrames = emptyList(),
                             activeRunCursor = -1,
+                            activeRunFrameCursor = -1,
                             activeCheckpoints = emptyList(),
                             fileListing = null,
                             bannerMessage = "Project \"${created.name}\" created.",
@@ -3383,13 +3408,15 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
                 if (!activeRunId.isNullOrBlank()) {
-                    val page = runCatching { client.runEvents(activeRunId, -1) }.getOrNull()
+                    val page = runCatching { client.runEvents(activeRunId, -1, -1) }.getOrNull()
                     if (page != null) {
                         _uiState.update { st ->
                             st.copy(
                                 activeRun = page.session,
                                 activeRunEvents = page.events,
+                                activeRunFrames = mergeRunFrames(st.activeRunFrames, page.nativeFrames),
                                 activeRunCursor = page.cursor,
+                                activeRunFrameCursor = page.frameCursor,
                                 runs = st.runs.map { if (it.runId == page.session.runId) page.session else it },
                                 offlineMode = false,
                             )
@@ -3985,7 +4012,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                             selectedRunId = null,
                             activeRun = null,
                             activeRunEvents = emptyList(),
+                            activeRunFrames = emptyList(),
                             activeRunCursor = -1,
+                            activeRunFrameCursor = -1,
                             activeCheckpoints = emptyList(),
                             fileListing = null,
                             bannerMessage = "Added local folder \"${created.name}\".",
@@ -4830,7 +4859,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 }
                 return out.values.toList()
             }
-            val messages = dedupe(view.messages) { m ->
+            // Voice turns live only in the phone-call transcript card; agent work
+            // results and the finished call card remain visible in chat.
+            val messages = dedupe(view.messages.filterNot { it.isVoiceOnly }) { m ->
                 m.id.ifBlank { "seq_${m.seq}_ts_${m.ts}_rev_${m.revision}" }
             }.takeLast(maxMessages.coerceAtLeast(1))
             val requests = dedupe(view.requests) { it.id }.takeLast(maxRequests.coerceAtLeast(1))
@@ -4850,6 +4881,19 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
             for (ev in previous) map[ev.i] = ev
             for (ev in incoming) map[ev.i] = ev
             return map.values.sortedBy { it.i }.takeLast(2000)
+        }
+
+        /**
+         * Typed frames have no row cursor, so they merge on their content key:
+         * a stale cursor can resend frames, but a frame never duplicates.
+         */
+        fun mergeRunFrames(previous: List<RunFrame>, incoming: List<RunFrame>): List<RunFrame> {
+            if (incoming.isEmpty()) return previous
+            val seen = HashSet<String>(previous.size + incoming.size)
+            val out = ArrayList<RunFrame>(previous.size + incoming.size)
+            for (frame in previous) if (seen.add(frame.frameKey)) out.add(frame)
+            for (frame in incoming) if (seen.add(frame.frameKey)) out.add(frame)
+            return out.takeLast(1000)
         }
 
         /**

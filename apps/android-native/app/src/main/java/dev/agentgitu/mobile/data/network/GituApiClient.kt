@@ -370,8 +370,8 @@ class GituApiClient(
 
     suspend fun listRuns(): List<Run> = request("/api/runs")
 
-    suspend fun runEvents(runId: String, after: Int = -1): EventPage =
-        request("/api/mobile/runs/${encodeQuery(runId)}/events?after=$after")
+    suspend fun runEvents(runId: String, after: Int = -1, framesAfter: Int = -1): EventPage =
+        request("/api/mobile/runs/${encodeQuery(runId)}/events?after=$after&framesAfter=$framesAfter")
 
     suspend fun startRun(
         goal: String,
@@ -776,12 +776,16 @@ class GituApiClient(
         files: List<PendingAttachment> = emptyList(),
         referencedMessageIds: List<String> = emptyList(),
         delivery: String? = null,
+        via: String? = null,
     ): SendTeamMessageResponse = request(
         "/api/cowork/conversations/${encodeQuery(conversationId)}/messages",
         method = "POST",
         body = buildJsonObject {
             put("id", messageId)
             put("text", text)
+            if (via == "voice") {
+                put("via", via)
+            }
             if (delivery == "steer" || delivery == "queue" || delivery == "question") {
                 put("delivery", delivery)
             }
@@ -812,6 +816,43 @@ class GituApiClient(
             }
         },
         overrideClient = if (files.isNotEmpty()) uploadHttpClient else null,
+    )
+
+    /**
+     * Records a finished direct-Pikpam voice call as the same expandable
+     * phone-call transcript card the server persists for browser/voice-API calls.
+     */
+    suspend fun recordVoiceCallCard(
+        conversationId: String,
+        messageId: String,
+        durationSec: Int,
+        transcript: List<VoiceCallTranscriptLine>,
+        threadId: String? = null,
+        agentId: String? = null,
+        agentName: String? = null,
+    ): JsonElement = request(
+        "/api/cowork/conversations/${encodeQuery(conversationId)}/voice-calls",
+        method = "POST",
+        body = buildJsonObject {
+            put("id", messageId)
+            put("durationSec", durationSec.coerceAtLeast(0))
+            if (!threadId.isNullOrBlank() && threadId != "main") put("threadId", threadId)
+            if (!agentId.isNullOrBlank()) put("agentId", agentId)
+            if (!agentName.isNullOrBlank()) put("agentName", agentName)
+            put(
+                "transcript",
+                buildJsonArray {
+                    transcript.forEach { line ->
+                        add(
+                            buildJsonObject {
+                                put("role", line.role)
+                                put("text", line.text)
+                            },
+                        )
+                    }
+                },
+            )
+        },
     )
 
     /**

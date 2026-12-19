@@ -79,3 +79,94 @@ it('preserves identity through HTTP send replay, edits, retries, references and 
     try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* best effort on Windows */ }
   }
 }, 25000);
+
+it('keeps voice-dispatched requests out of normal chat while keeping work results', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cowork-http-voice-'));
+  const oldHome = process.env['AGENT_GITU_HOME'];
+  process.env['AGENT_GITU_HOME'] = home;
+  const server = new GituServer({ passwordRequired: false, cwd: path.join(home, 'Workspace'), port: 0, llm: new ScriptedMockLlm([() => 'Backup checked: all clean.']), coworkCompletionProtocol: 'legacy' });
+  try {
+    const base = `http://127.0.0.1:${await server.start()}`;
+    async function request(route: string, method = 'GET', body?: unknown) {
+      const response = await fetch(base + route, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+      return { status: response.status, data: await response.json() };
+    }
+    const agent = (await request('/api/cowork/agents', 'POST', { name: 'Gitu', systemPrompt: 'Help with backups.' })).data.agent;
+    const conv = (await request('/api/cowork/conversations', 'POST', { kind: 'dm', memberIds: [agent.id] })).data.conversation;
+    const route = `/api/cowork/conversations/${conv.id}/messages`;
+    const sent = await request(route, 'POST', { id: 'voice-request-1', text: 'Please check the backup.', via: 'voice' });
+    expect(sent.status).toBe(202);
+    expect(sent.data.message.via).toBe('voice');
+    let view: { busy: boolean; messages: CoworkMessage[] } | undefined;
+    for (let i = 0; i < 150; i++) {
+      view = (await request(route)).data;
+      if (!view!.busy && view!.messages.some(message => message.role === 'agent')) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const messagesRoute = route + '?after=0&change=0';
+    const full = (await request(messagesRoute)).data as { messages: CoworkMessage[]; messageUpdates: CoworkMessage[] };
+    expect(full.messages.some(message => message.text === 'Please check the backup.')).toBe(false);
+    expect(full.messages.some(message => message.via === 'voice')).toBe(false);
+    expect(full.messageUpdates.some(message => message.via === 'voice')).toBe(false);
+    expect(full.messages.some(message => message.role === 'agent' && message.text === 'Backup checked: all clean.')).toBe(true);
+  } finally {
+    await server.stop();
+    if (oldHome === undefined) delete process.env['AGENT_GITU_HOME']; else process.env['AGENT_GITU_HOME'] = oldHome;
+    try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* best effort on Windows */ }
+  }
+}, 25000);
+
+it('records finished phone-call cards through the cowork API', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cowork-http-voicecall-'));
+  const oldHome = process.env['AGENT_GITU_HOME'];
+  process.env['AGENT_GITU_HOME'] = home;
+  const server = new GituServer({ passwordRequired: false, cwd: path.join(home, 'Workspace'), port: 0, llm: new ScriptedMockLlm([]), coworkCompletionProtocol: 'legacy' });
+  try {
+    const base = `http://127.0.0.1:${await server.start()}`;
+    async function request(route: string, method = 'GET', body?: unknown) {
+      const response = await fetch(base + route, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+      return { status: response.status, data: await response.json() };
+    }
+    const agent = (await request('/api/cowork/agents', 'POST', { name: 'Gitu', systemPrompt: 'Help with backups.' })).data.agent;
+    const conv = (await request('/api/cowork/conversations', 'POST', { kind: 'dm', memberIds: [agent.id] })).data.conversation;
+    const cardRoute = `/api/cowork/conversations/${conv.id}/voice-calls`;
+    const payload = {
+      id: 'voice-card-1',
+      durationSec: 125,
+      agentId: agent.id,
+      transcript: [
+        { role: 'user', text: '  Check the backups  ' },
+        { role: 'assistant', text: 'ignored line' },
+        { role: 'agent', text: 'Backups are clean.' },
+      ],
+    };
+    const created = await request(cardRoute, 'POST', payload);
+    expect(created.status).toBe(201);
+    expect(created.data.message).toMatchObject({
+      id: 'voice-card-1',
+      role: 'system',
+      via: 'web',
+      agentId: agent.id,
+      agentName: 'Gitu',
+      text: 'Phone call · 2:05',
+      voiceCall: {
+        durationSec: 125,
+        transcript: [
+          { role: 'user', text: 'Check the backups' },
+          { role: 'agent', text: 'Backups are clean.' },
+        ],
+      },
+    });
+    const replay = await request(cardRoute, 'POST', payload);
+    expect(replay.status).toBe(200);
+    expect(replay.data.message.id).toBe('voice-card-1');
+    const view = (await request(`/api/cowork/conversations/${conv.id}/messages`)).data;
+    expect(view.messages.filter((message: CoworkMessage) => message.voiceCall).length).toBe(1);
+    expect((await request(cardRoute, 'POST', { durationSec: 10, transcript: [] })).status).toBe(400);
+    expect((await request(cardRoute, 'POST', { durationSec: 10, agentId: 'not-in-chat', transcript: [{ role: 'user', text: 'Hello' }] })).status).toBe(400);
+  } finally {
+    await server.stop();
+    if (oldHome === undefined) delete process.env['AGENT_GITU_HOME']; else process.env['AGENT_GITU_HOME'] = oldHome;
+    try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* best effort on Windows */ }
+  }
+}, 25000);

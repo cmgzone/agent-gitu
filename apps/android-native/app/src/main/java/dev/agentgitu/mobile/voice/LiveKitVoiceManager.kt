@@ -3,6 +3,7 @@ package dev.agentgitu.mobile.voice
 import android.content.Context
 import android.media.AudioManager
 import com.twilio.audioswitch.AudioDevice
+import dev.agentgitu.mobile.data.model.VoiceCallTranscriptLine
 import dev.agentgitu.mobile.data.network.GituApiClient
 import dev.agentgitu.mobile.data.network.GituApiException
 import dev.agentgitu.mobile.data.network.PikpamClient
@@ -41,6 +42,7 @@ class LiveKitVoiceManager(
     private val pikpamClient: PikpamClient,
     private val onReplyAccepted: (target: VoiceCallTarget, runId: String?) -> Unit,
     private val onNotice: (message: String, isError: Boolean) -> Unit,
+    private val onCallFinished: (target: VoiceCallTarget) -> Unit = {},
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val generationCounter = AtomicInteger(0)
@@ -53,6 +55,9 @@ class LiveKitVoiceManager(
     private var directPikpamToken: String? = null
     private var workerReady: Boolean = false
     private var replyError: String? = null
+    private var activeUseDirectPikpam: Boolean = false
+    private var callStartedAtMs: Long = 0L
+    private val directTranscript = mutableListOf<VoiceCallTranscriptLine>()
 
     private var callJob: Job? = null
     private var roomEventsJob: Job? = null
@@ -81,6 +86,9 @@ class LiveKitVoiceManager(
             activeTarget = target
             workerReady = false
             replyError = null
+            activeUseDirectPikpam = false
+            directTranscript.clear()
+            callStartedAtMs = System.currentTimeMillis()
 
             val subtitle = if (target.kind == "main") "Coding Voice" else "Cowork Voice"
             _state.value = VoiceCallUiState(
@@ -211,6 +219,7 @@ class LiveKitVoiceManager(
                     resolvedMode = "pikpam"
                     directPikpamRoomName = minted.livekitRoomName.ifBlank { minted.roomName.ifBlank { roomSlug } }
                     directPikpamToken = phonePikpamToken
+                    activeUseDirectPikpam = true
                 } else {
                     _state.update {
                         it.copy(
@@ -284,6 +293,14 @@ class LiveKitVoiceManager(
                     val parsedReply = runCatching { json.parseToJsonElement(rawReply).jsonObject }.getOrNull()
                     val replyText = parsedReply?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
                     val replyRunId = parsedReply?.get("runId")?.jsonPrimitive?.contentOrNull
+
+                    val directTarget = activeTarget ?: target
+                    if (useDirectPikpam && directTarget.kind == "cowork" && !directTarget.conversationId.isNullOrBlank()) {
+                        // Direct-Pikpam calls never reach the server voice API, so this
+                        // device records the same spoken turns for the phone-call card.
+                        if (turnId != "greeting" && spokenText.isNotBlank()) appendDirectTranscript("user", spokenText)
+                        if (replyText.isNotBlank()) appendDirectTranscript("agent", replyText)
+                    }
 
                     if (replyText.isNotBlank()) {
                         _state.update { it.copy(caption = replyText, statusText = "Speaking") }
@@ -703,6 +720,7 @@ class LiveKitVoiceManager(
                 messageId = "voice_${turnId.ifBlank { UUID.randomUUID().toString() }}",
                 text = cleanInput,
                 threadId = threadId,
+                via = "voice",
             )
 
             // Wait up to 30 seconds for the teammate's reply message
@@ -711,7 +729,7 @@ class LiveKitVoiceManager(
                 delay(550L)
                 val view = runCatching { client.teamChat(convId, threadId) }.getOrNull() ?: continue
                 val agentReply = view.messages
-                    .filter { it.role != "user" && it.seq > prevSeq && it.text.isNotBlank() }
+                    .filter { it.role == "agent" && it.seq > prevSeq && it.text.isNotBlank() }
                     .maxByOrNull { it.seq }
                 if (agentReply != null && (!view.busy || agentReply.status == "sent")) {
                     val spoken = cleanForSpeech(agentReply.text)
@@ -744,6 +762,13 @@ class LiveKitVoiceManager(
         }.toString()
     }
 
+    private fun appendDirectTranscript(role: String, raw: String) {
+        val clean = raw.replace(Regex("\\s+"), " ").trim().take(4000)
+        if (clean.isBlank()) return
+        directTranscript.add(VoiceCallTranscriptLine(role = role, text = clean))
+        if (directTranscript.size > 200) directTranscript.removeAt(0)
+    }
+
     private fun cleanForSpeech(raw: String): String {
         val filtered = ChatMessageFilter.filterVisibleReply(raw)
         return filtered
@@ -761,11 +786,18 @@ class LiveKitVoiceManager(
         val client = activeApi
         val pkRoom = directPikpamRoomName
         val pkToken = directPikpamToken
+        val target = activeTarget
+        val directCall = activeUseDirectPikpam
+        val transcript = directTranscript.toList()
+        val startedAtMs = callStartedAtMs
 
         activeRoom = null
         activeCallId = null
         directPikpamRoomName = null
         directPikpamToken = null
+        activeUseDirectPikpam = false
+        directTranscript.clear()
+        callStartedAtMs = 0L
         workerReady = false
         replyError = null
 
@@ -794,10 +826,30 @@ class LiveKitVoiceManager(
             withContext(NonCancellable) {
                 pikpamClient.closeVoiceRoom(pkToken, pkRoom)
             }
+            val convId = target?.conversationId
+            if (directCall && target?.kind == "cowork" && !convId.isNullOrBlank() && transcript.isNotEmpty() && client != null) {
+                val seconds = maxOf(1L, (System.currentTimeMillis() - startedAtMs) / 1000L).toInt()
+                withContext(NonCancellable) {
+                    runCatching {
+                        client.recordVoiceCallCard(
+                            conversationId = convId,
+                            messageId = "voicecall_" + UUID.randomUUID().toString().replace("-", "").take(20),
+                            durationSec = seconds,
+                            transcript = transcript,
+                            threadId = target.threadId,
+                            agentId = target.agentId,
+                            agentName = target.displayName,
+                        )
+                    }
+                }
+            }
         } else if (notifyServer && callId != null && client != null) {
             withContext(NonCancellable) {
                 runCatching { client.endVoiceCall(callId) }
             }
+        }
+        if (notifyServer && target != null) {
+            runCatching { onCallFinished(target) }
         }
     }
 }

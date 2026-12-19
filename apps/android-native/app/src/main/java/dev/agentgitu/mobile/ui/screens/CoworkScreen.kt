@@ -1172,7 +1172,7 @@ private fun CoworkChatScreen(
         view?.artifacts.orEmpty().associateBy { it.id }
     }
     val visibleMessages = remember(view?.messages) {
-        view?.messages.orEmpty()
+        view?.messages.orEmpty().filterNot { it.isVoiceOnly }
     }
     val messageById = remember(visibleMessages) {
         visibleMessages.associateBy { it.id }
@@ -2721,6 +2721,11 @@ private fun StitchChatMessageRow(
     val timeLabel = formatShortTime(msg.ts)
     val mentionNames = remember(teammates) { teammates.map { it.name } }
     var menuOpen by remember(msg.id, msg.revision) { mutableStateOf(false) }
+
+    if (msg.voiceCall != null) {
+        VoiceCallCardMessage(msg = msg, modifier = modifier)
+        return
+    }
 
     if (msg.role == "system") {
         val cleanSystem = remember(msg.text) { ChatMessageFilter.filterVisibleReply(msg.text) }

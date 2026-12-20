@@ -199,11 +199,12 @@ internal object AgentWidgetRenderer {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
 
-    /** Template applied to every list row; rows fill in the conversation id. */
+    /** Template applied to every list row; rows fill in the conversation id.
+     *  Do not pre-set EXTRA_TARGET_ID here: fillIn keeps template extras and
+     *  would drop the row's value. */
     private fun collectionTemplatePendingIntent(context: Context): PendingIntent {
         val intent = baseActivityIntent(context).apply {
             putExtra(PushDeepLink.EXTRA_TARGET, "cowork")
-            putExtra(PushDeepLink.EXTRA_TARGET_ID, "")
         }
         val mutable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
         return PendingIntent.getActivity(

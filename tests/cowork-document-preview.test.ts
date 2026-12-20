@@ -86,6 +86,21 @@ describe('Cowork document preview', () => {
     expect(coworkDocumentPreview(pptx, artifact('launch.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'))).toContain('Launch plan');
   });
 
+  it('renders HTML artifacts in a sandboxed frame instead of escaping the source', () => {
+    const file = path.join(root, 'gallery.html');
+    writeFileSync(file, '<h1>Gallery</h1><script>alert(1)</script>');
+    const html = coworkDocumentPreview(file, artifact('gallery.html', 'text/html'), {
+      artifactUrl: '/api/cowork/artifacts/cf-preview',
+    });
+    expect(html).toContain('<iframe');
+    expect(html).toContain('sandbox="allow-scripts allow-forms"');
+    expect(html).toContain('src="/api/cowork/artifacts/cf-preview/html"');
+    // The artifact's markup never becomes part of the authenticated host page.
+    expect(html).not.toContain('<h1>Gallery</h1>');
+    expect(html).not.toContain('&lt;h1&gt;Gallery&lt;/h1&gt;');
+    expect(html).toContain("frame-src 'self'");
+  });
+
   it('previews text-like files by extension even without a text mime type', () => {
     const file = path.join(root, 'main.ts');
     writeFileSync(file, 'export const x = 1;\n<b>not html</b>');

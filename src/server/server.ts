@@ -9735,6 +9735,23 @@ export class GituServer {
       return true;
     }
 
+    const artifactHtmlMatch = path.match(/^\/api\/cowork\/artifacts\/([\w-]+)\/html$/);
+    if (artifactHtmlMatch && (method === 'GET' || method === 'HEAD')) {
+      const artifact = store.getArtifact(artifactHtmlMatch[1]!);
+      const filePath = store.artifactPath(artifactHtmlMatch[1]!);
+      if (!artifact || !filePath || !existsSync(filePath)) { this.sendJson(res, 404, { error: 'artifact not found' }); return true; }
+      // Agent HTML runs in an opaque origin (CSP sandbox) with no network and
+      // no access to this server's cookies or authenticated UI.
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'private, no-store',
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': "sandbox allow-scripts allow-forms; default-src 'none'; img-src data: https: http:; media-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:",
+      });
+      if (method === 'HEAD') res.end(); else this.pipeFile(res, filePath);
+      return true;
+    }
+
     const artifactPreviewMatch = path.match(/^\/api\/cowork\/artifacts\/([\w-]+)\/preview$/);
     if (artifactPreviewMatch && (method === 'GET'||method==='HEAD')) {
       const artifact = store.getArtifact(artifactPreviewMatch[1]!);

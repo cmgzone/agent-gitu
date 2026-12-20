@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.webkit.JavascriptInterface
+import android.widget.Toast
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
@@ -22,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddToHomeScreen
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material3.Checkbox
@@ -48,11 +50,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.agentgitu.mobile.R
 import dev.agentgitu.mobile.data.model.CoworkWidget
 import dev.agentgitu.mobile.ui.components.BadgeTone
 import dev.agentgitu.mobile.ui.components.StitchBadge
 import dev.agentgitu.mobile.ui.theme.LocalStitchPalette
 import dev.agentgitu.mobile.ui.viewmodel.GituAppViewModel
+import dev.agentgitu.mobile.widget.AgentWidgetUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -74,6 +78,7 @@ import kotlin.math.roundToInt
 @Composable
 fun WidgetPanelDialog(widget: CoworkWidget, vm: GituAppViewModel, onDismiss: () -> Unit) {
     val s = LocalStitchPalette.current
+    val context = LocalContext.current
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             shape = RoundedCornerShape(22.dp),
@@ -98,6 +103,22 @@ fun WidgetPanelDialog(widget: CoworkWidget, vm: GituAppViewModel, onDismiss: () 
                         maxLines = 1,
                     )
                     StitchBadge(text = widget.kind.uppercase(), tone = BadgeTone.NEUTRAL)
+                    IconButton(
+                        onClick = {
+                            val pinned = AgentWidgetUpdater.requestPinPanel(context, widget.id)
+                            if (!pinned) {
+                                Toast.makeText(context, context.getString(R.string.widget_pin_unavailable), Toast.LENGTH_LONG).show()
+                            }
+                        },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.AddToHomeScreen,
+                            contentDescription = "Pin panel to home screen",
+                            tint = s.onSurfaceVariant,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
                     IconButton(
                         onClick = {
                             vm.deleteWidget(widget.id)

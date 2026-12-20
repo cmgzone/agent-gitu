@@ -23,6 +23,8 @@ object AgentWidgetUpdater {
     private const val PREFS = "agent_widget_state"
     private const val KEY_SNAPSHOT = "snapshot_json"
     private const val KEY_SAVED_AT = "saved_at_ms"
+    private const val KEY_PANEL_PREFIX = "panel_id_"
+    private const val KEY_PENDING_PANEL = "pending_panel_id"
     private const val COALESCE_MS = 1_500L
 
     private val json = AgentWidgetFormat.json
@@ -99,6 +101,7 @@ object AgentWidgetUpdater {
             val views = AgentWidgetRenderer.build(
                 context = appContext,
                 widgetId = id,
+                panelId = panelIdFor(appContext, id),
                 snapshot = cached?.first,
                 savedAtMs = cached?.second ?: 0L,
                 signedOut = signedOut,
@@ -109,6 +112,43 @@ object AgentWidgetUpdater {
         // The scrollable list pulls its rows from AgentWidgetService, so tell it
         // the cached snapshot changed after the views were rebound.
         runCatching { manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list) }
+    }
+
+    // --- Per-widget panel selection (each home-screen instance shows one panel) ---
+
+    internal fun panelIdFor(context: Context, appWidgetId: Int): String? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_PANEL_PREFIX + appWidgetId, null)
+            ?.takeIf { it.isNotBlank() }
+
+    internal fun savePanelId(context: Context, appWidgetId: Int, panelId: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_PANEL_PREFIX + appWidgetId, panelId)
+            .apply()
+    }
+
+    /** Remember the panel a pin request is for; the config screen preselects it. */
+    fun setPendingPanel(context: Context, panelId: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_PENDING_PANEL, panelId)
+            .apply()
+    }
+
+    internal fun takePendingPanel(context: Context): String? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val pending = prefs.getString(KEY_PENDING_PANEL, null)?.takeIf { it.isNotBlank() } ?: return null
+        prefs.edit().remove(KEY_PENDING_PANEL).apply()
+        return pending
+    }
+
+    /** Ask the launcher to pin a widget instance preselected for [panelId]. */
+    fun requestPinPanel(context: Context, panelId: String): Boolean {
+        setPendingPanel(context, panelId)
+        val manager = AppWidgetManager.getInstance(context) ?: return false
+        val provider = ComponentName(context, AgentWidgetProvider::class.java)
+        return runCatching {
+            manager.isRequestPinAppWidgetSupported && manager.requestPinAppWidget(provider, null, null)
+        }.getOrDefault(false)
     }
 
     /** Forget cached teammate status when the user signs out. */

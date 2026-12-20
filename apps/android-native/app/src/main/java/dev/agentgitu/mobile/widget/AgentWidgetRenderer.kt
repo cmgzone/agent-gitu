@@ -33,6 +33,7 @@ internal object AgentWidgetRenderer {
     private const val REFRESH_REQUEST_CODE = 4102
     private const val CALL_REQUEST_CODE = 4103
     private const val TEMPLATE_REQUEST_CODE = 4104
+    private const val CONFIG_REQUEST_CODE = 4200
 
     private val avatarCache = ConcurrentHashMap<String, Bitmap>()
     private val fallbackColors = intArrayOf(
@@ -47,6 +48,7 @@ internal object AgentWidgetRenderer {
     fun build(
         context: Context,
         widgetId: Int,
+        panelId: String?,
         snapshot: AgentWidgetSnapshot?,
         savedAtMs: Long,
         signedOut: Boolean,
@@ -54,9 +56,11 @@ internal object AgentWidgetRenderer {
     ): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_agents)
         val openHub = hubPendingIntent(context)
+        val configure = configurePendingIntent(context, widgetId)
 
         views.setOnClickPendingIntent(R.id.widget_header, openHub)
         views.setOnClickPendingIntent(R.id.widget_refresh, refreshPendingIntent(context))
+        views.setOnClickPendingIntent(R.id.widget_config, configure)
         val adapterIntent = Intent(context, AgentWidgetService::class.java).apply {
             putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
             // Distinct data URI keeps each placed widget on its own adapter instance.
@@ -66,6 +70,10 @@ internal object AgentWidgetRenderer {
         views.setPendingIntentTemplate(R.id.widget_list, collectionTemplatePendingIntent(context))
 
         val widgets = if (signedOut) emptyList() else snapshot?.widgets.orEmpty()
+        val configured = panelId != null
+        val selected = panelId?.let { id -> widgets.firstOrNull { it.id == id } }
+
+        views.setTextViewText(R.id.widget_title, selected?.title ?: context.getString(R.string.widget_title))
 
         val summaryText: String
         val summaryColor: Int
@@ -82,6 +90,10 @@ internal object AgentWidgetRenderer {
                 summaryText = "Loading…"
                 summaryColor = COLOR_TEXT_SECONDARY
             }
+            selected != null -> {
+                summaryText = "${AgentWidgetFormat.kindLabel(selected.kind)} · ${selected.authorName.ifBlank { "Teammate" }}"
+                summaryColor = COLOR_TEXT_SECONDARY
+            }
             else -> {
                 summaryText = AgentWidgetFormat.summary(widgets, snapshot.widgetCount)
                 summaryColor = COLOR_TEXT_SECONDARY
@@ -90,17 +102,21 @@ internal object AgentWidgetRenderer {
         views.setTextViewText(R.id.widget_summary, summaryText)
         views.setTextColor(R.id.widget_summary, summaryColor)
 
-        if (widgets.isEmpty()) {
+        if (widgets.isEmpty() || (configured && selected == null)) {
             views.setViewVisibility(R.id.widget_list, View.GONE)
             views.setViewVisibility(R.id.widget_empty, View.VISIBLE)
             val emptyTextRes = when {
                 signedOut -> R.string.widget_signed_out
                 snapshot == null && offline -> R.string.widget_unreachable
                 snapshot == null -> R.string.widget_loading
+                configured -> R.string.widget_panel_missing
                 else -> R.string.widget_empty
             }
             views.setTextViewText(R.id.widget_empty, context.getString(emptyTextRes))
-            views.setOnClickPendingIntent(R.id.widget_empty, openHub)
+            views.setOnClickPendingIntent(
+                R.id.widget_empty,
+                if (configured && !signedOut) configure else openHub,
+            )
         } else {
             views.setViewVisibility(R.id.widget_empty, View.GONE)
             views.setViewVisibility(R.id.widget_list, View.VISIBLE)
@@ -220,6 +236,19 @@ internal object AgentWidgetRenderer {
         return PendingIntent.getActivity(
             context,
             requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun configurePendingIntent(context: Context, widgetId: Int): PendingIntent {
+        val intent = Intent(context, AgentWidgetConfigureActivity::class.java).apply {
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            context,
+            CONFIG_REQUEST_CODE + widgetId,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )

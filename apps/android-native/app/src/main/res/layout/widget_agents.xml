@@ -53,6 +53,16 @@
         </LinearLayout>
 
         <ImageView
+            android:id="@+id/widget_config"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_marginEnd="4dp"
+            android:background="@drawable/widget_icon_bg"
+            android:contentDescription="@string/widget_configure_title"
+            android:padding="6dp"
+            android:src="@drawable/ic_widget_settings" />
+
+        <ImageView
             android:id="@+id/widget_refresh"
             android:layout_width="28dp"
             android:layout_height="28dp"

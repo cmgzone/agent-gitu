@@ -1,5 +1,6 @@
 package dev.agentgitu.mobile.widget
 
+import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
@@ -13,16 +14,27 @@ import dev.agentgitu.mobile.push.PushDeepLink
  * widget stays reachable no matter how tall the launcher makes the widget.
  */
 class AgentWidgetService : RemoteViewsService() {
-    override fun onGetViewFactory(intent: Intent): RemoteViewsFactory = AgentWidgetFactory(applicationContext)
+    override fun onGetViewFactory(intent: Intent): RemoteViewsFactory =
+        AgentWidgetFactory(
+            context = applicationContext,
+            appWidgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID),
+        )
 }
 
-internal class AgentWidgetFactory(private val context: Context) : RemoteViewsService.RemoteViewsFactory {
+internal class AgentWidgetFactory(
+    private val context: Context,
+    private val appWidgetId: Int,
+) : RemoteViewsService.RemoteViewsFactory {
     private var widgets: List<AgentWidgetCard> = emptyList()
 
     override fun onCreate() = Unit
 
     override fun onDataSetChanged() {
-        widgets = AgentWidgetUpdater.cachedSnapshot(context)?.widgets.orEmpty()
+        val all = AgentWidgetUpdater.cachedSnapshot(context)?.widgets.orEmpty()
+        val panelId = if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) null else AgentWidgetUpdater.panelIdFor(context, appWidgetId)
+        // A configured home-screen widget shows only its chosen panel; an
+        // unconfigured one keeps the full lane so it is never blank.
+        widgets = if (panelId == null) all else all.filter { it.id == panelId }
     }
 
     override fun onDestroy() {

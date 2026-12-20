@@ -13,4 +13,13 @@
     <string name="widget_updated">Updated %1$s</string>
     <string name="widget_updated_offline">Offline · %1$s</string>
     <string name="widget_pin_unavailable">Long-press your home screen → Widgets → Agent Gitu → Agent widgets</string>
+    <string name="widget_panel_missing">This panel is gone. Tap to choose another.</string>
+    <string name="widget_configure_title">Choose a panel</string>
+    <string name="widget_configure_subtitle">This home-screen widget shows one agent-built panel and stays up to date.</string>
+    <string name="widget_configure_empty">No panels yet. Ask a teammate to build one in Agent Gitu.</string>
+    <string name="widget_configure_signed_out">Open Agent Gitu and connect to your server first.</string>
+    <string name="widget_configure_refresh">Refresh panels</string>
+    <string name="widget_configure_refreshing">Refreshing…</string>
+    <string name="widget_configure_cancel">Cancel</string>
+    <string name="widget_configure_save">Save</string>
 </resources>

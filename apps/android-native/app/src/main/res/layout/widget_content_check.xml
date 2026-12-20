@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/agent_row_root"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/widget_row_bg"
+    android:gravity="top"
+    android:orientation="horizontal"
+    android:paddingStart="6dp"
+    android:paddingTop="3dp"
+    android:paddingEnd="6dp"
+    android:paddingBottom="3dp">
+
+    <TextView
+        android:id="@+id/content_check_mark"
+        android:layout_width="14dp"
+        android:layout_height="wrap_content"
+        android:includeFontPadding="false"
+        android:textColor="#FF7A7A85"
+        android:textSize="11sp" />
+
+    <TextView
+        android:id="@+id/content_check_text"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="4dp"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:includeFontPadding="false"
+        android:maxLines="3"
+        android:textColor="#FFA1A1AA"
+        android:textSize="11sp" />
+</LinearLayout>

@@ -7,6 +7,14 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+/** One flattened line of a panel's native content for the home-screen widget. */
+sealed class AgentPanelLine {
+    data class Text(val text: String, val emphasis: Boolean = false) : AgentPanelLine()
+    data class Stat(val label: String, val value: String) : AgentPanelLine()
+    data class Check(val text: String, val done: Boolean) : AgentPanelLine()
+    data class Progress(val label: String, val value: Int) : AgentPanelLine()
+}
+
 /**
  * Pure presentation rules for the home-screen widgets panel, kept free of
  * Android classes so they can be unit tested on the JVM.
@@ -58,6 +66,33 @@ object AgentWidgetFormat {
             .distinct()
             .joinToString(" · ")
             .ifBlank { "No content yet." }
+    }
+
+    /** Flattens a panel into the native lines the widget can render without a WebView. */
+    fun panelLines(card: AgentWidgetCard): List<AgentPanelLine> {
+        val preview = card.preview
+        val lines: List<AgentPanelLine> = when (card.kind.lowercase()) {
+            "stats" -> preview.stats.map { AgentPanelLine.Stat(it.label, it.value) }
+            "list" -> preview.items.map { AgentPanelLine.Check(it.text, it.done) }
+            "progress" -> listOf(
+                AgentPanelLine.Progress(
+                    label = preview.progress?.label?.ifBlank { "Progress" } ?: "Progress",
+                    value = (preview.progress?.value ?: 0).coerceIn(0, 100),
+                ),
+            )
+            "links" -> preview.links.map { AgentPanelLine.Text(it, emphasis = true) }
+            "app" -> buildList {
+                add(AgentPanelLine.Text("Interactive app · tap to open", emphasis = true))
+                preview.appActions.forEach { add(AgentPanelLine.Text("↗ $it")) }
+            }
+            "rich" -> buildList {
+                preview.text.takeIf { it.isNotBlank() }?.let { add(AgentPanelLine.Text(it)) }
+                preview.stats.forEach { add(AgentPanelLine.Stat(it.label, it.value)) }
+                preview.schedule.forEach { add(AgentPanelLine.Text(it)) }
+            }
+            else -> listOfNotNull(preview.text.takeIf { it.isNotBlank() }?.let { AgentPanelLine.Text(it) })
+        }
+        return lines.ifEmpty { listOf(AgentPanelLine.Text("No content yet.")) }
     }
 
     fun summary(widgets: List<AgentWidgetCard>, total: Int): String {

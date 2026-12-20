@@ -199,6 +199,104 @@ class AgentWidgetFormatTest {
     }
 
     @Test
+    fun flattensPanelsIntoNativeLines() {
+        assertEquals(
+            listOf(AgentPanelLine.Text("All tests pass.")),
+            AgentWidgetFormat.panelLines(card("w1", "Note", preview = AgentWidgetPreview(text = "All tests pass."))),
+        )
+
+        assertEquals(
+            listOf(AgentPanelLine.Stat("Requests", "42"), AgentPanelLine.Stat("Errors", "0")),
+            AgentWidgetFormat.panelLines(
+                card(
+                    "w2",
+                    "Usage",
+                    kind = "stats",
+                    preview = AgentWidgetPreview(stats = listOf(AgentWidgetStat("Requests", "42"), AgentWidgetStat("Errors", "0"))),
+                ),
+            ),
+        )
+
+        assertEquals(
+            listOf(AgentPanelLine.Check("Build", true), AgentPanelLine.Check("Ship", false)),
+            AgentWidgetFormat.panelLines(
+                card(
+                    "w3",
+                    "Plan",
+                    kind = "list",
+                    preview = AgentWidgetPreview(
+                        items = listOf(AgentWidgetListItem("Build", done = true), AgentWidgetListItem("Ship")),
+                    ),
+                ),
+            ),
+        )
+
+        assertEquals(
+            listOf(AgentPanelLine.Progress("Rollout", 100)),
+            AgentWidgetFormat.panelLines(
+                card(
+                    "w4",
+                    "Deploy",
+                    kind = "progress",
+                    preview = AgentWidgetPreview(progress = AgentWidgetProgress("Rollout", 140)),
+                ),
+            ),
+        )
+
+        assertEquals(
+            listOf(AgentPanelLine.Text("Docs", emphasis = true), AgentPanelLine.Text("Repo", emphasis = true)),
+            AgentWidgetFormat.panelLines(
+                card(
+                    "w5",
+                    "Sources",
+                    kind = "links",
+                    preview = AgentWidgetPreview(links = listOf("Docs", "Repo")),
+                ),
+            ),
+        )
+
+        assertEquals(
+            listOf(
+                AgentPanelLine.Text("Interactive app · tap to open", emphasis = true),
+                AgentPanelLine.Text("↗ Refresh report"),
+            ),
+            AgentWidgetFormat.panelLines(
+                card(
+                    "w6",
+                    "Tracker",
+                    kind = "app",
+                    preview = AgentWidgetPreview(appActions = listOf("Refresh report")),
+                ),
+            ),
+        )
+
+        assertEquals(
+            listOf(
+                AgentPanelLine.Text("Morning update"),
+                AgentPanelLine.Stat("Tasks", "3"),
+                AgentPanelLine.Text("Standup 09:00"),
+            ),
+            AgentWidgetFormat.panelLines(
+                card(
+                    "w7",
+                    "Digest",
+                    kind = "rich",
+                    preview = AgentWidgetPreview(
+                        text = "Morning update",
+                        stats = listOf(AgentWidgetStat("Tasks", "3")),
+                        schedule = listOf("Standup 09:00"),
+                    ),
+                ),
+            ),
+        )
+
+        assertEquals(
+            listOf(AgentPanelLine.Text("No content yet.")),
+            AgentWidgetFormat.panelLines(card("w8", "Blank")),
+        )
+    }
+
+    @Test
     fun listsEveryWidgetAndCapsOnlyPathologicalPayloads() {
         val widgets = (1..6).map { card("w$it", "Widget $it") }
         assertEquals(widgets, AgentWidgetFormat.rowsToShow(widgets))

@@ -1,42 +1,19 @@
 package dev.agentgitu.mobile.widget
 
-import dev.agentgitu.mobile.data.model.AgentWidgetItem
+import dev.agentgitu.mobile.data.model.AgentWidgetCallAgent
+import dev.agentgitu.mobile.data.model.AgentWidgetCard
 import kotlinx.serialization.json.Json
-
-enum class WidgetTone {
-    IDLE,
-    WORKING,
-    ATTENTION,
-}
-
-data class AgentRowVisual(
-    val badge: String,
-    val statusLine: String,
-    val tone: WidgetTone,
-)
-
-data class WidgetSummary(
-    val text: String,
-    val tone: WidgetTone,
-)
-
-data class WidgetWindow(
-    val shown: List<AgentWidgetItem>,
-    val hiddenCount: Int,
-)
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 /**
- * Pure presentation rules for the home-screen agents widget, kept free of
+ * Pure presentation rules for the home-screen widgets panel, kept free of
  * Android classes so they can be unit tested on the JVM.
  */
 object AgentWidgetFormat {
-    const val DEFAULT_SLOTS = 4
-    private const val MIN_SLOTS = 1
-    private const val MAX_SLOTS = 16
-
-    /** Vertical space taken by widget padding, header, and the call footer. */
-    private const val OVERHEAD_DP = 90
-    private const val ROW_DP = 36
+    /** Keeps one RemoteViews payload bounded even for very busy teams. */
+    const val MAX_ROWS = 12
 
     val json = Json {
         ignoreUnknownKeys = true
@@ -45,60 +22,79 @@ object AgentWidgetFormat {
         encodeDefaults = true
     }
 
-    fun maxSlotsForHeight(heightDp: Int): Int =
-        if (heightDp <= 0) DEFAULT_SLOTS else ((heightDp - OVERHEAD_DP) / ROW_DP).coerceIn(MIN_SLOTS, MAX_SLOTS)
+    fun rowsToShow(widgets: List<AgentWidgetCard>): List<AgentWidgetCard> = widgets.take(MAX_ROWS)
 
-    /** How many teammate rows fit; any overflow is represented by a "+N more" row. */
-    fun visibleWindow(agents: List<AgentWidgetItem>, maxSlots: Int): WidgetWindow {
-        val slots = maxSlots.coerceAtLeast(1)
-        if (agents.size <= slots) return WidgetWindow(agents, 0)
-        val shown = agents.take((slots - 1).coerceAtLeast(1))
-        return WidgetWindow(shown, agents.size - shown.size)
+    fun kindLabel(kind: String): String = when (kind.lowercase()) {
+        "app" -> "App"
+        "stats" -> "Stats"
+        "list" -> "List"
+        "progress" -> "Progress"
+        "links" -> "Links"
+        "rich" -> "Rich"
+        else -> "Text"
     }
 
-    fun rowVisual(item: AgentWidgetItem): AgentRowVisual = when (item.status.lowercase()) {
-        "attention" -> AgentRowVisual(
-            badge = "Needs you",
-            statusLine = item.statusText.ifBlank { "Needs your answer" },
-            tone = WidgetTone.ATTENTION,
-        )
-        "working" -> AgentRowVisual(
-            badge = "Working",
-            statusLine = item.statusText.ifBlank { "Working…" },
-            tone = WidgetTone.WORKING,
-        )
-        else -> AgentRowVisual(
-            badge = "Idle",
-            statusLine = if (item.tagline.isBlank()) "Idle" else "Idle · ${item.tagline}",
-            tone = WidgetTone.IDLE,
-        )
-    }
-
-    fun summary(agents: List<AgentWidgetItem>): WidgetSummary {
-        val attention = agents.count { it.status.equals("attention", ignoreCase = true) }
-        val working = agents.count { it.status.equals("working", ignoreCase = true) }
-        val idle = (agents.size - attention - working).coerceAtLeast(0)
-        val parts = mutableListOf<String>()
-        if (attention > 0) parts += if (attention == 1) "1 needs you" else "$attention need you"
-        if (working > 0) parts += "$working working"
-        if (idle > 0 && parts.isNotEmpty()) parts += "$idle idle"
-        val text = when {
-            agents.isEmpty() -> "No teammates yet"
-            parts.isEmpty() -> "All idle"
-            else -> parts.joinToString(" · ")
+    /** One-line body preview mirroring the card content the web app renders. */
+    fun previewLine(card: AgentWidgetCard): String {
+        val preview = card.preview
+        val parts: List<String> = when (card.kind.lowercase()) {
+            "stats" -> preview.stats.map { "${it.label}: ${it.value}" }
+            "list" -> preview.items.map { (if (it.done) "✓ " else "• ") + it.text }
+            "progress" -> {
+                val progress = preview.progress
+                listOf("${progress?.label?.ifBlank { "Progress" } ?: "Progress"} · ${(progress?.value ?: 0).coerceIn(0, 100)}%")
+            }
+            "links" -> preview.links
+            "app" -> listOf("Interactive app") + preview.appActions
+            else -> buildList {
+                if (preview.text.isNotBlank()) add(preview.text)
+                preview.stats.forEach { add("${it.label}: ${it.value}") }
+                addAll(preview.schedule)
+            }
         }
-        val tone = when {
-            attention > 0 -> WidgetTone.ATTENTION
-            working > 0 -> WidgetTone.WORKING
-            else -> WidgetTone.IDLE
-        }
-        return WidgetSummary(text, tone)
+        return parts
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" · ")
+            .ifBlank { "No content yet." }
     }
 
-    /** P.A (chief of staff) is the Call button target; fall back to the first teammate. */
-    fun callAgent(agents: List<AgentWidgetItem>): AgentWidgetItem? =
-        agents.firstOrNull { it.chiefOfStaff } ?: agents.firstOrNull()
+    fun summary(widgets: List<AgentWidgetCard>, total: Int): String {
+        if (widgets.isEmpty()) return "No widgets yet"
+        val apps = widgets.count { it.kind.equals("app", ignoreCase = true) }
+        val panels = widgets.size - apps
+        val parts = buildList {
+            if (apps > 0) add(if (apps == 1) "1 app" else "$apps apps")
+            if (panels > 0) add(if (panels == 1) "1 panel" else "$panels panels")
+        }
+        val shown = parts.joinToString(" · ").ifBlank { "${widgets.size} widgets" }
+        return if (total > widgets.size) "$shown · ${widgets.size} of $total" else shown
+    }
 
-    fun callButtonLabel(agent: AgentWidgetItem?): String =
-        if (agent?.name.isNullOrBlank()) "Open app" else "Call ${agent.name.trim()}"
+    fun shortTime(raw: String, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String {
+        if (raw.isBlank()) return ""
+        val instant = runCatching { Instant.parse(raw) }.getOrNull() ?: return ""
+        val local = instant.atZone(zone)
+        val today = now.atZone(zone).toLocalDate()
+        return if (local.toLocalDate() == today) {
+            DateTimeFormatter.ofPattern("HH:mm").format(local)
+        } else {
+            DateTimeFormatter.ofPattern("MMM d").format(local)
+        }
+    }
+
+    fun metaLine(card: AgentWidgetCard, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String {
+        val author = card.authorName.ifBlank { "Teammate" }
+        val time = shortTime(card.updatedAt, now, zone)
+        return if (time.isBlank()) author else "$author · $time"
+    }
+
+    fun callAgent(callAgent: AgentWidgetCallAgent?): AgentWidgetCallAgent? =
+        callAgent?.takeIf { it.name.isNotBlank() || it.conversationId.isNotBlank() }
+
+    fun callButtonLabel(callAgent: AgentWidgetCallAgent?): String {
+        val name = callAgent?.name?.trim().orEmpty()
+        return if (name.isBlank()) "Open app" else "Call $name"
+    }
 }

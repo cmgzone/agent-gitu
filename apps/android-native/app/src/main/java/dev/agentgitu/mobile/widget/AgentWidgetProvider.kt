@@ -4,7 +4,6 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
-import android.os.Bundle
 
 /** Home-screen widget listing every teammate with its live status. */
 class AgentWidgetProvider : AppWidgetProvider() {
@@ -17,11 +16,6 @@ class AgentWidgetProvider : AppWidgetProvider() {
         // Paint the cached snapshot immediately, then fetch fresh status in the background.
         AgentWidgetUpdater.renderAll(context, widgetIds = appWidgetIds)
         AgentWidgetUpdater.refreshAsync(context)
-    }
-
-    override fun onAppWidgetOptionsChanged(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int, newOptions: Bundle) {
-        // Resizing changes how many teammate rows fit.
-        AgentWidgetUpdater.renderAll(context, widgetIds = intArrayOf(appWidgetId))
     }
 
     override fun onEnabled(context: Context) {

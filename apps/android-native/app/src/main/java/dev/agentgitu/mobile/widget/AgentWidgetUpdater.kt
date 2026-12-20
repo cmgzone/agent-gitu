@@ -3,7 +3,7 @@ package dev.agentgitu.mobile.widget
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
-import android.os.Bundle
+import dev.agentgitu.mobile.R
 import dev.agentgitu.mobile.data.local.SecureSessionStore
 import dev.agentgitu.mobile.data.model.AgentWidgetSnapshot
 import dev.agentgitu.mobile.data.network.ServerUrlValidator
@@ -96,10 +96,9 @@ object AgentWidgetUpdater {
         val signedOut = session == null
         val cached = if (signedOut) null else loadSnapshot(appContext)
         for (id in ids) {
-            val options: Bundle? = runCatching { manager.getAppWidgetOptions(id) }.getOrNull()
             val views = AgentWidgetRenderer.build(
                 context = appContext,
-                options = options,
+                widgetId = id,
                 snapshot = cached?.first,
                 savedAtMs = cached?.second ?: 0L,
                 signedOut = signedOut,
@@ -107,6 +106,9 @@ object AgentWidgetUpdater {
             )
             runCatching { manager.updateAppWidget(id, views) }
         }
+        // The scrollable list pulls its rows from AgentWidgetService, so tell it
+        // the cached snapshot changed after the views were rebound.
+        runCatching { manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list) }
     }
 
     /** Forget cached teammate status when the user signs out. */
@@ -149,6 +151,8 @@ object AgentWidgetUpdater {
             .commit()
         return true
     }
+
+    internal fun cachedSnapshot(context: Context): AgentWidgetSnapshot? = loadSnapshot(context)?.first
 
     private fun loadSnapshot(context: Context): Pair<AgentWidgetSnapshot, Long>? {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

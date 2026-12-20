@@ -567,7 +567,7 @@ fun SettingsScreen(
                 // Row 7: Home-screen widget with every teammate's live status
                 PreferenceRow(
                     title = "Home-screen widget",
-                    subtitle = "All teammates & live status on your home screen",
+                    subtitle = "Agent-built widgets at a glance",
                     onClick = { pinAgentsWidget() },
                     trailing = {
                         Text(

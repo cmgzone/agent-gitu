@@ -73,6 +73,10 @@
                 android:resource="@xml/agent_widget_info" />
         </receiver>
 
+        <service
+            android:name=".widget.AgentWidgetService"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
+
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="gitu-workspace" />

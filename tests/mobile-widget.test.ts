@@ -5,9 +5,11 @@ import { expect, it } from 'vitest';
 import { GituServer } from '../src/server/server.js';
 import { ScriptedMockLlm, type LlmClient } from '../src/llm/llm.js';
 
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function withServer(
   llm: LlmClient,
-  run: (request: (route: string, body?: unknown) => Promise<any>, base: string) => Promise<void>,
+  run: (request: (route: string, body?: unknown, method?: string) => Promise<any>, base: string) => Promise<void>,
 ): Promise<void> {
   const home = mkdtempSync(path.join(tmpdir(), 'cw-widget-'));
   const previousHome = process.env.AGENT_GITU_HOME;
@@ -17,9 +19,9 @@ async function withServer(
   const server = new GituServer({ passwordRequired: false, cwd: workspace, port: 0, coworkCompletionProtocol: 'legacy', llm });
   try {
     const base = `http://127.0.0.1:${await server.start()}`;
-    const request = async (route: string, body?: unknown) => {
+    const request = async (route: string, body?: unknown, method?: string) => {
       const response = await fetch(base + route, {
-        method: body ? 'POST' : 'GET',
+        method: method ?? (body ? 'POST' : 'GET'),
         headers: body ? { 'content-type': 'application/json' } : undefined,
         body: body ? JSON.stringify(body) : undefined,
       });
@@ -35,44 +37,11 @@ async function withServer(
   }
 }
 
-it('lists every teammate, its direct chat, and idle status for the Android widget', async () => {
+it('returns an empty widget snapshot before any widget exists', async () => {
   await withServer(new ScriptedMockLlm([() => 'OK']), async (request, base) => {
-    const { agent: chief } = await request('/api/cowork/agents', {
-      name: 'P.A',
-      tagline: 'Personal assistant',
-      chiefOfStaff: true,
-      avatar: { color: '#F97316', shape: 'orb' },
-      systemPrompt: 'Help with personal tasks.',
-      useHostComputer: true,
-    });
-    const { agent: scout } = await request('/api/cowork/agents', { name: 'Scout', tagline: 'Researcher', systemPrompt: 'Research.', useHostComputer: true });
-    const { conversations } = await request('/api/cowork/conversations');
-    const chiefDm = conversations.find((conv: { kind: string; memberIds: string[] }) => conv.kind === 'dm' && conv.memberIds.length === 1 && conv.memberIds[0] === chief.id);
-    const first = await request('/api/mobile/widget');
-    expect(first.attentionCount).toBe(0);
-    expect(first.workingCount).toBe(0);
-    expect(first.agents).toHaveLength(2);
-    expect(first.agents[0]).toMatchObject({
-      id: chief.id,
-      name: 'P.A',
-      tagline: 'Personal assistant',
-      chiefOfStaff: true,
-      avatar: { color: '#f97316', shape: 'orb' },
-      conversationId: chiefDm?.id ?? '',
-      status: 'idle',
-      statusText: '',
-    });
-    expect(first.agents[1]).toMatchObject({ id: scout.id, name: 'Scout', status: 'idle', statusText: '' });
-    expect(typeof first.agents[1].conversationId).toBe('string');
-    expect(first.generatedAt).toEqual(expect.any(String));
-
-    // Creating a new direct chat for the same teammate resolves to the newest DM.
-    const { conversation } = await request('/api/cowork/conversations', { kind: 'dm', memberIds: [chief.id] });
-    const second = await request('/api/mobile/widget');
-    expect(second.agents.find((agent: { id: string }) => agent.id === chief.id)).toMatchObject({
-      conversationId: conversation.id,
-      status: 'idle',
-    });
+    const snapshot = await request('/api/mobile/widget');
+    expect(snapshot).toMatchObject({ widgets: [], widgetCount: 0, callAgent: null });
+    expect(snapshot.generatedAt).toEqual(expect.any(String));
 
     const raw = await fetch(`${base}/api/mobile/widget`, { headers: { accept: 'application/json' } });
     expect(raw.headers.get('cache-control')).toBe('no-store');
@@ -81,64 +50,80 @@ it('lists every teammate, its direct chat, and idle status for the Android widge
   });
 });
 
-it('reports a teammate as working while its task is still running', async () => {
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let calls = 0;
-  const llm: LlmClient = {
-    name: 'widget-blocking',
-    async complete() {
-      return 'Done.';
-    },
-    async completeStream(_messages, _opts, onDelta) {
-      calls += 1;
-      if (calls === 1) await gate;
-      onDelta('Done.');
-      return 'Done.';
-    },
-  };
-  await withServer(llm, async (request) => {
-    const { agent } = await request('/api/cowork/agents', { name: 'Forge', systemPrompt: 'Build things.', useHostComputer: true });
-    const { conversation } = await request('/api/cowork/conversations', { kind: 'dm', memberIds: [agent.id] });
-    await request(`/api/cowork/conversations/${conversation.id}/messages`, { text: 'Build the feature.' });
-    await expect
-      .poll(async () => (await request('/api/mobile/widget')).agents.find((item: { id: string }) => item.id === agent.id), { timeout: 10000 })
-      .toMatchObject({ status: 'working', conversationId: conversation.id, statusText: 'Working…' });
-    expect((await request('/api/mobile/widget')).workingCount).toBe(1);
-    release();
-    await expect.poll(async () => (await request(`/api/cowork/conversations/${conversation.id}/messages`)).busy, { timeout: 10000 }).toBe(false);
-    await expect
-      .poll(async () => (await request('/api/mobile/widget')).agents.find((item: { id: string }) => item.id === agent.id), { timeout: 10000 })
-      .toMatchObject({ status: 'idle', statusText: '' });
-    expect((await request('/api/mobile/widget')).workingCount).toBe(0);
-  });
-});
+it('lists agent-built widgets newest first, previews their content, and skips archived ones', async () => {
+  await withServer(new ScriptedMockLlm([() => 'OK']), async (request) => {
+    const { agent: chief } = await request('/api/cowork/agents', {
+      name: 'P.A',
+      tagline: 'Personal assistant',
+      chiefOfStaff: true,
+      avatar: { color: '#F97316', shape: 'orb' },
+      systemPrompt: 'Help with personal tasks.',
+      useHostComputer: true,
+    });
+    const { agent: scout } = await request('/api/cowork/agents', {
+      name: 'Scout',
+      tagline: 'Researcher',
+      systemPrompt: 'Research.',
+      useHostComputer: true,
+    });
+    const { conversation: chiefDm } = await request('/api/cowork/conversations', { kind: 'dm', memberIds: [chief.id] });
+    const { conversation: scoutDm } = await request('/api/cowork/conversations', { kind: 'dm', memberIds: [scout.id] });
 
-it('marks a teammate needing attention when its question is open, ahead of idle teammates', async () => {
-  const llm = new ScriptedMockLlm([
-    () => '<tool>{"name":"ask_user","params":{"question":"Deploy where?","options":["EU","US"]}}</tool>',
-    () => 'I am waiting for your answer.',
-    () => 'Finished.',
-  ]);
-  await withServer(llm, async (request) => {
-    const { agent } = await request('/api/cowork/agents', { name: 'Guide', systemPrompt: 'Help deploy.', useHostComputer: true });
-    const { agent: idle } = await request('/api/cowork/agents', { name: 'Idle', systemPrompt: 'Wait.', useHostComputer: true });
-    const { conversation } = await request('/api/cowork/conversations', { kind: 'dm', memberIds: [agent.id] });
-    await request(`/api/cowork/conversations/${conversation.id}/messages`, { text: 'Deploy the app.' });
-    await expect
-      .poll(async () => (await request('/api/mobile/widget')).agents[0], { timeout: 10000 })
-      .toMatchObject({
-        id: agent.id,
-        conversationId: conversation.id,
-        status: 'attention',
-        statusText: 'Deploy where?',
-      });
-    await expect.poll(async () => (await request(`/api/cowork/conversations/${conversation.id}/messages`)).busy, { timeout: 10000 }).toBe(false);
+    const { widget: plan } = await request(`/api/cowork/conversations/${chiefDm.id}/widgets`, {
+      title: 'Deploy plan',
+      kind: 'list',
+      data: { items: [{ text: 'Build', done: true }, { text: 'Ship', done: false }] },
+    });
+    await pause(10);
+    const { widget: usage } = await request(`/api/cowork/conversations/${chiefDm.id}/widgets`, {
+      title: 'Usage',
+      kind: 'stats',
+      data: { items: [{ label: 'Requests', value: '42' }, { label: 'Errors', value: '0' }] },
+    });
+    await pause(10);
+    const { widget: tracker } = await request(`/api/cowork/conversations/${scoutDm.id}/widgets`, {
+      title: 'Tracker',
+      kind: 'app',
+      shared: true,
+      data: { html: '<div>tracker</div>', actions: [{ name: 'refresh', label: 'Refresh report', prompt: 'Refresh the tracker' }] },
+    });
+    await pause(10);
+    const { widget: archived } = await request(`/api/cowork/conversations/${chiefDm.id}/widgets`, {
+      title: 'Old note',
+      kind: 'text',
+      data: { text: 'stale' },
+    });
+    await request(`/api/cowork/widgets/${archived.id}`, undefined, 'DELETE');
+
     const snapshot = await request('/api/mobile/widget');
-    expect(snapshot.attentionCount).toBe(1);
-    expect(snapshot.agents.map((item: { id: string }) => item.id)).toEqual([agent.id, idle.id]);
-    expect(snapshot.agents[1]).toMatchObject({ id: idle.id, status: 'idle' });
+    expect(snapshot.callAgent).toEqual({ name: 'P.A', conversationId: chiefDm.id });
+    expect(snapshot.widgetCount).toBe(3);
+    expect(snapshot.widgets.map((widget: { id: string }) => widget.id)).toEqual([tracker.id, usage.id, plan.id]);
+
+    const trackerRow = snapshot.widgets[0];
+    expect(trackerRow).toMatchObject({
+      id: tracker.id,
+      conversationId: scoutDm.id,
+      title: 'Tracker',
+      kind: 'app',
+      authorName: 'You',
+      preview: { appActions: ['Refresh report'] },
+    });
+    expect(trackerRow.updatedAt).toEqual(expect.any(String));
+
+    // A shared widget appears even when several conversations are scanned, but only once.
+    expect(snapshot.widgets.filter((widget: { id: string }) => widget.id === tracker.id)).toHaveLength(1);
+
+    expect(snapshot.widgets[1]).toMatchObject({
+      id: usage.id,
+      title: 'Usage',
+      preview: { stats: [{ label: 'Requests', value: '42' }, { label: 'Errors', value: '0' }] },
+    });
+    expect(snapshot.widgets[2]).toMatchObject({
+      id: plan.id,
+      title: 'Deploy plan',
+      preview: { items: [{ text: 'Build', done: true }, { text: 'Ship', done: false }] },
+    });
+    expect(snapshot.widgets.some((widget: { id: string }) => widget.id === archived.id)).toBe(false);
   });
 });

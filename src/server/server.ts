@@ -132,7 +132,7 @@ import { acquireTaskLock } from '../ledger/task-lock.js';
 import { gitExec, isGitRepo } from '../git/git.js';
 import type { LlmClient, LlmMessage, LlmUsage } from '../llm/llm.js';
 import { LlmError, UsageTrackingClient, extractLastJsonObject } from '../llm/llm.js';
-import { CoworkStore, MAX_ARTIFACT_BYTES, type CoworkBudgetData, type CoworkConversation, type CoworkMessage, type CoworkAgent, type CoworkWidgetKind, type CoworkMission, type CoworkRequest, type SubAgentInstance } from '../cowork/store.js';
+import { CoworkStore, MAX_ARTIFACT_BYTES, type CoworkBudgetData, type CoworkConversation, type CoworkMessage, type CoworkAgent, type CoworkWidget, type CoworkWidgetKind, type CoworkMission, type CoworkRequest, type SubAgentInstance } from '../cowork/store.js';
 import { CoworkMemory } from '../cowork/memory.js';
 import { DEFAULT_SPACE_ID } from '../cowork/spaces.js';
 import { agentProfileInstructions, type AgentPersonality, type AgentRole } from '../cowork/profile-config.js';
@@ -11447,60 +11447,97 @@ export class GituServer {
     if (path === '/api/mobile/widget') {
       res.setHeader('Cache-Control', 'no-store');
       if (method !== 'GET') { this.sendJson(res, 405, { error: 'Method not allowed.' }); return; }
-      // One cheap snapshot for the Android home-screen widget: every teammate,
-      // its direct chat, and whether it is working, waiting on the user, or idle.
+      // One cheap snapshot for the Android home-screen widget: the agent-built
+      // panels shown in the web app's widget lane, newest first, reduced to the
+      // compact preview data RemoteViews can actually render.
       const store = this.cowork();
       const agents = store.listAgents();
-      const presence = this.coworkAgentPresence(agents);
-      const busy = new Set(presence.busyAgentIds);
-      const waiting = new Set(presence.waitingAgentIds);
-      const dmByAgent = new Map<string, CoworkConversation>();
+      const agentById = new Map(agents.map((agent) => [agent.id, agent]));
+      const seen = new Set<string>();
+      const all: CoworkWidget[] = [];
       for (const conv of store.listConversations()) {
-        if (conv.kind !== 'dm' || conv.memberIds.length !== 1) continue;
-        const memberId = conv.memberIds[0]!;
-        const existing = dmByAgent.get(memberId);
-        if (!existing || String(conv.updatedAt || '').localeCompare(String(existing.updatedAt || '')) > 0) dmByAgent.set(memberId, conv);
-      }
-      const rank = { attention: 0, working: 1, idle: 2 } as const;
-      const items = agents.map((agent, index) => {
-        const conv = dmByAgent.get(agent.id);
-        const waitRequest = presence.waitingRequests[agent.id];
-        const activity = presence.agentActivities[agent.id];
-        let status: 'attention' | 'working' | 'idle' = 'idle';
-        let statusText = '';
-        if (waiting.has(agent.id)) {
-          status = 'attention';
-          statusText = formatMessageHint(waitRequest?.title || 'Needs your answer', 90);
-        } else if (busy.has(agent.id)) {
-          status = 'working';
-          const generic = !activity?.text || activity.text === 'Working…' || activity.text === 'Responding…';
-          const live = activity?.detail || activity?.tool || (generic ? '' : activity?.text) || 'Working…';
-          statusText = formatMessageHint(live, 90);
+        for (const widget of store.widgets(conv.id)) {
+          if (seen.has(widget.id)) continue;
+          seen.add(widget.id);
+          all.push(widget);
         }
+      }
+      all.sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
+      const text = (value: unknown, limit: number) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
+      const rows = all.slice(0, 12).map((widget) => {
+        const data = widget.data ?? {};
+        const items = Array.isArray(data['items']) ? data['items'] : [];
+        const preview: Record<string, unknown> = {};
+        if (widget.kind === 'stats') {
+          preview['stats'] = items.slice(0, 4).map((item) => {
+            const row = (item ?? {}) as Record<string, unknown>;
+            return { label: text(row['label'], 60), value: text(row['value'], 60) };
+          });
+        } else if (widget.kind === 'list') {
+          preview['items'] = items.slice(0, 5).map((item) => {
+            const row = (item ?? {}) as Record<string, unknown>;
+            return { text: text(row['text'], 140), done: row['done'] === true };
+          });
+        } else if (widget.kind === 'progress') {
+          preview['progress'] = {
+            label: text(data['label'], 80),
+            value: Math.max(0, Math.min(100, Math.round(Number(data['value']) || 0))),
+          };
+        } else if (widget.kind === 'links') {
+          preview['links'] = items.slice(0, 3).map((item) => {
+            const row = (item ?? {}) as Record<string, unknown>;
+            return text(row['title'] ?? row['label'] ?? row['name'], 80);
+          }).filter(Boolean);
+        } else if (widget.kind === 'app') {
+          preview['appActions'] = (Array.isArray(data['actions']) ? data['actions'] : []).slice(0, 3).map((item) => {
+            const row = (item ?? {}) as Record<string, unknown>;
+            return text(row['label'] ?? row['name'], 40);
+          }).filter(Boolean);
+        } else {
+          preview['text'] = text(data['text'], 400);
+          if (widget.kind === 'rich') {
+            preview['stats'] = (Array.isArray(data['stats']) ? data['stats'] : []).slice(0, 3).map((item) => {
+              const row = (item ?? {}) as Record<string, unknown>;
+              return { label: text(row['label'], 60), value: text(row['value'], 60) };
+            });
+            preview['schedule'] = (Array.isArray(data['schedule']) ? data['schedule'] : []).slice(0, 2).map((item) => {
+              const row = (item ?? {}) as Record<string, unknown>;
+              return text(row['label'] ?? row['title'], 80);
+            }).filter(Boolean);
+          }
+        }
+        const author = widget.createdByAgentId ? agentById.get(widget.createdByAgentId) : undefined;
         return {
-          index,
-          item: {
-            id: agent.id,
-            name: agent.name,
-            tagline: agent.tagline || '',
-            chiefOfStaff: Boolean(agent.chiefOfStaff),
-            avatar: {
-              color: agent.avatar?.color || '#71717A',
-              shape: agent.avatar?.shape || 'orb',
-              ...(agent.avatar?.imageUrl ? { imageUrl: agent.avatar.imageUrl } : {}),
-            },
-            conversationId: conv?.id ?? '',
-            status,
-            statusText,
-            ...(conv?.updatedAt ? { updatedAt: conv.updatedAt } : {}),
-          },
+          id: widget.id,
+          conversationId: widget.conversationId,
+          title: widget.title || 'Widget',
+          kind: widget.kind,
+          ...(widget.icon ? { icon: String(widget.icon).slice(0, 8) } : {}),
+          authorName: author?.name ?? (widget.createdByAgentId ? 'Teammate' : 'You'),
+          ...(author?.avatar?.color ? { authorColor: author.avatar.color } : {}),
+          updatedAt: widget.updatedAt || widget.createdAt,
+          preview,
         };
-      }).sort((a, b) => rank[a.item.status] - rank[b.item.status] || a.index - b.index).map((entry) => entry.item);
+      });
+      const chief = agents.find((agent) => agent.chiefOfStaff) ?? agents[0];
+      let callAgent: { name: string; conversationId: string } | null = null;
+      if (chief) {
+        let conversationId = '';
+        let newest = '';
+        for (const conv of store.listConversations()) {
+          if (conv.kind !== 'dm' || conv.memberIds.length !== 1 || conv.memberIds[0] !== chief.id) continue;
+          if (!conversationId || String(conv.updatedAt || '').localeCompare(newest) > 0) {
+            conversationId = conv.id;
+            newest = String(conv.updatedAt || '');
+          }
+        }
+        callAgent = { name: chief.name, conversationId };
+      }
       this.sendJson(res, 200, {
         generatedAt: new Date().toISOString(),
-        agents: items,
-        attentionCount: items.filter((item) => item.status === 'attention').length,
-        workingCount: items.filter((item) => item.status === 'working').length,
+        widgets: rows,
+        widgetCount: all.length,
+        callAgent,
       });
       return;
     }

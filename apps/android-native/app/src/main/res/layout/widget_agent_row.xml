@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/agent_row_root"
     android:layout_width="match_parent"
-    android:layout_height="36dp"
+    android:layout_height="58dp"
     android:background="@drawable/widget_row_bg"
     android:gravity="center_vertical"
     android:orientation="horizontal"
@@ -11,8 +11,8 @@
 
     <ImageView
         android:id="@+id/agent_row_avatar"
-        android:layout_width="24dp"
-        android:layout_height="24dp"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
         android:contentDescription="@null" />
 
     <LinearLayout
@@ -32,6 +32,17 @@
             android:textColor="#FFFAFAFA"
             android:textSize="12sp"
             android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/agent_row_meta"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="1dp"
+            android:ellipsize="end"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#FF7A7A85"
+            android:textSize="9sp" />
 
         <TextView
             android:id="@+id/agent_row_status"

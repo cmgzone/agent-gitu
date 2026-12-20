@@ -62,28 +62,33 @@
             android:src="@drawable/ic_widget_refresh" />
     </LinearLayout>
 
-    <LinearLayout
-        android:id="@+id/widget_rows"
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_marginTop="6dp"
-        android:layout_weight="1"
-        android:orientation="vertical" />
+        android:layout_weight="1">
 
-    <TextView
-        android:id="@+id/widget_empty"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_marginTop="6dp"
-        android:layout_weight="1"
-        android:gravity="center"
-        android:lineSpacingExtra="2dp"
-        android:paddingStart="8dp"
-        android:paddingEnd="8dp"
-        android:text="@string/widget_signed_out"
-        android:textColor="#FFA1A1AA"
-        android:textSize="12sp"
-        android:visibility="gone" />
+        <ListView
+            android:id="@+id/widget_list"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:divider="@null"
+            android:dividerHeight="0dp"
+            android:scrollbars="none" />
+
+        <TextView
+            android:id="@+id/widget_empty"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:lineSpacingExtra="2dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:text="@string/widget_signed_out"
+            android:textColor="#FFA1A1AA"
+            android:textSize="12sp"
+            android:visibility="gone" />
+    </FrameLayout>
 
     <LinearLayout
         android:id="@+id/widget_footer"

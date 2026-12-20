@@ -4,18 +4,18 @@ import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.os.Bundle
+import android.net.Uri
+import android.os.Build
 import android.view.View
 import android.widget.RemoteViews
 import dev.agentgitu.mobile.MainActivity
 import dev.agentgitu.mobile.R
-import dev.agentgitu.mobile.data.model.AgentWidgetItem
+import dev.agentgitu.mobile.data.model.AgentWidgetCard
 import dev.agentgitu.mobile.data.model.AgentWidgetSnapshot
 import dev.agentgitu.mobile.push.PushDeepLink
 import java.text.SimpleDateFormat
@@ -23,18 +23,16 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
-/** Builds the RemoteViews for the "Agents" home-screen widget. */
+/** Builds the RemoteViews for the agent-authored widgets panel. */
 internal object AgentWidgetRenderer {
-    private const val COLOR_TEXT_PRIMARY = 0xFFFAFAFA.toInt()
     private const val COLOR_TEXT_SECONDARY = 0xFFA1A1AA.toInt()
     private const val COLOR_TEXT_MUTED = 0xFF7A7A85.toInt()
-    private const val COLOR_WORKING = 0xFFFCD34D.toInt()
     private const val COLOR_ATTENTION = 0xFFFCA5A5.toInt()
 
     private const val HUB_REQUEST_CODE = 4101
     private const val REFRESH_REQUEST_CODE = 4102
     private const val CALL_REQUEST_CODE = 4103
-    private const val ROW_REQUEST_BASE = 5000
+    private const val TEMPLATE_REQUEST_CODE = 4104
 
     private val avatarCache = ConcurrentHashMap<String, Bitmap>()
     private val fallbackColors = intArrayOf(
@@ -48,7 +46,7 @@ internal object AgentWidgetRenderer {
 
     fun build(
         context: Context,
-        options: Bundle?,
+        widgetId: Int,
         snapshot: AgentWidgetSnapshot?,
         savedAtMs: Long,
         signedOut: Boolean,
@@ -59,11 +57,16 @@ internal object AgentWidgetRenderer {
 
         views.setOnClickPendingIntent(R.id.widget_header, openHub)
         views.setOnClickPendingIntent(R.id.widget_refresh, refreshPendingIntent(context))
-        views.removeAllViews(R.id.widget_rows)
+        val adapterIntent = Intent(context, AgentWidgetService::class.java).apply {
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+            // Distinct data URI keeps each placed widget on its own adapter instance.
+            data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+        }
+        views.setRemoteAdapter(R.id.widget_list, adapterIntent)
+        views.setPendingIntentTemplate(R.id.widget_list, collectionTemplatePendingIntent(context))
 
-        val agents = if (signedOut) emptyList() else snapshot?.agents.orEmpty()
+        val widgets = if (signedOut) emptyList() else snapshot?.widgets.orEmpty()
 
-        // Header summary
         val summaryText: String
         val summaryColor: Int
         when {
@@ -80,17 +83,15 @@ internal object AgentWidgetRenderer {
                 summaryColor = COLOR_TEXT_SECONDARY
             }
             else -> {
-                val summary = AgentWidgetFormat.summary(agents)
-                summaryText = summary.text
-                summaryColor = toneColor(summary.tone)
+                summaryText = AgentWidgetFormat.summary(widgets, snapshot.widgetCount)
+                summaryColor = COLOR_TEXT_SECONDARY
             }
         }
         views.setTextViewText(R.id.widget_summary, summaryText)
         views.setTextColor(R.id.widget_summary, summaryColor)
 
-        // Body: teammate rows or a single informative empty state
-        if (agents.isEmpty()) {
-            views.setViewVisibility(R.id.widget_rows, View.GONE)
+        if (widgets.isEmpty()) {
+            views.setViewVisibility(R.id.widget_list, View.GONE)
             views.setViewVisibility(R.id.widget_empty, View.VISIBLE)
             val emptyTextRes = when {
                 signedOut -> R.string.widget_signed_out
@@ -102,24 +103,9 @@ internal object AgentWidgetRenderer {
             views.setOnClickPendingIntent(R.id.widget_empty, openHub)
         } else {
             views.setViewVisibility(R.id.widget_empty, View.GONE)
-            views.setViewVisibility(R.id.widget_rows, View.VISIBLE)
-            val slots = AgentWidgetFormat.maxSlotsForHeight(widgetHeightDp(context, options))
-            val window = AgentWidgetFormat.visibleWindow(agents, slots)
-            for (item in window.shown) {
-                val row = buildRow(context, item)
-                val requestCode = ROW_REQUEST_BASE + (item.id.hashCode() and 0x0FFFFFFF)
-                row.setOnClickPendingIntent(R.id.agent_row_root, conversationPendingIntent(context, item.conversationId, requestCode))
-                views.addView(R.id.widget_rows, row)
-            }
-            if (window.hiddenCount > 0) {
-                val more = RemoteViews(context.packageName, R.layout.widget_more_row)
-                more.setTextViewText(R.id.widget_more, context.getString(R.string.widget_more_row, window.hiddenCount))
-                more.setOnClickPendingIntent(R.id.widget_more, openHub)
-                views.addView(R.id.widget_rows, more)
-            }
+            views.setViewVisibility(R.id.widget_list, View.VISIBLE)
         }
 
-        // Footer: freshness hint + the Call P.A / Open app action
         val updatedText = if (savedAtMs > 0L && !signedOut) {
             val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(savedAtMs))
             if (offline) context.getString(R.string.widget_updated_offline, time)
@@ -130,13 +116,8 @@ internal object AgentWidgetRenderer {
         views.setTextViewText(R.id.widget_updated, updatedText)
         views.setTextColor(R.id.widget_updated, if (offline) COLOR_ATTENTION else COLOR_TEXT_MUTED)
 
-        val callAgent = if (signedOut) null else AgentWidgetFormat.callAgent(agents)
-        val callLabel = if (callAgent != null) {
-            AgentWidgetFormat.callButtonLabel(callAgent)
-        } else {
-            context.getString(R.string.widget_open_app)
-        }
-        views.setTextViewText(R.id.widget_call, callLabel)
+        val callAgent = if (signedOut) null else AgentWidgetFormat.callAgent(snapshot?.callAgent)
+        views.setTextViewText(R.id.widget_call, AgentWidgetFormat.callButtonLabel(callAgent))
         views.setTextColor(R.id.widget_call, Color.parseColor("#18181B"))
         val callIntent = if (callAgent != null && callAgent.conversationId.isNotBlank()) {
             conversationPendingIntent(context, callAgent.conversationId, CALL_REQUEST_CODE)
@@ -148,54 +129,33 @@ internal object AgentWidgetRenderer {
         return views
     }
 
-    private fun buildRow(context: Context, item: AgentWidgetItem): RemoteViews {
+    internal fun buildRow(context: Context, card: AgentWidgetCard): RemoteViews {
         val row = RemoteViews(context.packageName, R.layout.widget_agent_row)
-        val visual = AgentWidgetFormat.rowVisual(item)
-        row.setTextViewText(R.id.agent_row_name, item.name.ifBlank { "Teammate" })
-        row.setTextViewText(R.id.agent_row_status, visual.statusLine)
-        row.setTextColor(R.id.agent_row_status, toneColor(visual.tone))
-        row.setTextViewText(R.id.agent_row_badge, visual.badge)
-        row.setTextColor(R.id.agent_row_badge, toneColor(visual.tone))
-        val badgeBg = when (visual.tone) {
-            WidgetTone.ATTENTION -> R.drawable.widget_badge_attention
-            WidgetTone.WORKING -> R.drawable.widget_badge_working
-            WidgetTone.IDLE -> R.drawable.widget_badge_idle
-        }
-        row.setInt(R.id.agent_row_badge, "setBackgroundResource", badgeBg)
-        row.setImageViewBitmap(R.id.agent_row_avatar, avatarBitmap(item))
+        row.setTextViewText(R.id.agent_row_name, card.title.ifBlank { "Widget" })
+        row.setTextViewText(R.id.agent_row_meta, AgentWidgetFormat.metaLine(card))
+        row.setTextViewText(R.id.agent_row_status, AgentWidgetFormat.previewLine(card))
+        row.setTextViewText(R.id.agent_row_badge, AgentWidgetFormat.kindLabel(card.kind))
+        row.setTextColor(R.id.agent_row_status, COLOR_TEXT_SECONDARY)
+        row.setTextColor(R.id.agent_row_badge, COLOR_TEXT_SECONDARY)
+        row.setImageViewBitmap(R.id.agent_row_avatar, avatarBitmap(card.authorColor, card.authorName))
         return row
     }
 
-    private fun toneColor(tone: WidgetTone): Int = when (tone) {
-        WidgetTone.ATTENTION -> COLOR_ATTENTION
-        WidgetTone.WORKING -> COLOR_WORKING
-        WidgetTone.IDLE -> COLOR_TEXT_SECONDARY
-    }
-
-    private fun widgetHeightDp(context: Context, options: Bundle?): Int {
-        if (options == null) return 0
-        val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val primary = if (landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT
-        val height = options.getInt(primary, 0)
-        if (height > 0) return height
-        return options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
-    }
-
-    private fun avatarBitmap(item: AgentWidgetItem): Bitmap {
-        val key = "${item.avatar.color}|${item.name}"
+    private fun avatarBitmap(colorRaw: String?, name: String): Bitmap {
+        val key = "${colorRaw.orEmpty()}|$name"
         avatarCache[key]?.let { return it }
         if (avatarCache.size > 64) avatarCache.clear()
         val size = 72
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.color = parseAvatarColor(item.avatar.color, item.name)
+        paint.color = parseAvatarColor(colorRaw, name)
         canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 3f
         paint.color = 0x33FFFFFF
         canvas.drawCircle(size / 2f, size / 2f, size / 2f - 2f, paint)
-        val initial = item.name.trim().take(1).uppercase().ifBlank { "?" }
+        val initial = name.trim().take(1).uppercase().ifBlank { "?" }
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textSize = size * 0.46f
@@ -209,8 +169,8 @@ internal object AgentWidgetRenderer {
         return bitmap
     }
 
-    private fun parseAvatarColor(raw: String, name: String): Int {
-        val trimmed = raw.trim()
+    private fun parseAvatarColor(raw: String?, name: String): Int {
+        val trimmed = raw?.trim().orEmpty()
         if (trimmed.isNotEmpty()) {
             val hex = if (trimmed.startsWith("#")) trimmed else "#$trimmed"
             runCatching { Color.parseColor(hex) }.getOrNull()?.let { return it }
@@ -222,6 +182,21 @@ internal object AgentWidgetRenderer {
         Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
+
+    /** Template applied to every list row; rows fill in the conversation id. */
+    private fun collectionTemplatePendingIntent(context: Context): PendingIntent {
+        val intent = baseActivityIntent(context).apply {
+            putExtra(PushDeepLink.EXTRA_TARGET, "cowork")
+            putExtra(PushDeepLink.EXTRA_TARGET_ID, "")
+        }
+        val mutable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        return PendingIntent.getActivity(
+            context,
+            TEMPLATE_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or mutable,
+        )
+    }
 
     private fun hubPendingIntent(context: Context): PendingIntent {
         val intent = baseActivityIntent(context).apply {
@@ -236,7 +211,7 @@ internal object AgentWidgetRenderer {
         )
     }
 
-    private fun conversationPendingIntent(context: Context, conversationId: String, requestCode: Int): PendingIntent {
+    internal fun conversationPendingIntent(context: Context, conversationId: String, requestCode: Int): PendingIntent {
         if (conversationId.isBlank()) return hubPendingIntent(context)
         val intent = baseActivityIntent(context).apply {
             putExtra(PushDeepLink.EXTRA_TARGET, "cowork")

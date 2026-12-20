@@ -8035,6 +8035,89 @@ export class GituServer {
     return false;
   }
 
+  /** Live per-agent presence shared by the Cowork roster API and the Android home-screen widget. */
+  private coworkAgentPresence(agents: CoworkAgent[]): {
+    busyAgentIds: string[];
+    waitingAgentIds: string[];
+    waitingRequests: Record<string, { title: string; kind: string; conversationId: string }>;
+    agentActivities: Record<string, {
+      phase?: string;
+      tool?: string;
+      text?: string;
+      detail?: string;
+      webUrl?: string;
+      mcpServer?: string;
+      appService?: string;
+      toolOk?: boolean;
+      waiting?: boolean;
+    }>;
+  } {
+    const store = this.cowork();
+    const busyAgentSet = new Set<string>();
+    const waitingAgentSet = new Set<string>();
+    const waitingRequests: Record<string, { title: string; kind: string; conversationId: string }> = {};
+    const agentActivities: Record<string, {
+      phase?: string;
+      tool?: string;
+      text?: string;
+      detail?: string;
+      webUrl?: string;
+      mcpServer?: string;
+      appService?: string;
+      toolOk?: boolean;
+      waiting?: boolean;
+    }> = {};
+    const agentIdByName = new Map(agents.map((a) => [a.name, a.id]));
+    for (const [convId, run] of this.coworkRuns) {
+      if (!run?.busy) continue;
+      const progresses = Object.values(run.progresses ?? {});
+      if (progresses.length > 0) {
+        for (const p of progresses) {
+          if (p.agentId) {
+            busyAgentSet.add(p.agentId);
+            const hasReplyText = Boolean(p.text && !/^(?:Working(?:\u2026|\.\.\.)$)/.test(p.text.trim()));
+            agentActivities[p.agentId] = {
+              phase: p.tool ? 'working' : hasReplyText ? 'responding' : p.phase,
+              ...(p.tool ? { tool: p.tool } : {}),
+              ...(p.detail ? { detail: p.detail } : {}),
+              ...(p.webUrl ? { webUrl: p.webUrl } : {}),
+              ...(p.mcpServer ? { mcpServer: p.mcpServer } : {}),
+              ...(p.appService ? { appService: p.appService } : {}),
+              ...(typeof p.toolOk === 'boolean' ? { toolOk: p.toolOk } : {}),
+              ...(hasReplyText ? { text: 'Responding…' } : p.text ? { text: p.text } : {}),
+            };
+          }
+        }
+      } else if (run.working) {
+        const byName = agentIdByName.get(run.working);
+        if (byName) {
+          busyAgentSet.add(byName);
+          agentActivities[byName] = { phase: 'thinking', text: 'Thinking…' };
+        }
+      } else {
+        const conv = store.getConversation(convId);
+        if (conv?.kind === 'dm' && conv.memberIds[0]) {
+          busyAgentSet.add(conv.memberIds[0]);
+          agentActivities[conv.memberIds[0]] = { phase: 'thinking', text: 'Thinking…' };
+        }
+      }
+    }
+    for (const conv of store.listConversations()) {
+      for (const reqItem of store.requests(conv.id)) {
+        if (reqItem.status === 'open' && !reqItem.hiddenAt && !reqItem.appConnection && reqItem.agentId) {
+          waitingAgentSet.add(reqItem.agentId);
+          if (!waitingRequests[reqItem.agentId]) {
+            waitingRequests[reqItem.agentId] = { title: reqItem.title || reqItem.detail || 'Needs your answer', kind: reqItem.kind, conversationId: conv.id };
+          }
+          if (!agentActivities[reqItem.agentId]) {
+            agentActivities[reqItem.agentId] = { waiting: true, text: 'Waiting for your answers…' };
+          }
+        }
+      }
+    }
+    return { busyAgentIds: [...busyAgentSet], waitingAgentIds: [...waitingAgentSet], waitingRequests, agentActivities };
+  }
+
   /** All /api/cowork/* routes. Returns true when the request was handled. */
   private async coworkRoutes(req: http.IncomingMessage, res: http.ServerResponse, path: string, method: string): Promise<boolean> {
     const store = this.cowork();
@@ -8150,64 +8233,7 @@ export class GituServer {
         const agents = store.listAgents();
         const memoryCounts: Record<string, number> = {};
         for (const agent of agents) memoryCounts[agent.id] = this.coworkMemory().count(agent);
-        const busyAgentSet = new Set<string>();
-        const waitingAgentSet = new Set<string>();
-        const agentActivities: Record<string, {
-          phase?: string;
-          tool?: string;
-          text?: string;
-          detail?: string;
-          webUrl?: string;
-          mcpServer?: string;
-          appService?: string;
-          toolOk?: boolean;
-          waiting?: boolean;
-        }> = {};
-        const agentIdByName = new Map(agents.map((a) => [a.name, a.id]));
-        for (const [convId, run] of this.coworkRuns) {
-          if (!run?.busy) continue;
-          const progresses = Object.values(run.progresses ?? {});
-          if (progresses.length > 0) {
-            for (const p of progresses) {
-              if (p.agentId) {
-                busyAgentSet.add(p.agentId);
-                const hasReplyText = Boolean(p.text && !/^(?:Working(?:\u2026|\.\.\.)$)/.test(p.text.trim()));
-                agentActivities[p.agentId] = {
-                  phase: p.tool ? 'working' : hasReplyText ? 'responding' : p.phase,
-                  ...(p.tool ? { tool: p.tool } : {}),
-                  ...(p.detail ? { detail: p.detail } : {}),
-                  ...(p.webUrl ? { webUrl: p.webUrl } : {}),
-                  ...(p.mcpServer ? { mcpServer: p.mcpServer } : {}),
-                  ...(p.appService ? { appService: p.appService } : {}),
-                  ...(typeof p.toolOk === 'boolean' ? { toolOk: p.toolOk } : {}),
-                  ...(hasReplyText ? { text: 'Responding…' } : p.text ? { text: p.text } : {}),
-                };
-              }
-            }
-          } else if (run.working) {
-            const byName = agentIdByName.get(run.working);
-            if (byName) {
-              busyAgentSet.add(byName);
-              agentActivities[byName] = { phase: 'thinking', text: 'Thinking…' };
-            }
-          } else {
-            const conv = store.getConversation(convId);
-            if (conv?.kind === 'dm' && conv.memberIds[0]) {
-              busyAgentSet.add(conv.memberIds[0]);
-              agentActivities[conv.memberIds[0]] = { phase: 'thinking', text: 'Thinking…' };
-            }
-          }
-        }
-        for (const conv of store.listConversations()) {
-          for (const reqItem of store.requests(conv.id)) {
-            if (reqItem.status === 'open' && !reqItem.hiddenAt && !reqItem.appConnection && reqItem.agentId) {
-              waitingAgentSet.add(reqItem.agentId);
-              if (!agentActivities[reqItem.agentId]) {
-                agentActivities[reqItem.agentId] = { waiting: true, text: 'Waiting for your answers…' };
-              }
-            }
-          }
-        }
+        const presence = this.coworkAgentPresence(agents);
         const activeCodingSession = [...this.sessions.values()].find((s) => s.status === 'running' || s.status === 'waiting_for_model');
         const codingActive = Boolean(activeCodingSession);
         let codingActivity: { phase?: string; text?: string; detail?: string; waiting?: boolean } | null = null;
@@ -8235,9 +8261,9 @@ export class GituServer {
           computers: agents.map((a) => this.coworkComputer(a.id).status()),
           cloudServers: this.cloudServers(),
           profile: store.userProfile(),
-          busyAgentIds: [...busyAgentSet],
-          waitingAgentIds: [...waitingAgentSet],
-          agentActivities,
+          busyAgentIds: presence.busyAgentIds,
+          waitingAgentIds: presence.waitingAgentIds,
+          agentActivities: presence.agentActivities,
           codingActive,
           codingActivity,
           space: store.activeSpace(),
@@ -11415,6 +11441,67 @@ export class GituServer {
           : 'Could not update notifications. Check the device permission and server Firebase configuration.';
         this.sendJson(res, 400, { error: msg });
       }
+      return;
+    }
+
+    if (path === '/api/mobile/widget') {
+      res.setHeader('Cache-Control', 'no-store');
+      if (method !== 'GET') { this.sendJson(res, 405, { error: 'Method not allowed.' }); return; }
+      // One cheap snapshot for the Android home-screen widget: every teammate,
+      // its direct chat, and whether it is working, waiting on the user, or idle.
+      const store = this.cowork();
+      const agents = store.listAgents();
+      const presence = this.coworkAgentPresence(agents);
+      const busy = new Set(presence.busyAgentIds);
+      const waiting = new Set(presence.waitingAgentIds);
+      const dmByAgent = new Map<string, CoworkConversation>();
+      for (const conv of store.listConversations()) {
+        if (conv.kind !== 'dm' || conv.memberIds.length !== 1) continue;
+        const memberId = conv.memberIds[0]!;
+        const existing = dmByAgent.get(memberId);
+        if (!existing || String(conv.updatedAt || '').localeCompare(String(existing.updatedAt || '')) > 0) dmByAgent.set(memberId, conv);
+      }
+      const rank = { attention: 0, working: 1, idle: 2 } as const;
+      const items = agents.map((agent, index) => {
+        const conv = dmByAgent.get(agent.id);
+        const waitRequest = presence.waitingRequests[agent.id];
+        const activity = presence.agentActivities[agent.id];
+        let status: 'attention' | 'working' | 'idle' = 'idle';
+        let statusText = '';
+        if (waiting.has(agent.id)) {
+          status = 'attention';
+          statusText = formatMessageHint(waitRequest?.title || 'Needs your answer', 90);
+        } else if (busy.has(agent.id)) {
+          status = 'working';
+          const generic = !activity?.text || activity.text === 'Working…' || activity.text === 'Responding…';
+          const live = activity?.detail || activity?.tool || (generic ? '' : activity?.text) || 'Working…';
+          statusText = formatMessageHint(live, 90);
+        }
+        return {
+          index,
+          item: {
+            id: agent.id,
+            name: agent.name,
+            tagline: agent.tagline || '',
+            chiefOfStaff: Boolean(agent.chiefOfStaff),
+            avatar: {
+              color: agent.avatar?.color || '#71717A',
+              shape: agent.avatar?.shape || 'orb',
+              ...(agent.avatar?.imageUrl ? { imageUrl: agent.avatar.imageUrl } : {}),
+            },
+            conversationId: conv?.id ?? '',
+            status,
+            statusText,
+            ...(conv?.updatedAt ? { updatedAt: conv.updatedAt } : {}),
+          },
+        };
+      }).sort((a, b) => rank[a.item.status] - rank[b.item.status] || a.index - b.index).map((entry) => entry.item);
+      this.sendJson(res, 200, {
+        generatedAt: new Date().toISOString(),
+        agents: items,
+        attentionCount: items.filter((item) => item.status === 'attention').length,
+        workingCount: items.filter((item) => item.status === 'working').length,
+      });
       return;
     }
 

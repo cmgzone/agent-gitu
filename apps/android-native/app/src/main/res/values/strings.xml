@@ -1,3 +1,17 @@
 <resources>
     <string name="app_name">Agent Gitu</string>
+    <string name="widget_name">Agents</string>
+    <string name="widget_title">Agents</string>
+    <string name="widget_description">All your teammates with their live status</string>
+    <string name="widget_refresh">Refresh agents</string>
+    <string name="widget_call_pa">Call P.A</string>
+    <string name="widget_open_app">Open app</string>
+    <string name="widget_signed_out">Open Agent Gitu and sign in to see your teammates\' live status.</string>
+    <string name="widget_empty">Add teammates in Agent Gitu to see their status here.</string>
+    <string name="widget_unreachable">Can\'t reach your server. Tap refresh or open Agent Gitu.</string>
+    <string name="widget_loading">Loading your teammates…</string>
+    <string name="widget_more_row">+%1$d more</string>
+    <string name="widget_updated">Updated %1$s</string>
+    <string name="widget_updated_offline">Offline · %1$s</string>
+    <string name="widget_pin_unavailable">Long-press your home screen → Widgets → Agent Gitu → Agents</string>
 </resources>

@@ -28,6 +28,7 @@ import dev.agentgitu.mobile.push.PushNavigationTarget
 import dev.agentgitu.mobile.voice.LiveKitVoiceManager
 import dev.agentgitu.mobile.voice.VoiceCallTarget
 import dev.agentgitu.mobile.voice.VoiceCallUiState
+import dev.agentgitu.mobile.widget.AgentWidgetUpdater
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -372,17 +373,62 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
     private fun consumePendingPushTarget() {
         val target = pendingPushTarget ?: return
         pendingPushTarget = null
+        // Push and home-screen widget taps must land on their destination, so
+        // dismiss any full-screen surface or open detail view first.
+        _uiState.update {
+            it.copy(
+                showConnectionsScreen = false,
+                showSchedulesScreen = false,
+                showVaultScreen = false,
+                selectedProfileAgentId = null,
+                selectedInboxRoomId = null,
+                liveSurface = null,
+                showFilesExplorer = false,
+            )
+        }
         when (target.target) {
             "run" -> {
-                _uiState.update { it.copy(activeTab = MainTab.CODING) }
+                teamPollJob?.cancel()
+                computerPollJob?.cancel()
+                _uiState.update {
+                    it.copy(
+                        activeTab = MainTab.CODING,
+                        selectedConversationId = null,
+                        referencedMessageIds = emptyList(),
+                        inlineComputerAgentId = null,
+                        inlineComputerDismissedKey = null,
+                    )
+                }
                 openRun(target.targetId)
             }
             "cowork" -> {
-                _uiState.update { it.copy(activeTab = MainTab.COWORK) }
-                openConversation(target.targetId, target.threadId ?: "main")
+                if (target.targetId.isBlank()) {
+                    returnToCoworkHome()
+                } else {
+                    _uiState.update { it.copy(activeTab = MainTab.COWORK) }
+                    openConversation(target.targetId, target.threadId ?: "main")
+                }
             }
-            else -> _uiState.update { it.copy(activeTab = MainTab.COWORK) }
+            else -> returnToCoworkHome()
         }
+    }
+
+    /** Land on the Cowork roster (widget header / "more" / signed-in home target). */
+    private fun returnToCoworkHome() {
+        teamPollJob?.cancel()
+        computerPollJob?.cancel()
+        _uiState.update {
+            it.copy(
+                activeTab = MainTab.COWORK,
+                selectedConversationId = null,
+                selectedThreadId = "main",
+                activeTeamView = null,
+                referencedMessageIds = emptyList(),
+                inlineComputerAgentId = null,
+                inlineComputerDismissedKey = null,
+            )
+        }
+        refreshCowork()
     }
 
     fun clearNotices() {
@@ -783,6 +829,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         voiceManager.endCall()
         stopAllPolling()
         GituLiveActivityNotifier.dismiss(getApplication())
+        AgentWidgetUpdater.clear(getApplication())
         val client = api
         api = null
         viewModelScope.launch {
@@ -810,6 +857,8 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         refreshCowork()
         refreshInbox()
         refreshSettings()
+        // Keep the home-screen agents widget in sync after connect / resume.
+        AgentWidgetUpdater.refreshAsync(getApplication())
     }
 
     // --- Agent Runs, Git, Checkpoints ---

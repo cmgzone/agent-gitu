@@ -42,6 +42,7 @@ import dev.agentgitu.mobile.ui.theme.AgentGituTheme
 import dev.agentgitu.mobile.ui.theme.LocalStitchPalette
 import dev.agentgitu.mobile.ui.viewmodel.GituAppViewModel
 import dev.agentgitu.mobile.ui.viewmodel.MainTab
+import dev.agentgitu.mobile.widget.AgentWidgetUpdater
 
 class MainActivity : ComponentActivity() {
 
@@ -78,6 +79,12 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Fresh teammate status whenever the user comes back to the app.
+        AgentWidgetUpdater.refreshAsync(this)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

@@ -1,0 +1,160 @@
+package dev.agentgitu.mobile.widget
+
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.Context
+import android.os.Bundle
+import dev.agentgitu.mobile.data.local.SecureSessionStore
+import dev.agentgitu.mobile.data.model.AgentWidgetSnapshot
+import dev.agentgitu.mobile.data.network.ServerUrlValidator
+import kotlinx.serialization.encodeToString
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/**
+ * Fetches the single widget snapshot from the paired Gitu server, caches it
+ * locally for offline rendering, and paints every placed widget instance.
+ *
+ * Refresh policy: push (FCM), widget tap, and app resume / connect. No polling.
+ */
+object AgentWidgetUpdater {
+    private const val PREFS = "agent_widget_state"
+    private const val KEY_SNAPSHOT = "snapshot_json"
+    private const val KEY_SAVED_AT = "saved_at_ms"
+    private const val COALESCE_MS = 1_500L
+
+    private val json = AgentWidgetFormat.json
+    private val gate = Any()
+    private var lastRefreshRequestedAt = 0L
+    private val executor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "agent-widget-sync")
+    }
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** Refresh every placed widget in the background; [onDone] runs once when finished. */
+    fun refreshAsync(context: Context, onDone: (() -> Unit)? = null) {
+        val appContext = context.applicationContext
+        val now = System.currentTimeMillis()
+        // Coalesce bursts (onResume + refreshAll, or a push plus its silent widget wake).
+        val shouldFetch = synchronized(gate) {
+            if (now - lastRefreshRequestedAt < COALESCE_MS) {
+                false
+            } else {
+                lastRefreshRequestedAt = now
+                true
+            }
+        }
+        if (!shouldFetch) {
+            onDone?.invoke()
+            return
+        }
+        try {
+            executor.execute {
+                try {
+                    val fresh = runCatching { fetchAndStore(appContext) }.getOrDefault(false)
+                    runCatching { renderAll(appContext, offline = !fresh) }
+                } catch (_: Throwable) {
+                    // Best effort: keep showing the cached snapshot.
+                } finally {
+                    onDone?.invoke()
+                }
+            }
+        } catch (_: Throwable) {
+            onDone?.invoke()
+        }
+    }
+
+    /** Blocking refresh for short-lived background handlers that cannot wait on the queue. */
+    fun refreshNow(context: Context): Boolean {
+        val appContext = context.applicationContext
+        synchronized(gate) { lastRefreshRequestedAt = System.currentTimeMillis() }
+        return try {
+            val fresh = fetchAndStore(appContext)
+            renderAll(appContext, offline = !fresh)
+            fresh
+        } catch (_: Throwable) {
+            runCatching { renderAll(appContext, offline = true) }
+            false
+        }
+    }
+
+    /** Render the cached snapshot for the given (or all) widget instances. */
+    fun renderAll(context: Context, offline: Boolean = false, widgetIds: IntArray? = null) {
+        val appContext = context.applicationContext
+        val manager = AppWidgetManager.getInstance(appContext) ?: return
+        val ids = widgetIds ?: manager.getAppWidgetIds(ComponentName(appContext, AgentWidgetProvider::class.java))
+        if (ids.isEmpty()) return
+        val session = runCatching { SecureSessionStore(appContext).load() }.getOrNull()
+        val signedOut = session == null
+        val cached = if (signedOut) null else loadSnapshot(appContext)
+        for (id in ids) {
+            val options: Bundle? = runCatching { manager.getAppWidgetOptions(id) }.getOrNull()
+            val views = AgentWidgetRenderer.build(
+                context = appContext,
+                options = options,
+                snapshot = cached?.first,
+                savedAtMs = cached?.second ?: 0L,
+                signedOut = signedOut,
+                offline = offline,
+            )
+            runCatching { manager.updateAppWidget(id, views) }
+        }
+    }
+
+    /** Forget cached teammate status when the user signs out. */
+    fun clear(context: Context) {
+        val appContext = context.applicationContext
+        runCatching {
+            appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .remove(KEY_SNAPSHOT)
+                .remove(KEY_SAVED_AT)
+                .commit()
+        }
+        runCatching { renderAll(appContext) }
+    }
+
+    private fun fetchAndStore(context: Context): Boolean {
+        val session = SecureSessionStore(context).load() ?: return false
+        val accessKey = session.accessKey?.trim().orEmpty()
+        val cookie = session.cookie?.trim().orEmpty()
+        val base = runCatching { ServerUrlValidator.normalizeServerUrl(session.serverUrl) }.getOrNull() ?: return false
+        val builder = Request.Builder()
+            .url("$base/api/mobile/widget")
+            .get()
+            .header("Accept", "application/json")
+        if (accessKey.isNotEmpty()) {
+            builder.header("Authorization", "Bearer $accessKey")
+            builder.header("X-Gitu-Access-Key", accessKey)
+        }
+        if (cookie.isNotEmpty()) {
+            builder.header("Cookie", cookie)
+        }
+        val snapshot = httpClient.newCall(builder.build()).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val body = response.body?.string().orEmpty()
+            if (body.isBlank()) return@use null
+            runCatching { json.decodeFromString<AgentWidgetSnapshot>(body) }.getOrNull()
+        } ?: return false
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_SNAPSHOT, json.encodeToString(snapshot))
+            .putLong(KEY_SAVED_AT, System.currentTimeMillis())
+            .commit()
+        return true
+    }
+
+    private fun loadSnapshot(context: Context): Pair<AgentWidgetSnapshot, Long>? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_SNAPSHOT, null)?.takeIf { it.isNotBlank() } ?: return null
+        val savedAt = prefs.getLong(KEY_SAVED_AT, 0L)
+        val snapshot = runCatching { json.decodeFromString<AgentWidgetSnapshot>(raw) }.getOrNull() ?: return null
+        return snapshot to savedAt
+    }
+}

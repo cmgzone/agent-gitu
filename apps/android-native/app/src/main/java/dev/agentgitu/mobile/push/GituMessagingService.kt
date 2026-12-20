@@ -13,6 +13,7 @@ import com.google.firebase.messaging.RemoteMessage
 import dev.agentgitu.mobile.MainActivity
 import dev.agentgitu.mobile.R
 import dev.agentgitu.mobile.data.local.SessionStore
+import dev.agentgitu.mobile.widget.AgentWidgetUpdater
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -32,6 +33,12 @@ class GituMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
         val data = message.data
+        // Silent companion wake sent alongside background notification pushes:
+        // refresh the home-screen agents widget and never post a second notification.
+        if (data["widgetRefresh"] == "1" && message.notification == null) {
+            AgentWidgetUpdater.refreshAsync(this)
+            return
+        }
         val parsed = PushDeepLink.parsePayload(data)
         val kind = data["kind"]?.trim()?.lowercase().orEmpty()
         val isLiveActivityPayload = data["liveActivity"] == "1" || kind == "working"
@@ -58,9 +65,15 @@ class GituMessagingService : FirebaseMessagingService() {
         }
 
         // Silent working progress ticks only update the ongoing Live Activity card — never buzz!
-        if (kind == "working") return
+        if (kind == "working") {
+            AgentWidgetUpdater.refreshAsync(this)
+            return
+        }
         // If this was a live-activity-only payload and the user disabled Live Activity locally, skip.
-        if (isLiveActivityPayload && kind.isBlank() && message.notification == null) return
+        if (isLiveActivityPayload && kind.isBlank() && message.notification == null) {
+            AgentWidgetUpdater.refreshAsync(this)
+            return
+        }
 
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -102,5 +115,8 @@ class GituMessagingService : FirebaseMessagingService() {
             NotificationManagerCompat.from(this)
                 .notify((parsed?.targetId ?: System.currentTimeMillis().toString()).hashCode(), notification)
         }
+
+        // Posted the visible alert first, then bring the home-screen agents widget up to date.
+        AgentWidgetUpdater.refreshAsync(this)
     }
 }

@@ -99,6 +99,16 @@ describe('FCM device registry', () => {
         android: expect.objectContaining({ priority: 'high', notification: expect.objectContaining({ channelId: 'gitu-workspace', visibility: 'private' }) }),
       }),
     );
+    // A data-only wake follows so the home-screen widget refreshes even when the
+    // visible notification payload is handled by Play Services in the background.
+    expect(firebase.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        token,
+        data: expect.objectContaining({ workspaceId: 'workspace-fixture', target: 'run', targetId: 'run-1', widgetRefresh: '1' }),
+        android: expect.objectContaining({ priority: 'high' }),
+      }),
+    );
+    expect(firebase.send.mock.calls[1]?.[0]).not.toHaveProperty('notification');
     await push.close();
     expect(firebase.deleteApp).toHaveBeenCalledTimes(1);
   });

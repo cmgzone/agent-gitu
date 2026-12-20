@@ -1,11 +1,14 @@
 package dev.agentgitu.mobile.ui.screens
 
 import android.Manifest
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -30,12 +33,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.agentgitu.mobile.R
 import dev.agentgitu.mobile.data.local.ThemePreference
 import dev.agentgitu.mobile.push.GituLiveActivityNotifier
 import dev.agentgitu.mobile.ui.components.*
 import dev.agentgitu.mobile.ui.theme.LocalStitchPalette
 import dev.agentgitu.mobile.ui.viewmodel.AppUiState
 import dev.agentgitu.mobile.ui.viewmodel.GituAppViewModel
+import dev.agentgitu.mobile.widget.AgentWidgetProvider
 
 private fun openAppNotificationSettings(context: Context) {
     val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -132,6 +137,19 @@ fun SettingsScreen(
         } else {
             showSystemSettingsHint = true
             openAppNotificationSettings(context)
+        }
+    }
+
+    fun pinAgentsWidget() {
+        val manager = AppWidgetManager.getInstance(context)
+        val provider = ComponentName(context, AgentWidgetProvider::class.java)
+        // On success the system places the widget and calls AgentWidgetProvider.onUpdate,
+        // which paints the cached snapshot and refreshes live status right away.
+        val requested = runCatching {
+            manager.isRequestPinAppWidgetSupported && manager.requestPinAppWidget(provider, null, null)
+        }.getOrDefault(false)
+        if (!requested) {
+            Toast.makeText(context, context.getString(R.string.widget_pin_unavailable), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -544,6 +562,21 @@ fun SettingsScreen(
                         }
                     }
                 }
+                HorizontalDivider(color = s.outlineVariant)
+
+                // Row 7: Home-screen widget with every teammate's live status
+                PreferenceRow(
+                    title = "Home-screen widget",
+                    subtitle = "All teammates & live status on your home screen",
+                    onClick = { pinAgentsWidget() },
+                    trailing = {
+                        Text(
+                            text = "Add",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = s.primary,
+                        )
+                    },
+                )
             }
 
             DesktopWorkspaceParitySection(state = state, vm = vm)

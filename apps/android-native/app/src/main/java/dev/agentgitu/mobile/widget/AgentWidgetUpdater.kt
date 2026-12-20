@@ -8,8 +8,12 @@ import dev.agentgitu.mobile.data.local.SecureSessionStore
 import dev.agentgitu.mobile.data.model.AgentWidgetSnapshot
 import dev.agentgitu.mobile.data.network.ServerUrlValidator
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -63,6 +67,10 @@ object AgentWidgetUpdater {
                 try {
                     val fresh = runCatching { fetchAndStore(appContext) }.getOrDefault(false)
                     runCatching { renderAll(appContext, offline = !fresh) }
+                    if (fresh) {
+                        // Paint real previews of HTML panels after the data is shown.
+                        runCatching { loadSnapshot(appContext)?.first?.widgets?.let { AgentWidgetPreviewRenderer.refresh(appContext, it) } }
+                    }
                 } catch (_: Throwable) {
                     // Best effort: keep showing the cached snapshot.
                 } finally {
@@ -163,23 +171,32 @@ object AgentWidgetUpdater {
         runCatching { renderAll(appContext) }
     }
 
+    private data class WidgetSession(val base: String, val accessKey: String, val cookie: String)
+
+    private fun widgetSession(context: Context): WidgetSession? {
+        val session = SecureSessionStore(context).load() ?: return null
+        val base = runCatching { ServerUrlValidator.normalizeServerUrl(session.serverUrl) }.getOrNull() ?: return null
+        return WidgetSession(base, session.accessKey?.trim().orEmpty(), session.cookie?.trim().orEmpty())
+    }
+
+    private fun Request.Builder.withWidgetAuth(session: WidgetSession): Request.Builder {
+        if (session.accessKey.isNotEmpty()) {
+            header("Authorization", "Bearer ${session.accessKey}")
+            header("X-Gitu-Access-Key", session.accessKey)
+        }
+        if (session.cookie.isNotEmpty()) header("Cookie", session.cookie)
+        return this
+    }
+
     private fun fetchAndStore(context: Context): Boolean {
-        val session = SecureSessionStore(context).load() ?: return false
-        val accessKey = session.accessKey?.trim().orEmpty()
-        val cookie = session.cookie?.trim().orEmpty()
-        val base = runCatching { ServerUrlValidator.normalizeServerUrl(session.serverUrl) }.getOrNull() ?: return false
-        val builder = Request.Builder()
-            .url("$base/api/mobile/widget")
+        val session = widgetSession(context) ?: return false
+        val request = Request.Builder()
+            .url("${session.base}/api/mobile/widget")
             .get()
             .header("Accept", "application/json")
-        if (accessKey.isNotEmpty()) {
-            builder.header("Authorization", "Bearer $accessKey")
-            builder.header("X-Gitu-Access-Key", accessKey)
-        }
-        if (cookie.isNotEmpty()) {
-            builder.header("Cookie", cookie)
-        }
-        val snapshot = httpClient.newCall(builder.build()).execute().use { response ->
+            .withWidgetAuth(session)
+            .build()
+        val snapshot = httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return@use null
             val body = response.body?.string().orEmpty()
             if (body.isBlank()) return@use null
@@ -190,6 +207,38 @@ object AgentWidgetUpdater {
             .putLong(KEY_SAVED_AT, System.currentTimeMillis())
             .commit()
         return true
+    }
+
+    /** Sandboxed HTML document for one widget app (already includes its SDK). */
+    internal fun fetchWidgetHtml(context: Context, widgetId: String): String? {
+        val session = widgetSession(context) ?: return null
+        val request = Request.Builder()
+            .url("${session.base}/api/cowork/widgets/$widgetId/app")
+            .get()
+            .header("Accept", "text/html")
+            .withWidgetAuth(session)
+            .build()
+        return httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            response.body?.string()?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    /** Persisted widget-app state, as a JSON object literal, for the static preview. */
+    internal fun fetchWidgetState(context: Context, widgetId: String): String? {
+        val session = widgetSession(context) ?: return null
+        val request = Request.Builder()
+            .url("${session.base}/api/cowork/widgets/$widgetId/runtime")
+            .post("{\"op\":\"state\"}".toRequestBody("application/json".toMediaType()))
+            .header("Accept", "application/json")
+            .withWidgetAuth(session)
+            .build()
+        return httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val body = response.body?.string().orEmpty()
+            val state = runCatching { json.parseToJsonElement(body).jsonObject["state"] as? JsonObject }.getOrNull()
+            state?.toString() ?: "{}"
+        }
     }
 
     internal fun cachedSnapshot(context: Context): AgentWidgetSnapshot? = loadSnapshot(context)?.first

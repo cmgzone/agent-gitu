@@ -28,6 +28,7 @@ private sealed class RowContent {
     data class Stat(val label: String, val value: String) : RowContent()
     data class Check(val text: String, val done: Boolean) : RowContent()
     data class Progress(val label: String, val value: Int) : RowContent()
+    data class Image(val widgetId: String) : RowContent()
 }
 
 private data class PanelRow(val content: RowContent, val conversationId: String)
@@ -49,6 +50,9 @@ internal class AgentWidgetFactory(
             panelId == null -> all.map { PanelRow(RowContent.Summary(it), it.conversationId) }
             // Configured but the panel is gone: the widget header shows the missing state.
             card == null -> emptyList()
+            card.kind.equals("app", ignoreCase = true) &&
+                AgentWidgetPreviewRenderer.cachedBitmap(context, card.id) != null ->
+                listOf(PanelRow(RowContent.Image(card.id), card.conversationId))
             else -> AgentWidgetFormat.panelLines(card).map { line ->
                 val content = when (line) {
                     is AgentPanelLine.Text -> RowContent.Text(line.text, line.emphasis)
@@ -93,6 +97,13 @@ internal class AgentWidgetFactory(
                 setTextViewText(R.id.content_progress_percent, "${content.value}%")
                 setProgressBar(R.id.content_progress_bar, 100, content.value, false)
             }
+
+            is RowContent.Image -> {
+                val preview = AgentWidgetPreviewRenderer.cachedBitmap(context, content.widgetId) ?: return null
+                RemoteViews(context.packageName, R.layout.widget_content_image).apply {
+                    setImageViewBitmap(R.id.agent_row_root, preview)
+                }
+            }
         }
         // Collection items cannot own PendingIntents; this fill-in intent is
         // combined with the ListView template to open the owning conversation.
@@ -105,7 +116,7 @@ internal class AgentWidgetFactory(
 
     override fun getLoadingView(): RemoteViews? = null
 
-    override fun getViewTypeCount(): Int = 5
+    override fun getViewTypeCount(): Int = 6
 
     override fun getItemId(position: Int): Long = position.toLong()
 

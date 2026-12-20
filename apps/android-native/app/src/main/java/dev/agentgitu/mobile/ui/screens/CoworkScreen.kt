@@ -1097,6 +1097,14 @@ private fun CoworkChatScreen(
     var showNewThreadDialog by remember { mutableStateOf(false) }
     var showTagFolderDialog by remember { mutableStateOf(false) }
     var showWorkbenchDialog by remember { mutableStateOf(false) }
+    var workbenchInitialWidgetId by remember { mutableStateOf<String?>(null) }
+    // A home-screen widget tap asks for its panel to open once the chat is here.
+    LaunchedEffect(state.pendingWidgetPanelId) {
+        val panelId = state.pendingWidgetPanelId ?: return@LaunchedEffect
+        workbenchInitialWidgetId = panelId
+        showWorkbenchDialog = true
+        vm.consumeWidgetPanelTarget()
+    }
     var inlineMailAgentId by remember { mutableStateOf<String?>(null) }
     var inlineApiKeyConnect by remember { mutableStateOf<Triple<String, ConnectedServiceItem, String>?>(null) }
     var editingMessage by remember { mutableStateOf<TeamMessage?>(null) }
@@ -2269,7 +2277,11 @@ private fun CoworkChatScreen(
             vm = vm,
             conversationId = convId,
             members = members,
-            onDismiss = { showWorkbenchDialog = false },
+            initialWidgetId = workbenchInitialWidgetId,
+            onDismiss = {
+                showWorkbenchDialog = false
+                workbenchInitialWidgetId = null
+            },
         )
     }
 

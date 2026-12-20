@@ -97,6 +97,8 @@ data class AppUiState(
     val errorMessage: String? = null,
     /** Text a widget action wants to place in the chat composer. */
     val composerPrefill: String? = null,
+    /** Widget panel to open once its conversation is on screen (home-screen widget tap). */
+    val pendingWidgetPanelId: String? = null,
     val offlineMode: Boolean = false,
 
     // Agent Runs & Projects
@@ -411,10 +413,17 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 } else {
                     _uiState.update { it.copy(activeTab = MainTab.COWORK) }
                     openConversation(target.targetId, target.threadId ?: "main")
+                    if (!target.widgetId.isNullOrBlank()) {
+                        _uiState.update { it.copy(pendingWidgetPanelId = target.widgetId) }
+                    }
                 }
             }
             else -> returnToCoworkHome()
         }
+    }
+
+    fun consumeWidgetPanelTarget() {
+        _uiState.update { it.copy(pendingWidgetPanelId = null) }
     }
 
     /** Land on the Cowork roster (widget header / "more" / signed-in home target). */

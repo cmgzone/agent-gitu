@@ -31,7 +31,7 @@ private sealed class RowContent {
     data class Image(val widgetId: String) : RowContent()
 }
 
-private data class PanelRow(val content: RowContent, val conversationId: String)
+private data class PanelRow(val content: RowContent, val conversationId: String, val widgetId: String)
 
 internal class AgentWidgetFactory(
     private val context: Context,
@@ -47,12 +47,12 @@ internal class AgentWidgetFactory(
         val card = panelId?.let { id -> all.firstOrNull { it.id == id } }
         rows = when {
             // Unconfigured: keep the full lane so the widget is never blank.
-            panelId == null -> all.map { PanelRow(RowContent.Summary(it), it.conversationId) }
+            panelId == null -> all.map { PanelRow(RowContent.Summary(it), it.conversationId, it.id) }
             // Configured but the panel is gone: the widget header shows the missing state.
             card == null -> emptyList()
             card.kind.equals("app", ignoreCase = true) &&
                 AgentWidgetPreviewRenderer.cachedBitmap(context, card.id) != null ->
-                listOf(PanelRow(RowContent.Image(card.id), card.conversationId))
+                listOf(PanelRow(RowContent.Image(card.id), card.conversationId, card.id))
             else -> AgentWidgetFormat.panelLines(card).map { line ->
                 val content = when (line) {
                     is AgentPanelLine.Text -> RowContent.Text(line.text, line.emphasis)
@@ -60,7 +60,7 @@ internal class AgentWidgetFactory(
                     is AgentPanelLine.Check -> RowContent.Check(line.text, line.done)
                     is AgentPanelLine.Progress -> RowContent.Progress(line.label, line.value)
                 }
-                PanelRow(content, card.conversationId)
+                PanelRow(content, card.conversationId, card.id)
             }
         }
     }
@@ -109,7 +109,9 @@ internal class AgentWidgetFactory(
         // combined with the ListView template to open the owning conversation.
         views.setOnClickFillInIntent(
             R.id.agent_row_root,
-            Intent().putExtra(PushDeepLink.EXTRA_TARGET_ID, row.conversationId),
+            Intent()
+                .putExtra(PushDeepLink.EXTRA_TARGET_ID, row.conversationId)
+                .putExtra(PushDeepLink.EXTRA_WIDGET_ID, row.widgetId),
         )
         return views
     }

@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
                     targetId = intent.getStringExtra(PushDeepLink.EXTRA_TARGET_ID).orEmpty(),
                     threadId = intent.getStringExtra(PushDeepLink.EXTRA_THREAD_ID),
                     workspaceId = intent.getStringExtra(PushDeepLink.EXTRA_WORKSPACE_ID),
+                    widgetId = intent.getStringExtra(PushDeepLink.EXTRA_WIDGET_ID),
                 ),
             )
         }

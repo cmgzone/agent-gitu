@@ -336,14 +336,15 @@ fun CoworkWorkspaceInspectorDialog(
     vm: GituAppViewModel,
     conversationId: String,
     members: List<Teammate>,
+    initialWidgetId: String? = null,
     onDismiss: () -> Unit,
 ) {
     val s = LocalStitchPalette.current
     val view = state.activeTeamView
-    var section by remember { mutableStateOf("missions") } // "missions" | "widgets" | "coding" | "history"
+    var section by remember { mutableStateOf(if (initialWidgetId != null) "widgets" else "missions") } // "missions" | "widgets" | "coding" | "history"
     var missionGoal by remember { mutableStateOf("") }
     var missionAgentId by remember { mutableStateOf(members.firstOrNull()?.id.orEmpty()) }
-    var openedWidgetId by remember { mutableStateOf<String?>(null) }
+    var openedWidgetId by remember { mutableStateOf(initialWidgetId) }
 
     AlertDialog(
         onDismissRequest = onDismiss,

@@ -1088,6 +1088,12 @@ private fun CoworkChatScreen(
     val voiceState by vm.voiceState.collectAsStateWithLifecycle()
     var composer by remember { mutableStateOf("") }
     var delivery by remember(convId) { mutableStateOf("steer") }
+    // A widget action stages its prompt here so the user reviews and sends it.
+    LaunchedEffect(state.composerPrefill) {
+        val prefill = state.composerPrefill ?: return@LaunchedEffect
+        composer = if (composer.isBlank()) prefill else composer + "\n\n" + prefill
+        vm.clearComposerPrefill()
+    }
     var showNewThreadDialog by remember { mutableStateOf(false) }
     var showTagFolderDialog by remember { mutableStateOf(false) }
     var showWorkbenchDialog by remember { mutableStateOf(false) }

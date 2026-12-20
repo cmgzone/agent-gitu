@@ -39,6 +39,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
@@ -93,6 +95,8 @@ data class AppUiState(
     val serverHealthOk: Boolean? = null,
     val bannerMessage: String? = null,
     val errorMessage: String? = null,
+    /** Text a widget action wants to place in the chat composer. */
+    val composerPrefill: String? = null,
     val offlineMode: Boolean = false,
 
     // Agent Runs & Projects
@@ -4493,6 +4497,29 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 }
                 .onFailure { handleApiError(it) }
         }
+    }
+
+    suspend fun widgetAppHtml(widgetId: String): String? =
+        api?.let { client -> runCatching { client.widgetAppHtml(widgetId) }.getOrNull() }
+
+    suspend fun widgetRuntime(
+        widgetId: String,
+        op: String,
+        state: JsonElement? = null,
+        name: String? = null,
+        params: JsonObject? = null,
+    ): JsonObject? = api?.let { client ->
+        runCatching { client.widgetRuntime(widgetId, op, state, name, params) }.getOrNull()
+    }
+
+    /** Stage a widget action prompt in the composer instead of sending it silently. */
+    fun stageWidgetAction(prompt: String) {
+        if (prompt.isBlank()) return
+        _uiState.update { it.copy(composerPrefill = prompt) }
+    }
+
+    fun clearComposerPrefill() {
+        _uiState.update { it.copy(composerPrefill = null) }
     }
 
     fun openCodingRunFromCowork(runId: String) {

@@ -722,6 +722,28 @@ class GituApiClient(
         },
     )
 
+    /** The sandboxed HTML document for an interactive widget app. */
+    suspend fun widgetAppHtml(widgetId: String): String =
+        executeRawJson("/api/cowork/widgets/${encodeQuery(widgetId)}/app", "GET", body = null)
+
+    /** Runtime bridge used by widget apps: state, saveState and named data sources. */
+    suspend fun widgetRuntime(
+        widgetId: String,
+        op: String,
+        state: JsonElement? = null,
+        name: String? = null,
+        params: JsonObject? = null,
+    ): JsonObject = request(
+        "/api/cowork/widgets/${encodeQuery(widgetId)}/runtime",
+        method = "POST",
+        body = buildJsonObject {
+            put("op", op)
+            if (state != null) put("state", state)
+            if (name != null) put("name", name)
+            if (params != null) put("params", params)
+        },
+    )
+
     suspend fun deleteWidget(widgetId: String): JsonElement =
         request("/api/cowork/widgets/${encodeQuery(widgetId)}", method = "DELETE")
 

@@ -343,6 +343,7 @@ fun CoworkWorkspaceInspectorDialog(
     var section by remember { mutableStateOf("missions") } // "missions" | "widgets" | "coding" | "history"
     var missionGoal by remember { mutableStateOf("") }
     var missionAgentId by remember { mutableStateOf(members.firstOrNull()?.id.orEmpty()) }
+    var openedWidgetId by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -473,6 +474,7 @@ fun CoworkWorkspaceInspectorDialog(
                                         shape = RoundedCornerShape(10.dp),
                                         color = s.surfaceContainerLow,
                                         border = BorderStroke(1.dp, s.outlineVariant),
+                                        modifier = Modifier.clickable { openedWidgetId = w.id },
                                     ) {
                                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Row(
@@ -502,10 +504,13 @@ fun CoworkWorkspaceInspectorDialog(
                                                     }
                                                 }
                                             } else {
-                                                val content = w.data["text"]?.jsonPrimitive?.contentOrNull
-                                                    ?: w.data["value"]?.jsonPrimitive?.contentOrNull
-                                                    ?: w.data.toString()
-                                                Text(content, style = MaterialTheme.typography.bodySmall, color = s.onSurfaceVariant)
+                                                Text(
+                                                    widgetCardPreview(w),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = s.onSurfaceVariant,
+                                                    maxLines = 3,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
                                             }
                                         }
                                     }
@@ -609,6 +614,11 @@ fun CoworkWorkspaceInspectorDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close", color = s.onSurfaceVariant) } },
     )
+
+    val openedWidget = openedWidgetId?.let { id -> view?.widgets?.firstOrNull { it.id == id } }
+    if (openedWidget != null) {
+        WidgetPanelDialog(widget = openedWidget, vm = vm, onDismiss = { openedWidgetId = null })
+    }
 }
 
 @Composable

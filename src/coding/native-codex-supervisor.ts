@@ -19,6 +19,7 @@ import { Reporter } from '../report/reporter.js';
 import { commandResultSource, isCommandPending } from '../tools/tools.js';
 import { codingServiceToolIds, canonicalToolDefinition } from '../tools/catalog.js';
 import { conversationIntent, evaluateInstructionGate } from '../agent/follow-up.js';
+import { uiVisualGate } from '../agent/ui-gate.js';
 import { RunTelemetry } from '../agent/telemetry.js';
 import { classifyCommand } from '../policy/policy.js';
 import { connectionResultDisclosure } from '../agent/recovery-synthesizer.js';
@@ -348,6 +349,17 @@ export async function runNativeCodexTask(input: {
         await commandOutcome(command, { ok: result.result.ok, exitCode: result.result.exitCode, output: result.result.output });
       }
     }
+    if ((tool === 'browse' || tool === 'browser') && result.result.ok) {
+      const action = String(object(params['params'])['action'] ?? '');
+      // A finished look at the page belongs to the workspace it observed: the
+      // same contract the pi loop uses, so a later edit makes it stale.
+      if (action === 'screenshot' || action === 'evidence') {
+        result.record.verifiedWorkspaceFingerprint = await workspaceFingerprint();
+        ledger.save();
+      }
+      // Let the user see what the agent saw.
+      if (result.result.image) emit(`browseshot ${result.result.image}`);
+    }
     return {
       success: result.result.ok,
       contentItems: [
@@ -568,6 +580,7 @@ export async function runNativeCodexTask(input: {
       'For nontrivial work, call gitu_task({operation:"update_plan",plan:[{step:"...",status:"inProgress"},{step:"...",status:"pending"}]}). Update the same checklist as work proceeds; mark each completed step with status:"completed". Small edits need no formal plan or criteria. Choose the smallest meaningful check; substantial work benefits from acceptance criteria with exact verification commands. Use state to recover saved facts and link_criterion only with real recorded evidence. Finish with a final answer reporting changes, checks, and concrete limitations.',
       'A criterion verification field pins an exact executable command, never a description such as "run focused tests". Discover available project commands. Bind a missing or invalid check with gitu_service({tool:"bind_criterion_verification",params:{criterionId:"ac-N",verification:"exact command"}}). An unsuitable model-selected command can be replaced with replacementReason explaining how the new check covers the unchanged requirement and evidence type. Explicit user-pinned commands stay fixed. Binding never supplies passing evidence.',
       'Verification scales with consequences and changed scope. Reuse fresh passing evidence and finish; do not add test/lint/typecheck/build runs merely because those scripts exist. For focused commands, verificationScope:{paths:["src/module","tests/module.test.ts"],reason:"dependency coverage"} allows host-validated reuse after unrelated edits. Include all source, data, and shared dependencies; omit scope when uncertain. Project configuration is always included. Required failing checks still need a repair or a concrete dependency report.',
+      'When you change user-facing UI, look at the result yourself before you finish: start the app or dev server with gitu_run_command, open it with gitu_service({tool:"browse",params:{action:"navigate",url:"http://localhost:PORT"}}), then call action "screenshot" (the user sees that image in the chat) or action "evidence" when you cannot see images. Take the look AFTER your last edit. Gitu blocks completion of a UI task until the final state was seen.',
       unresolvedVerification.length ? 'CRITERIA NEED EXECUTABLE VERIFICATION:\n' + unresolvedVerification.join('\n') : '',
       'Direct built-in shell and patch tools are unavailable. Use gitu_read_file, gitu_write_file, gitu_apply_edit, gitu_search_files, gitu_list_files, and gitu_run_command. These are real callable tools in THIS turn, not text actions. Do not claim tools are missing without trying the provided function.',
       'Avoid unchanged repeated reads and checks. For a running command, use gitu_run_command({action:"status",id:"<returned cmd-N>"}). Status retrieves that same process, including a result after it exited. Never use Get-Job or start another compiler to retrieve a result.',
@@ -868,6 +881,17 @@ export async function runNativeCodexTask(input: {
       }
       if (!currentCriteria().length && !ledger.data.actions.slice(phase.actionStartIndex).length && config.mode !== 'chat' && !isConversationalTurn)
         ledger.addBlocker('The model supplied prose without performing the requested work or defining acceptance criteria after an automatic continuation. Task saved without repeating further turns.');
+      // Frontend work must be seen after the last edit, exactly as in the pi
+      // loop. Only enforced when a browser is actually usable: a missing
+      // browser is a host condition the model cannot repair.
+      if (config.browser?.available() && config.mode !== 'chat' && !isConversationalTurn) {
+        const visual = uiVisualGate(
+          { ...ledger.data, filesChanged: changedFiles },
+          { browserAvailable: true, visionAvailable: config.supportsImages, workspaceFingerprint: fingerprint },
+        );
+        if (visual.required && !visual.verified)
+          ledger.addBlocker('The final UI state was not inspected after the last edit: ' + (visual.reason ?? 'look at the page with browse screenshot or browse evidence'));
+      }
       const gateFinding = evaluateInstructionGate(ledger.activeInstructions(), ledger.data.actions.slice(phase.actionStartIndex), ledger.data.evidence);
       if (gateFinding.unmetRequirements.length || gateFinding.denialUnrecovered)
         ledger.addBlocker(

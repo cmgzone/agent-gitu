@@ -357,7 +357,7 @@
         var e = $('workingElapsed');
         if (e) e.textContent = sec >= 3 ? '· ' + (typeof homeElapsedText === 'function' ? homeElapsedText(sec * 1000) : sec + 's') : '';
         var ww = $('working');
-        if (ww && sec >= 60) ww.classList.add('slow');
+        if (ww) ww.classList.toggle('slow', Math.max(0, Math.floor((Date.now() - (S.workingSince || Date.now())) / 1000)) >= 60);
       }, 1000);
     }
   }

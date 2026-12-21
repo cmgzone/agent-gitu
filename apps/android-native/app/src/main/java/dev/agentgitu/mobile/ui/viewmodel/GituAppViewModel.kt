@@ -125,6 +125,9 @@ data class AppUiState(
     // Cowork
     val teammates: List<Teammate> = emptyList(),
     val conversations: List<TeamConversation> = emptyList(),
+    val busyAgentIds: Set<String> = emptySet(),
+    val waitingAgentIds: Set<String> = emptySet(),
+    val agentActivities: Map<String, AgentActivity> = emptyMap(),
     val selectedConversationId: String? = null,
     val selectedThreadId: String = "main",
     val activeTeamView: TeamView? = null,
@@ -232,6 +235,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
     private var api: GituApiClient? = null
     private var runPollJob: Job? = null
     private var teamPollJob: Job? = null
+    private var hubPollJob: Job? = null
     private var inboxPollJob: Job? = null
     private var computerPollJob: Job? = null
     private var pendingPushTarget: PushNavigationTarget? = null
@@ -1345,27 +1349,52 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
     // --- Cowork / AI Teams ---
 
     fun refreshCowork() {
+        viewModelScope.launch { refreshCoworkNow() }
+    }
+
+    private suspend fun refreshCoworkNow() {
         val client = api ?: return
-        viewModelScope.launch {
-            try {
-                val resp = client.listAgentsResponse()
-                val convs = client.listConversations()
-                _uiState.update {
-                    it.copy(
-                        teammates = resp.agents,
-                        availableCoworkSkills = resp.availableSkillNames,
-                        agentMemoryCounts = resp.memoryCounts,
-                        cloudServers = resp.cloudServers,
-                        activeSpace = resp.space ?: it.activeSpace,
-                        spaces = resp.spaces.ifEmpty { it.spaces },
-                        conversations = dedupeDirectConversations(convs),
-                        offlineMode = false,
-                    )
-                }
-            } catch (err: Exception) {
-                handleApiError(err)
+        try {
+            val resp = client.listAgentsResponse()
+            val convs = client.listConversations()
+            _uiState.update {
+                it.copy(
+                    teammates = resp.agents,
+                    availableCoworkSkills = resp.availableSkillNames,
+                    agentMemoryCounts = resp.memoryCounts,
+                    cloudServers = resp.cloudServers,
+                    activeSpace = resp.space ?: it.activeSpace,
+                    spaces = resp.spaces.ifEmpty { it.spaces },
+                    conversations = dedupeDirectConversations(convs),
+                    busyAgentIds = resp.busyAgentIds.toSet(),
+                    waitingAgentIds = resp.waitingAgentIds.toSet(),
+                    agentActivities = resp.agentActivities,
+                    offlineMode = false,
+                )
+            }
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Exception) {
+            handleApiError(err)
+        }
+    }
+
+    /** Keeps the Cowork home working-agents strip live while the hub is visible. */
+    fun startCoworkHubPolling() {
+        if (hubPollJob?.isActive == true) return
+        hubPollJob = viewModelScope.launch {
+            while (isActive) {
+                if (_uiState.value.connected) refreshCoworkNow()
+                val anyActive = _uiState.value.busyAgentIds.isNotEmpty() ||
+                    _uiState.value.waitingAgentIds.isNotEmpty()
+                delay(if (anyActive) 2_500L else 6_000L)
             }
         }
+    }
+
+    fun stopCoworkHubPolling() {
+        hubPollJob?.cancel()
+        hubPollJob = null
     }
 
     fun saveTeammate(
@@ -4908,6 +4937,8 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
     private fun stopAllPolling() {
         runPollJob?.cancel()
         teamPollJob?.cancel()
+        hubPollJob?.cancel()
+        hubPollJob = null
         inboxPollJob?.cancel()
         computerPollJob?.cancel()
     }

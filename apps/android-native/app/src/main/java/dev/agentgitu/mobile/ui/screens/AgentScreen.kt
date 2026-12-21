@@ -1102,24 +1102,13 @@ fun AgentScreen(
                     }
                 }
 
-                // Floating Action Buttons (right: Stop, Files/Diff, Browser)
+                // Floating Action Buttons (right: Files/Diff, Voice Call, Browser)
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (activeRun?.isRunning == true) {
-                        Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
-                            StitchCircleIconButton(
-                                icon = Icons.Default.Stop,
-                                contentDescription = "Stop run",
-                                danger = true,
-                                size = 36.dp,
-                                onClick = { vm.stopRun(activeRun.runId) },
-                            )
-                        }
-                    }
                     Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
                         StitchCircleIconButton(
                             icon = Icons.Default.FolderOpen,

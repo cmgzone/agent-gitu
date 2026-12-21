@@ -960,6 +960,33 @@ data class ConversationFolderResponse(
 )
 
 @Serializable
+data class AgentActivity(
+    val phase: String? = null,
+    val tool: String? = null,
+    val text: String? = null,
+    val detail: String? = null,
+    val webUrl: String? = null,
+    val mcpServer: String? = null,
+    val appService: String? = null,
+    val toolOk: Boolean? = null,
+    val waiting: Boolean = false,
+) {
+    /** Short human-readable status shown on the Cowork home presence strip. */
+    val label: String
+        get() {
+            val raw = text?.trim().orEmpty()
+            if (raw.isNotEmpty()) return raw
+            if (waiting) return "Waiting for your answers…"
+            return when (phase) {
+                "working" -> tool?.trim()?.takeIf { it.isNotEmpty() }?.let { "Running $it…" } ?: "Working…"
+                "responding" -> "Responding…"
+                "reasoning", "thinking" -> "Thinking…"
+                else -> "Working…"
+            }
+        }
+}
+
+@Serializable
 data class AgentsResponse(
     val agents: List<Teammate> = emptyList(),
     val availableSkills: List<JsonElement> = emptyList(),
@@ -968,6 +995,9 @@ data class AgentsResponse(
     val space: CoworkSpace? = null,
     val spaces: List<CoworkSpace> = emptyList(),
     val computers: List<AgentComputerStatus> = emptyList(),
+    val busyAgentIds: List<String> = emptyList(),
+    val waitingAgentIds: List<String> = emptyList(),
+    val agentActivities: Map<String, AgentActivity> = emptyMap(),
 ) {
     val availableSkillNames: List<String>
         get() = availableSkills.mapNotNull { el ->

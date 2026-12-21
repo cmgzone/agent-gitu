@@ -254,7 +254,21 @@
     root.hidden = false;
     root.setAttribute('data-state', info.state);
     var label = $('runStateLabel');
-    if (label) label.textContent = info.label;
+    if (label) {
+      var liveStart = info.state === 'working' && sess && sess.session ? Date.parse(sess.session.workingSince || sess.session.startedAt || '') : NaN;
+      if (info.state === 'working' && Number.isFinite(liveStart)) {
+        var liveText = 'Working for ' + (typeof homeElapsedText === 'function' ? homeElapsedText(Date.now() - liveStart) : Math.max(0, Math.floor((Date.now() - liveStart) / 1000)) + 's');
+        label.textContent = liveText;
+        label.setAttribute('data-session-live', '1');
+        label.setAttribute('data-session-started', String(liveStart));
+        label.setAttribute('aria-label', liveText);
+      } else {
+        label.textContent = info.label;
+        label.removeAttribute('data-session-live');
+        label.removeAttribute('data-session-started');
+        label.removeAttribute('aria-label');
+      }
+    }
     var copy = $('runStateCopy');
     if (copy) { copy.textContent = info.sentence; copy.title = info.sentence; }
     var spend = runSpendInfo(sess && sess.session);

@@ -198,9 +198,14 @@
       }
     }
     current = current || rows[rows.length - 1];
+    var shellCount = 0;
+    rows.forEach(function (row) { if (String(row.dataset.toolKind || '') === 'shell') shellCount++; });
     var title = groupEl.querySelector('.tool-group-title');
     var hint = groupEl.querySelector('.tool-group-hint');
-    if (title && current) title.textContent = toolActivityHint(current.dataset.toolKey, !!running);
+    if (title && current) {
+      if (shellCount > 1) title.textContent = '>_ ' + (running ? 'Running ' : 'Ran ') + shellCount + ' commands';
+      else title.textContent = toolActivityHint(current.dataset.toolKey, !!running);
+    }
     if (hint) hint.textContent = current ? String(current.dataset.toolReason || '') : '';
     var label = groupEl.querySelector('.tool-group-state');
     if (label) label.textContent = running > 1 ? running + ' running' : status === 'attention' ? 'Needs attention' : status === 'complete' ? 'Complete' : '';

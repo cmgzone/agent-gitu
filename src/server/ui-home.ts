@@ -99,6 +99,15 @@ export const HOME_CSS = String.raw`
   .home-sidebar .home-session-row.is-recovery { min-height:26px; padding:4px 10px; font-size:11.5px; color:var(--faint); }
   #view .home-sidebar .home-session-row.is-recovery:hover { color:var(--muted) !important; }
   .home-session-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .home-session-row .home-session-label { flex:1; }
+  .home-session-state { display:inline-flex; align-items:center; gap:4px; margin-left:auto; flex:none; color:var(--faint); font-size:10.5px; font-weight:500; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .home-project-chat .home-session-state { margin-left:0; font-size:9.5px; }
+  .home-session-state[data-session-state=running] { color:var(--accent); }
+  .home-session-state[data-session-state=running]::before { content:''; width:5px; height:5px; border-radius:50%; background:currentColor; animation:home-session-pulse 1.4s ease-in-out infinite; }
+  .home-session-state[data-session-state=attention] { color:var(--evidence); }
+  .home-session-state[data-session-state=failed] { color:var(--err); }
+  @keyframes home-session-pulse { 0%,100% { opacity:.35; } 50% { opacity:1; } }
+  @media(prefers-reduced-motion:reduce) { .home-session-state[data-session-state=running]::before { animation:none; } }
   .home-session-empty { padding:4px 8px 6px; font-size:11.5px; color:var(--faint); margin:0; line-height:1.45; }
   .home-sidebar-foot { margin-top:auto; display:grid; gap:2px; padding:10px 10px 12px; border-top:1px solid var(--border); }
   .home-composer-wrap { width:min(680px,100%); margin:0; }
@@ -147,7 +156,9 @@ export const HOME_CSS = String.raw`
   #view .home-sky .composer .send { display:inline-flex; align-items:center; justify-content:center; padding:0; width:32px; height:32px; border-radius:var(--radius-full, 9999px); flex:none; }
   #view .home-sky .composer .send:not(.stop):not(:disabled) { background:var(--dark)!important; color:var(--bg)!important; }
   #view .home-sky .composer .send:not(.stop):not(:disabled):hover { opacity:.88; }
-  #view .home-sky .composer .send.stop { background:var(--err-dim)!important; color:var(--err)!important; border:1px solid var(--err-border)!important; }
+  #view .home-sky .composer .send.stop, #view .run-chat .composer .send.stop { background:var(--err)!important; color:#fff!important; border:1px solid transparent!important; box-shadow:0 2px 10px color-mix(in srgb,var(--err) 34%,transparent); }
+  #view .home-sky .composer .send.stop:hover, #view .run-chat .composer .send.stop:hover { filter:brightness(1.1); }
+  #view .home-sky .composer .send.stop:focus-visible, #view .run-chat .composer .send.stop:focus-visible { outline:2px solid var(--err); outline-offset:2px; }
   #view .home-sky .composer .send:disabled { background:var(--selected)!important; color:var(--faint)!important; }
   .home-sky .home-plus-menu { box-shadow:var(--shadow-float); }
   .home-sidebar-scroll { flex:none; overflow:visible; margin-top:10px; }
@@ -346,13 +357,53 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
     if(picker){picker.querySelector('span').textContent=name;picker.setAttribute('aria-label','Project '+name);}
     return name;
   }
-  function homeRunStatus(run) {
+  function homeElapsedText(ms) {
+    var sec=Math.max(0,Math.floor((Number(ms)||0)/1000)),m=Math.floor(sec/60),s=sec%60;
+    if(m>=60){var h=Math.floor(m/60),rm=m%60;return h+'h'+(rm?' '+rm+'m':'');}
+    return m>0?m+'m '+s+'s':s+'s';
+  }
+  function homeThreadStartedMs(run) {
+    var raw=run&&(run.workingSince||run.startedAt),started=raw?Date.parse(raw):NaN;
+    return Number.isFinite(started)?started:null;
+  }
+  function homeThreadState(run,nowMs) {
+    run=run||{};
     var waiting=typeof waitingFor==='function'?waitingFor(run):(run.pendingQuestions?'your answer':null);
-    if(waiting)return {kind:'attention',label:'Needs '+waiting};
-    if(['blocked','review'].includes(run.status))return {kind:'attention',label:run.status==='review'?'Needs review':'Blocked'};
-    if(run.status==='failed')return {kind:'failed',label:'Failed'};
-    if(['running','waiting_for_model'].includes(run.status))return {kind:'running',label:run.status==='waiting_for_model'?'Retrying model':'Running'};
-    return {kind:'idle',label:run.status==='completed'?'Completed':run.status==='aborted'?'Stopped':run.status==='stalled'?'Paused':run.status||'Saved'};
+    if(waiting)return {kind:'attention',label:'Needs you',live:false,title:'Waiting for you — '+waiting};
+    if(run.status==='running'){
+      var started=homeThreadStartedMs(run);
+      if(started)return {kind:'running',label:'Working for '+homeElapsedText((typeof nowMs==='number'?nowMs:Date.now())-started),live:true,startedAt:started,title:'Working'};
+      return {kind:'running',label:'Working',live:false,title:'Working'};
+    }
+    if(run.status==='waiting_for_model')return {kind:'running',label:'Waiting for model',live:false,title:'Retrying the model'};
+    if(run.status==='completed')return {kind:'idle',label:'Settled',live:false,title:'Settled'};
+    if(run.status==='failed')return {kind:'failed',label:'Failed',live:false,title:'Failed'};
+    if(run.status==='aborted'||run.status==='cancelled')return {kind:'idle',label:'Stopped',live:false,title:'Stopped by you'};
+    if(['blocked','review'].includes(run.status))return {kind:'attention',label:run.status==='review'?'Needs review':'Blocked',live:false,title:run.status==='review'?'Needs review':'Blocked'};
+    if(run.status==='stalled')return {kind:'attention',label:'Paused',live:false,title:'Paused'};
+    return {kind:'idle',label:run.status==='aborted'?'Stopped':'Settled',live:false,title:run.status||'Settled'};
+  }
+  function homeRunStatus(run) {
+    var state=homeThreadState(run);
+    return {kind:state.kind,label:state.label};
+  }
+  function homeSessionStateHtml(run,className) {
+    var state=homeThreadState(run);
+    var attrs=' data-session-state="'+esc(state.kind)+'"'+(state.live?' data-session-live="1" data-session-started="'+esc(String(state.startedAt))+'"':'');
+    return '<span class="'+(className||'home-session-state')+'"'+attrs+' title="'+esc(state.title||state.label)+'" aria-label="'+esc(state.label)+'">'+esc(state.label)+'</span>';
+  }
+  function homeStartSessionTicker() {
+    if(typeof window==='undefined'||typeof document==='undefined'||window.__gituThreadTicker)return;
+    window.__gituThreadTicker=setInterval(function(){
+      if(document.hidden)return;
+      var nodes=document.querySelectorAll('[data-session-live="1"][data-session-started]');
+      for(var i=0;i<nodes.length;i++){
+        var started=Number(nodes[i].getAttribute('data-session-started'))||0;
+        if(!started)continue;
+        var label='Working for '+homeElapsedText(Date.now()-started);
+        if(nodes[i].textContent!==label){nodes[i].textContent=label;nodes[i].setAttribute('aria-label',label);}
+      }
+    },1000);
   }
   function homeProjectStatus(sessions) {
     var counts={attention:0,failed:0,running:0};sessions.forEach(function(run){var kind=homeRunStatus(run).kind;if(kind!=='idle')counts[kind]++;});
@@ -367,6 +418,7 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
   function homeRenderSidebarSessions(sessions) {
     var target=$('homeSessionList'),count=$('homeSessionCount');
     if(!target)return;
+    homeStartSessionTicker();
     var q=String(S.homeSidebarFilter||'').trim().toLowerCase();
     var runs=(sessions||[]).filter(function(run){
       if(q&&String((run&&run.goal)||'').toLowerCase().indexOf(q)<0&&String((run&&run.project)||'').toLowerCase().indexOf(q)<0)return false;
@@ -402,7 +454,7 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
         label='Repair '+entry.depth+' · '+(sessionTitle(repaired)||label);
       }
       var recovery=entry.depth>0?' is-recovery':'';
-      return '<div class="home-session-item'+recovery+'"><button type="button" class="home-session-row'+recovery+(S.active===run.runId?' is-active':'')+'" data-home-session="'+esc(run.runId)+'" aria-current="'+(S.active===run.runId)+'" title="'+esc(run.goal||'Untitled task')+' · '+esc(status.label)+'"><span class="home-chat-dot '+status.kind+'" aria-hidden="true"></span><span class="home-session-label">'+esc(label)+'</span></button><button type="button" class="home-session-del" data-home-del-run="'+esc(run.runId)+'" aria-label="Delete session '+esc(label)+'" title="Delete session">&times;</button></div>';
+      return '<div class="home-session-item'+recovery+'"><button type="button" class="home-session-row'+recovery+(S.active===run.runId?' is-active':'')+'" data-home-session="'+esc(run.runId)+'" aria-current="'+(S.active===run.runId)+'" title="'+esc(run.goal||'Untitled task')+' · '+esc(status.label)+'"><span class="home-chat-dot '+status.kind+'" aria-hidden="true"></span><span class="home-session-label">'+esc(label)+'</span>'+homeSessionStateHtml(run)+'</button><button type="button" class="home-session-del" data-home-del-run="'+esc(run.runId)+'" aria-label="Delete session '+esc(label)+'" title="Delete session">&times;</button></div>';
     }).join('');
     var html=runHtml||'<p class="home-session-empty">'+(q?'No matching sessions.':'No sessions yet. Start a task to see it here.')+'</p>';
     if(target._markup===html)return;
@@ -450,7 +502,7 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
     var focused=typeof document!=='undefined'&&document.activeElement,focusKey=focused&&target.contains&&target.contains(focused)?focused.getAttribute('data-home-focus'):null;
     var html=projects.length?'<div class="home-project-list">'+projects.map(function(project,index){
       var pref=project.preference,expanded=pref.expanded===undefined?project.current:!!pref.expanded,current=project.current,groupId='homeProjectChats-'+index;
-      var chatRows=expanded?project.sessions.slice(0,pref.moreChats?project.sessions.length:6).map(function(run,runIndex){var status=homeRunStatus(run);return '<button type="button" class="home-project-chat'+(S.active===run.runId?' is-active':'')+'" data-home-chat="'+index+':'+runIndex+'" data-home-focus="chat:'+esc(run.runId)+'" aria-current="'+(S.active===run.runId)+'" title="'+esc(run.goal||'Untitled chat')+' · '+esc(status.label)+'"><span class="home-chat-dot '+status.kind+'" aria-hidden="true"></span><span>'+esc(sessionTitle(run.goal)||'Untitled chat')+'</span><small>'+esc(status.label)+'</small></button>';}).join(''):'';
+      var chatRows=expanded?project.sessions.slice(0,pref.moreChats?project.sessions.length:6).map(function(run,runIndex){var status=homeRunStatus(run);return '<button type="button" class="home-project-chat'+(S.active===run.runId?' is-active':'')+'" data-home-chat="'+index+':'+runIndex+'" data-home-focus="chat:'+esc(run.runId)+'" aria-current="'+(S.active===run.runId)+'" title="'+esc(run.goal||'Untitled chat')+' · '+esc(status.label)+'"><span class="home-chat-dot '+status.kind+'" aria-hidden="true"></span><span>'+esc(sessionTitle(run.goal)||'Untitled chat')+'</span>'+homeSessionStateHtml(run,'home-session-state')+'</button>';}).join(''):'';
       return '<article class="home-project-group"><div class="home-project'+(current?' is-current':'')+'"><button type="button" class="home-project-expand" data-home-expand="'+index+'" data-home-focus="expand:'+esc(project.path)+'" aria-label="'+(expanded?'Collapse':'Expand')+' chats for '+esc(project.name)+'" aria-expanded="'+expanded+'" aria-controls="'+groupId+'">'+icon(expanded?'chevDown':'chevRight')+'</button><button type="button" class="home-project-open" data-home-project="'+index+'" data-home-focus="select:'+esc(project.path)+'" aria-current="'+current+'" title="'+esc(project.path)+'" aria-label="Select project '+esc(project.name)+'"><span class="home-project-copy"><span class="home-project-title"><strong>'+esc(project.name)+'</strong>'+(pref.pinned?'<span class="home-project-pin" title="Pinned" aria-label="Pinned">'+icon('pin')+'</span>':'')+(current?'<span class="home-project-current" aria-label="Selected"></span>':'')+'</span><span class="home-project-path">'+esc(project.path)+'</span><span class="home-project-badges">'+project.status.map(homeProjectBadge).join('')+'</span></span></button><button type="button" class="home-project-options" data-home-options="'+index+'" data-home-focus="options:'+esc(project.path)+'" aria-label="Actions for '+esc(project.name)+'" title="Project actions">'+icon('more')+'</button></div><div class="home-project-chats" id="'+groupId+'"'+(expanded?'':' hidden')+'>'+chatRows+(expanded&&!project.sessions.length?'<p>No chats yet.</p>':'')+(expanded&&project.sessions.length>6?'<button type="button" class="home-project-more" data-home-more="'+index+'" data-home-focus="more:'+esc(project.path)+'">'+(pref.moreChats?'Show fewer chats':'Show all '+project.sessions.length+' chats')+'</button>':'')+'</div></article>';
     }).join('')+'</div>':'<div class="home-project-empty"><strong>'+(archived?'No archived or hidden projects':'A space for your next idea')+'</strong><p>'+(archived?'Archived projects can be restored here.':'Create a project or open a folder to keep your work and conversations together.')+'</p>'+(!archived?'<div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" data-home-local-project>'+cwIcon('folder')+'<span>Add local folder</span></button><button type="button" data-home-new-project>'+cwIcon('plus')+'<span>New project</span></button></div>':'')+'</div>';
     target._projects=projects;target._managed=managed;target._sessions=sessions;
@@ -577,6 +629,7 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
     if($('homeRailScheduled'))$('homeRailScheduled').onclick=function(){if($('homeScheduledBtn'))$('homeScheduledBtn').click();};
     if($('homeRailSettings'))$('homeRailSettings').onclick=function(){if($('homeSettings'))$('homeSettings').click();};
     $('homeNavBackdrop').onclick=function(){homeSetNavigation(false,isHomeCanvas);};
+    homeStartSessionTicker();
     root.addEventListener('keydown',function(event){if(root.dataset.navOpen==='true'&&event.key==='Escape'){event.preventDefault();homeSetNavigation(false,isHomeCanvas);menu.focus();}});
     var codeToolsBtn=$('codeToolsBtn'),codeToolsMenu=$('codeToolsMenu');
     if(codeToolsBtn&&codeToolsMenu){

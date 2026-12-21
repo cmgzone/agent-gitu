@@ -331,6 +331,14 @@
     // at the tail so the animation follows the current narration.
     w.style.display = document.querySelector('.tool-call[data-tool-state="working"]') ? 'none' : 'flex';
     if (text !== S.lastWorkingText) { S.lastWorkingText = text; S.workingSince = Date.now(); w.classList.remove('slow'); }
+    var liveSess = S.sessions && S.sessions[S.active];
+    var liveStart = liveSess && liveSess.session && ['running', 'waiting_for_model'].indexOf(liveSess.session.status) >= 0
+      ? Date.parse(liveSess.session.workingSince || liveSess.session.startedAt || '') : NaN;
+    if (Number.isFinite(liveStart)) {
+      var liveSec = Math.max(0, Math.floor((Date.now() - liveStart) / 1000));
+      var liveElapsed = $('workingElapsed');
+      if (liveElapsed) liveElapsed.textContent = liveSec >= 3 ? '· ' + (typeof homeElapsedText === 'function' ? homeElapsedText(liveSec * 1000) : liveSec + 's') : '';
+    }
     var t = $('workingText');
     if (t && t.textContent !== text) t.textContent = text;
     var activeSession = S.sessions[S.active];
@@ -341,9 +349,13 @@
           var duration = row.querySelector('.tool-duration');
           if (duration) duration.textContent = Math.max(0, Math.floor((Date.now() - Number(row.dataset.startedAt)) / 1000)) + 's';
         });
-        var sec = Math.floor((Date.now() - (S.workingSince || Date.now())) / 1000);
+        var active = S.sessions && S.sessions[S.active];
+        var runStart = active && active.session && ['running', 'waiting_for_model'].indexOf(active.session.status) >= 0
+          ? Date.parse(active.session.workingSince || active.session.startedAt || '') : NaN;
+        var since = Number.isFinite(runStart) ? runStart : (S.workingSince || Date.now());
+        var sec = Math.max(0, Math.floor((Date.now() - since) / 1000));
         var e = $('workingElapsed');
-        if (e) e.textContent = sec >= 3 ? '· ' + sec + 's' : '';
+        if (e) e.textContent = sec >= 3 ? '· ' + (typeof homeElapsedText === 'function' ? homeElapsedText(sec * 1000) : sec + 's') : '';
         var ww = $('working');
         if (ww && sec >= 60) ww.classList.add('slow');
       }, 1000);

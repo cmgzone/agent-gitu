@@ -308,6 +308,8 @@ export interface RunSessionView {
   status: 'running' | 'waiting_for_model' | 'stalled' | 'completed' | 'blocked' | 'failed' | 'aborted' | 'cancelled';
   modelRecovery?: { attempt: number; nextRetryAt: string };
   startedAt: string;
+  /** When the current working period began (reset on continuation/recovery). */
+  workingSince?: string;
   finishedAt?: string;
   taskId?: string;
   currentExecutionId?: string;
@@ -396,6 +398,8 @@ interface RunSession {
   status: 'running' | 'waiting_for_model' | 'stalled' | 'completed' | 'blocked' | 'failed' | 'aborted' | 'cancelled';
   modelRecovery?: { attempt: number; nextRetryAt: string };
   startedAt: string;
+  /** When the current working period began (reset on continuation/recovery). */
+  workingSince?: string;
   finishedAt?: string;
   taskId?: string;
   currentExecutionId?: string;
@@ -10083,6 +10087,7 @@ export class GituServer {
       status: s.status,
       modelRecovery: s.modelRecovery,
       startedAt: s.startedAt,
+      workingSince: s.workingSince,
       finishedAt: s.finishedAt,
       taskId: s.taskId,
       project: s.project,
@@ -10228,6 +10233,7 @@ export class GituServer {
       }
       const llm = this.config.llm ?? resolveLlm({ provider: session.provider, model: session.model, workingDirectory: root }).client;
       session.status = 'running';
+      session.workingSince = nowIso();
       session.report = undefined;
       session.error = undefined;
       session.finishedAt = undefined;
@@ -14165,6 +14171,7 @@ export class GituServer {
         goal,
         status: 'running',
         startedAt: nowIso(),
+        workingSince: nowIso(),
         taskId: undefined,
         provider: resolvedInfo?.providerId ?? requestedProvider,
         model: resolvedInfo?.model ?? model,
@@ -14227,6 +14234,7 @@ export class GituServer {
           }
         }
         session.status = 'running';
+        session.workingSince = nowIso();
         session.finishedAt = undefined;
         return this.executeRun(session, runLlm, {
         goal,
@@ -14766,6 +14774,7 @@ export class GituServer {
       // Reserve the session against its automatic retry during async setup.
       this.cancelModelRecovery(session, false);
       session.status = 'running';
+      if (!wasRunning) session.workingSince = nowIso();
       try {
       const body = await this.readBody(req);
       const rawFiles = Array.isArray(body['files']) ? body['files'] : [];
@@ -15127,6 +15136,7 @@ export class GituServer {
       }
       const conversationHistory = this.conversationHistory(session);
       session.status = 'running';
+      if (!session.workingSince) session.workingSince = nowIso();
       session.report = undefined;
       session.finishedAt = undefined;
       session.error = undefined;
@@ -15314,6 +15324,7 @@ export class GituServer {
       try {
         const resolved = client ?? this.config.llm ?? resolveLlm({ provider: session.activeProvider ?? session.provider, model: session.activeModel ?? session.model, workingDirectory: root ?? this.config.cwd }).client;
         session.status = 'running';
+        session.workingSince = nowIso();
         session.error = undefined;
         session.report = undefined;
         session.finishedAt = undefined;
@@ -15767,6 +15778,7 @@ export class GituServer {
         // becomes a no-op and a user message steers the continuation instead
         // of starting a second concurrent run on the same worktree.
         session.status = 'running';
+        session.workingSince = nowIso();
         session.error = undefined;
         session.finishedAt = undefined;
         session.gitu = undefined;
@@ -15822,6 +15834,7 @@ export class GituServer {
             session.activeModel = next.model;
             session.actionProtocolMode = next.toolMode;
             session.status = 'running';
+            session.workingSince = nowIso();
             session.error = undefined;
             session.finishedAt = undefined;
             this.pushEvent(

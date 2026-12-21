@@ -336,6 +336,8 @@ export interface RunSessionView {
   pendingConnection?: PendingConnection;
   report?: CompletionReport;
   error?: string;
+  /** The turn answered a question and paused the task, instead of failing it. */
+  pausedForDiscussion?: boolean;
   usage?: SessionUsage & { costUsd?: number };
   files: SessionFileView[];
 }
@@ -459,6 +461,8 @@ interface RunSession {
   lsp?: LspManager;
   report?: CompletionReport;
   error?: string;
+  /** The turn answered a question and paused the task, instead of failing it. */
+  pausedForDiscussion?: boolean;
   usage?: SessionUsage;
   files: StoredSessionFile[];
   /** Messages sent with delivery:'queue' while a run was active; delivered as a continuation when the run completes. */
@@ -1955,6 +1959,7 @@ export class GituServer {
         activeModel: entry.activeModel ?? entry.model,
         report,
         error: interrupted ? 'Agent Gitu was interrupted by an application restart. Send a message to resume it.' : pausedForDiscussion ? undefined : entry.error,
+        pausedForDiscussion,
         usage: entry.usage,
         modelRecovery: recoverable ? entry.modelRecovery : undefined,
         files: entry.files,
@@ -10117,6 +10122,7 @@ export class GituServer {
         : undefined,
       report: s.report,
       error: s.error,
+      pausedForDiscussion: s.pausedForDiscussion,
       usage: s.usage
         ? {
             ...s.usage,
@@ -15390,6 +15396,7 @@ export class GituServer {
     const executionId = shortId('exec');
     session.currentExecutionId = executionId;
     const generation = session.executionGeneration = (session.executionGeneration ?? 0) + 1;
+    session.pausedForDiscussion = false;
     const recoveryAttempt = session.modelRecovery?.attempt ?? 0;
     this.cancelModelRecovery(session);
     const isCurrentExecution = (): boolean => !this.stopping && this.sessions.get(session.runId) === session && session.executionGeneration === generation && session.currentExecutionId === executionId && (activeGitu === undefined ? true : session.gitu === activeGitu);
@@ -15750,6 +15757,7 @@ export class GituServer {
             ? 'aborted'
             : report.failureReason?.startsWith('Work paused because') ? 'stalled' : 'failed';
       session.report = pausedForDiscussion ? undefined : report;
+      session.pausedForDiscussion = pausedForDiscussion;
       // Stalled/blocked runs previously left session.error null, so the UI
       // failure card had nothing to show and the end looked like a silent
       // crash. Surface the ledger blocker as the reason.

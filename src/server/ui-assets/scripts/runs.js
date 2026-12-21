@@ -15,7 +15,8 @@
             session: {
               runId: session.runId || runId, goal: session.goal, mode: session.mode,
               status: session.status, startedAt: session.startedAt, finishedAt: session.finishedAt,
-              report: session.report, error: session.error, projectPath: session.projectPath,
+              report: session.report, error: session.error, pausedForDiscussion: session.pausedForDiscussion,
+              projectPath: session.projectPath,
               project: session.project, taskId: session.taskId, provider: session.provider,
               model: session.model, effort: session.effort, progress: session.progress
             },

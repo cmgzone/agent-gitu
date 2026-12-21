@@ -190,6 +190,16 @@
     if (session.status === 'aborted' || session.status === 'cancelled') {
       return { state: 'done', label: 'Done', sentence: 'You stopped this run — completed work is saved and you can continue anytime.' };
     }
+    // A turn that answered a question and kept its unfinished plan is not a
+    // failure. Older runs carry no flag, so their empty error and report are
+    // the signature of the same pause.
+    if (session.pausedForDiscussion || (session.status === 'blocked' && !session.error && !session.report)) {
+      return {
+        state: 'waiting',
+        label: 'Waiting on you',
+        sentence: 'The agent answered and paused the task — reply to continue it.',
+      };
+    }
     if (session.status === 'failed' || session.status === 'blocked' || session.status === 'stalled') {
       var failure = failureSummary(session.error);
       return {
@@ -301,6 +311,7 @@
     if (!S.notifyOnDecision || typeof document === 'undefined' || !document.hidden || typeof gituNotify !== 'function') return;
     var sess = S.sessions[runId];
     if (!sess || sess.outcomeNotified === session.status + ':' + (session.finishedAt || '')) return;
+    if (session.pausedForDiscussion) return;
     if (session.status !== 'completed' && session.status !== 'failed' && session.status !== 'blocked' && session.status !== 'stalled') return;
     sess.outcomeNotified = session.status + ':' + (session.finishedAt || '');
     var info = runStatusFor(session, sess);

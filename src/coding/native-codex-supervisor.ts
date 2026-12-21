@@ -848,13 +848,11 @@ export async function runNativeCodexTask(input: {
           if (ev?.passed && evidenceMatchesWorkspace(ev, fingerprint)) evidence.link(ledger.data, criterion.id, ev.id, fingerprint);
         }
       const gate = evidence.gate({ ...ledger.data, acceptanceCriteria: currentCriteria() }, fingerprint);
-      const openPlan = ledger.data.plan.filter((s) => !phase.priorPlanStepIds.includes(s.id) && s.status !== 'done' && s.status !== 'cancelled');
       const failed = [...commands].filter((c) => {
         const ev = latestVerificationEvidence(ledger.data, c, fingerprint);
         return !ev?.passed || !evidenceMatchesWorkspace(ev, fingerprint) || (ev.exitCode !== undefined && ev.exitCode !== 0);
       });
       if (currentCriteria().length && !gate.open) ledger.addBlocker('The model turn ended; Gitu acceptance criteria remain unverified: ' + gate.missing.join('; '));
-      if (openPlan.length) ledger.addBlocker('The model turn ended with unfinished plan steps: ' + openPlan.map((s) => s.description).join('; '));
       if (failed.length) ledger.addBlocker('Final verification failed or was not authorized: ' + failed.join('; '));
       const freshCheck = ledger.data.evidence.slice(phase.evidenceStartIndex).some((check) => check.passed && check.command &&
         evidenceMatchesWorkspace(check, fingerprint) && !isTrivialEvidenceCommand(check.command) && !isManufacturedEvidenceCommand(check.command) &&

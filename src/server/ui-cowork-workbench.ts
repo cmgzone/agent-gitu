@@ -917,6 +917,7 @@ export const COWORK_WORKBENCH_JS = String.raw`
     entry._fetchingSummary = true;
     api('/api/runs/' + encodeURIComponent(entry.runId)).then(function (task) {
       entry._fetchingSummary = false;
+      entry._missingRetries = 0;
       if (!task) return;
       entry.status = task.status || entry.status;
       entry.needsAttention = Boolean(task.needsAttention);
@@ -939,6 +940,17 @@ export const COWORK_WORKBENCH_JS = String.raw`
       entry._fetchingSummary = false;
       var msg = String((err && err.message) || '').toLowerCase();
       if (msg.indexOf('not found') >= 0 || msg.indexOf('404') >= 0) {
+        // A reload during an app restart can ask for the run before the server
+        // finishes loading saved sessions. Keep the current status and retry
+        // before reporting that the run is gone.
+        var tries = (entry._missingRetries || 0) + 1;
+        entry._missingRetries = tries;
+        if (tries < 10) {
+          if (typeof setTimeout === 'function') {
+            setTimeout(function () { cwRefreshCodingRunDetails(entry); }, Math.min(5000, 500 * tries));
+          }
+          return;
+        }
         entry.status = 'stopped';
         entry.needsAttention = false;
         entry.streamText = '';
@@ -1457,6 +1469,8 @@ export const COWORK_WORKBENCH_JS = String.raw`
         return;
       }
       if (tp.type === 'completed' || tp.type === 'failed') {
+        // Replayed history must not mark a newly opened or resumed task as ended.
+        if (ev.restored || ev.replay) return;
         entry.status = tp.type === 'completed' ? 'completed' : 'failed';
         entry.streamText = '';
         entry.liveStatus = '';
@@ -1559,6 +1573,8 @@ export const COWORK_WORKBENCH_JS = String.raw`
       return;
     }
     if (text.indexOf('run finished: ') === 0) {
+      // Old finish rows replay on open; the live session view is authoritative.
+      if (ev.replay) return;
       entry.status = text.slice('run finished: '.length).trim() || entry.status;
       entry.streamText = '';
       entry.liveStatus = '';

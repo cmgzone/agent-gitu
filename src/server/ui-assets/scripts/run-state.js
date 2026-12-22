@@ -173,8 +173,8 @@
       var retryAt = session.modelRecovery && session.modelRecovery.nextRetryAt;
       var retrySeconds = retryAt ? Math.max(0, Math.ceil((Date.parse(retryAt) - now) / 1000)) : 0;
       return {
-        state: 'stuck',
-        label: 'Stuck',
+        state: 'working',
+        label: 'Waiting for model',
         sentence: 'The model is unavailable — retrying automatically' + (retrySeconds ? ' in ' + retrySeconds + 's' : '') + '. Your work is saved.',
         retry: true,
       };
@@ -200,11 +200,20 @@
         sentence: 'The agent answered and paused the task — reply to continue it.',
       };
     }
+    // Older builds parked a live run as blocked after an app restart. That is
+    // a pause waiting for the user, not a stuck or failed task.
+    if (session.status === 'blocked' && /interrupted by an application restart/i.test(String(session.error || ''))) {
+      return {
+        state: 'waiting',
+        label: 'Waiting on you',
+        sentence: 'The app restarted and paused this task — reply to continue it.',
+      };
+    }
     if (session.status === 'failed' || session.status === 'blocked' || session.status === 'stalled') {
       var failure = failureSummary(session.error);
       return {
-        state: 'stuck',
-        label: 'Stuck',
+        state: session.status === 'stalled' ? 'waiting' : 'stuck',
+        label: session.status === 'failed' ? 'Failed' : session.status === 'blocked' ? 'Blocked' : 'Paused',
         sentence: shortText(failure.title + (failure.hint ? ' — ' + failure.hint : ''), 210),
         retry: Boolean(failure.canSwitchModel),
       };
@@ -312,6 +321,7 @@
     var sess = S.sessions[runId];
     if (!sess || sess.outcomeNotified === session.status + ':' + (session.finishedAt || '')) return;
     if (session.pausedForDiscussion) return;
+    if (session.status === 'blocked' && /interrupted by an application restart/i.test(String(session.error || ''))) return;
     if (session.status !== 'completed' && session.status !== 'failed' && session.status !== 'blocked' && session.status !== 'stalled') return;
     sess.outcomeNotified = session.status + ':' + (session.finishedAt || '');
     var info = runStatusFor(session, sess);
@@ -460,7 +470,8 @@
     if (isCreditsErr) actions += '<button type="button" class="btn dark" data-stop-topup>Top up credits</button>';
     if (failure.canSwitchModel) actions += '<button type="button" class="btn ' + (isCreditsErr ? 'ghost' : 'dark') + '" data-stop-retry>Switch model &amp; retry</button>';
     actions += '<button type="button" class="btn ghost" data-stop-details>Details</button>';
-    div.innerHTML = '<span>Run stopped — ' + esc(failure.title) + '.</span><span class="run-stop-actions">' + actions + '</span>';
+    var stopLead = (session.status === 'aborted' || session.status === 'cancelled') ? 'Run stopped' : 'Run paused';
+    div.innerHTML = '<span>' + stopLead + ' — ' + esc(failure.title) + '.</span><span class="run-stop-actions">' + actions + '</span>';
     var topup = div.querySelector('[data-stop-topup]');
     if (topup) topup.onclick = function () { if (typeof openPikRouterTopup === 'function') openPikRouterTopup(); };
     var retry = div.querySelector('[data-stop-retry]');

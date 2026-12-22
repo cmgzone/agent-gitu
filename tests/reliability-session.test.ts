@@ -139,6 +139,48 @@ describe('HermesServer — session ↔ task ↔ git attachment (P0.1)', () => {
     expect(TaskLedger.list(path.resolve(dir))).toHaveLength(1);
   }, 60000);
 
+  it('automatically resumes a live run after an application restart', async () => {
+    const dir = makeProject('autoresume');
+    await initGitRepo(dir);
+    const runId = `run-autoresume-${Date.now().toString(36)}`;
+    const store = new SessionStore();
+    store.upsertSession({
+      runId,
+      goal: 'Finish the interrupted task',
+      project: 'autoresume',
+      projectPath: dir,
+      startedAt: new Date().toISOString(),
+      status: 'running',
+      mode: 'fast',
+      provider: 'test',
+      model: 'test-model',
+    });
+    store.close();
+    try {
+      const server = await startServer(dir, new ScriptedMockLlm([
+        () => JSON.stringify({ action: { type: 'set_criteria', criteria: ['verification command passes'] } }),
+        () => JSON.stringify({ action: { type: 'set_plan', steps: [{ description: 'verify', verification: 'node --version' }] } }),
+        () => JSON.stringify({ action: { type: 'tool_call', stepId: 'step-1', tool: 'run_command', params: { command: 'node --version' }, reason: 'verify', expected: 'exit 0' } }),
+        (_n, messages) => {
+          const text = messages.map((m) => m.content).join('\n');
+          const evId = (text.match(/(ev-\d{8}-[0-9a-f]{6})/) ?? [])[1] ?? 'ev-x';
+          return JSON.stringify({ action: { type: 'claim_criterion', criterionId: 'ac-1', evidenceId: evId } });
+        },
+        () => JSON.stringify({ action: { type: 'complete', summary: 'resumed after restart', risks: [], followUps: [] } }),
+      ]));
+      const done = await waitFor(async () => {
+        const s = await fetch(`${server.base}/api/runs/${runId}`).then((r) => r.json());
+        if (s.status === 'failed' || s.status === 'blocked') throw new Error(`auto resume ended ${s.status}: ${s.error}`);
+        return s.status === 'completed' ? s : undefined;
+      });
+      expect(done.status).toBe('completed');
+    } finally {
+      const cleanup = new SessionStore();
+      cleanup.deleteSession(runId);
+      cleanup.close();
+    }
+  }, 60000);
+
   it('restores branch and worktree from the ledger after restart', async () => {
     const dir = makeProject('worktree-restore');
     const guard = ProjectGuard.detect(dir);

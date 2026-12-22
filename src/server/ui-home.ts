@@ -382,6 +382,7 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
     if(run.status==='completed')return {kind:'idle',label:'Settled',live:false,title:'Settled'};
     if(run.status==='failed')return {kind:'failed',label:'Failed',live:false,title:'Failed'};
     if(run.status==='aborted'||run.status==='cancelled')return {kind:'idle',label:'Stopped',live:false,title:'Stopped by you'};
+    if(run.status==='blocked'&&/interrupted by an application restart/i.test(String(run.error||'')))return {kind:'attention',label:'Needs you',live:false,title:'The app restarted and paused this task — send a message to continue'};
     if(['blocked','review'].includes(run.status))return {kind:'attention',label:run.status==='review'?'Needs review':'Blocked',live:false,title:run.status==='review'?'Needs review':'Blocked'};
     if(run.status==='stalled')return {kind:'attention',label:'Paused',live:false,title:'Paused'};
     return {kind:'idle',label:run.status==='aborted'?'Stopped':'Settled',live:false,title:run.status||'Settled'};

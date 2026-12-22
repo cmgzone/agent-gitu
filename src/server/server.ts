@@ -399,6 +399,8 @@ interface RunSession {
   goal: string;
   status: 'running' | 'waiting_for_model' | 'stalled' | 'completed' | 'blocked' | 'failed' | 'aborted' | 'cancelled';
   modelRecovery?: { attempt: number; nextRetryAt: string };
+  /** How many times a live run was automatically resumed after an app restart without finishing. */
+  restartRecoveries?: number;
   startedAt: string;
   /** When the current working period began (reset on continuation/recovery). */
   workingSince?: string;
@@ -670,6 +672,7 @@ export class GituServer {
   private server?: http.Server;
   private readonly sessions = new Map<string, RunSession>();
   private readonly modelRecoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly restartResumeTimers = new Set<ReturnType<typeof setTimeout>>();
   private stopping = false;
   private readonly connections = new ConnectionRegistry();
   private readonly workspaceGit = new WorkspaceGitBridge();
@@ -1640,6 +1643,7 @@ export class GituServer {
       failureClass: s.failureClass,
       usage: s.usage,
       modelRecovery: s.modelRecovery,
+      restartRecoveries: s.restartRecoveries,
     });
     if (s.coworkTask) {
       const signature = JSON.stringify([s.status, s.goal, s.approvals.size, Boolean(s.planReview), Boolean(s.questions)]);
@@ -1898,6 +1902,7 @@ export class GituServer {
   private async restoreSessions(startupRoots?: Map<string, string | undefined>): Promise<void> {
     const roots = startupRoots ?? new Map<string, string | undefined>([[this.config.cwd, this.projectRoot()]]);
     const summaries = this.db().listSessions();
+    const toResume: RunSession[] = [];
     for (let index = 0; index < summaries.length; index += 1) {
       const summary = summaries[index]!;
       const entry = {
@@ -1916,8 +1921,18 @@ export class GituServer {
       // A user-aborted run is terminal. Do not relabel it as an application
       // restart interruption when the registry is loaded again.
       const recoverable = status === 'waiting_for_model' && Boolean(entry.modelRecovery);
-      const interrupted = !recoverable && status !== 'completed' && status !== 'blocked' && status !== 'stalled' && status !== 'failed' && status !== 'aborted';
-      if (interrupted) status = 'blocked';
+      const terminalStored = status === 'completed' || status === 'blocked' || status === 'stalled' || status === 'failed' || status === 'aborted' || status === 'cancelled';
+      const interrupted = !recoverable && !terminalStored;
+      // Runs that were live when the app restarted resume by themselves. Give
+      // up after a few attempts so a crash loop cannot keep restarting the same work.
+      const MAX_RESTART_RESUMES = 3;
+      // Only a run that was live (status 'running') resumes by itself. Teammate
+      // coding tasks run through the Cowork delegation runtime, so they keep
+      // their existing pause-and-ask recovery instead of direct auto-resume.
+      const wasRunning = status === 'running';
+      const autoResume = wasRunning && !entry.coworkTask && (entry.restartRecoveries ?? 0) < MAX_RESTART_RESUMES;
+      const restartRecoveries = autoResume ? (entry.restartRecoveries ?? 0) + 1 : entry.restartRecoveries;
+      if (interrupted) status = autoResume ? 'running' : 'blocked';
       let mode = entry.mode;
       let report = entry.report;
       let finishedAt = entry.finishedAt;
@@ -1940,7 +1955,7 @@ export class GituServer {
         goal: entry.goal,
         status,
         startedAt: entry.startedAt,
-        finishedAt: recoverable ? undefined : finishedAt,
+        finishedAt: recoverable || autoResume ? undefined : finishedAt,
         taskId: entry.taskId,
         project: entry.project,
         projectPath: entry.projectPath,
@@ -1958,10 +1973,17 @@ export class GituServer {
         activeProvider: entry.activeProvider ?? entry.provider,
         activeModel: entry.activeModel ?? entry.model,
         report,
-        error: interrupted ? 'Agent Gitu was interrupted by an application restart. Send a message to resume it.' : pausedForDiscussion ? undefined : entry.error,
+        error: autoResume
+          ? undefined
+          : interrupted
+            ? wasRunning && !entry.coworkTask
+              ? 'Agent Gitu was interrupted by an application restart several times. Send a message to resume it.'
+              : 'Agent Gitu was interrupted by an application restart. Send a message to resume it.'
+            : pausedForDiscussion ? undefined : entry.error,
         pausedForDiscussion,
         usage: entry.usage,
         modelRecovery: recoverable ? entry.modelRecovery : undefined,
+        restartRecoveries,
         files: entry.files,
         // Restored rows keep their typed companion when they had one; the store
         // returns the payload untyped, so narrow it here against the shape the
@@ -1982,10 +2004,18 @@ export class GituServer {
         approvals: new Map(),
       };
       this.sessions.set(entry.runId, session);
-      if (interrupted) this.pushEvent(session, 'application restarted — run paused; send a message to resume');
+      if (autoResume) {
+        // Persist the attempt before the timer fires; a second crash during
+        // startup must still count toward the retry limit.
+        this.persistSession(session);
+        toResume.push(session);
+      }
+      if (autoResume) this.pushEvent(session, 'application restarted — resuming this run automatically');
+      else if (interrupted) this.pushEvent(session, 'application restarted — run paused; send a message to resume');
       if (recoverable) this.scheduleModelRecovery(session);
       if (index % 8 === 7) await new Promise<void>((resolve) => setImmediate(resolve));
     }
+    this.scheduleInterruptedResumes(toResume);
   }
 
   async stop(): Promise<void> {
@@ -2015,6 +2045,8 @@ export class GituServer {
     // Keep durable recovery dates while cancelling timers owned by this process.
     for (const timer of this.modelRecoveryTimers.values()) clearTimeout(timer);
     this.modelRecoveryTimers.clear();
+    for (const timer of this.restartResumeTimers) clearTimeout(timer);
+    this.restartResumeTimers.clear();
     for (const session of this.sessions.values()) {
       const recovery = session.modelRecovery;
       this.detachRun(session, 'Application stopping.');
@@ -2459,6 +2491,8 @@ export class GituServer {
     this.sessions.clear();
     for (const timer of this.modelRecoveryTimers.values()) clearTimeout(timer);
     this.modelRecoveryTimers.clear();
+    for (const timer of this.restartResumeTimers) clearTimeout(timer);
+    this.restartResumeTimers.clear();
     // Reload the new space: history, chat integrations and learning jobs.
     await this.restoreSessions();
     for (const conv of this.cowork().listConversations()) this.startCoworkPoller(conv);
@@ -10211,7 +10245,7 @@ export class GituServer {
     });
   }
 
-  private async resumeAfterCredential(session: RunSession, message: string, attachments: ModelContextAttachment[], images: { name: string; dataUrl: string }[]): Promise<void> {
+  private async resumeAfterCredential(session: RunSession, message: string, attachments: ModelContextAttachment[], images: { name: string; dataUrl: string }[], source = 'connection saved'): Promise<void> {
     if (this.sessions.get(session.runId) !== session) return;
     try {
       let root = session.worktreePath ?? session.projectPath ?? this.projectRoot() ?? this.config.cwd;
@@ -10253,7 +10287,7 @@ export class GituServer {
     } catch (error) {
       session.status = 'blocked';
       session.error = (error as Error).message;
-      this.pushEvent(session, `connection saved — ${session.error}`);
+      this.pushEvent(session, `${source} — ${session.error}`);
       if(session.coworkTask)this.notifyCodingOutcome(session.runId);
     }
   }
@@ -15143,6 +15177,7 @@ export class GituServer {
       const conversationHistory = this.conversationHistory(session);
       session.status = 'running';
       if (!session.workingSince) session.workingSince = nowIso();
+      session.restartRecoveries = 0;
       session.report = undefined;
       session.finishedAt = undefined;
       session.error = undefined;
@@ -15311,6 +15346,30 @@ export class GituServer {
     if (timer) clearTimeout(timer);
     this.modelRecoveryTimers.delete(session.runId);
     if (clearState) session.modelRecovery = undefined;
+  }
+
+  private scheduleInterruptedResumes(sessions: RunSession[]): void {
+    for (const session of sessions) {
+      const timer = setTimeout(() => {
+        this.restartResumeTimers.delete(timer);
+        if (this.stopping || this.sessions.get(session.runId) !== session || session.status !== 'running') return;
+        void this.resumeInterruptedRun(session);
+      }, 1000);
+      timer.unref();
+      this.restartResumeTimers.add(timer);
+    }
+  }
+
+  /** Continue a live run that an application restart interrupted, without a user message. */
+  private async resumeInterruptedRun(session: RunSession): Promise<void> {
+    if (this.stopping || this.sessions.get(session.runId) !== session || session.status !== 'running') return;
+    await this.resumeAfterCredential(
+      session,
+      'The previous run was interrupted by an application restart. Continue the task from where it stopped. Check the current state before continuing and do not repeat work that is already done.',
+      [],
+      [],
+      'automatic resume',
+    );
   }
 
   private scheduleModelRecovery(session: RunSession, client?: LlmClient, original?: Parameters<GituServer['executeRun']>[2]): void {
@@ -15902,6 +15961,7 @@ export class GituServer {
       // its replacement's runtime instead, exactly as it keeps its engine.
       if (session.runtime === runtimeSession) session.runtime = undefined;
       session.gitu = undefined;
+      if (session.status === 'completed' || session.status === 'aborted' || session.status === 'cancelled') session.restartRecoveries = 0;
       session.finishedAt = session.status === 'waiting_for_model' ? undefined : nowIso();
       this.pushEvent(session, `run finished: ${session.status}`);
       if(session.coworkTask&&session.status!=='running'&&session.status!=='waiting_for_model')this.notifyCodingOutcome(session.runId);

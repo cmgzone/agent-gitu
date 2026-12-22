@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
@@ -37,6 +38,11 @@ class GituApiClient(
         httpClient.newBuilder()
             .writeTimeout(10, TimeUnit.MINUTES)
             .readTimeout(10, TimeUnit.MINUTES)
+            .build()
+    }
+    private val sseHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
             .build()
     }
     @Volatile
@@ -377,13 +383,12 @@ class GituApiClient(
         request("/api/mobile/runs/${encodeQuery(runId)}/events?after=$after&framesAfter=$framesAfter")
 
     /**
-     * Live run stream (Server-Sent Events). The server pushes the same EventPage
-     * shape as [runEvents] when events, frames or run state change. Reconnect
-     * with the last cursors to resume without gaps.
+     * Generic Server-Sent Events (SSE) stream reader shared by Coding runs,
+     * Cowork chats, Cowork hub, Agent computers, and Inbox live streams.
      */
-    fun streamRunEvents(runId: String, after: Int = -1, framesAfter: Int = -1): Flow<EventPage> = callbackFlow {
+    private fun openSseStream(pathAndQuery: String): Flow<Pair<String, String>> = callbackFlow {
         val request = Request.Builder()
-            .url("$baseUrl/api/mobile/runs/${encodeQuery(runId)}/stream?after=$after&framesAfter=$framesAfter")
+            .url("$baseUrl$pathAndQuery")
             .header("Origin", baseUrl)
             .header("Accept", "text/event-stream")
             .apply {
@@ -394,10 +399,7 @@ class GituApiClient(
             }
             .get()
             .build()
-        val call = httpClient.newBuilder()
-            .readTimeout(0, TimeUnit.MILLISECONDS)
-            .build()
-            .newCall(request)
+        val call = sseHttpClient.newCall(request)
         call.enqueue(object : okhttp3.Callback {
             override fun onFailure(call: okhttp3.Call, e: IOException) {
                 if (!call.isCanceled()) {
@@ -423,7 +425,15 @@ class GituApiClient(
                         close(GituApiException("Live stream returned no body."))
                         return
                     }
+                    var eventName = "message"
                     val data = StringBuilder()
+                    fun dispatch() {
+                        if (data.isNotEmpty()) {
+                            trySend(eventName to data.toString())
+                            data.clear()
+                        }
+                        eventName = "message"
+                    }
                     while (!call.isCanceled()) {
                         val line = try {
                             source.readUtf8Line()
@@ -434,24 +444,37 @@ class GituApiClient(
                         } ?: break
                         if (line.startsWith(":")) continue
                         if (line.isEmpty()) {
-                            if (data.isNotEmpty()) {
-                                val page = runCatching { json.decodeFromString<EventPage>(data.toString()) }.getOrNull()
-                                data.clear()
-                                if (page != null) trySend(page)
-                            }
+                            dispatch()
                             continue
                         }
-                        if (line.startsWith("data:")) {
-                            if (data.isNotEmpty()) data.append('\n')
-                            data.append(line.removePrefix("data:").trimStart())
+                        when {
+                            line.startsWith("event:") -> eventName = line.removePrefix("event:").trim().ifBlank { "message" }
+                            line.startsWith("data:") -> {
+                                if (data.isNotEmpty()) data.append('\n')
+                                data.append(line.removePrefix("data:").trimStart())
+                            }
                         }
                     }
-                    if (!call.isCanceled()) close()
+                    if (!call.isCanceled()) {
+                        dispatch()
+                        close()
+                    }
                 }
             }
         })
         awaitClose { call.cancel() }
     }
+
+    /**
+     * Live run stream (Server-Sent Events). The server pushes the same EventPage
+     * shape as [runEvents] when events, frames or run state change. Reconnect
+     * with the last cursors to resume without gaps.
+     */
+    fun streamRunEvents(runId: String, after: Int = -1, framesAfter: Int = -1): Flow<EventPage> =
+        openSseStream("/api/mobile/runs/${encodeQuery(runId)}/stream?after=$after&framesAfter=$framesAfter")
+            .mapNotNull { (_, payload) ->
+                runCatching { json.decodeFromString<EventPage>(payload) }.getOrNull()
+            }
 
     suspend fun startRun(
         goal: String,
@@ -886,6 +909,28 @@ class GituApiClient(
         )
     }
 
+    /** Live Cowork conversation stream (SSE) with compact progress frames and incremental message deltas. */
+    fun streamTeamChat(
+        conversationId: String,
+        threadId: String = "main",
+        after: Int = 0,
+        sinceChange: Int = 0,
+    ): Flow<TeamStreamFrame> {
+        val threadParam = if (threadId.isBlank() || threadId == "main") "" else "&thread=${encodeQuery(threadId)}"
+        return openSseStream(
+            "/api/cowork/conversations/${encodeQuery(conversationId)}/stream?after=$after&change=$sinceChange&compact=1$threadParam",
+        ).mapNotNull { (_, payload) ->
+            runCatching { json.decodeFromString<TeamStreamFrame>(payload) }.getOrNull()
+        }
+    }
+
+    /** Live Cowork hub stream (SSE) pushing teammates, conversations, and live working presence. */
+    fun streamCoworkHub(): Flow<CoworkHubSnapshot> =
+        openSseStream("/api/cowork/hub/stream")
+            .mapNotNull { (_, payload) ->
+                runCatching { json.decodeFromString<CoworkHubSnapshot>(payload) }.getOrNull()
+            }
+
     suspend fun sendTeamMessage(
         conversationId: String,
         messageId: String,
@@ -1126,6 +1171,13 @@ class GituApiClient(
         "/api/cowork/agents/${encodeQuery(agentId)}/computer",
         method = "GET",
     )
+
+    /** Live stream (SSE) of all agent computer statuses and handoff states. */
+    fun streamAgentComputers(): Flow<ComputersStreamPayload> =
+        openSseStream("/api/cowork/computers/stream")
+            .mapNotNull { (_, payload) ->
+                runCatching { json.decodeFromString<ComputersStreamPayload>(payload) }.getOrNull()
+            }
 
     suspend fun agentComputerAction(
         agentId: String,
@@ -1519,6 +1571,18 @@ class GituApiClient(
     // --- Shared Inbox ---
 
     suspend fun inboxState(): InboxStateResponse = request("/api/inbox/state")
+
+    /** Live Inbox SSE event stream (`event: ready` and `event: inbox`). */
+    fun streamInbox(): Flow<InboxStreamEvent> =
+        openSseStream("/api/inbox/stream")
+            .mapNotNull { (eventName, payload) ->
+                val obj = runCatching { json.parseToJsonElement(payload) as? JsonObject }.getOrNull()
+                InboxStreamEvent(
+                    event = eventName,
+                    roomId = obj?.get("roomId")?.jsonPrimitive?.contentOrNull,
+                    ts = obj?.get("ts")?.jsonPrimitive?.longOrNull,
+                )
+            }
 
     suspend fun inboxMessagesResponse(roomId: String): InboxMessagesResponse =
         request("/api/inbox/rooms/${encodeQuery(roomId)}/messages")

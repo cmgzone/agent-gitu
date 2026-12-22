@@ -180,6 +180,7 @@ import { createProject, ensureGituHome, gituHomeRoot, isDriveRoot, listProjects,
 import { INBOX_HTML, UI_HTML } from './ui.js';
 import { credentialChatInput } from './credential-chat.js';
 import { coworkActivityView } from './cowork-activity.js';
+import { buildProjectThumbnail, inspectProjectPreview, readProjectPreviewAsset } from './project-preview.js';
 import { BRAND_DIR, BRAND_FILES, CHARACTERS_DIR, CHARACTER_FILES, FONT_FILES, FONTS_DIR, VENDOR_THREE, VENDOR_THREE_CORE, isPreviewableMime, isTextLikeFile, mimeForFile, safeFileName } from './static-assets.js';
 import QRCode from 'qrcode';
 import { LocalLinkHub } from '../peer/local-link-hub.js';
@@ -735,6 +736,7 @@ export class GituServer {
   /** Per-delegated-session teardown (MCP clients), released when the run settles. */
   private readonly delegatedSessionResources = new Map<string, () => void>();
   private readonly coworkSubscribers = new Map<string, Set<(progressOnly?: boolean) => void>>();
+  private readonly coworkHubSubscribers = new Set<() => void>();
   private readonly coworkStreams = new Set<http.ServerResponse>();
   /** Live computer cards, keyed by personal scope. */
   private readonly computerSubscribers = new Map<string, Set<() => void>>();
@@ -2357,8 +2359,45 @@ export class GituServer {
     return pending.addStaged({ name: proposal.name, description: proposal.description, stagedPath, agentName: agent.name, source: 'Demonstrated on the desktop' });
   }
 
+  private publishCoworkHub(): void {
+    for (const send of [...this.coworkHubSubscribers]) {
+      try { send(); } catch { this.coworkHubSubscribers.delete(send); }
+    }
+  }
+
+  private coworkHubSnapshot() {
+    const store = this.cowork();
+    let availableSkills: { name: string; description: string; scope?: string }[] = [];
+    try {
+      availableSkills = SkillStore.forProject(ensureGituHome().workspace)
+        .list()
+        .map((s) => ({ name: s.name, description: s.description, scope: s.scope }));
+    } catch {
+      /* workspace unavailable */
+    }
+    const agents = store.listAgents();
+    const memoryCounts: Record<string, number> = {};
+    for (const agent of agents) memoryCounts[agent.id] = this.coworkMemory().count(agent);
+    const presence = this.coworkAgentPresence(agents);
+    return {
+      agents,
+      availableSkills,
+      memoryCounts,
+      computers: this.computerStatuses(),
+      cloudServers: this.cloudServers(),
+      profile: store.userProfile(),
+      busyAgentIds: presence.busyAgentIds,
+      waitingAgentIds: presence.waitingAgentIds,
+      agentActivities: presence.agentActivities,
+      conversations: store.listConversations().map((conversation) => this.coworkConversationView(conversation)),
+      space: store.activeSpace(),
+      spaces: store.listSpaces(),
+    };
+  }
+
   private publishCowork(conversationId: string, progressOnly = false): void {
     for (const send of this.coworkSubscribers.get(conversationId) ?? []) send(progressOnly);
+    this.publishCoworkHub();
     if (!this.stopping && !progressOnly) this.notifyActiveVoiceCallsForCowork(conversationId);
     if (this.stopping || !this.appAuth.configured) return;
     if (progressOnly) {
@@ -2682,11 +2721,13 @@ export class GituServer {
   /** Notify the live card streams for this scope. */
   private publishComputers(scopeKey = this.computerScopeKey()): void {
     const subscribers = this.computerSubscribers.get(scopeKey);
-    if (!subscribers) return;
-    for (const send of [...subscribers]) {
-      try { send(); } catch { subscribers.delete(send); }
+    if (subscribers) {
+      for (const send of [...subscribers]) {
+        try { send(); } catch { subscribers.delete(send); }
+      }
+      if (!subscribers.size) this.computerSubscribers.delete(scopeKey);
     }
-    if (!subscribers.size) this.computerSubscribers.delete(scopeKey);
+    this.publishCoworkHub();
   }
 
   private lastComputerControlNotification = new Map<string, number>();
@@ -6305,6 +6346,7 @@ export class GituServer {
     for (const response of this.inboxStreams.keys()) response.end();
     this.inboxStreams.clear();
     this.coworkSubscribers.clear();
+    this.coworkHubSubscribers.clear();
     if (this.coworkTimer) clearInterval(this.coworkTimer);
     this.coworkTimer = undefined;
     if (this.coworkLearningScheduler) { this.coworkLearningScheduler.stop(); this.coworkLearningScheduler = undefined; }
@@ -8243,6 +8285,56 @@ export class GituServer {
       return true;
     }
 
+    if (path === '/api/cowork/hub/stream' && method === 'GET') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+      res.flushHeaders();
+      res.write('retry: 1000\n\n');
+      this.coworkStreams.add(res);
+      let throttleTimer: ReturnType<typeof setTimeout> | undefined;
+      let lastSentAt = 0;
+      const emitNow = () => {
+        if (res.writableEnded || res.destroyed) return;
+        if (res.writableLength > 1_000_000) { res.destroy(); return; }
+        lastSentAt = Date.now();
+        try {
+          res.write(`data: ${JSON.stringify(this.coworkHubSnapshot())}\n\n`);
+        } catch {
+          res.destroy();
+        }
+      };
+      const schedule = () => {
+        if (res.writableEnded || res.destroyed) return;
+        const elapsed = Date.now() - lastSentAt;
+        if (elapsed >= 220) {
+          clearTimeout(throttleTimer);
+          throttleTimer = undefined;
+          emitNow();
+          return;
+        }
+        throttleTimer ??= setTimeout(() => {
+          throttleTimer = undefined;
+          emitNow();
+        }, Math.max(1, 220 - elapsed));
+      };
+      this.coworkHubSubscribers.add(schedule);
+      const heartbeat = setInterval(() => {
+        if (!res.writableEnded && !res.destroyed) {
+          try { res.write(': heartbeat\n\n'); } catch { res.destroy(); }
+        }
+      }, 15_000);
+      const cleanup = () => {
+        clearInterval(heartbeat);
+        clearTimeout(throttleTimer);
+        this.coworkHubSubscribers.delete(schedule);
+        this.coworkStreams.delete(res);
+      };
+      req.on('close', cleanup);
+      res.on('close', cleanup);
+      res.on('error', cleanup);
+      emitNow();
+      return true;
+    }
+
     if (path === '/api/cowork/cloud-servers' && method === 'GET') {
       this.sendJson(res, 200, { servers: this.cloudServers() });
       return true;
@@ -8362,6 +8454,7 @@ export class GituServer {
           if (existing && (changingComputer || changingName)) await this.withCoworkAgent(existing.id, new AbortController().signal, save);
           else await save();
           const conversation = store.recommendRoleApps(agent.id);
+          this.publishCoworkHub();
           this.sendJson(res, 200, { ok: true, agent, conversation });
         } catch (err) {
           this.sendJson(res, 400, { error: (err as Error).message });
@@ -8861,6 +8954,7 @@ export class GituServer {
             memberIds: Array.isArray(body['memberIds']) ? body['memberIds'].map(String) : [],
             chiefId: typeof body['chiefId'] === 'string' && body['chiefId'] ? body['chiefId'] : undefined,
           });
+          this.publishCoworkHub();
           this.sendJson(res, 200, { ok: true, conversation: this.coworkConversationView(conv) });
         } catch (err) {
           this.sendJson(res, 400, { error: (err as Error).message });
@@ -8945,6 +9039,7 @@ export class GituServer {
         // mission whose store is gone and re-attach when it settles.
         this.subAgents().terminateConversationSubtree(convId, 'conversation deleted');
         const removed = store.deleteConversation(convId);
+        if (removed) this.publishCoworkHub();
         this.sendJson(res, removed ? 200 : 404, removed ? { ok: true } : { error: 'conversation not found' });
         return true;
       }
@@ -12615,10 +12710,69 @@ export class GituServer {
 
     if (method === 'GET' && path === '/api/projects') {
       try {
-        this.sendJson(res, 200, { projects: listProjects() });
+        const sessionList = [...this.sessions.values()];
+        const projects = listProjects().map((project) => ({
+          ...project,
+          ...inspectProjectPreview(project.path, sessionList, project.name),
+        }));
+        this.sendJson(res, 200, { projects });
       } catch {
         this.sendJson(res, 503, { error: 'Could not load projects. Check the workspace folder location.' });
       }
+      return;
+    }
+
+    if (method === 'GET' && (path === '/api/projects/thumbnail' || path === '/api/projects/preview')) {
+      const requested = (url.searchParams.get('path') ?? '').trim();
+      if (!requested) {
+        this.sendJson(res, 400, { error: 'path is required' });
+        return;
+      }
+      const normKey = (p: string): string => nodePath.resolve(p).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      const targetKey = normKey(requested);
+      const knownProjects = listProjects();
+      const matchedProject = knownProjects.find((p) => normKey(p.path) === targetKey);
+      const sessionList = [...this.sessions.values()];
+      const matchedSession = !matchedProject
+        ? sessionList.find((s) => s.projectPath && normKey(s.projectPath) === targetKey)
+        : undefined;
+      const resolvedProjectPath = matchedProject?.path ?? matchedSession?.projectPath;
+      if (!resolvedProjectPath) {
+        this.sendJson(res, 404, { error: 'project not found' });
+        return;
+      }
+      if (path === '/api/projects/thumbnail') {
+        try {
+          const payload = buildProjectThumbnail(resolvedProjectPath, sessionList, matchedProject?.name ?? matchedSession?.project);
+          res.writeHead(200, {
+            'content-type': payload.mime,
+            'cache-control': 'private, max-age=15',
+            'x-content-type-options': 'nosniff',
+          });
+          res.end(payload.body);
+        } catch {
+          this.sendJson(res, 500, { error: 'Could not render project thumbnail.' });
+        }
+        return;
+      }
+      const assetRel = (url.searchParams.get('asset') ?? '').trim() || undefined;
+      const asset = readProjectPreviewAsset(resolvedProjectPath, assetRel);
+      if (!asset) {
+        this.sendJson(res, 404, { error: 'preview not available' });
+        return;
+      }
+      res.writeHead(200, {
+        'content-type': asset.mime,
+        'cache-control': 'private, max-age=15',
+        'x-content-type-options': 'nosniff',
+        ...(asset.isHtml
+          ? {
+              'content-security-policy':
+                "sandbox; default-src 'self' data: blob:; style-src 'self' 'unsafe-inline' data:; img-src 'self' data: blob:; font-src 'self' data:; script-src 'none';",
+            }
+          : {}),
+      });
+      res.end(asset.body);
       return;
     }
 

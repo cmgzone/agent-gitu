@@ -47,7 +47,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import android.net.Uri
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import coil.ImageLoader
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -406,6 +412,51 @@ fun AgentScreen(
 
                             is CodingTimelineItem.Intake -> Box(Modifier.fillMaxWidth().animateItem()) { CodingIntakeRow(item) }
 
+                            is CodingTimelineItem.Media -> Box(Modifier.fillMaxWidth().animateItem()) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (item.isBrowserShot) Icons.Default.ScreenshotMonitor else Icons.Default.Image,
+                                            contentDescription = null,
+                                            tint = s.primary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = s.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (item.subtitle.isNotBlank()) {
+                                            Text(
+                                                text = "· ${item.subtitle}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                                color = s.onSurfaceVariant,
+                                            )
+                                        }
+                                        if (item.time.isNotBlank()) {
+                                            Spacer(Modifier.weight(1f))
+                                            Text(
+                                                text = item.time,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                color = s.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    InlineMediaImageCard(
+                                        url = item.url,
+                                        caption = if (item.isBrowserShot) "" else item.title,
+                                    )
+                                }
+                            }
+
                             is CodingTimelineItem.Agent -> Box(Modifier.fillMaxWidth().animateItem()) { CodingAgentRow(
                                 item = item,
                                 coderName = coderName,
@@ -596,35 +647,43 @@ fun AgentScreen(
 
                                         if (item.files.isNotEmpty()) {
                                             item.files.forEach { rf ->
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(12.dp))
-                                                        .background(s.surfaceContainerLow)
-                                                        .border(1.dp, s.outlineVariant, RoundedCornerShape(12.dp))
-                                                        .clickable { vm.openFilesExplorer() }
-                                                        .padding(horizontal = 9.dp, vertical = 7.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(28.dp)
-                                                            .clip(RoundedCornerShape(8.dp))
-                                                            .background(s.primary),
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        Icon(Icons.Default.Description, contentDescription = null, tint = s.onPrimary, modifier = Modifier.size(15.dp))
-                                                    }
-                                                    Text(
-                                                        text = rf.name,
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        color = s.onSurface,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f),
+                                                val mediaUrl = rf.previewUrl?.takeIf { it.isNotBlank() } ?: rf.downloadUrl
+                                                if (rf.mime.startsWith("image/", ignoreCase = true) && mediaUrl.isNotBlank()) {
+                                                    InlineMediaImageCard(
+                                                        url = mediaUrl,
+                                                        caption = rf.name.ifBlank { "Screenshot" },
                                                     )
-                                                    Text("Files", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), color = s.onSurfaceVariant)
+                                                } else {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(12.dp))
+                                                            .background(s.surfaceContainerLow)
+                                                            .border(1.dp, s.outlineVariant, RoundedCornerShape(12.dp))
+                                                            .clickable { vm.openFilesExplorer() }
+                                                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(28.dp)
+                                                                .clip(RoundedCornerShape(8.dp))
+                                                                .background(s.primary),
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            Icon(Icons.Default.Description, contentDescription = null, tint = s.onPrimary, modifier = Modifier.size(15.dp))
+                                                        }
+                                                        Text(
+                                                            text = rf.name,
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = s.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f),
+                                                        )
+                                                        Text("Files", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), color = s.onSurfaceVariant)
+                                                    }
                                                 }
                                             }
                                         }
@@ -2280,6 +2339,21 @@ private fun CodingLandingPage(
                     val latestRun = runsForProj.firstOrNull()
                     val runningCount = runsForProj.count { it.isRunning }
                     val attentionCount = runsForProj.count { it.needsInput }
+                    val media = LocalGituMediaContext.current
+                    val ctx = LocalContext.current
+                    val thumbUrl = remember(proj.previewUrl, proj.path, media.baseUrl) {
+                        val raw = proj.previewUrl?.takeIf { it.isNotBlank() }
+                            ?: "/api/projects/thumbnail?path=${Uri.encode(proj.path)}"
+                        resolveMediaUrl(raw, media.baseUrl)
+                    }
+                    val imageLoader = media.imageLoader ?: remember(ctx) { ImageLoader(ctx) }
+                    val thumbBadge = when {
+                        proj.previewKind == "screenshot" -> "Live capture"
+                        !proj.stackLabel.isNullOrBlank() -> proj.stackLabel
+                        proj.previewKind == "html" -> "Web Site"
+                        proj.external -> "Local"
+                        else -> "Cloud"
+                    }
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = if (isCurrent) s.primary.copy(alpha = 0.06f) else s.surfaceContainerLowest,
@@ -2290,11 +2364,119 @@ private fun CodingLandingPage(
                             .clickable { vm.selectProject(proj.path) },
                     ) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(13.dp),
-                            verticalArrangement = Arrangement.spacedBy(9.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
+                            // Visual site/app thumbnail banner
+                            if (thumbUrl.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(148.dp)
+                                        .background(s.surfaceContainerLow),
+                                ) {
+                                    SubcomposeAsyncImage(
+                                        model = ImageRequest.Builder(ctx)
+                                            .data(thumbUrl)
+                                            .crossfade(true)
+                                            .build(),
+                                        imageLoader = imageLoader,
+                                        contentDescription = "${proj.name} preview",
+                                        contentScale = ContentScale.Crop,
+                                        alignment = Alignment.TopCenter,
+                                        modifier = Modifier.fillMaxSize(),
+                                        loading = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(
+                                                        Brush.linearGradient(
+                                                            listOf(
+                                                                s.surfaceContainerLow,
+                                                                s.surfaceContainer,
+                                                            ),
+                                                        ),
+                                                    ),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (proj.external) Icons.Default.FolderOpen else Icons.Default.Cloud,
+                                                    contentDescription = null,
+                                                    tint = s.onSurfaceVariant.copy(alpha = 0.35f),
+                                                    modifier = Modifier.size(28.dp),
+                                                )
+                                            }
+                                        },
+                                        error = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(
+                                                        Brush.linearGradient(
+                                                            listOf(
+                                                                s.surfaceContainerLow,
+                                                                s.primary.copy(alpha = 0.08f),
+                                                            ),
+                                                        ),
+                                                    ),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (proj.external) Icons.Default.FolderOpen else Icons.Default.Web,
+                                                        contentDescription = null,
+                                                        tint = s.primary.copy(alpha = 0.7f),
+                                                        modifier = Modifier.size(26.dp),
+                                                    )
+                                                    Text(
+                                                        text = proj.appTitle?.takeIf { it.isNotBlank() } ?: proj.name,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = s.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        },
+                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xB80F1116),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(8.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            if (proj.previewKind == "screenshot" || proj.previewKind == "html") {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(5.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0xFF34D399)),
+                                                )
+                                            }
+                                            Text(
+                                                text = thumbBadge,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                color = Color(0xFFF8FAFC),
+                                            )
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(color = s.outlineVariant.copy(alpha = 0.6f))
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(13.dp),
+                                verticalArrangement = Arrangement.spacedBy(9.dp),
+                            ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2400,6 +2582,7 @@ private fun CodingLandingPage(
                                         )
                                     }
                                 }
+                            }
                             }
                         }
                     }

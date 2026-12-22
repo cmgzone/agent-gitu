@@ -307,6 +307,25 @@ class CodingTimelineTest {
     }
 
     @Test
+    fun browserScreenshotsAndImageFilesRenderInlineInTimeline() {
+        val parsed = buildCodingTimeline(
+            run(),
+            listOf(
+                ev("browseshot data:image/png;base64,iVBORw0KGgo="),
+                ev("""file {"id":"f1","name":"landing.png","mime":"image/png","kind":"assistant","previewUrl":"/api/runs/r1/files/f1?inline=1","downloadUrl":"/api/runs/r1/files/f1"}"""),
+                ev("""file {"id":"f2","name":"notes.txt","mime":"text/plain","kind":"user","downloadUrl":"/api/runs/r1/files/f2"}"""),
+            ),
+        )
+        val media = parsed.items.filterIsInstance<CodingTimelineItem.Media>()
+        assertEquals(2, media.size)
+        assertTrue(media[0].isBrowserShot)
+        assertEquals("data:image/png;base64,iVBORw0KGgo=", media[0].url)
+        assertEquals("Visual check", media[0].title)
+        assertEquals("/api/runs/r1/files/f1?inline=1", media[1].url)
+        assertEquals("landing.png", media[1].title)
+    }
+
+    @Test
     fun unfinishedToolRowsAreSweptWhenTheRunIsOver() {
         val parsed = buildCodingTimeline(
             run(status = "failed"),

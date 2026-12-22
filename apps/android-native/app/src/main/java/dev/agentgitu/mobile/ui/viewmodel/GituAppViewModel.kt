@@ -1496,15 +1496,78 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** Keeps the Cowork home working-agents strip live while the hub is visible. */
+    /** Keeps the Cowork home working-agents strip and conversations live over SSE (falling back to polling on older servers). */
     fun startCoworkHubPolling() {
         if (hubPollJob?.isActive == true) return
         hubPollJob = viewModelScope.launch {
+            var usePolling = false
+            var failures = 0
             while (isActive) {
-                if (_uiState.value.connected) refreshCoworkNow()
-                val anyActive = _uiState.value.busyAgentIds.isNotEmpty() ||
-                    _uiState.value.waitingAgentIds.isNotEmpty()
-                delay(if (anyActive) 2_500L else 6_000L)
+                val client = api
+                if (client == null || !_uiState.value.connected) {
+                    delay(1_500L)
+                    continue
+                }
+                if (usePolling) {
+                    refreshCoworkNow()
+                    val anyActive = _uiState.value.busyAgentIds.isNotEmpty() ||
+                        _uiState.value.waitingAgentIds.isNotEmpty()
+                    delay(if (anyActive) 2_500L else 6_000L)
+                    continue
+                }
+                try {
+                    var received = false
+                    client.streamCoworkHub().collect { snap ->
+                        received = true
+                        failures = 0
+                        _uiState.update { state ->
+                            val updatedComputers = if (snap.computers.isNotEmpty()) {
+                                state.agentComputers + snap.computers
+                                    .filter { it.agentId.isNotBlank() }
+                                    .associateBy { it.agentId }
+                            } else {
+                                state.agentComputers
+                            }
+                            state.copy(
+                                teammates = snap.agents,
+                                availableCoworkSkills = snap.availableSkillNames,
+                                agentMemoryCounts = snap.memoryCounts,
+                                cloudServers = snap.cloudServers,
+                                activeSpace = snap.space ?: state.activeSpace,
+                                spaces = snap.spaces.ifEmpty { state.spaces },
+                                conversations = dedupeDirectConversations(snap.conversations),
+                                busyAgentIds = snap.busyAgentIds.toSet(),
+                                waitingAgentIds = snap.waitingAgentIds.toSet(),
+                                agentActivities = snap.agentActivities,
+                                agentComputers = updatedComputers,
+                                offlineMode = false,
+                            )
+                        }
+                    }
+                    if (received) {
+                        failures = 0
+                        delay(1_000L)
+                    } else {
+                        failures += 1
+                        delay(minOf(5_000L, 1_000L * failures))
+                    }
+                } catch (err: CancellationException) {
+                    throw err
+                } catch (err: Exception) {
+                    if (err is GituApiException && (err.code == "APP_LOCKED" || err.statusCode == 401 || err.statusCode == 403)) {
+                        handleApiError(err)
+                        break
+                    }
+                    if (err is GituApiException && err.statusCode == 404) {
+                        usePolling = true
+                        continue
+                    }
+                    failures += 1
+                    if (failures >= 2) {
+                        _uiState.update { it.copy(offlineMode = true) }
+                    }
+                    delay(minOf(5_000L, 1_000L * failures))
+                }
             }
         }
     }
@@ -1654,42 +1717,98 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         }
         if (primaryAgentId.isNotBlank()) {
             refreshConnections(primaryAgentId)
-            refreshAgentComputer(primaryAgentId)
+            startComputerPolling(primaryAgentId)
         }
         val client = api ?: return
         teamPollJob = viewModelScope.launch {
+            var afterSeq = 0
+            var changeSeq = 0
+            var failures = 0
+            var usePolling = false
             var pollTick = 0
             while (isActive) {
-                try {
-                    val view = boundTeamView(client.teamChat(conversationId, _uiState.value.selectedThreadId))
-                    _uiState.update { it.copy(activeTeamView = view, offlineMode = false) }
-                    store.cacheTeamSnapshot(conversationId, _uiState.value.selectedThreadId, view)
-                    syncLiveActivityFromTeamView(conversationId, _uiState.value.selectedThreadId, view)
-                    val targetCompAgent = _uiState.value.inlineComputerAgentId
-                        ?: view.requests.firstOrNull { it.desktopHandoff && (it.status == "open" || it.status == "pending") }?.agentId
-                        ?: primaryAgentId
-                    if (targetCompAgent.isNotBlank() && (pollTick % 2 == 0 || _uiState.value.inlineComputerAgentId != null || view.busy)) {
-                        runCatching { client.getAgentComputer(targetCompAgent) }
-                            .onSuccess { res ->
-                                val cid = res.computer.agentId.ifBlank { targetCompAgent }
-                                _uiState.update { st ->
-                                    st.copy(agentComputers = st.agentComputers + (cid to res.computer.copy(agentId = cid)))
+                val activeThread = _uiState.value.selectedThreadId
+                if (usePolling) {
+                    try {
+                        val view = boundTeamView(client.teamChat(conversationId, activeThread))
+                        _uiState.update { it.copy(activeTeamView = view, offlineMode = false) }
+                        store.cacheTeamSnapshot(conversationId, activeThread, view)
+                        syncLiveActivityFromTeamView(conversationId, activeThread, view)
+                        val targetCompAgent = _uiState.value.inlineComputerAgentId
+                            ?: view.requests.firstOrNull { it.desktopHandoff && (it.status == "open" || it.status == "pending") }?.agentId
+                            ?: primaryAgentId
+                        if (targetCompAgent.isNotBlank() && (pollTick % 2 == 0 || _uiState.value.inlineComputerAgentId != null || view.busy)) {
+                            runCatching { client.getAgentComputer(targetCompAgent) }
+                                .onSuccess { res ->
+                                    val cid = res.computer.agentId.ifBlank { targetCompAgent }
+                                    _uiState.update { st ->
+                                        st.copy(agentComputers = st.agentComputers + (cid to res.computer.copy(agentId = cid)))
+                                    }
                                 }
-                            }
+                        }
+                        pollTick++
+                        failures = 0
+                        delay(if (view.busy) 1_500L else 4_500L)
+                    } catch (err: CancellationException) {
+                        throw err
+                    } catch (err: Exception) {
+                        if (err is GituApiException && (err.code == "APP_LOCKED" || err.statusCode == 401 || err.statusCode == 404)) {
+                            handleApiError(err)
+                            break
+                        }
+                        if (err is GituApiException && _uiState.value.activeTeamView == null) {
+                            handleApiError(err)
+                        } else {
+                            _uiState.update { it.copy(offlineMode = true) }
+                        }
+                        delay(4_000L)
                     }
-                    pollTick++
-                    delay(if (view.busy) 1_500L else 4_500L)
+                    continue
+                }
+                try {
+                    var received = false
+                    var deleted = false
+                    client.streamTeamChat(conversationId, activeThread, afterSeq, changeSeq).collect { frame ->
+                        received = true
+                        failures = 0
+                        val merged = mergeTeamStreamFrame(_uiState.value.activeTeamView, frame)
+                        if (!frame.progressOnly) {
+                            afterSeq = maxOf(afterSeq, merged.messages.maxOfOrNull { it.seq } ?: 0)
+                            changeSeq = maxOf(changeSeq, frame.messageChangeSeq)
+                        }
+                        _uiState.update { it.copy(activeTeamView = merged, offlineMode = false) }
+                        if (!frame.progressOnly) {
+                            store.cacheTeamSnapshot(conversationId, activeThread, merged)
+                        }
+                        syncLiveActivityFromTeamView(conversationId, activeThread, merged)
+                        if (frame.deleted) deleted = true
+                    }
+                    if (deleted) break
+                    if (received) {
+                        failures = 0
+                        delay(if (_uiState.value.activeTeamView?.busy == true) 500L else 1_500L)
+                    } else {
+                        failures += 1
+                        delay(minOf(5_000L, 1_000L * failures))
+                    }
+                } catch (err: CancellationException) {
+                    throw err
                 } catch (err: Exception) {
-                    if (err is GituApiException && err.code == "APP_LOCKED") {
+                    if (err is GituApiException && (err.code == "APP_LOCKED" || err.statusCode == 401 || err.statusCode == 403)) {
                         handleApiError(err)
                         break
                     }
+                    if (err is GituApiException && err.statusCode == 404) {
+                        usePolling = true
+                        continue
+                    }
+                    failures += 1
                     if (err is GituApiException && _uiState.value.activeTeamView == null) {
                         handleApiError(err)
-                    } else {
+                    } else if (failures >= 2) {
                         _uiState.update { it.copy(offlineMode = true) }
                     }
-                    delay(4_000L)
+                    delay(minOf(5_000L, 1_000L * failures))
                 }
             }
         }
@@ -2467,7 +2586,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         }
         val client = api ?: return
         inboxPollJob = viewModelScope.launch {
-            while (isActive) {
+            suspend fun refreshRoom() {
                 runCatching { client.inboxMessagesResponse(roomId) }
                     .onSuccess { res ->
                         _uiState.update {
@@ -2475,6 +2594,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                                 inboxMessages = res.messages,
                                 inboxActiveAgentTurnIds = res.activeAgentTurnIds,
                                 inboxWatching = res.watching,
+                                offlineMode = false,
                             )
                         }
                     }
@@ -2487,7 +2607,53 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                     }
                 runCatching { client.inboxState() }
                     .onSuccess { state -> _uiState.update { it.copy(inboxState = state) } }
-                delay(2_500L)
+            }
+
+            refreshRoom()
+            var usePolling = false
+            var failures = 0
+            while (isActive) {
+                if (usePolling) {
+                    delay(2_500L)
+                    refreshRoom()
+                    continue
+                }
+                try {
+                    var received = false
+                    client.streamInbox().collect { ev ->
+                        received = true
+                        failures = 0
+                        if (ev.event == "inbox") {
+                            if (ev.roomId.isNullOrBlank() || ev.roomId == roomId) {
+                                refreshRoom()
+                            } else {
+                                runCatching { client.inboxState() }
+                                    .onSuccess { state -> _uiState.update { it.copy(inboxState = state) } }
+                            }
+                        }
+                    }
+                    if (received) {
+                        failures = 0
+                        delay(1_000L)
+                        refreshRoom()
+                    } else {
+                        failures += 1
+                        delay(minOf(5_000L, 1_000L * failures))
+                    }
+                } catch (err: CancellationException) {
+                    throw err
+                } catch (err: Exception) {
+                    if (err is GituApiException && (err.code == "APP_LOCKED" || err.statusCode == 401 || err.statusCode == 403)) {
+                        handleApiError(err)
+                        break
+                    }
+                    if (err is GituApiException && err.statusCode == 404) {
+                        usePolling = true
+                        continue
+                    }
+                    failures += 1
+                    delay(minOf(5_000L, 1_000L * failures))
+                }
             }
         }
     }
@@ -3861,19 +4027,63 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         val client = api ?: return
         computerPollJob?.cancel()
         computerPollJob = viewModelScope.launch {
+            var usePolling = false
+            var failures = 0
             while (isActive) {
-                runCatching { client.getAgentComputer(agentId) }
-                    .onSuccess { res ->
-                        val cid = res.computer.agentId.ifBlank { agentId }
-                        _uiState.update { st ->
-                            st.copy(
-                                agentComputers = st.agentComputers + (cid to res.computer.copy(agentId = cid)),
-                                hostDesktopStatus = res.computer.hostDesktop ?: st.hostDesktopStatus,
-                            )
+                if (usePolling) {
+                    runCatching { client.getAgentComputer(agentId) }
+                        .onSuccess { res ->
+                            val cid = res.computer.agentId.ifBlank { agentId }
+                            _uiState.update { st ->
+                                st.copy(
+                                    agentComputers = st.agentComputers + (cid to res.computer.copy(agentId = cid)),
+                                    hostDesktopStatus = res.computer.hostDesktop ?: st.hostDesktopStatus,
+                                )
+                            }
+                        }
+                    val st = _uiState.value.agentComputers[agentId]?.state
+                    delay(if (st == "starting") 2_000L else 3_500L)
+                    continue
+                }
+                try {
+                    var received = false
+                    client.streamAgentComputers().collect { payload ->
+                        received = true
+                        failures = 0
+                        if (payload.computers.isNotEmpty()) {
+                            _uiState.update { st ->
+                                val mapUpdate = payload.computers
+                                    .filter { it.agentId.isNotBlank() }
+                                    .associateBy { it.agentId }
+                                val hostStatus = payload.computers.firstOrNull { it.hostDesktop != null }?.hostDesktop
+                                st.copy(
+                                    agentComputers = st.agentComputers + mapUpdate,
+                                    hostDesktopStatus = hostStatus ?: st.hostDesktopStatus,
+                                )
+                            }
                         }
                     }
-                val st = _uiState.value.agentComputers[agentId]?.state
-                delay(if (st == "starting") 2_000L else 3_500L)
+                    if (received) {
+                        failures = 0
+                        delay(1_000L)
+                    } else {
+                        failures += 1
+                        delay(minOf(5_000L, 1_000L * failures))
+                    }
+                } catch (err: CancellationException) {
+                    throw err
+                } catch (err: Exception) {
+                    if (err is GituApiException && (err.code == "APP_LOCKED" || err.statusCode == 401 || err.statusCode == 403)) {
+                        handleApiError(err)
+                        break
+                    }
+                    if (err is GituApiException && err.statusCode == 404) {
+                        usePolling = true
+                        continue
+                    }
+                    failures += 1
+                    delay(minOf(5_000L, 1_000L * failures))
+                }
             }
         }
     }
@@ -5105,6 +5315,58 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 requests = requests,
                 artifacts = artifacts,
                 threads = threads,
+            )
+        }
+
+        /**
+         * Merges an incremental Cowork conversation SSE frame into the current
+         * [TeamView], handling both compact `progressOnly` updates and full
+         * incremental message appends/edits/deletions.
+         */
+        fun mergeTeamStreamFrame(previous: TeamView?, frame: TeamStreamFrame): TeamView {
+            if (frame.progressOnly && previous != null) {
+                return previous.copy(
+                    busy = frame.busy,
+                    working = frame.working,
+                    queued = frame.queued,
+                    progresses = frame.progresses,
+                )
+            }
+            val removed = frame.removedMessageIds.toHashSet()
+            val byId = LinkedHashMap<String, TeamMessage>()
+            fun putMessage(m: TeamMessage) {
+                val key = m.id.ifBlank { "seq_${m.seq}_ts_${m.ts}_rev_${m.revision}" }
+                if (m.id.isNotBlank() && m.id in removed) return
+                val existing = byId[key]
+                if (existing == null || m.revision >= existing.revision) {
+                    byId[key] = m
+                }
+            }
+            previous?.messages.orEmpty().forEach(::putMessage)
+            frame.messageUpdates.forEach(::putMessage)
+            frame.messages.forEach(::putMessage)
+            val mergedMessages = byId.values.sortedWith(compareBy<TeamMessage> { it.seq }.thenBy { it.ts })
+            return boundTeamView(
+                TeamView(
+                    messages = mergedMessages,
+                    threads = frame.threads,
+                    threadId = frame.threadId,
+                    folders = frame.folders,
+                    widgets = frame.widgets,
+                    busy = frame.busy,
+                    working = frame.working,
+                    queued = frame.queued,
+                    progresses = frame.progresses,
+                    workHistory = frame.workHistory,
+                    codingTasks = frame.codingTasks,
+                    subAgents = frame.subAgents,
+                    requests = frame.requests,
+                    missions = frame.missions,
+                    artifacts = frame.artifacts,
+                    space = frame.space ?: previous?.space,
+                    spaces = frame.spaces.ifEmpty { previous?.spaces.orEmpty() },
+                    deleted = frame.deleted,
+                ),
             )
         }
 

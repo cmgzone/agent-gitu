@@ -36,6 +36,11 @@ export interface EventPage {
 export interface Project {
   name: string;
   path: string;
+  previewUrl?: string;
+  previewKind?: 'screenshot' | 'html' | 'card';
+  livePreviewUrl?: string;
+  stackLabel?: string;
+  appTitle?: string;
 }
 export interface FileListing {
   root: string;

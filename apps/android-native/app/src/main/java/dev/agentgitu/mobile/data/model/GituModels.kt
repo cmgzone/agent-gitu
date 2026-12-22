@@ -73,6 +73,11 @@ data class Project(
     val name: String,
     val path: String,
     val external: Boolean = false,
+    val previewUrl: String? = null,
+    val previewKind: String? = null,
+    val livePreviewUrl: String? = null,
+    val stackLabel: String? = null,
+    val appTitle: String? = null,
 )
 
 @Serializable
@@ -223,6 +228,8 @@ data class RunFile(
     val name: String = "",
     val size: Long = 0,
     val mime: String = "",
+    val kind: String = "",
+    val previewUrl: String? = null,
     val downloadUrl: String = "",
 )
 
@@ -502,6 +509,11 @@ data class AgentComputerStatus(
 data class AgentComputerResponse(
     val computer: AgentComputerStatus = AgentComputerStatus(),
     val agent: Teammate? = null,
+)
+
+@Serializable
+data class ComputersStreamPayload(
+    val computers: List<AgentComputerStatus> = emptyList(),
 )
 
 @Serializable
@@ -814,6 +826,32 @@ data class TeamView(
         }
 }
 
+@Serializable
+data class TeamStreamFrame(
+    val progressOnly: Boolean = false,
+    val messages: List<TeamMessage> = emptyList(),
+    val messageUpdates: List<TeamMessage> = emptyList(),
+    val removedMessageIds: List<String> = emptyList(),
+    val messageChangeSeq: Int = 0,
+    val threads: List<TeamThread> = emptyList(),
+    val threadId: String? = null,
+    val folders: List<TeamFolder> = emptyList(),
+    val widgets: List<CoworkWidget> = emptyList(),
+    val busy: Boolean = false,
+    val working: String? = null,
+    val queued: Int = 0,
+    val progresses: List<TeamProgress> = emptyList(),
+    val workHistory: List<TeamWorkItem> = emptyList(),
+    val codingTasks: List<CoworkCodingTask> = emptyList(),
+    val subAgents: JsonElement? = null,
+    val requests: List<TeamRequest> = emptyList(),
+    val missions: List<TeamMission> = emptyList(),
+    val artifacts: List<TeamArtifact> = emptyList(),
+    val space: CoworkSpace? = null,
+    val spaces: List<CoworkSpace> = emptyList(),
+    val deleted: Boolean = false,
+)
+
 // --- Connected Apps & Custom Connections ---
 
 @Serializable
@@ -1020,6 +1058,30 @@ data class ConversationsResponse(
 )
 
 @Serializable
+data class CoworkHubSnapshot(
+    val agents: List<Teammate> = emptyList(),
+    val availableSkills: List<JsonElement> = emptyList(),
+    val memoryCounts: Map<String, Int> = emptyMap(),
+    val cloudServers: List<CloudServerItem> = emptyList(),
+    val space: CoworkSpace? = null,
+    val spaces: List<CoworkSpace> = emptyList(),
+    val computers: List<AgentComputerStatus> = emptyList(),
+    val busyAgentIds: List<String> = emptyList(),
+    val waitingAgentIds: List<String> = emptyList(),
+    val agentActivities: Map<String, AgentActivity> = emptyMap(),
+    val conversations: List<TeamConversation> = emptyList(),
+) {
+    val availableSkillNames: List<String>
+        get() = availableSkills.mapNotNull { el ->
+            when (el) {
+                is JsonPrimitive -> el.contentOrNull?.takeIf { it.isNotBlank() }
+                is JsonObject -> (el["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                else -> null
+            }
+        }
+}
+
+@Serializable
 data class CreateConversationResponse(
     val conversation: TeamConversation,
 )
@@ -1166,6 +1228,13 @@ data class InboxMessagesResponse(
     val messages: List<InboxMessage> = emptyList(),
     val activeAgentTurnIds: List<String> = emptyList(),
     val watching: Boolean = false,
+)
+
+@Serializable
+data class InboxStreamEvent(
+    val event: String = "message",
+    val roomId: String? = null,
+    val ts: Long? = null,
 )
 
 @Serializable

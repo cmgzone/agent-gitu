@@ -110,6 +110,15 @@ sealed interface CodingTimelineItem {
         val digest: String,
     ) : CodingTimelineItem
 
+    data class Media(
+        override val key: String,
+        val url: String,
+        val title: String = "Visual check",
+        val subtitle: String = "Browser screenshot",
+        val isBrowserShot: Boolean = true,
+        val time: String = "",
+    ) : CodingTimelineItem
+
     data class Report(
         override val key: String,
         val text: String,
@@ -590,9 +599,9 @@ private class CodingTimelineParser(private val run: Run?) {
                 onRecover(ev, text)
             }
             text.startsWith("report ") || text.startsWith("checkpoint ") -> closeStream()
-            text.startsWith("browseshot ") -> Unit
+            text.startsWith("browseshot ") -> onBrowseShot(ev, text.removePrefix("browseshot ").trim())
             text.startsWith("run finished: ") -> Unit
-            text.startsWith("file ") -> Unit
+            text.startsWith("file ") -> onFileEvent(ev, text.removePrefix("file ").trim())
             text.startsWith("subagent-state ") || text.startsWith("subagent ") -> Unit
             tag == "run" -> onToolStart(ev, body)
             tag == "ok" || tag == "error" || tag == "denied" || tag == "blocked" -> onToolFinish(tag, body)
@@ -1072,6 +1081,51 @@ private class CodingTimelineParser(private val run: Run?) {
             "hypothesis" -> "Working out the cause…"
             else -> workingText
         }
+    }
+
+    private val seenMediaKeys = mutableSetOf<String>()
+
+    private fun onBrowseShot(ev: RunEvent, rawSrc: String) {
+        val src = rawSrc.trim()
+        if (src.isBlank()) return
+        if (!src.startsWith("data:image/", ignoreCase = true) && !src.startsWith("/") && !src.startsWith("http://") && !src.startsWith("https://")) {
+            return
+        }
+        closeStream()
+        items.add(
+            CodingTimelineItem.Media(
+                key = "shot_${ev.i}_${seq++}",
+                url = src,
+                title = "Visual check",
+                subtitle = "Browser screenshot",
+                isBrowserShot = true,
+                time = formatShortTime(ev.t),
+            ),
+        )
+    }
+
+    private fun onFileEvent(ev: RunEvent, rawJson: String) {
+        val obj = runCatching { Json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull() ?: return
+        val mime = obj.str("mime").orEmpty()
+        if (!mime.startsWith("image/", ignoreCase = true)) return
+        val previewUrl = obj.str("previewUrl")?.takeIf { it.isNotBlank() }
+        val downloadUrl = obj.str("downloadUrl")?.takeIf { it.isNotBlank() }
+        val url = previewUrl ?: downloadUrl ?: return
+        val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: url
+        if (!seenMediaKeys.add(id)) return
+        val name = obj.str("name")?.takeIf { it.isNotBlank() } ?: "Screenshot"
+        val kind = obj.str("kind").orEmpty()
+        closeStream()
+        items.add(
+            CodingTimelineItem.Media(
+                key = "file_img_${id}_${seq++}",
+                url = url,
+                title = name,
+                subtitle = if (kind.equals("user", ignoreCase = true)) "Attached image" else "Captured screenshot",
+                isBrowserShot = false,
+                time = formatShortTime(ev.t),
+            ),
+        )
     }
 
     private fun trimReasoning() {

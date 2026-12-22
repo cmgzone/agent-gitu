@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowUp, Check, FileText, Folder, Info, Square, X } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { Button, Card, colors, ErrorNotice, Field, IconButton, Mascot, s, Sheet } from '../ui';
 import type { GituApi } from './client';
 import { ProjectPicker } from './files';
@@ -182,14 +182,21 @@ export function Chat({ api, runId, runs = [], project, projects, selectProject, 
                       accessibilityRole="button"
                       onPress={() => selectProject(item.path)}
                       style={{
-                        padding: 14,
                         borderRadius: 16,
                         backgroundColor: active ? colors.sky : colors.card,
                         borderWidth: 1,
                         borderColor: active ? colors.blueDark : colors.line,
-                        gap: 8,
+                        overflow: 'hidden',
                       }}
                     >
+                      {item.previewUrl ? (
+                        <Image
+                          source={{ uri: item.previewUrl.startsWith('http') ? item.previewUrl : `${api.baseUrl}${item.previewUrl}` }}
+                          resizeMode="cover"
+                          style={{ width: '100%', height: 140, backgroundColor: colors.canvas }}
+                        />
+                      ) : null}
+                      <View style={{ padding: 14, gap: 8 }}>
                       <View style={[s.between, { gap: 8 }]}>
                         <View style={{ flex: 1, gap: 2 }}>
                           <View style={[s.row, { gap: 6 }]}>
@@ -233,6 +240,7 @@ export function Chat({ api, runId, runs = [], project, projects, selectProject, 
                           </Text>
                         </Pressable>
                       )}
+                      </View>
                     </Pressable>
                   );
                 })}

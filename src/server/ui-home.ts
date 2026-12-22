@@ -205,9 +205,15 @@ export const HOME_CSS = String.raw`
   .home-action-btn.is-primary svg { color:var(--bg); }
   /* Project Cards Grid */
   .home-project-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
-  .home-project-card { display:flex; flex-direction:column; gap:10px; min-width:0; padding:14px 15px; border:1px solid var(--border); border-radius:16px; background:var(--card); transition:border-color .16s ease,background-color .16s ease,box-shadow .16s ease,transform .14s ease; }
+  .home-project-card { display:flex; flex-direction:column; gap:10px; min-width:0; padding:12px 13px 14px; border:1px solid var(--border); border-radius:16px; background:var(--card); transition:border-color .16s ease,background-color .16s ease,box-shadow .16s ease,transform .14s ease; overflow:hidden; }
   .home-project-card:hover { border-color:var(--border2); box-shadow:var(--shadow); transform:translateY(-1px); }
   .home-project-card.is-current { border-color:color-mix(in srgb,var(--accent) 48%,var(--border2)); background:color-mix(in srgb,var(--accent) 5%,var(--card)); box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 16%,transparent), var(--shadow); }
+  .home-project-thumb { position:relative; display:block; width:100%; aspect-ratio:16 / 10; padding:0; border:1px solid var(--border); border-radius:11px; background:var(--card2); overflow:hidden; cursor:pointer; text-align:left; }
+  .home-project-thumb-img { display:block; width:100%; height:100%; object-fit:cover; object-position:top center; transition:transform .24s ease; }
+  .home-project-card:hover .home-project-thumb-img { transform:scale(1.02); }
+  .home-project-thumb-frame { position:absolute; inset:0; width:1280px; height:800px; border:0; pointer-events:none; transform-origin:top left; transform:scale(0.29); background:#fff; }
+  .home-project-thumb-badge { position:absolute; left:8px; bottom:8px; z-index:2; display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:999px; background:rgba(15,17,22,.72); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); color:#f8fafc; font-size:10px; font-weight:600; letter-spacing:.01em; pointer-events:none; }
+  .home-project-thumb-badge.is-live::before { content:''; width:5px; height:5px; border-radius:50%; background:#34d399; }
   .home-project-card-top { display:flex; align-items:flex-start; gap:8px; min-width:0; }
   .home-project-card-open { display:flex; align-items:flex-start; gap:11px; flex:1; min-width:0; padding:0; border:0; background:transparent; color:var(--text); text-align:left; cursor:pointer; border-radius:10px; }
   .home-project-icon-tile { display:grid; place-items:center; width:34px; height:34px; border-radius:10px; border:1px solid var(--border); background:var(--card2); color:var(--muted); flex:none; transition:background-color .15s ease,border-color .15s ease,color .15s ease; }
@@ -426,12 +432,20 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
   }
   function homeBuildProjects(managed,sessions,activePath) {
     var projects=new Map(),activeKey=homeProjectKey(activePath);
-    function add(path,name) {
+    function add(path,name,meta) {
       var key=homeProjectKey(path);if(!key)return null;
       if(!projects.has(key))projects.set(key,{path:path,name:name||basename(path),sessions:[],current:key===activeKey});
-      return projects.get(key);
+      var entry=projects.get(key);
+      if(meta&&typeof meta==='object'){
+        if(meta.previewUrl&&!entry.previewUrl)entry.previewUrl=meta.previewUrl;
+        if(meta.previewKind&&!entry.previewKind)entry.previewKind=meta.previewKind;
+        if(meta.livePreviewUrl&&!entry.livePreviewUrl)entry.livePreviewUrl=meta.livePreviewUrl;
+        if(meta.stackLabel&&!entry.stackLabel)entry.stackLabel=meta.stackLabel;
+        if(meta.appTitle&&!entry.appTitle)entry.appTitle=meta.appTitle;
+      }
+      return entry;
     }
-    managed.forEach(function(project){add(project.path,project.name);});
+    managed.forEach(function(project){add(project.path,project.name,project);});
     Object.keys(homeWorkspaceState().projects).forEach(function(key){var pref=homeWorkspaceState().projects[key];if(pref&&typeof pref.path==='string')add(pref.path,pref.name);});
     add(activePath);
     sessions.forEach(function(session){
@@ -669,7 +683,18 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
           var latest=project.latest,latestStatus=latest?homeRunStatus(latest):null;
           var latestHtml=!expanded&&latest?'<button type="button" class="home-project-latest" data-home-chat="'+index+':0" data-home-focus="chat:'+esc(latest.runId)+'" title="'+esc(latest.goal||'Untitled session')+' · '+esc(latestStatus.label)+'"><span class="home-chat-dot '+latestStatus.kind+'" aria-hidden="true"></span><span class="home-project-latest-title">'+esc(sessionTitle(latest.goal)||'Untitled session')+'</span><small>'+esc(latestStatus.kind!=='idle'?latestStatus.label:homeRelativeTime(homeSessionStamp(latest))||latestStatus.label)+'</small></button>':'';
           var chatRows=expanded?project.sessions.slice(0,pref.moreChats?project.sessions.length:6).map(function(run,runIndex){var status=homeRunStatus(run);return '<button type="button" class="home-project-chat'+(S.active===run.runId?' is-active':'')+'" data-home-chat="'+index+':'+runIndex+'" data-home-focus="chat:'+esc(run.runId)+'" aria-current="'+(S.active===run.runId)+'" title="'+esc(run.goal||'Untitled chat')+' · '+esc(status.label)+'"><span class="home-chat-dot '+status.kind+'" aria-hidden="true"></span><span>'+esc(sessionTitle(run.goal)||'Untitled chat')+'</span><small>'+esc(status.label)+'</small></button>';}).join(''):'';
+          var thumbUrl=project.previewUrl||('/api/projects/thumbnail?path='+encodeURIComponent(project.path));
+          var thumbBadge=project.previewKind==='screenshot'?'Live capture':(project.stackLabel||(project.previewKind==='html'?'Live HTML':'Workspace'));
+          var thumbInner=project.previewKind==='html'&&project.livePreviewUrl
+            ? '<img class="home-project-thumb-img" src="'+esc(thumbUrl)+'" loading="lazy" alt="'+esc(project.name)+' preview" />'+
+              '<iframe class="home-project-thumb-frame" src="'+esc(project.livePreviewUrl)+'" sandbox="" loading="lazy" tabindex="-1" aria-hidden="true"></iframe>'
+            : '<img class="home-project-thumb-img" src="'+esc(thumbUrl)+'" loading="lazy" alt="'+esc(project.name)+' preview" />';
+          var thumbHtml='<button type="button" class="home-project-thumb" data-home-project="'+index+'" aria-label="Preview of '+esc(project.name)+'">'+
+            thumbInner+
+            '<span class="home-project-thumb-badge'+(project.previewKind==='screenshot'||project.previewKind==='html'?' is-live':'')+'">'+esc(thumbBadge)+'</span>'+
+          '</button>';
           return '<article class="home-project-card'+(current?' is-current':'')+'">'+
+            thumbHtml+
             '<div class="home-project-card-top">'+
               '<button type="button" class="home-project-card-open" data-home-project="'+index+'" data-home-focus="select:'+esc(project.path)+'" aria-current="'+current+'" title="'+esc(project.path)+'" aria-label="Select project '+esc(project.name)+'">'+
                 '<span class="home-project-icon-tile" aria-hidden="true">'+icon('folder')+'</span>'+

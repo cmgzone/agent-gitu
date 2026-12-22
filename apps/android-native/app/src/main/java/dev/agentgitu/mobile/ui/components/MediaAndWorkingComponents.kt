@@ -62,6 +62,19 @@ fun resolveMediaUrl(rawUrl: String, baseUrl: String): String {
     return trimmed
 }
 
+fun resolveImageModel(rawUrl: String, baseUrl: String): Any? {
+    val resolved = resolveMediaUrl(rawUrl, baseUrl)
+    if (resolved.isBlank()) return null
+    if (resolved.startsWith("data:", ignoreCase = true)) {
+        val comma = resolved.indexOf(',')
+        if (comma > 0 && resolved.substring(0, comma).contains(";base64", ignoreCase = true)) {
+            val payload = resolved.substring(comma + 1).trim()
+            return runCatching { android.util.Base64.decode(payload, android.util.Base64.DEFAULT) }.getOrNull()
+        }
+    }
+    return resolved
+}
+
 /**
  * Native inline picture renderer backed by authenticated Coil [ImageLoader],
  * with loading shimmer and tap-to-open full-screen zoomable lightbox.
@@ -75,8 +88,8 @@ fun InlineMediaImageCard(
     val s = LocalStitchPalette.current
     val media = LocalGituMediaContext.current
     val context = LocalContext.current
-    val resolved = remember(url, media.baseUrl) { resolveMediaUrl(url, media.baseUrl) }
-    if (resolved.isBlank()) return
+    val imageModel = remember(url, media.baseUrl) { resolveImageModel(url, media.baseUrl) }
+    if (imageModel == null) return
 
     var fullScreen by remember { mutableStateOf(false) }
     val loader = media.imageLoader ?: remember(context) { ImageLoader(context) }
@@ -91,7 +104,7 @@ fun InlineMediaImageCard(
     ) {
         SubcomposeAsyncImage(
             model = ImageRequest.Builder(context)
-                .data(resolved)
+                .data(imageModel)
                 .crossfade(true)
                 .build(),
             imageLoader = loader,
@@ -155,7 +168,7 @@ fun InlineMediaImageCard(
                 contentAlignment = Alignment.Center,
             ) {
                 SubcomposeAsyncImage(
-                    model = ImageRequest.Builder(context).data(resolved).crossfade(true).build(),
+                    model = ImageRequest.Builder(context).data(imageModel).crossfade(true).build(),
                     imageLoader = loader,
                     contentDescription = caption.ifBlank { "Full image" },
                     contentScale = ContentScale.Fit,

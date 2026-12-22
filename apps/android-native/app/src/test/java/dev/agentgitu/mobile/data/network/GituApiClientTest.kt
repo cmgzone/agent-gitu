@@ -1,10 +1,15 @@
 package dev.agentgitu.mobile.data.network
 
+import dev.agentgitu.mobile.data.model.ComputersStreamPayload
+import dev.agentgitu.mobile.data.model.CoworkHubSnapshot
+import dev.agentgitu.mobile.data.model.InboxStreamEvent
 import dev.agentgitu.mobile.data.model.PendingAttachment
 import dev.agentgitu.mobile.data.model.PersonalVaultFields
 import dev.agentgitu.mobile.data.model.RunEvent
 import dev.agentgitu.mobile.data.model.TeamConversation
+import dev.agentgitu.mobile.data.model.TeamStreamFrame
 import dev.agentgitu.mobile.data.model.TeamThread
+import dev.agentgitu.mobile.data.model.TeamView
 import dev.agentgitu.mobile.data.model.Teammate
 import dev.agentgitu.mobile.data.model.VoiceCallTranscriptLine
 import dev.agentgitu.mobile.ui.viewmodel.GituAppViewModel
@@ -105,6 +110,78 @@ class GituApiClientTest {
         val reasoning = GituAppViewModel.extractReasoningText(merged)
         assertTrue(reasoning.contains("Checking tests"))
         assertTrue(reasoning.contains("All passing"))
+    }
+
+    @Test
+    fun streamTeamChatAndMergeFramesHandlesProgressAndIncrementalDeltas() = runTest {
+        val sse = buildString {
+            append(": heartbeat\n\n")
+            append("data: ")
+            append("""{"messages":[{"id":"m1","seq":1,"role":"user","text":"Hi","ts":"2026-12-22T10:00:00Z"}],"messageChangeSeq":1,"busy":true,"working":"a1"}""")
+            append("\n\n")
+            append("data: ")
+            append("""{"progressOnly":true,"busy":true,"working":"a1","progresses":[{"agentId":"a1","agentName":"Nova","text":"Drafting reply…","phase":"responding"}]}""")
+            append("\n\n")
+            append("data: ")
+            append("""{"messages":[{"id":"m2","seq":2,"role":"agent","agentId":"a1","text":"Hello!","ts":"2026-12-22T10:00:02Z"}],"messageUpdates":[{"id":"m1","seq":1,"role":"user","text":"Hi there","revision":1,"ts":"2026-12-22T10:00:00Z"}],"removedMessageIds":[],"messageChangeSeq":2,"busy":false}""")
+            append("\n\n")
+        }
+        server.enqueue(MockResponse().setResponseCode(200).addHeader("Content-Type", "text/event-stream").setBody(sse))
+        val client = GituApiClient(server.url("").toString().trimEnd('/'))
+        val frames = mutableListOf<TeamStreamFrame>()
+        client.streamTeamChat("conv-1", threadId = "main", after = 0, sinceChange = 0).collect { frames.add(it) }
+        assertEquals(3, frames.size)
+        val req = server.takeRequest()
+        assertEquals("/api/cowork/conversations/conv-1/stream?after=0&change=0&compact=1", req.path)
+
+        var view: TeamView? = null
+        frames.forEach { view = GituAppViewModel.mergeTeamStreamFrame(view, it) }
+        val finalView = view!!
+        assertEquals(listOf("m1", "m2"), finalView.messages.map { it.id })
+        assertEquals("Hi there", finalView.messages[0].text)
+        assertEquals("Hello!", finalView.messages[1].text)
+        assertEquals(false, finalView.busy)
+    }
+
+    @Test
+    fun streamCoworkHubComputersAndInboxParseLiveEvents() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .setBody("data: {\"agents\":[{\"id\":\"a1\",\"name\":\"Nova\"}],\"busyAgentIds\":[\"a1\"],\"conversations\":[{\"id\":\"c1\",\"title\":\"Nova\"}]}\n\n"),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .setBody("data: {\"computers\":[{\"agentId\":\"a1\",\"state\":\"running\"}]}\n\n"),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .setBody("event: ready\ndata: {\"role\":\"owner\"}\n\nevent: inbox\ndata: {\"roomId\":\"room-9\",\"ts\":12345}\n\n"),
+        )
+        val client = GituApiClient(server.url("").toString().trimEnd('/'))
+
+        val hubEvents = mutableListOf<CoworkHubSnapshot>()
+        client.streamCoworkHub().collect { hubEvents.add(it) }
+        assertEquals(1, hubEvents.size)
+        assertEquals(listOf("a1"), hubEvents.first().busyAgentIds)
+        assertEquals(listOf("c1"), hubEvents.first().conversations.map { it.id })
+
+        val compEvents = mutableListOf<ComputersStreamPayload>()
+        client.streamAgentComputers().collect { compEvents.add(it) }
+        assertEquals(1, compEvents.size)
+        assertEquals("running", compEvents.first().computers.first().state)
+
+        val inboxEvents = mutableListOf<InboxStreamEvent>()
+        client.streamInbox().collect { inboxEvents.add(it) }
+        assertEquals(2, inboxEvents.size)
+        assertEquals("ready", inboxEvents[0].event)
+        assertEquals("inbox", inboxEvents[1].event)
+        assertEquals("room-9", inboxEvents[1].roomId)
     }
 
     @Test

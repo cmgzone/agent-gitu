@@ -477,11 +477,27 @@ class GituApiClient(
         },
     )
 
-    suspend fun sendRunMessage(runId: String, text: String): JsonElement =
+    suspend fun sendRunMessage(
+        runId: String,
+        text: String,
+        mode: String? = null,
+        provider: String? = null,
+        model: String? = null,
+        useSelectedModel: Boolean = false,
+        effort: String? = null,
+    ): JsonElement =
         request(
             "/api/runs/${encodeQuery(runId)}/message",
             method = "POST",
-            body = buildJsonObject { put("text", text) },
+            body = buildJsonObject {
+                put("text", text)
+                if (!mode.isNullOrBlank()) put("mode", mode)
+                if (!provider.isNullOrBlank()) put("provider", provider)
+                if (!model.isNullOrBlank()) put("model", model)
+                if (useSelectedModel) put("useSelectedModel", true)
+                if (!effort.isNullOrBlank()) put("effort", effort)
+                put("review", false)
+            },
         )
 
     suspend fun stopRun(runId: String): JsonElement =

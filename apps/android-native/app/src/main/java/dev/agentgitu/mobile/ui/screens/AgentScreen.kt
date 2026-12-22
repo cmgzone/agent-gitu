@@ -100,6 +100,30 @@ fun AgentScreen(
         state.runs.filter { vm.isRunForProject(it, state.selectedProjectPath) }
     }
     val activeRun = state.activeRun?.takeIf { state.selectedRunId != null }
+    val sendInActiveSession: (String) -> Unit = { prompt ->
+        val text = prompt.trim()
+        if (text.isNotEmpty()) {
+            val targetRunId = activeRun?.runId ?: state.selectedRunId
+            if (!targetRunId.isNullOrBlank()) {
+                vm.sendRunMessage(
+                    runId = targetRunId,
+                    text = text,
+                    mode = codingMode,
+                    provider = state.modelsCatalog.effectiveProvider,
+                    model = state.modelsCatalog.effectiveModel,
+                    effort = effort,
+                )
+            } else {
+                vm.startRun(
+                    goal = text,
+                    mode = codingMode,
+                    provider = state.modelsCatalog.effectiveProvider,
+                    model = state.modelsCatalog.effectiveModel,
+                    effort = effort,
+                )
+            }
+        }
+    }
     val selectedProject = state.projects.firstOrNull { it.path == state.selectedProjectPath }
     val openSession: (Run) -> Unit = { run ->
         val runProj = run.projectPath?.trim().orEmpty()
@@ -391,19 +415,7 @@ fun AgentScreen(
                                     composer = if (composer.isBlank()) "> $cut\n\n" else "$composer\n> $cut\n"
                                 },
                                 onOpenFullView = { fullViewBubbleText = coderName to it },
-                                onSendAction = { prompt ->
-                                    if (activeRun.isRunning) {
-                                        vm.sendRunMessage(activeRun.runId, prompt)
-                                    } else {
-                                        vm.startRun(
-                                            goal = prompt,
-                                            mode = codingMode,
-                                            provider = state.modelsCatalog.effectiveProvider,
-                                            model = state.modelsCatalog.effectiveModel,
-                                            effort = effort,
-                                        )
-                                    }
-                                },
+                                onSendAction = sendInActiveSession,
                                 onOpenRun = { runId -> vm.openRun(runId) },
                                 onCopy = { clipboard.setText(AnnotatedString(it)) },
                             ) }
@@ -521,19 +533,7 @@ fun AgentScreen(
                                         RichChatMessageContent(
                                             rawText = item.text,
                                             baseColor = s.onSurface,
-                                            onSendAction = { prompt ->
-                                                if (activeRun.isRunning) {
-                                                    vm.sendRunMessage(activeRun.runId, prompt)
-                                                } else {
-                                                    vm.startRun(
-                                                        goal = prompt,
-                                                        mode = codingMode,
-                                                        provider = state.modelsCatalog.effectiveProvider,
-                                                        model = state.modelsCatalog.effectiveModel,
-                                                        effort = effort,
-                                                    )
-                                                }
-                                            },
+                                            onSendAction = sendInActiveSession,
                                             onOpenRun = { runId -> vm.openRun(runId) },
                                         )
 
@@ -1543,7 +1543,11 @@ fun AgentScreen(
                             ) {
                                 if (composer.isEmpty()) {
                                     Text(
-                                        text = if (activeRun?.isRunning == true) "Steer run or follow up…" else "What should we build or fix?",
+                                        text = when {
+                                            activeRun?.isRunning == true -> "Steer run or follow up…"
+                                            activeRun != null || state.selectedRunId != null -> "Follow up in this session…"
+                                            else -> "What should we build or fix?"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = s.onSurfaceVariant,
                                     )
@@ -1574,17 +1578,7 @@ fun AgentScreen(
                                     } else if (!state.startingRun) {
                                         val text = composer.trim()
                                         if (text.isNotEmpty()) {
-                                            if (activeRun != null && activeRun.isRunning) {
-                                                vm.sendRunMessage(activeRun.runId, text)
-                                            } else {
-                                                vm.startRun(
-                                                    goal = text,
-                                                    mode = codingMode,
-                                                    provider = state.modelsCatalog.effectiveProvider,
-                                                    model = state.modelsCatalog.effectiveModel,
-                                                    effort = effort,
-                                                )
-                                            }
+                                            sendInActiveSession(text)
                                             composer = ""
                                         }
                                     }

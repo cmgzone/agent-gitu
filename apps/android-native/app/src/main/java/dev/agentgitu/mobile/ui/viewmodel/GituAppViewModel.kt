@@ -41,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
@@ -992,24 +993,28 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun openRun(runId: String) {
+    fun openRun(runId: String, preserveCursor: Boolean = false) {
         runPollJob?.cancel()
-        val existing = _uiState.value.runs.firstOrNull { it.runId == runId }
+        val currentState = _uiState.value
+        val sameRun = currentState.activeRun?.runId == runId
+        val initialCursor = if (preserveCursor && sameRun) currentState.activeRunCursor else -1
+        val initialFrameCursor = if (preserveCursor && sameRun) currentState.activeRunFrameCursor else -1
+        val existing = currentState.runs.firstOrNull { it.runId == runId }
         _uiState.update {
             it.copy(
                 selectedRunId = runId,
                 activeRun = existing ?: it.activeRun?.takeIf { r -> r.runId == runId },
                 activeRunEvents = if (it.activeRun?.runId == runId) it.activeRunEvents else emptyList(),
                 activeRunFrames = if (it.activeRun?.runId == runId) it.activeRunFrames else emptyList(),
-                activeRunCursor = -1,
-                activeRunFrameCursor = -1,
-                activeCheckpoints = emptyList(),
+                activeRunCursor = initialCursor,
+                activeRunFrameCursor = initialFrameCursor,
+                activeCheckpoints = if (preserveCursor && sameRun) it.activeCheckpoints else emptyList(),
             )
         }
         val client = api ?: return
         runPollJob = viewModelScope.launch {
-            var cursor = -1
-            var frameCursor = -1
+            var cursor = initialCursor
+            var frameCursor = initialFrameCursor
             var failures = 0
             var usePolling = false
             suspend fun applyPage(page: EventPage) {
@@ -1206,12 +1211,65 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun sendRunMessage(runId: String, text: String) {
+    fun sendRunMessage(
+        runId: String,
+        text: String,
+        mode: String? = null,
+        provider: String? = null,
+        model: String? = null,
+        effort: String? = null,
+    ) {
         val client = api ?: return
-        if (text.isBlank()) return
+        val cleanText = text.trim()
+        if (cleanText.isBlank()) return
+        val currentRun = _uiState.value.activeRun?.takeIf { it.runId == runId }
+            ?: _uiState.value.runs.firstOrNull { it.runId == runId }
+        val wasRunning = currentRun?.isRunning == true
+        val modelChanged = !provider.isNullOrBlank() && !model.isNullOrBlank() && (
+            currentRun?.provider.isNullOrBlank() ||
+                currentRun?.model.isNullOrBlank() ||
+                currentRun?.provider != provider ||
+                currentRun?.model != model
+            )
         viewModelScope.launch {
-            runCatching { client.sendRunMessage(runId, text.trim()) }
-                .onFailure { handleApiError(it) }
+            runCatching {
+                client.sendRunMessage(
+                    runId = runId,
+                    text = cleanText,
+                    mode = if (!wasRunning) mode else null,
+                    provider = if (!wasRunning && modelChanged) provider else null,
+                    model = if (!wasRunning && modelChanged) model else null,
+                    useSelectedModel = !wasRunning && modelChanged,
+                    effort = effort,
+                )
+            }.onSuccess { res ->
+                val obj = res as? JsonObject
+                val redirectedRunId = obj?.get("runId")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val directToCoding = obj?.get("directToCoding")?.jsonPrimitive?.booleanOrNull == true
+                if (directToCoding && redirectedRunId != null && redirectedRunId != runId) {
+                    openRun(redirectedRunId)
+                    refreshAgentWorkspace()
+                    return@onSuccess
+                }
+                if (!wasRunning) {
+                    _uiState.update { state ->
+                        val updatedActive = state.activeRun?.takeIf { it.runId == runId }?.copy(
+                            status = "running",
+                            report = null,
+                        )
+                        state.copy(
+                            selectedRunId = runId,
+                            activeRun = updatedActive ?: state.activeRun,
+                            runs = state.runs.map { r ->
+                                if (r.runId == runId) r.copy(status = "running", report = null) else r
+                            },
+                        )
+                    }
+                    // Immediately reconnect the live stream from the current cursor
+                    // instead of waiting out the idle terminal reconnect delay.
+                    openRun(runId, preserveCursor = true)
+                }
+            }.onFailure { handleApiError(it) }
         }
     }
 

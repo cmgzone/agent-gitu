@@ -108,6 +108,32 @@ class GituApiClientTest {
     }
 
     @Test
+    fun sendRunMessagePostsToExistingRunEndpointWithOptions() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+        val client = GituApiClient(server.url("").toString().trimEnd('/'))
+        client.sendRunMessage(
+            runId = "run-abc-123",
+            text = "Now add dark mode",
+            mode = "agent",
+            provider = "openai",
+            model = "gpt-5",
+            useSelectedModel = true,
+            effort = "medium",
+        )
+        val recorded = server.takeRequest()
+        assertEquals("POST", recorded.method)
+        assertEquals("/api/runs/run-abc-123/message", recorded.path)
+        val body = recorded.body.readUtf8()
+        assertTrue(body.contains("\"text\":\"Now add dark mode\""))
+        assertTrue(body.contains("\"mode\":\"agent\""))
+        assertTrue(body.contains("\"provider\":\"openai\""))
+        assertTrue(body.contains("\"model\":\"gpt-5\""))
+        assertTrue(body.contains("\"useSelectedModel\":true"))
+        assertTrue(body.contains("\"effort\":\"medium\""))
+        assertTrue(body.contains("\"review\":false"))
+    }
+
+    @Test
     fun sendTeamMessageOmitsThreadIdForMainConversation() = runTest {
         server.enqueue(MockResponse().setResponseCode(202).setBody("""{"ok":true,"queued":false}"""))
         val client = GituApiClient(server.url("").toString().trimEnd('/'))

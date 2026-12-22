@@ -94,7 +94,7 @@ export const UI_APPROACH_JS = String.raw`
     var state = approachState(sess);
     if (session.status !== 'running') {
       state.live = false;
-      state.phase = ({ completed: 'Completed', failed: 'Failed', blocked: 'Blocked', waiting_for_model: 'Waiting for model' })[session.status] || 'Run ended';
+      state.phase = ({ completed: 'Completed', failed: 'Failed', blocked: 'Needs you', waiting_for_model: 'Recovering' })[session.status] || 'Run ended';
     }
     renderApproach(sess);
   }

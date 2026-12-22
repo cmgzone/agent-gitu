@@ -722,10 +722,10 @@ export const COWORK_WORKBENCH_JS = String.raw`
   function cwCodingStatusInfo(status, needsAttention) {
     var s = String(status || 'running').toLowerCase();
     if (needsAttention) return { label: 'Needs response', tone: 'warn', active: true };
-    if (s === 'waiting_for_model') return { label: 'Waiting for model', tone: 'warn', active: true };
+    if (s === 'waiting_for_model') return { label: 'Recovering', tone: 'warn', active: true };
     if (s === 'running') return { label: 'Coding live', tone: 'live', active: true };
     if (s === 'failed' || s === 'error') return { label: 'Failed', tone: 'fail', active: false };
-    if (s === 'blocked' || s === 'denied') return { label: 'Blocked', tone: 'warn', active: false };
+    if (s === 'blocked' || s === 'denied') return { label: 'Needs you', tone: 'warn', active: false };
     if (s === 'stopped' || s === 'aborted' || s === 'cancelled') return { label: 'Stopped', tone: 'warn', active: false };
     return { label: 'Done', tone: 'done', active: false };
   }

@@ -51,7 +51,7 @@
 
   function composerTodoStatus(status) {
     if (status === 'in_progress') return { rank: 0, label: 'Working', className: 'active' };
-    if (status === 'blocked') return { rank: 1, label: 'Blocked', className: 'blocked' };
+    if (status === 'blocked') return { rank: 1, label: 'Needs you', className: 'blocked' };
     if (status === 'failed') return { rank: 1, label: 'Needs retry', className: 'failed' };
     if (status === 'done') return { rank: 3, label: 'Done', className: 'done' };
     return { rank: 2, label: 'Pending', className: 'pending' };
@@ -174,7 +174,7 @@
       var retrySeconds = retryAt ? Math.max(0, Math.ceil((Date.parse(retryAt) - now) / 1000)) : 0;
       return {
         state: 'working',
-        label: 'Waiting for model',
+        label: 'Recovering',
         sentence: 'The model is unavailable — retrying automatically' + (retrySeconds ? ' in ' + retrySeconds + 's' : '') + '. Your work is saved.',
         retry: true,
       };
@@ -213,7 +213,7 @@
       var failure = failureSummary(session.error);
       return {
         state: session.status === 'stalled' ? 'waiting' : 'stuck',
-        label: session.status === 'failed' ? 'Failed' : session.status === 'blocked' ? 'Blocked' : 'Paused',
+        label: session.status === 'failed' ? 'Failed' : session.status === 'blocked' ? 'Needs you' : 'Paused',
         sentence: shortText(failure.title + (failure.hint ? ' — ' + failure.hint : ''), 210),
         retry: Boolean(failure.canSwitchModel),
       };
@@ -450,7 +450,8 @@
     if (!stream || !sess) return;
     var key = session && session.error ? String(session.error) : '';
     var existing = stream.querySelector('.run-stop-note');
-    if (!key || session.status === 'running' || session.status === 'waiting_for_model') {
+    if (!key || session.status === 'running' || session.status === 'waiting_for_model' ||
+        (session.status === 'blocked' && /interrupted by an application restart/i.test(key))) {
       if (existing) existing.remove();
       sess.errShownKey = '';
       return;
@@ -470,7 +471,7 @@
     if (isCreditsErr) actions += '<button type="button" class="btn dark" data-stop-topup>Top up credits</button>';
     if (failure.canSwitchModel) actions += '<button type="button" class="btn ' + (isCreditsErr ? 'ghost' : 'dark') + '" data-stop-retry>Switch model &amp; retry</button>';
     actions += '<button type="button" class="btn ghost" data-stop-details>Details</button>';
-    var stopLead = (session.status === 'aborted' || session.status === 'cancelled') ? 'Run stopped' : 'Run paused';
+    var stopLead = (session.status === 'aborted' || session.status === 'cancelled') ? 'Run stopped' : 'Run needs attention';
     div.innerHTML = '<span>' + stopLead + ' — ' + esc(failure.title) + '.</span><span class="run-stop-actions">' + actions + '</span>';
     var topup = div.querySelector('[data-stop-topup]');
     if (topup) topup.onclick = function () { if (typeof openPikRouterTopup === 'function') openPikRouterTopup(); };

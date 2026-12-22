@@ -5143,18 +5143,23 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         }
 
         fun extractReasoningText(events: List<RunEvent>): String {
-            val sb = StringBuilder()
+            val parts = mutableListOf<String>()
             for (ev in events) {
                 val type = ev.typed?.get("type")?.jsonPrimitive?.contentOrNull
                 if (type == "reasoning" || type == "thought_summary") {
-                    val delta = ev.typed["text"]?.jsonPrimitive?.contentOrNull ?: ev.text
-                    if (delta.isNotBlank()) {
-                        if (sb.isNotEmpty()) sb.append("\n")
-                        sb.append(delta)
+                    val raw = ev.typed["text"]?.jsonPrimitive?.contentOrNull ?: ev.text
+                    val cleaned = dev.agentgitu.mobile.ui.screens.sanitizeVisibleReasoning(raw)
+                    if (cleaned.isNotEmpty()) {
+                        val prev = parts.lastOrNull()
+                        if (prev != null && (cleaned == prev || cleaned.startsWith(prev))) {
+                            parts[parts.lastIndex] = cleaned
+                        } else {
+                            parts.add(cleaned)
+                        }
                     }
                 }
             }
-            return sb.toString().takeLast(24_000)
+            return parts.joinToString("\n").takeLast(24_000)
         }
     }
 }

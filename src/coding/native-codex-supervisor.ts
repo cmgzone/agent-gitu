@@ -11,6 +11,7 @@ import type { ProjectGuard } from '../guard/project-guard.js';
 import type { TaskLedger } from '../ledger/task-ledger.js';
 import { LoopDetector } from '../loop/loop-detector.js';
 import { LlmError } from '../llm/llm.js';
+import { sanitizeVisibleReasoning } from '../llm/reasoning-sanitize.js';
 import { reduceEffortOneLevel } from '../llm/output-budget.js';
 import type { NativeRecord, NativeTaskInput } from '../llm/native-task.js';
 import type { MemoryStore } from '../memory/memory-store.js';
@@ -508,7 +509,8 @@ export async function runNativeCodexTask(input: {
       const id = String(params['itemId']);
       const text = (reasoningByItem.get(id) ?? '') + params['delta'];
       reasoningByItem.set(id, text);
-      typed?.({ type: 'reasoning', text });
+      const visible = sanitizeVisibleReasoning(text);
+      if (visible) typed?.({ type: 'reasoning', text: visible });
     }
     if (method === 'item/commandExecution/outputDelta') emit('out      ' + String(params['delta'] ?? ''));
     if (method !== 'item/started' && method !== 'item/completed') return;

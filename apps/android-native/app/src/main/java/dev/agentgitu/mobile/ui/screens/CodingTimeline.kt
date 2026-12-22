@@ -200,6 +200,84 @@ internal fun codingToolActivityHint(summary: String, working: Boolean): String {
     return text.ifEmpty { if (working) "Preparing action" else "Action completed" }
 }
 
+private val ROUTER_REASONING_SIG_RE = Regex("=rt\\d+\\.\\d+\\.")
+private val BASE64_ONLY_RE = Regex("^[A-Za-z0-9+/=._:-]+$")
+private val SOURCE_FILE_EXT_RE = Regex("\\.(?:kt|kts|java|ts|tsx|js|mjs|cjs|jsx|json|md|css|scss|html|xml|yml|yaml|toml|gradle|py|go|rs|sh|ps1|txt|log|png|jpg|svg|apk)$", RegexOption.IGNORE_CASE)
+
+internal fun isOpaqueReasoningToken(rawToken: String): Boolean {
+    val token = rawToken.trim().trim('"', '\'', ',', ';', '(', ')', '[', ']', '{', '}')
+    if (token.length < 28) return false
+    if (token.contains("://")) return false
+    if (ROUTER_REASONING_SIG_RE.containsMatchIn(token)) return true
+    if (token.startsWith("gAAAA") && token.length >= 32) return true
+    if (!BASE64_ONLY_RE.matches(token)) return false
+    if (SOURCE_FILE_EXT_RE.containsMatchIn(token) && !token.contains('+') && !token.contains('=')) return false
+    val hasUpper = token.any { it in 'A'..'Z' }
+    val hasLower = token.any { it in 'a'..'z' }
+    val hasDigit = token.any { it in '0'..'9' }
+    val hasB64Punct = token.any { it == '+' || it == '=' || it == '/' }
+    if (token.length >= 40 && hasUpper && hasLower && hasDigit && hasB64Punct) return true
+    if (token.length >= 64 && hasUpper && hasLower && hasDigit) return true
+    // Base64-wrapped single line chunks (e.g. 64-76 chars ending in '=' or containing '+'/'/')
+    if (token.length >= 32 && (token.endsWith("=") || token.contains('+')) && hasUpper && hasLower && hasDigit) return true
+    return false
+}
+
+/**
+ * Strip encrypted/opaque base64 reasoning signatures (e.g. OpenAI `gAAAA...`,
+ * router `...=rt1.1....` blobs, Anthropic/Gemini thought signatures) so the
+ * mobile reasoning drawer only displays readable human reasoning.
+ */
+internal fun sanitizeVisibleReasoning(raw: String): String {
+    if (raw.isBlank()) return ""
+    // Collapse base64 blocks that were hard-wrapped across consecutive lines.
+    val rawLines = raw.replace("\r\n", "\n").split('\n')
+    val mergedLines = mutableListOf<String>()
+    val pendingB64 = StringBuilder()
+    fun flushB64() {
+        if (pendingB64.isEmpty()) return
+        val joined = pendingB64.toString()
+        pendingB64.setLength(0)
+        if (!isOpaqueReasoningToken(joined)) {
+            mergedLines.add(joined)
+        }
+    }
+    for (line in rawLines) {
+        val trimmed = line.trim()
+        val looksLikeWrappedChunk = trimmed.length >= 12 &&
+            !trimmed.any { it.isWhitespace() } &&
+            BASE64_ONLY_RE.matches(trimmed) &&
+            !trimmed.contains("://") &&
+            !SOURCE_FILE_EXT_RE.containsMatchIn(trimmed) &&
+            trimmed.any { it in 'A'..'Z' } &&
+            trimmed.any { it in 'a'..'z' } &&
+            trimmed.any { it in '0'..'9' }
+        if (looksLikeWrappedChunk) {
+            pendingB64.append(trimmed)
+        } else {
+            flushB64()
+            mergedLines.add(line)
+        }
+    }
+    flushB64()
+
+    val cleanedLines = mutableListOf<String>()
+    for (line in mergedLines) {
+        if (line.isBlank()) {
+            if (cleanedLines.isNotEmpty() && cleanedLines.last().isNotEmpty()) cleanedLines.add("")
+            continue
+        }
+        val tokens = line.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val kept = tokens.filterNot { isOpaqueReasoningToken(it) }
+        if (kept.isNotEmpty()) {
+            cleanedLines.add(kept.joinToString(" "))
+        }
+    }
+    val result = cleanedLines.joinToString("\n").trim()
+    // Drop residual junk if nothing resembling readable prose remains.
+    return if (result.any { it.isLetter() } && result.length >= 2) result else ""
+}
+
 internal fun publicThinkingStatus(text: String): String {
     val description = text.replace(Regex("^think\\s*"), "").replace(Regex("\\s+"), " ").trim()
     if (description.isEmpty() || Regex("[{}\\[\\]]").containsMatchIn(description)) return "Thinking…"
@@ -328,7 +406,8 @@ private val STORY_TAGS = mapOf(
 
 private class CodingTimelineParser(private val run: Run?) {
     private val items = mutableListOf<CodingTimelineItem>()
-    private val reasoning = StringBuilder()
+    private val reasoningDelta = StringBuilder()
+    private var reasoningSnapshot = ""
     private var workingText: String? = null
     private var seq = 0
 
@@ -387,9 +466,17 @@ private class CodingTimelineParser(private val run: Run?) {
             }
         }
         appendReport()
+        val deltaClean = sanitizeVisibleReasoning(reasoningDelta.toString())
+        val snapClean = sanitizeVisibleReasoning(reasoningSnapshot)
+        val visibleReasoning = when {
+            deltaClean.isEmpty() -> snapClean
+            snapClean.isEmpty() -> deltaClean
+            snapClean.length >= deltaClean.length -> snapClean
+            else -> deltaClean
+        }
         return ParsedCodingTimeline(
             items = items.filterNot { it is CodingTimelineItem.Hidden },
-            reasoning = reasoning.toString(),
+            reasoning = visibleReasoning,
             workingText = workingText,
             hasWorkingTool = activeRows().isNotEmpty(),
             toolCount = toolCount,
@@ -429,7 +516,8 @@ private class CodingTimelineParser(private val run: Run?) {
         if (raw.startsWith("live-chat ")) return
         if (raw == "activity preparing-project" || raw == "activity indexing-project" || raw == "activity preparing-model") return
         if (raw == "activity reasoning-reset") {
-            reasoning.setLength(0)
+            reasoningDelta.setLength(0)
+            reasoningSnapshot = ""
             return
         }
         if (raw.startsWith("activity reasoning-delta ")) {
@@ -437,7 +525,7 @@ private class CodingTimelineParser(private val run: Run?) {
                 Json.parseToJsonElement(raw.removePrefix("activity reasoning-delta ")).jsonPrimitive.contentOrNull
             }.getOrNull()
             if (chunk != null) {
-                reasoning.append(chunk)
+                reasoningDelta.append(chunk)
                 trimReasoning()
             }
             return
@@ -587,7 +675,8 @@ private class CodingTimelineParser(private val run: Run?) {
             return
         }
         lastNarration = ""
-        reasoning.setLength(0)
+        reasoningDelta.setLength(0)
+        reasoningSnapshot = ""
         items.add(CodingTimelineItem.User("user_${seq++}", text, formatShortTime(ev.t)))
         workingText = null
     }
@@ -746,9 +835,13 @@ private class CodingTimelineParser(private val run: Run?) {
             "file_changed" -> applyFileChange(typed)
             "policy_denied", "operation_blocked" -> appendPolicy(typed)
             "reasoning" -> {
-                typed.str("text")?.let {
-                    reasoning.append(it)
-                    trimReasoning()
+                typed.str("text")?.let { text ->
+                    // Native reasoning frames carry accumulated turn snapshots, not deltas;
+                    // replace the snapshot instead of quadratically appending duplicates.
+                    val cleaned = sanitizeVisibleReasoning(text)
+                    if (cleaned.isNotEmpty()) {
+                        reasoningSnapshot = cleaned.takeLast(24_000)
+                    }
                 }
             }
             "test_started" -> workingText = "Running tests…"
@@ -982,7 +1075,7 @@ private class CodingTimelineParser(private val run: Run?) {
     }
 
     private fun trimReasoning() {
-        if (reasoning.length > 24_000) reasoning.deleteRange(0, reasoning.length - 24_000)
+        if (reasoningDelta.length > 24_000) reasoningDelta.deleteRange(0, reasoningDelta.length - 24_000)
     }
 
     // ── Report ──────────────────────────────────────────────────────────

@@ -21,10 +21,33 @@ export const ACTIVITY_CSS = String.raw`
 
 /** Both chats follow new deltas unless the user scrolls back to read. */
 export const REASONING_STREAM_JS = String.raw`
+  function isOpaqueReasoningToken(tok) {
+    var t = String(tok || '').trim().replace(/^["',;()[\]{}]+|["',;()[\]{}]+$/g, '');
+    if (t.length < 28 || t.indexOf('://') >= 0) return false;
+    if (/=rt\d+\.\d+\./.test(t)) return true;
+    if (t.indexOf('gAAAA') === 0 && t.length >= 32) return true;
+    if (!/^[A-Za-z0-9+/=._:-]+$/.test(t)) return false;
+    if (/\.(?:kt|kts|java|ts|tsx|js|mjs|cjs|jsx|json|md|css|scss|html|xml|yml|yaml|toml|gradle|py|go|rs|sh|ps1|txt|log)$/i.test(t) && !/[+=]/.test(t)) return false;
+    var mixed = /[A-Z]/.test(t) && /[a-z]/.test(t) && /\d/.test(t);
+    return (t.length >= 40 && mixed && /[+/=]/.test(t)) || (t.length >= 64 && mixed) || (t.length >= 32 && mixed && (t.slice(-1) === '=' || t.indexOf('+') >= 0));
+  }
+  function sanitizeReasoningText(raw) {
+    var s = String(raw || '').replace(/\r\n/g, '\n');
+    if (!s.trim()) return '';
+    var lines = s.split('\n'), outLines = [];
+    for (var i = 0; i < lines.length; i++) {
+      var trimmed = lines[i].trim();
+      if (!trimmed) { outLines.push(''); continue; }
+      var kept = trimmed.split(/\s+/).filter(function (tok) { return !isOpaqueReasoningToken(tok); }).join(' ');
+      if (kept) outLines.push(kept);
+    }
+    var out = outLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    return /[A-Za-z]/.test(out) && out.length >= 2 ? out : '';
+  }
   function renderReasoningStream(el, text) {
     if (!el) return;
     var nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
-    text = String(text || '').slice(-24000);
+    text = sanitizeReasoningText(String(text || '').slice(-24000));
     if (el.textContent !== text) el.textContent = text;
     el.hidden = !text.trim();
     if (nearBottom) el.scrollTop = el.scrollHeight;

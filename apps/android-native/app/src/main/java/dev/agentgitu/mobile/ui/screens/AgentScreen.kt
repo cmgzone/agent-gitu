@@ -735,12 +735,19 @@ fun AgentScreen(
 
                                 if (showReasoning && reasoningText.isNotBlank()) {
                                     StitchCard(modifier = Modifier.fillMaxWidth(), containerColor = s.surfaceContainerLow) {
-                                        Text(
-                                            text = reasoningText,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                            color = s.onSurfaceVariant,
-                                            modifier = Modifier.padding(12.dp),
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 280.dp)
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(12.dp),
+                                        ) {
+                                            Text(
+                                                text = reasoningText,
+                                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                                                color = s.onSurfaceVariant,
+                                            )
+                                        }
                                     }
                                 }
 

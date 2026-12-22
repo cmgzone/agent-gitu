@@ -34,6 +34,7 @@ import {
 import { resolveEmbedder } from '../llm/providers.js';
 import { recoveryBudgetTokens, reduceEffortOneLevel, type EffortLevel } from '../llm/output-budget.js';
 import { isNativeExecutionMode } from '../llm/native-task.js';
+import { isOpaqueReasoningChunk, sanitizeVisibleReasoning } from '../llm/reasoning-sanitize.js';
 import { computeResilientDelay, resilientLlm, sleepWithSignal } from '../llm/resilient.js';
 import { recoveringLlm } from './task-recovery.js';
 import {
@@ -446,8 +447,7 @@ export class Gitu {
    * without limit.
    */
   private publishReasoning(text?: string): void {
-    if (!text) return;
-    const trimmed = text.trim();
+    const trimmed = sanitizeVisibleReasoning(text);
     if (!trimmed || trimmed === this.lastReasoning) return;
     this.lastReasoning = trimmed;
     this.config.onCodingEvent?.({ type: 'reasoning', text: trimmed.length > 4000 ? `…${trimmed.slice(-4000)}` : trimmed });
@@ -1203,7 +1203,9 @@ export class Gitu {
           {
             effort: effortPlan.llmEffort ?? this.config.effort,
             signal: this.abortController.signal,
-            onReasoningDelta: (delta: string) => this.emit(`activity reasoning-delta ${JSON.stringify(delta)}`),
+            onReasoningDelta: (delta: string) => {
+              if (!isOpaqueReasoningChunk(delta)) this.emit(`activity reasoning-delta ${JSON.stringify(delta)}`);
+            },
             onStreamReset: () => this.emit('activity reasoning-reset'),
             onActivity: (activity: LlmActivityEvent) => {
               if (activity.type === 'reasoning') {
@@ -1567,7 +1569,9 @@ export class Gitu {
             resetProse();
             this.emit('activity reasoning-reset');
           },
-          onReasoningDelta: (delta: string) => this.emit(`activity reasoning-delta ${JSON.stringify(delta)}`),
+          onReasoningDelta: (delta: string) => {
+            if (!isOpaqueReasoningChunk(delta)) this.emit(`activity reasoning-delta ${JSON.stringify(delta)}`);
+          },
         });
         const callOnce = async (
           protocolMode: 'native' | 'structured_text' | 'text',

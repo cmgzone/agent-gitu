@@ -268,6 +268,45 @@ class CodingTimelineTest {
     }
 
     @Test
+    fun encryptedBase64ReasoningBlobsAreFilteredOut() {
+        val blob = "LPdZO0ZY2N72hIG1fi05tFZcVHy3nFog/6bLX5Lcnb0jyQsGLpZHgfr2qEU+ZGAtPDoCkr+WVyMIVuSmO1o5tQNNjeXd4P7EFvTI=rt1.1.7JAyKaKIGjUes92omhPQRj0qvBQcXqwJRlkwOiL5A2S77fLPkImcJbakt+RQEl2fSLM5fAYac"
+        val parsed = buildCodingTimeline(
+            run(),
+            listOf(ev("activity reasoning-delta \"$blob\"")),
+            listOf(
+                frame(
+                    1,
+                    buildJsonObject {
+                        put("type", "reasoning")
+                        put("text", blob)
+                    },
+                ),
+            ),
+        )
+        assertEquals("", parsed.reasoning)
+    }
+
+    @Test
+    fun mixedReasoningKeepsEnglishAndDropsEncryptedSignatures() {
+        val blob = "gAAAAABn8vK2xQ9pL7mN4wR6tY1uI3oP5aS8dF0gH2jK4lZ6xC8vB0nM2qW4eR6tY8uI0oP2aS4dF6gH8jK0="
+        val cleaned = sanitizeVisibleReasoning("Checking src/server/ui-home.ts and https://example.com/docs/guide\n$blob")
+        assertEquals("Checking src/server/ui-home.ts and https://example.com/docs/guide", cleaned)
+    }
+
+    @Test
+    fun repeatedReasoningSnapshotFramesDoNotDuplicate() {
+        val parsed = buildCodingTimeline(
+            run(),
+            emptyList(),
+            listOf(
+                frame(1, buildJsonObject { put("type", "reasoning"); put("text", "Checking tests") }),
+                frame(2, buildJsonObject { put("type", "reasoning"); put("text", "Checking tests and fixing layout") }),
+            ),
+        )
+        assertEquals("Checking tests and fixing layout", parsed.reasoning)
+    }
+
+    @Test
     fun unfinishedToolRowsAreSweptWhenTheRunIsOver() {
         val parsed = buildCodingTimeline(
             run(status = "failed"),

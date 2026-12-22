@@ -18,6 +18,7 @@ import type { CoworkSubAgentBridge, CoworkSubAgentRunner, SubAgentChildRunner, S
 import { buildSubAgentEvidenceReport } from './subagents.js';
 import type { SubAgentInstance } from './store.js';
 import { extractLastJsonObject, findXmlCallStart, compactDialectMarkers, requestLlmTurn, LlmError } from '../llm/llm.js';
+import { sanitizeVisibleReasoning } from '../llm/reasoning-sanitize.js';
 import { compactHistory } from '../agent/compaction.js';
 import { estimateTokens, messageTextChars } from '../agent/telemetry.js';
 import { formatLineCounts } from '../tools/diff.js';
@@ -820,7 +821,7 @@ async function agentTurn(input: {
       lastPublicUpdate = text;
       lastRoundUpdate = text;
     }
-    deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: text || lastPublicUpdate || (tool ? lastRoundUpdate : ''), reasoning, tool, toolOk, webUrl, detail, phase, mcpServer, appService });
+    deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: text || lastPublicUpdate || (tool ? lastRoundUpdate : ''), reasoning: sanitizeVisibleReasoning(reasoning), tool, toolOk, webUrl, detail, phase, mcpServer, appService });
   };
   let segmentNumber = 1;
   // A failed route (SSH, relay, upload) is a technical problem, not a user
@@ -1640,7 +1641,7 @@ export async function runMissionSession(input: {
         lastPublicUpdate = visible;
         lastRoundUpdate = visible;
       }
-      deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: visible || lastPublicUpdate || (tool ? lastRoundUpdate : ''), reasoning, tool, toolOk, detail, webUrl, mcpServer, phase, appService });
+      deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: visible || lastPublicUpdate || (tool ? lastRoundUpdate : ''), reasoning: sanitizeVisibleReasoning(reasoning), tool, toolOk, detail, webUrl, mcpServer, phase, appService });
     };
     const includeLocalLink = Boolean(deps.localLink?.hasPairedPeer());
     try {
@@ -1958,14 +1959,15 @@ export function createSubAgentChildRunner(deps: CoworkRunnerDeps): SubAgentChild
             recordToolResult(scope, tool, result, '');
           },
           onProgress: (text, tool, ok, detail, nativeReasoning, args) => {
+            const visibleReasoning = sanitizeVisibleReasoning(nativeReasoning) || undefined;
             if (tool && ok === undefined) {
               deps.subAgents?.recordActivity(instance.id, 'tool', `Using ${tool.replace(/_/g, ' ')}…`);
               onProgress?.({ phase: 'tool', tool, toolParams: args, detail });
             } else if (!tool) {
-              onProgress?.({ phase: nativeReasoning ? 'reasoning' : 'responding', text, reasoning: nativeReasoning });
+              onProgress?.({ phase: visibleReasoning ? 'reasoning' : 'responding', text, reasoning: visibleReasoning });
             }
             const meta = coworkProgressMeta(tool, args ?? {}, ctx);
-            deps.onProgress?.({ agentId: instance.id, agentName: instance.role, text, reasoning: nativeReasoning, tool, toolOk: ok, detail, webUrl: meta.webUrl, mcpServer: meta.mcpServer, appService: meta.appService, phase: tool ? 'working' : nativeReasoning ? 'thinking' : 'responding' });
+            deps.onProgress?.({ agentId: instance.id, agentName: instance.role, text, reasoning: visibleReasoning, tool, toolOk: ok, detail, webUrl: meta.webUrl, mcpServer: meta.mcpServer, appService: meta.appService, phase: tool ? 'working' : visibleReasoning ? 'thinking' : 'responding' });
           },
         });
         reply = native.text;

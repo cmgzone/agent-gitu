@@ -2,19 +2,27 @@ package dev.agentgitu.mobile.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -52,6 +60,8 @@ import dev.agentgitu.mobile.ui.theme.LocalStitchPalette
 import dev.agentgitu.mobile.ui.viewmodel.AppUiState
 import dev.agentgitu.mobile.ui.viewmodel.GituAppViewModel
 import dev.agentgitu.mobile.ui.viewmodel.MainTab
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * Coding Chat modeled directly after Cowork Chat:
@@ -160,13 +170,51 @@ fun AgentScreen(
     }
 
     val listState = rememberLazyListState()
-    LaunchedEffect(activeRun?.runId, parsedTimeline.items.size, reasoningText.length) {
+    var autoFollow by remember(activeRun?.runId) { mutableStateOf(true) }
+    val draggingList by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            Triple(listState.isScrollInProgress, !listState.canScrollForward, draggingList)
+        }
+            .distinctUntilChanged()
+            .collect { (scrolling, atEnd, userDragging) ->
+                // Follow the live stream while the user is at the end. If they drag
+                // up to read earlier steps, never pull them back until they return.
+                if (atEnd) {
+                    autoFollow = true
+                } else if (scrolling && userDragging) {
+                    autoFollow = false
+                }
+            }
+    }
+    val streamSignature = remember(parsedTimeline, reasoningText) {
+        val agentChars = parsedTimeline.items.filterIsInstance<CodingTimelineItem.Agent>().sumOf { it.text.length }
+        val outputChars = parsedTimeline.items.filterIsInstance<CodingTimelineItem.Tools>()
+            .sumOf { group -> group.rows.sumOf { row -> row.output.length + row.diff.size + row.linesAdded + row.linesRemoved } }
+        listOf(
+            parsedTimeline.items.size,
+            agentChars,
+            outputChars,
+            reasoningText.length,
+            parsedTimeline.workingText.orEmpty().length,
+            activeRun?.status?.length ?: 0,
+        )
+    }
+    LaunchedEffect(activeRun?.runId, streamSignature, autoFollow) {
+        if (activeRun == null || !autoFollow) return@LaunchedEffect
         val lastIdx = listState.layoutInfo.totalItemsCount - 1
-        if (lastIdx >= 0 && (parsedTimeline.items.isNotEmpty() || activeRun != null)) {
+        if (lastIdx >= 0 && parsedTimeline.items.isNotEmpty()) {
             val firstVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: 0
             if (lastIdx - firstVisible > 12) listState.scrollToItem(lastIdx) else listState.animateScrollToItem(lastIdx)
         }
     }
+    val statusPulse = rememberInfiniteTransition(label = "codingStatusPulse")
+    val workingDotAlpha by statusPulse.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(750, easing = LinearEasing), RepeatMode.Reverse),
+        label = "workingDotAlpha",
+    )
 
     val pullState = rememberPullToRefreshState()
 
@@ -252,17 +300,17 @@ fun AgentScreen(
                         when (item) {
                             is CodingTimelineItem.Hidden -> Unit
 
-                            is CodingTimelineItem.Tools -> CodingToolGroupRow(item)
+                            is CodingTimelineItem.Tools -> Box(Modifier.fillMaxWidth().animateItem()) { CodingToolGroupRow(item) }
 
-                            is CodingTimelineItem.Meta -> CodingMetaRow(item)
+                            is CodingTimelineItem.Meta -> Box(Modifier.fillMaxWidth().animateItem()) { CodingMetaRow(item) }
 
-                            is CodingTimelineItem.Evidence -> CodingEvidenceRow(item)
+                            is CodingTimelineItem.Evidence -> Box(Modifier.fillMaxWidth().animateItem()) { CodingEvidenceRow(item) }
 
-                            is CodingTimelineItem.Policy -> CodingPolicyRow(item)
+                            is CodingTimelineItem.Policy -> Box(Modifier.fillMaxWidth().animateItem()) { CodingPolicyRow(item) }
 
-                            is CodingTimelineItem.Intake -> CodingIntakeRow(item)
+                            is CodingTimelineItem.Intake -> Box(Modifier.fillMaxWidth().animateItem()) { CodingIntakeRow(item) }
 
-                            is CodingTimelineItem.Agent -> CodingAgentRow(
+                            is CodingTimelineItem.Agent -> Box(Modifier.fillMaxWidth().animateItem()) { CodingAgentRow(
                                 item = item,
                                 coderName = coderName,
                                 modelLabel = activeRun.model?.substringAfterLast('/')?.take(14),
@@ -286,7 +334,7 @@ fun AgentScreen(
                                 },
                                 onOpenRun = { runId -> vm.openRun(runId) },
                                 onCopy = { clipboard.setText(AnnotatedString(it)) },
-                            )
+                            ) }
 
                             is CodingTimelineItem.User -> {
                                 var menuOpen by remember(item.key) { mutableStateOf(false) }
@@ -1126,7 +1174,7 @@ fun AgentScreen(
                                 modifier = Modifier
                                     .size(6.dp)
                                     .clip(CircleShape)
-                                    .background(if (activeRun?.isRunning == true) s.primary else s.success),
+                                    .background(if (activeRun?.isRunning == true) s.primary.copy(alpha = workingDotAlpha) else s.success),
                             )
                             Text(
                                 text = selectedProject?.name ?: activeRun?.project ?: coderName,
@@ -1465,6 +1513,52 @@ fun AgentScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        // Floating "Jump to latest" pill: follows the live stream unless the
+        // user scrolls up to read; tapping returns to the newest activity.
+        AnimatedVisibility(
+            visible = activeRun != null && !autoFollow,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
+            exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .imePadding()
+                .padding(bottom = 96.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = s.surfaceContainerLowest.copy(alpha = 0.96f),
+                border = BorderStroke(1.dp, s.outlineVariant),
+                shadowElevation = 8.dp,
+                modifier = Modifier.stitchPressBounce(pressedScale = 0.94f) { autoFollow = true },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (activeRun?.isRunning == true) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(s.primary.copy(alpha = workingDotAlpha)),
+                        )
+                    }
+                    Text(
+                        text = if (activeRun?.isRunning == true) "Jump to live activity" else "Jump to latest",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = s.onSurface,
+                    )
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = s.onSurface,
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
             }
         }

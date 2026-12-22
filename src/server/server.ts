@@ -14412,6 +14412,74 @@ export class GituServer {
       return;
     }
 
+    // Live mobile run stream (Server-Sent Events). Pushes the same page shape as
+    // the polling endpoint as soon as runtime events arrive, and checks for
+    // state-only changes (status, gates, report) on a calm timer.
+    const mobileStreamMatch = path.match(/^\/api\/mobile\/runs\/([\w-]+)\/stream$/);
+    if (method === 'GET' && mobileStreamMatch) {
+      const session = this.sessions.get(mobileStreamMatch[1]!);
+      if (!session) { this.sendJson(res, 404, { error: 'run not found' }); return; }
+      let after = Math.max(-1, Number(url.searchParams.get('after') ?? '-1'));
+      let framesAfter = Math.max(-1, Math.trunc(Number(url.searchParams.get('framesAfter') ?? '-1')));
+      if (!Number.isFinite(after) || !Number.isFinite(framesAfter)) { this.sendJson(res, 400, { error: 'invalid cursor' }); return; }
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+      });
+      res.write('retry: 1000\n\n');
+      const safeWrite = (data: string): void => {
+        if (res.writableEnded || res.destroyed) return;
+        try { res.write(data); } catch { /* socket already gone */ }
+      };
+      let lastSession = '';
+      let closed = false;
+      let pushTimer: ReturnType<typeof setTimeout> | null = null;
+      const push = (force = false): void => {
+        if (closed) return;
+        const events = session.events.filter(event => event.i > after).slice(0, 500);
+        const cursor = events.at(-1)?.i ?? after;
+        const window = frameWindow(session.nativeFrames, session.nativeFrameTotal ?? session.nativeFrames.length, framesAfter);
+        const view = this.sessionView(session);
+        const sessionJson = JSON.stringify(view);
+        if (!force && events.length === 0 && window.frames.length === 0 && sessionJson === lastSession) return;
+        safeWrite(`event: page\ndata: ${JSON.stringify({
+          session: view,
+          events,
+          cursor,
+          more: session.events.some(event => event.i > cursor),
+          nativeFrames: window.frames,
+          frameCursor: window.frameCursor,
+        })}\n\n`);
+        after = cursor;
+        framesAfter = window.frameCursor;
+        lastSession = sessionJson;
+      };
+      // Coalesce bursts of token events into one page every ~60ms so the phone
+      // gets smooth updates without one HTTP write per token.
+      const schedulePush = (): void => {
+        if (closed || pushTimer) return;
+        pushTimer = setTimeout(() => { pushTimer = null; push(false); }, 60);
+      };
+      session.subscribers.add(schedulePush);
+      const interval = setInterval(() => push(false), 900);
+      const heartbeat = setInterval(() => safeWrite(': hb\n\n'), 15000);
+      const cleanup = (): void => {
+        if (closed) return;
+        closed = true;
+        if (pushTimer) clearTimeout(pushTimer);
+        clearInterval(interval);
+        clearInterval(heartbeat);
+        session.subscribers.delete(schedulePush);
+      };
+      req.on('close', cleanup);
+      res.on('error', cleanup);
+      res.on('close', cleanup);
+      push(true);
+      return;
+    }
+
     if (path === '/api/mobile/files' && (method === 'GET' || method === 'PUT')) {
       try {
         const body = method === 'PUT' ? await this.readBody(req) : {};

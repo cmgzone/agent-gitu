@@ -1,5 +1,17 @@
 package dev.agentgitu.mobile.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,9 +26,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.agentgitu.mobile.ui.components.*
@@ -58,21 +75,29 @@ internal fun CodingAgentRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (item.streaming) {
+                StreamingDots(s.primary)
+            }
         }
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .animateContentSize()
                 .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp))
                 .background(s.surfaceContainerLowest)
-                .border(1.dp, s.outlineVariant, RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp))
+                .border(
+                    width = 1.dp,
+                    color = if (item.streaming) s.primary.copy(alpha = 0.28f) else s.outlineVariant,
+                    shape = RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp),
+                )
                 .padding(horizontal = 13.dp, vertical = 10.dp),
         ) {
             if (item.streaming) {
-                Text(
-                    text = item.text + " ▍",
-                    style = MaterialTheme.typography.bodySmall,
+                StreamingReplyText(
+                    text = item.text,
                     color = s.onSurface,
+                    caretColor = s.primary,
                 )
             } else {
                 RichChatMessageContent(
@@ -132,6 +157,88 @@ internal fun CodingAgentRow(
 }
 
 @Composable
+private fun StreamingDots(color: Color) {
+    val transition = rememberInfiniteTransition(label = "streamDots")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 3f,
+        animationSpec = infiniteRepeatable(tween(950, easing = LinearEasing)),
+        label = "streamDotPhase",
+    )
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (index in 0..2) {
+            val distance = kotlin.math.abs(phase - index)
+            val alpha = (1f - distance.coerceAtMost(1f)) * 0.65f + 0.25f
+            Box(
+                modifier = Modifier
+                    .size(3.dp)
+                    .clip(CircleShape)
+                    .background(color.copy(alpha = alpha)),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StreamingReplyText(text: String, color: Color, caretColor: Color) {
+    val transition = rememberInfiniteTransition(label = "streamCaret")
+    val caretAlpha by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.12f,
+        animationSpec = infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse),
+        label = "streamCaretAlpha",
+    )
+    Text(
+        text = buildAnnotatedString {
+            append(text)
+            withStyle(SpanStyle(color = caretColor.copy(alpha = caretAlpha))) { append(" ▍") }
+        },
+        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp, lineHeight = 20.sp),
+        color = color,
+    )
+}
+
+@Composable
+private fun PulsingStatusDot(color: Color, active: Boolean, size: Dp = 7.dp) {
+    if (active) {
+        val transition = rememberInfiniteTransition(label = "statusDot")
+        val alpha by transition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(650, easing = LinearEasing), RepeatMode.Reverse),
+            label = "statusDotAlpha",
+        )
+        val scale by transition.animateFloat(
+            initialValue = 0.85f,
+            targetValue = 1.15f,
+            animationSpec = infiniteRepeatable(tween(650, easing = LinearEasing), RepeatMode.Reverse),
+            label = "statusDotScale",
+        )
+        Box(
+            modifier = Modifier
+                .size(size)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    this.alpha = alpha
+                }
+                .clip(CircleShape)
+                .background(color),
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(color),
+        )
+    }
+}
+
+@Composable
 internal fun CodingToolGroupRow(item: CodingTimelineItem.Tools) {
     val s = LocalStitchPalette.current
     val working = item.rows.any { it.status == CodingToolStatus.RUNNING }
@@ -150,7 +257,7 @@ internal fun CodingToolGroupRow(item: CodingTimelineItem.Tools) {
         else -> s.success
     }
     val stateLabel = when {
-        working -> if (item.rows.count { it.status == CodingToolStatus.RUNNING } > 1) "${item.rows.count { it.status == CodingToolStatus.RUNNING }} running" else ""
+        working -> if (item.rows.count { it.status == CodingToolStatus.RUNNING } > 1) "${item.rows.count { it.status == CodingToolStatus.RUNNING }} working" else "Working"
         troubled -> "Needs attention"
         else -> "Complete"
     }
@@ -158,6 +265,7 @@ internal fun CodingToolGroupRow(item: CodingTimelineItem.Tools) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .animateContentSize()
             .clip(RoundedCornerShape(16.dp))
             .background(s.surfaceContainerLowest)
             .border(1.dp, s.outlineVariant, RoundedCornerShape(16.dp)),
@@ -170,12 +278,7 @@ internal fun CodingToolGroupRow(item: CodingTimelineItem.Tools) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
+            PulsingStatusDot(color = dotColor, active = working)
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     text = codingToolActivityHint(current?.toolKey.orEmpty(), working),
@@ -217,7 +320,11 @@ internal fun CodingToolGroupRow(item: CodingTimelineItem.Tools) {
                 modifier = Modifier.size(15.dp),
             )
         }
-        if (open) {
+        AnimatedVisibility(
+            visible = open,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
             Column(
                 modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -240,7 +347,7 @@ private fun CodingToolRowCard(row: CodingToolRow) {
         CodingToolStatus.BLOCKED, CodingToolStatus.INTERRUPTED -> s.warning
     }
     val statusLabel = when (row.status) {
-        CodingToolStatus.RUNNING -> "running"
+        CodingToolStatus.RUNNING -> "working"
         CodingToolStatus.OK -> "✓ ok"
         CodingToolStatus.ERROR -> "✕ error"
         CodingToolStatus.DENIED -> "✕ denied"
@@ -252,6 +359,7 @@ private fun CodingToolRowCard(row: CodingToolRow) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .animateContentSize()
             .clip(RoundedCornerShape(12.dp))
             .background(s.surfaceContainerLow)
             .border(1.dp, if (row.status == CodingToolStatus.RUNNING) s.outlineVariant else statusColor.copy(alpha = 0.32f), RoundedCornerShape(12.dp)),
@@ -304,7 +412,11 @@ private fun CodingToolRowCard(row: CodingToolRow) {
                 )
             }
         }
-        if (open && hasBody) {
+        AnimatedVisibility(
+            visible = open && hasBody,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
             Column(
                 modifier = Modifier.padding(start = 9.dp, end = 9.dp, bottom = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),

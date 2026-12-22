@@ -3,6 +3,9 @@ package dev.agentgitu.mobile.data.network
 import android.webkit.CookieManager
 import dev.agentgitu.mobile.data.model.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
@@ -372,6 +375,83 @@ class GituApiClient(
 
     suspend fun runEvents(runId: String, after: Int = -1, framesAfter: Int = -1): EventPage =
         request("/api/mobile/runs/${encodeQuery(runId)}/events?after=$after&framesAfter=$framesAfter")
+
+    /**
+     * Live run stream (Server-Sent Events). The server pushes the same EventPage
+     * shape as [runEvents] when events, frames or run state change. Reconnect
+     * with the last cursors to resume without gaps.
+     */
+    fun streamRunEvents(runId: String, after: Int = -1, framesAfter: Int = -1): Flow<EventPage> = callbackFlow {
+        val request = Request.Builder()
+            .url("$baseUrl/api/mobile/runs/${encodeQuery(runId)}/stream?after=$after&framesAfter=$framesAfter")
+            .header("Origin", baseUrl)
+            .header("Accept", "text/event-stream")
+            .apply {
+                if (accessKey.isNotBlank()) header("Authorization", "Bearer $accessKey")
+                if (cookies.isNotEmpty()) {
+                    header("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
+                }
+            }
+            .get()
+            .build()
+        val call = httpClient.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+            .newCall(request)
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: IOException) {
+                if (!call.isCanceled()) {
+                    close(GituApiException("Could not reach the Gitu server: ${e.message ?: "network error"}"))
+                }
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                response.use { res ->
+                    if (!res.isSuccessful) {
+                        val raw = runCatching { res.body?.string().orEmpty() }.getOrDefault("")
+                        val payload = runCatching { json.decodeFromString<ErrorPayload>(raw) }.getOrNull()
+                        close(
+                            GituApiException(
+                                payload?.error?.takeIf { it.isNotBlank() } ?: "Request failed (${res.code}).",
+                                statusCode = res.code,
+                                code = payload?.code,
+                            ),
+                        )
+                        return
+                    }
+                    val source = res.body?.source() ?: run {
+                        close(GituApiException("Live stream returned no body."))
+                        return
+                    }
+                    val data = StringBuilder()
+                    while (!call.isCanceled()) {
+                        val line = try {
+                            source.readUtf8Line()
+                        } catch (err: IOException) {
+                            if (call.isCanceled()) break
+                            close(GituApiException("Live stream ended: ${err.message ?: "network error"}"))
+                            return
+                        } ?: break
+                        if (line.startsWith(":")) continue
+                        if (line.isEmpty()) {
+                            if (data.isNotEmpty()) {
+                                val page = runCatching { json.decodeFromString<EventPage>(data.toString()) }.getOrNull()
+                                data.clear()
+                                if (page != null) trySend(page)
+                            }
+                            continue
+                        }
+                        if (line.startsWith("data:")) {
+                            if (data.isNotEmpty()) data.append('\n')
+                            data.append(line.removePrefix("data:").trimStart())
+                        }
+                    }
+                    if (!call.isCanceled()) close()
+                }
+            }
+        })
+        awaitClose { call.cancel() }
+    }
 
     suspend fun startRun(
         goal: String,

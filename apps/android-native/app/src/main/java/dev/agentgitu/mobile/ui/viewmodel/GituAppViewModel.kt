@@ -1010,54 +1010,113 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         runPollJob = viewModelScope.launch {
             var cursor = -1
             var frameCursor = -1
+            var failures = 0
+            var usePolling = false
+            suspend fun applyPage(page: EventPage) {
+                val current = _uiState.value
+                val merged = mergeRunEvents(current.activeRunEvents, page.events)
+                val mergedFrames = mergeRunFrames(current.activeRunFrames, page.nativeFrames)
+                cursor = maxOf(cursor, page.cursor)
+                frameCursor = page.frameCursor
+                val session = page.session
+                val hasIncoming = page.events.isNotEmpty() || page.nativeFrames.isNotEmpty()
+                if (hasIncoming || session != current.activeRun || current.offlineMode) {
+                    _uiState.update { state ->
+                        state.copy(
+                            activeRun = session,
+                            activeRunEvents = mergeRunEvents(state.activeRunEvents, page.events),
+                            activeRunFrames = mergeRunFrames(state.activeRunFrames, page.nativeFrames),
+                            activeRunCursor = cursor,
+                            activeRunFrameCursor = frameCursor,
+                            runs = if (state.runs.any { it.runId == session.runId }) {
+                                state.runs.map { if (it.runId == session.runId) session else it }
+                            } else {
+                                listOf(session) + state.runs
+                            },
+                            offlineMode = false,
+                        )
+                    }
+                    store.cacheRunSnapshot(session, merged, mergedFrames)
+                    syncLiveActivityFromRun(session, merged)
+                }
+            }
             while (isActive) {
-                try {
-                    var more = true
-                    var latestSession: Run? = null
-                    var merged = _uiState.value.activeRunEvents
-                    var mergedFrames = _uiState.value.activeRunFrames
-                    while (more && isActive) {
-                        val page = client.runEvents(runId, cursor, frameCursor)
-                        latestSession = page.session
-                        merged = mergeRunEvents(merged, page.events)
-                        mergedFrames = mergeRunFrames(mergedFrames, page.nativeFrames)
-                        cursor = maxOf(cursor, page.cursor)
-                        frameCursor = page.frameCursor
-                        more = page.more
-                    }
-                    if (latestSession != null) {
-                        val session = latestSession
-                        _uiState.update { state ->
-                            state.copy(
-                                activeRun = session,
-                                activeRunEvents = merged,
-                                activeRunFrames = mergedFrames,
-                                activeRunCursor = cursor,
-                                activeRunFrameCursor = frameCursor,
-                                runs = if (state.runs.any { it.runId == session.runId }) {
-                                    state.runs.map { if (it.runId == session.runId) session else it }
-                                } else {
-                                    listOf(session) + state.runs
-                                },
-                                offlineMode = false,
-                            )
+                // Compatibility path for older servers without the live stream.
+                // Polling has its own error handling: a 404 here means the run is
+                // gone, not that the live endpoint is missing.
+                if (usePolling) {
+                    try {
+                        var more = true
+                        while (more && isActive) {
+                            val page = client.runEvents(runId, cursor, frameCursor)
+                            applyPage(page)
+                            more = page.more
                         }
-                        store.cacheRunSnapshot(session, merged, mergedFrames)
-                        syncLiveActivityFromRun(session, merged)
+                        failures = 0
+                        val running = _uiState.value.activeRun?.isRunning == true
+                        delay(if (running) 1_000L else 3_000L)
+                    } catch (err: CancellationException) {
+                        throw err
+                    } catch (err: Exception) {
+                        if (err is GituApiException && (err.code == "APP_LOCKED" || err.statusCode == 401)) {
+                            handleApiError(err)
+                            break
+                        }
+                        if (err is GituApiException && err.statusCode == 404) {
+                            // The run no longer exists. Stop instead of spinning.
+                            handleApiError(GituApiException(err.message ?: "This run no longer exists.", statusCode = 404, code = err.code))
+                            break
+                        }
+                        failures += 1
+                        if (failures >= 2) {
+                            _uiState.update { it.copy(offlineMode = true) }
+                        }
+                        delay(minOf(5_000L, 1_000L * failures))
                     }
-                    val intervalMs = if (_uiState.value.activeRun?.isRunning == true) 1_500L else 5_000L
-                    delay(intervalMs)
+                    continue
+                }
+                try {
+                    var receivedPage = false
+                    client.streamRunEvents(runId, cursor, frameCursor).collect { page ->
+                        receivedPage = true
+                        failures = 0
+                        applyPage(page)
+                    }
+                    // Clean close: reconnect with the last cursors, without a gap.
+                    // If the server closed without sending a page, back off so a
+                    // broken proxy cannot make this a tight loop.
+                    if (receivedPage) {
+                        failures = 0
+                        val running = _uiState.value.activeRun?.isRunning == true
+                        delay(if (running) 500L else 3_000L)
+                    } else {
+                        failures += 1
+                        delay(minOf(5_000L, 1_000L * failures))
+                    }
+                } catch (err: CancellationException) {
+                    throw err
                 } catch (err: Exception) {
                     if (err is GituApiException && err.code == "APP_LOCKED") {
                         handleApiError(err)
                         break
                     }
+                    if (err is GituApiException && err.statusCode == 404) {
+                        // Live stream endpoint missing (older server): poll instead.
+                        usePolling = true
+                        continue
+                    }
+                    if (err is GituApiException && (err.statusCode == 401 || err.statusCode == 403 || err.statusCode == 410)) {
+                        // Session expired or run removed: retrying will not help.
+                        handleApiError(err)
+                        break
+                    }
+                    failures += 1
                     if (err is GituApiException && _uiState.value.activeRun == null) {
                         handleApiError(err)
-                    } else {
+                    } else if (failures >= 2) {
                         _uiState.update { it.copy(offlineMode = true) }
                     }
-                    delay(4_000L)
+                    delay(minOf(5_000L, 1_000L * failures))
                 }
             }
         }

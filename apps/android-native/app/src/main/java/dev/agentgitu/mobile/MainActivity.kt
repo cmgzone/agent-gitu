@@ -42,6 +42,7 @@ import dev.agentgitu.mobile.ui.theme.AgentGituTheme
 import dev.agentgitu.mobile.ui.theme.LocalStitchPalette
 import dev.agentgitu.mobile.ui.viewmodel.GituAppViewModel
 import dev.agentgitu.mobile.ui.viewmodel.MainTab
+import dev.agentgitu.mobile.widget.AgentWidgetUpdater
 
 class MainActivity : ComponentActivity() {
 
@@ -80,6 +81,12 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Fresh teammate status whenever the user comes back to the app.
+        AgentWidgetUpdater.refreshAsync(this)
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         intent.dataString?.let { raw ->
@@ -93,6 +100,7 @@ class MainActivity : ComponentActivity() {
                     targetId = intent.getStringExtra(PushDeepLink.EXTRA_TARGET_ID).orEmpty(),
                     threadId = intent.getStringExtra(PushDeepLink.EXTRA_THREAD_ID),
                     workspaceId = intent.getStringExtra(PushDeepLink.EXTRA_WORKSPACE_ID),
+                    widgetId = intent.getStringExtra(PushDeepLink.EXTRA_WIDGET_ID),
                 ),
             )
         }
@@ -154,6 +162,11 @@ private fun AgentGituRoot(vm: GituAppViewModel) {
             onRefreshPikpamAgents = { vm.refreshPikpamAgents() },
             onConnectPikpamAgent = { inst -> vm.connectToPikpamAgent(inst) },
             onClaimFreeCloud = { name -> vm.claimFreePikpamCloud(name) },
+            onBuyCloud = { planId, name, method, country ->
+                vm.buyPikpamCloud(planId, name, method, country)
+            },
+            onVerifyCloudOrder = { reference -> vm.verifyPikpamCloudOrder(reference) },
+            onClearCheckoutUrl = { vm.clearPikpamCheckoutUrl() },
             onConnectDirect = { url, mode, key, email, pass, usePikpam ->
                 vm.connect(url, mode, key, email, pass, usePikpam)
             },

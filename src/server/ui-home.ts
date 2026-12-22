@@ -459,13 +459,55 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
     if(picker){picker.querySelector('span').textContent=name;picker.setAttribute('aria-label','Project '+name);}
     return name;
   }
-  function homeRunStatus(run) {
+  function homeElapsedText(ms) {
+    var sec=Math.max(0,Math.floor((Number(ms)||0)/1000)),m=Math.floor(sec/60),s=sec%60;
+    if(m>=60){var h=Math.floor(m/60),rm=m%60;return h+'h'+(rm?' '+rm+'m':'');}
+    return m>0?m+'m '+s+'s':s+'s';
+  }
+  function homeThreadStartedMs(run) {
+    var raw=run&&(run.workingSince||run.startedAt),started=raw?Date.parse(raw):NaN;
+    return Number.isFinite(started)?started:null;
+  }
+  function homeThreadState(run,nowMs) {
+    run=run||{};
     var waiting=typeof waitingFor==='function'?waitingFor(run):(run.pendingQuestions?'your answer':null);
-    if(waiting)return {kind:'attention',label:'Needs '+waiting};
-    if(['blocked','review'].includes(run.status))return {kind:'attention',label:run.status==='review'?'Needs review':'Blocked'};
-    if(run.status==='failed')return {kind:'failed',label:'Failed'};
-    if(['running','waiting_for_model'].includes(run.status))return {kind:'running',label:run.status==='waiting_for_model'?'Retrying model':'Running'};
-    return {kind:'idle',label:run.status==='completed'?'Completed':run.status==='aborted'?'Stopped':run.status==='stalled'?'Paused':run.status||'Saved'};
+    if(waiting)return {kind:'attention',label:'Needs you',live:false,title:'Waiting for you — '+waiting};
+    if(run.status==='running'){
+      var started=homeThreadStartedMs(run);
+      if(started)return {kind:'running',label:'Working for '+homeElapsedText((typeof nowMs==='number'?nowMs:Date.now())-started),live:true,startedAt:started,title:'Working'};
+      return {kind:'running',label:'Working',live:false,title:'Working'};
+    }
+    if(run.pausedForDiscussion)return {kind:'attention',label:'Needs you',live:false,title:'Waiting for your reply'};
+    if(run.status==='waiting_for_model')return {kind:'running',label:'Recovering',live:false,title:'Recovering the model connection'};
+    if(run.status==='completed')return {kind:'idle',label:'Settled',live:false,title:'Settled'};
+    if(run.status==='failed')return {kind:'failed',label:'Failed',live:false,title:'Failed'};
+    if(run.status==='aborted'||run.status==='cancelled')return {kind:'idle',label:'Stopped',live:false,title:'Stopped by you'};
+    if(run.status==='blocked'&&/interrupted by an application restart/i.test(String(run.error||'')))return {kind:'attention',label:'Needs you',live:false,title:'The app restarted and paused this task — send a message to continue'};
+    if(['blocked','review'].includes(run.status))return {kind:'attention',label:run.status==='review'?'Needs review':'Needs you',live:false,title:run.status==='review'?'Needs review':'Needs you'};
+    if(run.status==='stalled')return {kind:'attention',label:'Paused',live:false,title:'Paused'};
+    return {kind:'idle',label:run.status==='aborted'?'Stopped':'Settled',live:false,title:run.status||'Settled'};
+  }
+  function homeRunStatus(run) {
+    var state=homeThreadState(run);
+    return {kind:state.kind,label:state.label};
+  }
+  function homeSessionStateHtml(run,className) {
+    var state=homeThreadState(run);
+    var attrs=' data-session-state="'+esc(state.kind)+'"'+(state.live?' data-session-live="1" data-session-started="'+esc(String(state.startedAt))+'"':'');
+    return '<span class="'+(className||'home-session-state')+'"'+attrs+' title="'+esc(state.title||state.label)+'" aria-label="'+esc(state.label)+'">'+esc(state.label)+'</span>';
+  }
+  function homeStartSessionTicker() {
+    if(typeof window==='undefined'||typeof document==='undefined'||window.__gituThreadTicker)return;
+    window.__gituThreadTicker=setInterval(function(){
+      if(document.hidden)return;
+      var nodes=document.querySelectorAll('[data-session-live="1"][data-session-started]');
+      for(var i=0;i<nodes.length;i++){
+        var started=Number(nodes[i].getAttribute('data-session-started'))||0;
+        if(!started)continue;
+        var label='Working for '+homeElapsedText(Date.now()-started);
+        if(nodes[i].textContent!==label){nodes[i].textContent=label;nodes[i].setAttribute('aria-label',label);}
+      }
+    },1000);
   }
   function homeProjectStatus(sessions) {
     var counts={attention:0,failed:0,running:0};sessions.forEach(function(run){var kind=homeRunStatus(run).kind;if(kind!=='idle')counts[kind]++;});
@@ -480,6 +522,7 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
   function homeRenderSidebarSessions(sessions) {
     var target=$('homeSessionList'),count=$('homeSessionCount');
     if(!target)return;
+    homeStartSessionTicker();
     var q=String(S.homeSidebarFilter||'').trim().toLowerCase();
     var runs=(sessions||[]).filter(function(run){
       if(q&&String((run&&run.goal)||'').toLowerCase().indexOf(q)<0&&String((run&&run.project)||'').toLowerCase().indexOf(q)<0&&String((run&&run.projectPath)||'').toLowerCase().indexOf(q)<0)return false;
@@ -531,8 +574,8 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
       }
       var recovery=entry.depth>0?' is-recovery':'';
       var projName=run.projectPath?homeProjectName(run.projectPath,run.project):(run.project||'');
-      var when=status.kind!=='idle'?status.label:homeRelativeTime(homeSessionStamp(run));
-      var metaHtml=entry.depth===0&&(projName||when)?'<span class="home-session-meta">'+(projName?'<span class="home-session-meta-proj">'+esc(projName)+'</span>':'')+(projName&&when?'<span class="home-session-meta-sep" aria-hidden="true">·</span>':'')+(when?'<span class="home-session-meta-state '+status.kind+'">'+esc(when)+'</span>':'')+'</span>':'';
+      var stateHtml=status.kind!=='idle'?homeSessionStateHtml(run,'home-session-meta-state '+status.kind):(homeRelativeTime(homeSessionStamp(run))?'<span class="home-session-meta-state idle">'+esc(homeRelativeTime(homeSessionStamp(run)))+'</span>':'');
+      var metaHtml=entry.depth===0&&(projName||stateHtml)?'<span class="home-session-meta">'+(projName?'<span class="home-session-meta-proj">'+esc(projName)+'</span>':'')+(projName&&stateHtml?'<span class="home-session-meta-sep" aria-hidden="true">·</span>':'')+stateHtml+'</span>':'';
       parts.push('<div class="home-session-item'+recovery+'"><button type="button" class="home-session-row'+recovery+(S.active===run.runId?' is-active':'')+'" data-home-session="'+esc(run.runId)+'" aria-current="'+(S.active===run.runId)+'" title="'+esc(run.goal||'Untitled task')+' · '+esc(status.label)+'"><span class="home-chat-dot '+status.kind+'" aria-hidden="true"></span><span class="home-session-copy"><span class="home-session-label">'+esc(label)+'</span>'+metaHtml+'</span></button><button type="button" class="home-session-del" data-home-del-run="'+esc(run.runId)+'" aria-label="Delete session '+esc(label)+'" title="Delete session">&times;</button></div>');
     });
     var html=parts.length?parts.join(''):'<p class="home-session-empty">'+(q?'No matching sessions.':'No sessions yet. Start a task to see your history here.')+'</p>';
@@ -784,6 +827,7 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
     if($('homeRailScheduled'))$('homeRailScheduled').onclick=function(){if($('homeScheduledBtn'))$('homeScheduledBtn').click();};
     if($('homeRailSettings'))$('homeRailSettings').onclick=function(){if($('homeSettings'))$('homeSettings').click();};
     $('homeNavBackdrop').onclick=function(){homeSetNavigation(false,isHomeCanvas);};
+    homeStartSessionTicker();
     root.addEventListener('keydown',function(event){if(root.dataset.navOpen==='true'&&event.key==='Escape'){event.preventDefault();homeSetNavigation(false,isHomeCanvas);if(menu&&menu.offsetParent)menu.focus();}});
     var codeToolsBtn=$('codeToolsBtn'),codeToolsMenu=$('codeToolsMenu');
     if(codeToolsBtn&&codeToolsMenu){

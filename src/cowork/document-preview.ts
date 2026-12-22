@@ -243,6 +243,13 @@ function textHtml(filePath: string): string {
   return `<pre>${esc(readFileSync(filePath, 'utf8'))}</pre>`;
 }
 
+/** HTML artifacts run in a sandboxed, opaque-origin frame: they get their own
+ *  document and scripts without touching the authenticated host UI. */
+function htmlFrameHtml(artifact: CoworkArtifact, artifactUrl?: string): string {
+  const base = artifactUrl || `/api/cowork/artifacts/${encodeURIComponent(artifact.id)}`;
+  return `<div class="html-frame"><iframe title="${esc(artifact.name)}" src="${esc(base)}/html" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer"></iframe></div>`;
+}
+
 // Only generated Markdown markup is trusted. Raw HTML stays visible as text,
 // images never fetch resources, and links can only navigate to web URLs.
 const markdown = new Marked({
@@ -313,10 +320,14 @@ export function coworkDocumentPreview(filePath: string, artifact: CoworkArtifact
   if (ext === '.pdf' || /^application\/pdf\b/i.test(mime)) return pdfPreviewHtml(artifact, options.theme, options.embedded, options.artifactUrl);
   let body: string;
   let inlineImage = false;
+  let htmlFrame = false;
   try {
     if (ext === '.svg' || mime === 'image/svg+xml') {
       body = svgHtml(filePath, artifact);
       inlineImage = true;
+    } else if (ext === '.html' || ext === '.htm' || mime === 'text/html' || mime === 'application/xhtml+xml') {
+      body = htmlFrameHtml(artifact, options.artifactUrl);
+      htmlFrame = true;
     } else if (ext === '.docx') {
       body = docxHtml(filePath);
       inlineImage = true;
@@ -333,7 +344,11 @@ export function coworkDocumentPreview(filePath: string, artifact: CoworkArtifact
     // A damaged or truncated file must still produce a usable page.
     body = unsupportedHtml(artifact, 'This file could not be parsed for a preview.');
   }
-  const csp = inlineImage ? "default-src 'none'; img-src data:; style-src 'unsafe-inline'" : "default-src 'none'; style-src 'unsafe-inline'";
+  const csp = inlineImage
+    ? "default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+    : htmlFrame
+      ? "default-src 'none'; frame-src 'self'; style-src 'unsafe-inline'"
+      : "default-src 'none'; style-src 'unsafe-inline'";
   const theme = options.theme === 'light' ? 'light' : 'dark';
   return `<!doctype html><html data-theme="${theme}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp}"><title>${esc(artifact.name)}</title><style>
 :root{color-scheme:dark;--bg:#1b1b1b;--text:#e8e8e8;--panel:#161616;--border:#414141;--muted:#a3a3a3;--accent:#b6aaff}
@@ -347,6 +362,6 @@ code{font: .9em/1.6 ui-monospace,Consolas,monospace;background:var(--panel);bord
 blockquote{margin:1em 0;border-left:3px solid var(--border);padding:0 1em;color:var(--muted)}hr{border:0;border-top:1px solid var(--border);margin:1.8em 0}
 .table-wrap{overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:10px;margin:1em 0}table{border-collapse:collapse;min-width:100%}td,th{border:1px solid var(--border);padding:8px 12px;white-space:pre-wrap;text-align:left}th{font-weight:650}
 .slide{aspect-ratio:16/9;overflow:auto;background:#f7f5ef;color:#18202c;border-radius:12px;padding:6% 7%;margin:0 0 24px;box-shadow:0 12px 36px #0008}.slide p{font-size:clamp(15px,2vw,24px)}.slide-no{color:#64748b;font-size:12px}
-.image{display:flex;justify-content:center;background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:18px}.image img{max-width:100%;max-height:72vh}.placeholder{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:22px}.btn{display:inline-block;text-decoration:none;background:var(--accent);color:var(--bg);border-radius:8px;padding:9px 14px;font-weight:650}.empty{color:var(--muted)}
+.image{display:flex;justify-content:center;background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:18px}.image img{max-width:100%;max-height:72vh}.html-frame iframe{display:block;width:100%;height:70vh;min-height:420px;border:1px solid var(--border);border-radius:12px;background:#fff}.placeholder{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:22px}.btn{display:inline-block;text-decoration:none;background:var(--accent);color:var(--bg);border-radius:8px;padding:9px 14px;font-weight:650}.empty{color:var(--muted)}
 </style></head><body>${options.embedded ? '' : `<header>${esc(artifact.name)}</header>`}<main>${body}</main></body></html>`;
 }

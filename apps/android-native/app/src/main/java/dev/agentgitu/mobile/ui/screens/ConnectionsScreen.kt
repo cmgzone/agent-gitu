@@ -226,7 +226,10 @@ fun ConnectionsScreen(
             ) {
                 when (tab) {
                     ConnectionsTab.CONNECTED -> {
-                        val assigned = state.connectedApps.accounts + state.connectedApps.mail.accounts
+                        // The server's account hub already includes mailboxes, and the
+                        // mail state reports them again for the mailbox section. Merge
+                        // by id so Compose never sees a duplicate lazy-list key.
+                        val assigned = (state.connectedApps.accounts + state.connectedApps.mail.accounts).distinctBy { it.id }
                         if (assigned.isEmpty()) {
                             item(key = "empty_connected") {
                                 StitchCard(modifier = Modifier.fillMaxWidth().animateItem()) {
@@ -277,7 +280,7 @@ fun ConnectionsScreen(
                             }
                         }
 
-                        val available = state.connectedApps.availableAccounts + state.connectedApps.mail.available
+                        val available = (state.connectedApps.availableAccounts + state.connectedApps.mail.available).distinctBy { it.id }
                         if (available.isNotEmpty() && effectiveAgentId.isNotBlank()) {
                             item(key = "avail_hdr") {
                                 Text("Available workspace accounts", style = MaterialTheme.typography.labelMedium, color = s.onSurfaceVariant)

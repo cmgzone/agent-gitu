@@ -41,6 +41,7 @@ import { MailConnections } from '../connections/mail.js';
 import { InboxArrivalJournal, MailInboxMonitor, type InboxArrival } from '../connections/mail-inbox-monitor.js';
 import { ConnectionsHub, MAIL_SERVICE_SLUG, isNativeMailRead } from '../connections/provider.js';
 import { COMPANION_DIR, companionAsset } from './mobile-companion.js';
+import { frameWindow } from './mobile-frames.js';
 import os from 'node:os';
 import { appendFileSync, copyFileSync, cpSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import nodePath from 'node:path';
@@ -131,7 +132,7 @@ import { acquireTaskLock } from '../ledger/task-lock.js';
 import { gitExec, isGitRepo } from '../git/git.js';
 import type { LlmClient, LlmMessage, LlmUsage } from '../llm/llm.js';
 import { LlmError, UsageTrackingClient, extractLastJsonObject } from '../llm/llm.js';
-import { CoworkStore, MAX_ARTIFACT_BYTES, type CoworkBudgetData, type CoworkConversation, type CoworkMessage, type CoworkAgent, type CoworkWidgetKind, type CoworkMission, type CoworkRequest, type SubAgentInstance } from '../cowork/store.js';
+import { CoworkStore, MAX_ARTIFACT_BYTES, type CoworkBudgetData, type CoworkConversation, type CoworkMessage, type CoworkAgent, type CoworkWidget, type CoworkWidgetKind, type CoworkMission, type CoworkRequest, type SubAgentInstance } from '../cowork/store.js';
 import { CoworkMemory } from '../cowork/memory.js';
 import { DEFAULT_SPACE_ID } from '../cowork/spaces.js';
 import { agentProfileInstructions, type AgentPersonality, type AgentRole } from '../cowork/profile-config.js';
@@ -307,6 +308,8 @@ export interface RunSessionView {
   status: 'running' | 'waiting_for_model' | 'stalled' | 'completed' | 'blocked' | 'failed' | 'aborted' | 'cancelled';
   modelRecovery?: { attempt: number; nextRetryAt: string };
   startedAt: string;
+  /** When the current working period began (reset on continuation/recovery). */
+  workingSince?: string;
   finishedAt?: string;
   taskId?: string;
   currentExecutionId?: string;
@@ -333,6 +336,8 @@ export interface RunSessionView {
   pendingConnection?: PendingConnection;
   report?: CompletionReport;
   error?: string;
+  /** The turn answered a question and paused the task, instead of failing it. */
+  pausedForDiscussion?: boolean;
   usage?: SessionUsage & { costUsd?: number };
   files: SessionFileView[];
 }
@@ -394,7 +399,11 @@ interface RunSession {
   goal: string;
   status: 'running' | 'waiting_for_model' | 'stalled' | 'completed' | 'blocked' | 'failed' | 'aborted' | 'cancelled';
   modelRecovery?: { attempt: number; nextRetryAt: string };
+  /** How many times a live run was automatically resumed after an app restart without finishing. */
+  restartRecoveries?: number;
   startedAt: string;
+  /** When the current working period began (reset on continuation/recovery). */
+  workingSince?: string;
   finishedAt?: string;
   taskId?: string;
   currentExecutionId?: string;
@@ -433,6 +442,12 @@ interface RunSession {
    * its own.
    */
   nativeFrames: NativeEventFrame[];
+  /**
+   * Total frames ever published for this session, including ones the bounded
+   * buffer already dropped. Native pollers use it as a stable cursor: the
+   * buffer's array index shifts when it trims, this count never goes backwards.
+   */
+  nativeFrameTotal?: number;
   subscribers: Set<(ev: StreamFrame) => void>;
   /** Views of the runtime's pending gates, kept for `sessionView()` only. The
    *  runtime holds the requests; nothing here can answer one. */
@@ -448,6 +463,8 @@ interface RunSession {
   lsp?: LspManager;
   report?: CompletionReport;
   error?: string;
+  /** The turn answered a question and paused the task, instead of failing it. */
+  pausedForDiscussion?: boolean;
   usage?: SessionUsage;
   files: StoredSessionFile[];
   /** Messages sent with delivery:'queue' while a run was active; delivered as a continuation when the run completes. */
@@ -655,6 +672,7 @@ export class GituServer {
   private server?: http.Server;
   private readonly sessions = new Map<string, RunSession>();
   private readonly modelRecoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly restartResumeTimers = new Set<ReturnType<typeof setTimeout>>();
   private stopping = false;
   private readonly connections = new ConnectionRegistry();
   private readonly workspaceGit = new WorkspaceGitBridge();
@@ -1625,6 +1643,7 @@ export class GituServer {
       failureClass: s.failureClass,
       usage: s.usage,
       modelRecovery: s.modelRecovery,
+      restartRecoveries: s.restartRecoveries,
     });
     if (s.coworkTask) {
       const signature = JSON.stringify([s.status, s.goal, s.approvals.size, Boolean(s.planReview), Boolean(s.questions)]);
@@ -1883,6 +1902,7 @@ export class GituServer {
   private async restoreSessions(startupRoots?: Map<string, string | undefined>): Promise<void> {
     const roots = startupRoots ?? new Map<string, string | undefined>([[this.config.cwd, this.projectRoot()]]);
     const summaries = this.db().listSessions();
+    const toResume: RunSession[] = [];
     for (let index = 0; index < summaries.length; index += 1) {
       const summary = summaries[index]!;
       const entry = {
@@ -1901,8 +1921,18 @@ export class GituServer {
       // A user-aborted run is terminal. Do not relabel it as an application
       // restart interruption when the registry is loaded again.
       const recoverable = status === 'waiting_for_model' && Boolean(entry.modelRecovery);
-      const interrupted = !recoverable && status !== 'completed' && status !== 'blocked' && status !== 'stalled' && status !== 'failed' && status !== 'aborted';
-      if (interrupted) status = 'blocked';
+      const terminalStored = status === 'completed' || status === 'blocked' || status === 'stalled' || status === 'failed' || status === 'aborted' || status === 'cancelled';
+      const interrupted = !recoverable && !terminalStored;
+      // Runs that were live when the app restarted resume by themselves. Give
+      // up after a few attempts so a crash loop cannot keep restarting the same work.
+      const MAX_RESTART_RESUMES = 3;
+      // Only a run that was live (status 'running') resumes by itself. Teammate
+      // coding tasks run through the Cowork delegation runtime, so they keep
+      // their existing pause-and-ask recovery instead of direct auto-resume.
+      const wasRunning = status === 'running';
+      const autoResume = wasRunning && !entry.coworkTask && (entry.restartRecoveries ?? 0) < MAX_RESTART_RESUMES;
+      const restartRecoveries = autoResume ? (entry.restartRecoveries ?? 0) + 1 : entry.restartRecoveries;
+      if (interrupted) status = autoResume ? 'running' : 'blocked';
       let mode = entry.mode;
       let report = entry.report;
       let finishedAt = entry.finishedAt;
@@ -1925,7 +1955,7 @@ export class GituServer {
         goal: entry.goal,
         status,
         startedAt: entry.startedAt,
-        finishedAt: recoverable ? undefined : finishedAt,
+        finishedAt: recoverable || autoResume ? undefined : finishedAt,
         taskId: entry.taskId,
         project: entry.project,
         projectPath: entry.projectPath,
@@ -1943,9 +1973,17 @@ export class GituServer {
         activeProvider: entry.activeProvider ?? entry.provider,
         activeModel: entry.activeModel ?? entry.model,
         report,
-        error: interrupted ? 'Agent Gitu was interrupted by an application restart. Send a message to resume it.' : pausedForDiscussion ? undefined : entry.error,
+        error: autoResume
+          ? undefined
+          : interrupted
+            ? wasRunning && !entry.coworkTask
+              ? 'Agent Gitu was interrupted by an application restart several times. Send a message to resume it.'
+              : 'Agent Gitu was interrupted by an application restart. Send a message to resume it.'
+            : pausedForDiscussion ? undefined : entry.error,
+        pausedForDiscussion,
         usage: entry.usage,
         modelRecovery: recoverable ? entry.modelRecovery : undefined,
+        restartRecoveries,
         files: entry.files,
         // Restored rows keep their typed companion when they had one; the store
         // returns the payload untyped, so narrow it here against the shape the
@@ -1966,10 +2004,18 @@ export class GituServer {
         approvals: new Map(),
       };
       this.sessions.set(entry.runId, session);
-      if (interrupted) this.pushEvent(session, 'application restarted — run paused; send a message to resume');
+      if (autoResume) {
+        // Persist the attempt before the timer fires; a second crash during
+        // startup must still count toward the retry limit.
+        this.persistSession(session);
+        toResume.push(session);
+      }
+      if (autoResume) this.pushEvent(session, 'application restarted — resuming this run automatically');
+      else if (interrupted) this.pushEvent(session, 'application restarted — run paused; send a message to resume');
       if (recoverable) this.scheduleModelRecovery(session);
       if (index % 8 === 7) await new Promise<void>((resolve) => setImmediate(resolve));
     }
+    this.scheduleInterruptedResumes(toResume);
   }
 
   async stop(): Promise<void> {
@@ -1999,6 +2045,8 @@ export class GituServer {
     // Keep durable recovery dates while cancelling timers owned by this process.
     for (const timer of this.modelRecoveryTimers.values()) clearTimeout(timer);
     this.modelRecoveryTimers.clear();
+    for (const timer of this.restartResumeTimers) clearTimeout(timer);
+    this.restartResumeTimers.clear();
     for (const session of this.sessions.values()) {
       const recovery = session.modelRecovery;
       this.detachRun(session, 'Application stopping.');
@@ -2365,7 +2413,7 @@ export class GituServer {
           body,
         });
       }
-      const message = store.messages(conversationId).filter(item => item.role === 'agent').at(-1);
+      const message = store.messages(conversationId).filter(item => item.role === 'agent' && item.via !== 'voice').at(-1);
       if (message) {
         const agent = message.agentId ? store.getAgent(message.agentId) : undefined;
         const conv = store.getConversation(conversationId);
@@ -2443,6 +2491,8 @@ export class GituServer {
     this.sessions.clear();
     for (const timer of this.modelRecoveryTimers.values()) clearTimeout(timer);
     this.modelRecoveryTimers.clear();
+    for (const timer of this.restartResumeTimers) clearTimeout(timer);
+    this.restartResumeTimers.clear();
     // Reload the new space: history, chat integrations and learning jobs.
     await this.restoreSessions();
     for (const conv of this.cowork().listConversations()) this.startCoworkPoller(conv);
@@ -2507,9 +2557,12 @@ export class GituServer {
     // existing rows, so a live client never renders a second copy of a message.
     const changes = store.messageChanges(conversationId, after, sinceChange, threadId);
     const subAgents = this.subAgents().tree({ conversationId, threadId });
+    // Voice-originated requests remain in conversation context for the agent,
+    // but normal chat surfaces only show work results and the phone-call card.
+    const visibleMessage = (message: CoworkMessage): boolean => message.via !== 'voice';
     return {
-      messages: store.messages(conversationId, after, threadId),
-      messageUpdates: changes.updates,
+      messages: store.messages(conversationId, after, threadId).filter(visibleMessage),
+      messageUpdates: changes.updates.filter(visibleMessage),
       removedMessageIds: changes.removed,
       messageChangeSeq: changes.changeSeq,
       threadId,
@@ -6843,7 +6896,7 @@ export class GituServer {
     threadId?: string,
     meta?: { id?: string; referencedMessageIds?: string[]; mentionedAgentIds?: string[]; widgetRequest?: CoworkMessage['widgetRequest']; delivery?: CoworkDelivery },
   ): { ok: boolean; queued?: boolean; steered?: boolean; answering?: boolean; error?: string; message?: CoworkMessage } {
-    if(via==='web'||via==='telegram'||via==='discord')this.codingReviewContext.delete(conversationId);
+    if(via==='web'||via==='telegram'||via==='discord'||via==='voice')this.codingReviewContext.delete(conversationId);
     const store = this.cowork();
     const conv = store.getConversation(conversationId);
     if (!conv) return { ok: false, error: 'conversation not found' };
@@ -6920,7 +6973,7 @@ export class GituServer {
           llm: this.coworkTrackedLlm(agent, conversation.id), userContext: this.coworkUserContext(), memory: this.coworkMemoryFor(agent), appContext: awareness.context, signal: AbortSignal.timeout(30_000),
         }));
         if (!store.getConversation(conversation.id) || !store.getMessage(conversation.id, trigger.id)) return;
-        store.appendMessage(conversation.id, { role: 'agent', agentId: agent.id, agentName: agent.name, text, via: 'web', threadId: trigger.threadId, delivery: 'question', referencedMessageIds: [trigger.id] });
+        store.appendMessage(conversation.id, { role: 'agent', agentId: agent.id, agentName: agent.name, text, via: trigger.via === 'voice' ? 'voice' : 'web', threadId: trigger.threadId, delivery: 'question', referencedMessageIds: [trigger.id] });
         store.setMessageStatus(conversation.id, trigger.id, 'sent');
       } catch {
         if (store.getMessage(conversation.id, trigger.id)) store.setMessageStatus(conversation.id, trigger.id, 'failed');
@@ -8025,6 +8078,89 @@ export class GituServer {
     return false;
   }
 
+  /** Live per-agent presence shared by the Cowork roster API and the Android home-screen widget. */
+  private coworkAgentPresence(agents: CoworkAgent[]): {
+    busyAgentIds: string[];
+    waitingAgentIds: string[];
+    waitingRequests: Record<string, { title: string; kind: string; conversationId: string }>;
+    agentActivities: Record<string, {
+      phase?: string;
+      tool?: string;
+      text?: string;
+      detail?: string;
+      webUrl?: string;
+      mcpServer?: string;
+      appService?: string;
+      toolOk?: boolean;
+      waiting?: boolean;
+    }>;
+  } {
+    const store = this.cowork();
+    const busyAgentSet = new Set<string>();
+    const waitingAgentSet = new Set<string>();
+    const waitingRequests: Record<string, { title: string; kind: string; conversationId: string }> = {};
+    const agentActivities: Record<string, {
+      phase?: string;
+      tool?: string;
+      text?: string;
+      detail?: string;
+      webUrl?: string;
+      mcpServer?: string;
+      appService?: string;
+      toolOk?: boolean;
+      waiting?: boolean;
+    }> = {};
+    const agentIdByName = new Map(agents.map((a) => [a.name, a.id]));
+    for (const [convId, run] of this.coworkRuns) {
+      if (!run?.busy) continue;
+      const progresses = Object.values(run.progresses ?? {});
+      if (progresses.length > 0) {
+        for (const p of progresses) {
+          if (p.agentId) {
+            busyAgentSet.add(p.agentId);
+            const hasReplyText = Boolean(p.text && !/^(?:Working(?:\u2026|\.\.\.)$)/.test(p.text.trim()));
+            agentActivities[p.agentId] = {
+              phase: p.tool ? 'working' : hasReplyText ? 'responding' : p.phase,
+              ...(p.tool ? { tool: p.tool } : {}),
+              ...(p.detail ? { detail: p.detail } : {}),
+              ...(p.webUrl ? { webUrl: p.webUrl } : {}),
+              ...(p.mcpServer ? { mcpServer: p.mcpServer } : {}),
+              ...(p.appService ? { appService: p.appService } : {}),
+              ...(typeof p.toolOk === 'boolean' ? { toolOk: p.toolOk } : {}),
+              ...(hasReplyText ? { text: 'Responding…' } : p.text ? { text: p.text } : {}),
+            };
+          }
+        }
+      } else if (run.working) {
+        const byName = agentIdByName.get(run.working);
+        if (byName) {
+          busyAgentSet.add(byName);
+          agentActivities[byName] = { phase: 'thinking', text: 'Thinking…' };
+        }
+      } else {
+        const conv = store.getConversation(convId);
+        if (conv?.kind === 'dm' && conv.memberIds[0]) {
+          busyAgentSet.add(conv.memberIds[0]);
+          agentActivities[conv.memberIds[0]] = { phase: 'thinking', text: 'Thinking…' };
+        }
+      }
+    }
+    for (const conv of store.listConversations()) {
+      for (const reqItem of store.requests(conv.id)) {
+        if (reqItem.status === 'open' && !reqItem.hiddenAt && !reqItem.appConnection && reqItem.agentId) {
+          waitingAgentSet.add(reqItem.agentId);
+          if (!waitingRequests[reqItem.agentId]) {
+            waitingRequests[reqItem.agentId] = { title: reqItem.title || reqItem.detail || 'Needs your answer', kind: reqItem.kind, conversationId: conv.id };
+          }
+          if (!agentActivities[reqItem.agentId]) {
+            agentActivities[reqItem.agentId] = { waiting: true, text: 'Waiting for your answers…' };
+          }
+        }
+      }
+    }
+    return { busyAgentIds: [...busyAgentSet], waitingAgentIds: [...waitingAgentSet], waitingRequests, agentActivities };
+  }
+
   /** All /api/cowork/* routes. Returns true when the request was handled. */
   private async coworkRoutes(req: http.IncomingMessage, res: http.ServerResponse, path: string, method: string): Promise<boolean> {
     const store = this.cowork();
@@ -8140,64 +8276,7 @@ export class GituServer {
         const agents = store.listAgents();
         const memoryCounts: Record<string, number> = {};
         for (const agent of agents) memoryCounts[agent.id] = this.coworkMemory().count(agent);
-        const busyAgentSet = new Set<string>();
-        const waitingAgentSet = new Set<string>();
-        const agentActivities: Record<string, {
-          phase?: string;
-          tool?: string;
-          text?: string;
-          detail?: string;
-          webUrl?: string;
-          mcpServer?: string;
-          appService?: string;
-          toolOk?: boolean;
-          waiting?: boolean;
-        }> = {};
-        const agentIdByName = new Map(agents.map((a) => [a.name, a.id]));
-        for (const [convId, run] of this.coworkRuns) {
-          if (!run?.busy) continue;
-          const progresses = Object.values(run.progresses ?? {});
-          if (progresses.length > 0) {
-            for (const p of progresses) {
-              if (p.agentId) {
-                busyAgentSet.add(p.agentId);
-                const hasReplyText = Boolean(p.text && !/^(?:Working(?:\u2026|\.\.\.)$)/.test(p.text.trim()));
-                agentActivities[p.agentId] = {
-                  phase: p.tool ? 'working' : hasReplyText ? 'responding' : p.phase,
-                  ...(p.tool ? { tool: p.tool } : {}),
-                  ...(p.detail ? { detail: p.detail } : {}),
-                  ...(p.webUrl ? { webUrl: p.webUrl } : {}),
-                  ...(p.mcpServer ? { mcpServer: p.mcpServer } : {}),
-                  ...(p.appService ? { appService: p.appService } : {}),
-                  ...(typeof p.toolOk === 'boolean' ? { toolOk: p.toolOk } : {}),
-                  ...(hasReplyText ? { text: 'Responding…' } : p.text ? { text: p.text } : {}),
-                };
-              }
-            }
-          } else if (run.working) {
-            const byName = agentIdByName.get(run.working);
-            if (byName) {
-              busyAgentSet.add(byName);
-              agentActivities[byName] = { phase: 'thinking', text: 'Thinking…' };
-            }
-          } else {
-            const conv = store.getConversation(convId);
-            if (conv?.kind === 'dm' && conv.memberIds[0]) {
-              busyAgentSet.add(conv.memberIds[0]);
-              agentActivities[conv.memberIds[0]] = { phase: 'thinking', text: 'Thinking…' };
-            }
-          }
-        }
-        for (const conv of store.listConversations()) {
-          for (const reqItem of store.requests(conv.id)) {
-            if (reqItem.status === 'open' && !reqItem.hiddenAt && !reqItem.appConnection && reqItem.agentId) {
-              waitingAgentSet.add(reqItem.agentId);
-              if (!agentActivities[reqItem.agentId]) {
-                agentActivities[reqItem.agentId] = { waiting: true, text: 'Waiting for your answers…' };
-              }
-            }
-          }
-        }
+        const presence = this.coworkAgentPresence(agents);
         const activeCodingSession = [...this.sessions.values()].find((s) => s.status === 'running' || s.status === 'waiting_for_model');
         const codingActive = Boolean(activeCodingSession);
         let codingActivity: { phase?: string; text?: string; detail?: string; waiting?: boolean } | null = null;
@@ -8225,9 +8304,9 @@ export class GituServer {
           computers: agents.map((a) => this.coworkComputer(a.id).status()),
           cloudServers: this.cloudServers(),
           profile: store.userProfile(),
-          busyAgentIds: [...busyAgentSet],
-          waitingAgentIds: [...waitingAgentSet],
-          agentActivities,
+          busyAgentIds: presence.busyAgentIds,
+          waitingAgentIds: presence.waitingAgentIds,
+          agentActivities: presence.agentActivities,
           codingActive,
           codingActivity,
           space: store.activeSpace(),
@@ -9168,6 +9247,66 @@ export class GituServer {
       return true;
     }
 
+    // Direct-Pikpam mobile calls never reach the server voice API, so the app
+    // posts the finished call's transcript here as the same expandable
+    // phone-call card the server records for browser/server calls.
+    const voiceCallCardMatch = path.match(/^\/api\/cowork\/conversations\/([\w-]+)\/voice-calls$/);
+    if (voiceCallCardMatch && method === 'POST') {
+      const convId = voiceCallCardMatch[1]!;
+      if (!store.getConversation(convId)) { this.sendJson(res, 404, { error: 'conversation not found' }); return true; }
+      const body = await this.readBody(req, 4_000_000);
+      const id = body['id'];
+      if (id !== undefined && (typeof id !== 'string' || !/^[\w-]{1,160}$/.test(id))) {
+        this.sendJson(res, 400, { error: 'Invalid message id' }); return true;
+      }
+      const prior = typeof id === 'string' ? store.getMessage(convId, id) : undefined;
+      if (prior) { this.sendJson(res, 200, { ok: true, message: prior }); return true; }
+      if (typeof id === 'string' && store.messageChanges(convId).removed.includes(id)) {
+        this.sendJson(res, 409, { error: 'Message was deleted' }); return true;
+      }
+      const rawThreadId = typeof body['threadId'] === 'string' && body['threadId'] && body['threadId'] !== 'main' ? body['threadId'] : undefined;
+      if (rawThreadId && !store.getThread(convId, rawThreadId)) {
+        this.sendJson(res, 400, { error: 'thread not found' }); return true;
+      }
+      const rawTranscript = Array.isArray(body['transcript']) ? (body['transcript'] as Record<string, unknown>[]) : [];
+      const transcript: { role: 'user' | 'agent'; text: string }[] = [];
+      for (const line of rawTranscript) {
+        const rawRole = line?.['role'];
+        const role = rawRole === 'user' || rawRole === 'agent' ? rawRole : null;
+        if (!role) continue;
+        const safe = credentialChatInput(String(line?.['text'] ?? '').replace(/\s+/g, ' ').trim());
+        const text = safe.safeText.trim().slice(0, 4000);
+        if (!text || (role === 'user' && safe.detected)) continue;
+        transcript.push({ role, text });
+      }
+      const cappedTranscript = transcript.slice(-200);
+      if (!cappedTranscript.length) { this.sendJson(res, 400, { error: 'transcript is required' }); return true; }
+      const seconds = Math.max(1, Math.min(Math.round(Number(body['durationSec']) || 0), 24 * 60 * 60));
+      const requestedAgentId = typeof body['agentId'] === 'string' && body['agentId'] ? body['agentId'] : undefined;
+      const agent = requestedAgentId ? store.getAgent(requestedAgentId) : undefined;
+      if (requestedAgentId && (!agent || !store.getConversation(convId)?.memberIds.includes(agent.id))) {
+        this.sendJson(res, 400, { error: 'agent not in this conversation' }); return true;
+      }
+      const fallbackName = typeof body['agentName'] === 'string' ? body['agentName'].replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+      try {
+        const message = store.appendMessage(convId, {
+          ...(typeof id === 'string' ? { id } : {}),
+          role: 'system',
+          via: 'web',
+          text: 'Phone call · ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'),
+          voiceCall: { durationSec: seconds, transcript: cappedTranscript },
+          threadId: rawThreadId,
+          agentId: agent?.id,
+          agentName: agent?.name ?? (fallbackName || undefined),
+        });
+        this.publishCowork(convId);
+        this.sendJson(res, 201, { ok: true, message });
+      } catch (error) {
+        this.sendJson(res, 400, { error: (error as Error).message });
+      }
+      return true;
+    }
+
     const messagesMatch = path.match(/^\/api\/cowork\/conversations\/([\w-]+)\/messages$/);
     if (messagesMatch) {
       const convId = messagesMatch[1]!;
@@ -9235,7 +9374,8 @@ export class GituServer {
           try { widgetRequest = { mode: mode as 'create' | 'edit' | 'action', widgetId: widget?.id, action, input: request['input'] ? widgetState(request['input']) : undefined }; }
           catch (error) { this.sendJson(res, 400, { error: (error as Error).message }); return true; }
         }
-        const result = this.dispatchCoworkMessage(convId, text, 'web', undefined, artifactIds.length ? artifactIds : undefined, threadId, {
+        const requestVia: CoworkMessage['via'] = body['via'] === 'voice' ? 'voice' : 'web';
+        const result = this.dispatchCoworkMessage(convId, text, requestVia, undefined, artifactIds.length ? artifactIds : undefined, threadId, {
           id: typeof id === 'string' ? id : undefined,
           referencedMessageIds: Array.isArray(body['referencedMessageIds']) ? body['referencedMessageIds'].map(String) : undefined,
           mentionedAgentIds: Array.isArray(body['mentionedAgentIds']) ? body['mentionedAgentIds'].map(String) : undefined,
@@ -9638,6 +9778,23 @@ export class GituServer {
       return true;
     }
 
+    const artifactHtmlMatch = path.match(/^\/api\/cowork\/artifacts\/([\w-]+)\/html$/);
+    if (artifactHtmlMatch && (method === 'GET' || method === 'HEAD')) {
+      const artifact = store.getArtifact(artifactHtmlMatch[1]!);
+      const filePath = store.artifactPath(artifactHtmlMatch[1]!);
+      if (!artifact || !filePath || !existsSync(filePath)) { this.sendJson(res, 404, { error: 'artifact not found' }); return true; }
+      // Agent HTML runs in an opaque origin (CSP sandbox) with no network and
+      // no access to this server's cookies or authenticated UI.
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'private, no-store',
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': "sandbox allow-scripts allow-forms; default-src 'none'; img-src data: https: http:; media-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:",
+      });
+      if (method === 'HEAD') res.end(); else this.pipeFile(res, filePath);
+      return true;
+    }
+
     const artifactPreviewMatch = path.match(/^\/api\/cowork\/artifacts\/([\w-]+)\/preview$/);
     if (artifactPreviewMatch && (method === 'GET'||method==='HEAD')) {
       const artifact = store.getArtifact(artifactPreviewMatch[1]!);
@@ -9969,6 +10126,7 @@ export class GituServer {
       status: s.status,
       modelRecovery: s.modelRecovery,
       startedAt: s.startedAt,
+      workingSince: s.workingSince,
       finishedAt: s.finishedAt,
       taskId: s.taskId,
       project: s.project,
@@ -9998,6 +10156,7 @@ export class GituServer {
         : undefined,
       report: s.report,
       error: s.error,
+      pausedForDiscussion: s.pausedForDiscussion,
       usage: s.usage
         ? {
             ...s.usage,
@@ -10086,7 +10245,7 @@ export class GituServer {
     });
   }
 
-  private async resumeAfterCredential(session: RunSession, message: string, attachments: ModelContextAttachment[], images: { name: string; dataUrl: string }[]): Promise<void> {
+  private async resumeAfterCredential(session: RunSession, message: string, attachments: ModelContextAttachment[], images: { name: string; dataUrl: string }[], source = 'connection saved'): Promise<void> {
     if (this.sessions.get(session.runId) !== session) return;
     try {
       let root = session.worktreePath ?? session.projectPath ?? this.projectRoot() ?? this.config.cwd;
@@ -10114,6 +10273,7 @@ export class GituServer {
       }
       const llm = this.config.llm ?? resolveLlm({ provider: session.provider, model: session.model, workingDirectory: root }).client;
       session.status = 'running';
+      session.workingSince = nowIso();
       session.report = undefined;
       session.error = undefined;
       session.finishedAt = undefined;
@@ -10127,7 +10287,7 @@ export class GituServer {
     } catch (error) {
       session.status = 'blocked';
       session.error = (error as Error).message;
-      this.pushEvent(session, `connection saved — ${session.error}`);
+      this.pushEvent(session, `${source} — ${session.error}`);
       if(session.coworkTask)this.notifyCodingOutcome(session.runId);
     }
   }
@@ -10171,6 +10331,7 @@ export class GituServer {
    */
   private publishNativeEvent(s: RunSession, event: CodingEvent): void {
     const frame: NativeEventFrame = { seq: event.seq, t: event.at, typed: event };
+    s.nativeFrameTotal = (s.nativeFrameTotal ?? s.nativeFrames.length) + 1;
     s.nativeFrames.push(frame);
     if (s.nativeFrames.length > NATIVE_FRAME_CAPACITY) s.nativeFrames.splice(0, s.nativeFrames.length - NATIVE_FRAME_CAPACITY);
     // Best-effort like every other write here: a failed append must not break a run.
@@ -10339,6 +10500,15 @@ export class GituServer {
       });
     }
     return recent;
+  }
+
+  /** Add one spoken line to the in-progress call's phone-call transcript. */
+  private appendVoiceTranscript(call: VoiceCall, role: 'user' | 'agent', text: string): void {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 4000);
+    if (!clean) return;
+    const transcript = call.transcript ?? (call.transcript = []);
+    transcript.push({ role, text: clean });
+    if (transcript.length > 200) transcript.splice(0, transcript.length - 200);
   }
 
   /** Persist a finished voice call as an expandable phone-call card in its chat. */
@@ -10629,6 +10799,21 @@ export class GituServer {
   }
 
   private async voiceTurn(call: VoiceCall, text: string, req: http.IncomingMessage, id = ''): Promise<Record<string, unknown>> {
+    const userText = String(text ?? '').trim();
+    const safe = credentialChatInput(userText);
+    const result = await this.voiceTurnInner(call, userText, req, id);
+    const reply = typeof result.text === 'string' ? result.text.trim() : '';
+    if (reply) {
+      // Credentials stay out of the transcript; everything else spoken on the
+      // call belongs in the phone-call card, never in the normal chat.
+      if (userText && !safe.detected) this.appendVoiceTranscript(call, 'user', safe.safeText);
+      this.appendVoiceTranscript(call, 'agent', reply);
+    }
+    if (call.history.length > 24) call.history = call.history.slice(-24);
+    return result;
+  }
+
+  private async voiceTurnInner(call: VoiceCall, text: string, req: http.IncomingMessage, id = ''): Promise<Record<string, unknown>> {
     const context = this.voiceContext(call.target);
     context.history.push(...call.history);
     const desktopLive = (() => {
@@ -10759,19 +10944,10 @@ export class GituServer {
 
     if (decision.kind === 'question') {
       const answer = credentialChatInput(decision.reply).safeText;
-      if (target.kind === 'cowork') {
-        const store = this.cowork();
-        const user = store.appendMessage(target.conversationId!, { role: 'user', text, via: 'web', threadId: target.threadId, delivery: 'question', status: 'sent' });
-        store.appendMessage(target.conversationId!, { role: 'agent', agentId: target.agentId, agentName: context.name, text: answer, via: 'web', threadId: target.threadId, delivery: 'question', referencedMessageIds: [user.id] });
-        this.publishCowork(target.conversationId!);
-      } else if (target.runId) {
-        const session = this.sessions.get(target.runId)!;
-        this.pushEvent(session, 'live-chat ' + JSON.stringify({ role: 'user', content: text }));
-        this.pushEvent(session, 'live-chat ' + JSON.stringify({ role: 'assistant', content: answer }));
-      } else {
-        call.history.push({ role: 'user', content: text }, { role: 'assistant', content: answer });
-        call.history = call.history.slice(-24);
-      }
+      // Spoken Q&A lives in the call transcript and this call's history only;
+      // it never appends normal chat messages or live-chat run events.
+      call.history.push({ role: 'user', content: text }, { role: 'assistant', content: answer });
+      call.history = call.history.slice(-24);
       if (desktopLive) this.hostDesktop.setBubble({ role: 'agent', agentName: context.name, text: answer, speaking: true });
       return { text: answer };
     }
@@ -10789,7 +10965,7 @@ export class GituServer {
       const store = this.cowork();
       const prevSeq = store.messages(target.conversationId!, 0, target.threadId ?? null).reduce((max, m) => Math.max(max, m.seq), 0);
       const prevOpenIds = new Set(store.requests(target.conversationId!).filter(r => r.status === 'open').map(r => r.id));
-      const result = this.dispatchCoworkMessage(target.conversationId!, text, 'web', undefined, undefined, target.threadId, { id: 'voice-' + crypto.randomUUID(), mentionedAgentIds: [target.agentId!], delivery: decision.kind === 'steer' && context.busy ? 'steer' : 'queue' });
+      const result = this.dispatchCoworkMessage(target.conversationId!, text, 'voice', undefined, undefined, target.threadId, { id: 'voice-' + crypto.randomUUID(), mentionedAgentIds: [target.agentId!], delivery: decision.kind === 'steer' && context.busy ? 'steer' : 'queue' });
       if (!result.ok) throw new Error(result.error);
       if (result.queued) {
         const reply = 'Got it—I’ve queued that up to run next while my current work finishes.';
@@ -10833,12 +11009,7 @@ export class GituServer {
     const response = await fetch(`http://127.0.0.1:${address.port}` + route, { method: 'POST', headers, body: JSON.stringify(target.runId ? { text, delivery: decision.kind === 'queue' || decision.kind === 'task' && context.busy ? 'queue' : 'steer' } : { goal: text, provider: target.provider, model: target.model, projectPath: target.projectPath, mode: 'agent', autoApprove: false }), signal: AbortSignal.timeout(30_000) });
     const result = await response.json() as Record<string, unknown>;
     if (!response.ok) throw new Error(typeof result.error === 'string' ? result.error : 'The task could not be started.');
-    if (typeof result.runId === 'string') {
-      target.runId = result.runId;
-      const session = this.sessions.get(target.runId);
-      if (session) for (const message of call.history) this.pushEvent(session, 'live-chat ' + JSON.stringify(message));
-      call.history = [];
-    }
+    if (typeof result.runId === 'string') target.runId = result.runId;
     if (decision.kind === 'stop') return { text: 'Stopping my current task now.', runId: target.runId };
     if (result.queued) return { text: 'Got it—I’ve queued that up next while my current work wraps up.', runId: target.runId };
     if (result.steered) return { text: 'Got it, I’ll fold that into what I’m building at the next step.', runId: target.runId };
@@ -10915,18 +11086,25 @@ export class GituServer {
         const call = this.voiceCalls.get(match[1]!);
         if (!call) { this.sendJson(res, 404, { error: 'The call ended. Start another call to continue speaking.' }); return; }
         if (method === 'GET' && match[2] === 'updates') {
-          this.sendJson(res, 200, { announcements: call.announcements.splice(0) });
+          const announcements = call.announcements.splice(0);
+          for (const item of announcements) this.appendVoiceTranscript(call, 'agent', item.text);
+          this.sendJson(res, 200, { announcements });
           return;
         }
         if (method === 'DELETE' && !match[2] || method === 'POST' && match[2] === 'end') { await this.voiceCalls.end(call.id); this.sendJson(res, 200, { ok: true }); return; }
         if (method === 'POST' && match[2] === 'transcript') {
           const body = await this.readBody(req);
           const lines = Array.isArray(body.transcript) ? body.transcript : [];
-          call.transcript = lines
+          const clientTranscript = lines
             .filter((line): line is Record<string, unknown> => Boolean(line) && typeof line === 'object')
-            .map((line) => ({ role: line['role'] === 'user' ? 'user' as const : 'agent' as const, text: String(line['text'] ?? '').trim().slice(0, 4000) }))
+            .map((line) => ({ role: line['role'] === 'user' ? 'user' as const : 'agent' as const, text: String(line['text'] ?? '').replace(/\s+/g, ' ').trim().slice(0, 4000) }))
             .filter((line) => line.text)
             .slice(-200);
+          // The server records every spoken turn on the call itself. A client's
+          // live-captured transcript is only a fallback for calls where the
+          // server observed no turns, so a late client POST can never erase or
+          // duplicate the authoritative phone-call transcript.
+          if (clientTranscript.length && !(call.transcript && call.transcript.length)) call.transcript = clientTranscript;
           this.sendJson(res, 200, { ok: true }); return;
         }
         if (method === 'POST' && match[2]) {
@@ -11329,6 +11507,104 @@ export class GituServer {
       return;
     }
 
+    if (path === '/api/mobile/widget') {
+      res.setHeader('Cache-Control', 'no-store');
+      if (method !== 'GET') { this.sendJson(res, 405, { error: 'Method not allowed.' }); return; }
+      // One cheap snapshot for the Android home-screen widget: the agent-built
+      // panels shown in the web app's widget lane, newest first, reduced to the
+      // compact preview data RemoteViews can actually render.
+      const store = this.cowork();
+      const agents = store.listAgents();
+      const agentById = new Map(agents.map((agent) => [agent.id, agent]));
+      const seen = new Set<string>();
+      const all: CoworkWidget[] = [];
+      for (const conv of store.listConversations()) {
+        for (const widget of store.widgets(conv.id)) {
+          if (seen.has(widget.id)) continue;
+          seen.add(widget.id);
+          all.push(widget);
+        }
+      }
+      all.sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
+      const text = (value: unknown, limit: number) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
+      const rows = all.slice(0, 12).map((widget) => {
+        const data = widget.data ?? {};
+        const items = Array.isArray(data['items']) ? data['items'] : [];
+        const preview: Record<string, unknown> = {};
+        if (widget.kind === 'stats') {
+          preview['stats'] = items.slice(0, 4).map((item) => {
+            const row = (item ?? {}) as Record<string, unknown>;
+            return { label: text(row['label'], 60), value: text(row['value'], 60) };
+          });
+        } else if (widget.kind === 'list') {
+          preview['items'] = items.slice(0, 5).map((item) => {
+            const row = (item ?? {}) as Record<string, unknown>;
+            return { text: text(row['text'], 140), done: row['done'] === true };
+          });
+        } else if (widget.kind === 'progress') {
+          preview['progress'] = {
+            label: text(data['label'], 80),
+            value: Math.max(0, Math.min(100, Math.round(Number(data['value']) || 0))),
+          };
+        } else if (widget.kind === 'links') {
+          preview['links'] = items.slice(0, 3).map((item) => {
+            const row = (item ?? {}) as Record<string, unknown>;
+            return text(row['title'] ?? row['label'] ?? row['name'], 80);
+          }).filter(Boolean);
+        } else if (widget.kind === 'app') {
+          preview['appActions'] = (Array.isArray(data['actions']) ? data['actions'] : []).slice(0, 3).map((item) => {
+            const row = (item ?? {}) as Record<string, unknown>;
+            return text(row['label'] ?? row['name'], 40);
+          }).filter(Boolean);
+        } else {
+          preview['text'] = text(data['text'], 400);
+          if (widget.kind === 'rich') {
+            preview['stats'] = (Array.isArray(data['stats']) ? data['stats'] : []).slice(0, 3).map((item) => {
+              const row = (item ?? {}) as Record<string, unknown>;
+              return { label: text(row['label'], 60), value: text(row['value'], 60) };
+            });
+            preview['schedule'] = (Array.isArray(data['schedule']) ? data['schedule'] : []).slice(0, 2).map((item) => {
+              const row = (item ?? {}) as Record<string, unknown>;
+              return text(row['label'] ?? row['title'], 80);
+            }).filter(Boolean);
+          }
+        }
+        const author = widget.createdByAgentId ? agentById.get(widget.createdByAgentId) : undefined;
+        return {
+          id: widget.id,
+          conversationId: widget.conversationId,
+          title: widget.title || 'Widget',
+          kind: widget.kind,
+          ...(widget.icon ? { icon: String(widget.icon).slice(0, 8) } : {}),
+          authorName: author?.name ?? (widget.createdByAgentId ? 'Teammate' : 'You'),
+          ...(author?.avatar?.color ? { authorColor: author.avatar.color } : {}),
+          updatedAt: widget.updatedAt || widget.createdAt,
+          preview,
+        };
+      });
+      const chief = agents.find((agent) => agent.chiefOfStaff) ?? agents[0];
+      let callAgent: { name: string; conversationId: string } | null = null;
+      if (chief) {
+        let conversationId = '';
+        let newest = '';
+        for (const conv of store.listConversations()) {
+          if (conv.kind !== 'dm' || conv.memberIds.length !== 1 || conv.memberIds[0] !== chief.id) continue;
+          if (!conversationId || String(conv.updatedAt || '').localeCompare(newest) > 0) {
+            conversationId = conv.id;
+            newest = String(conv.updatedAt || '');
+          }
+        }
+        callAgent = { name: chief.name, conversationId };
+      }
+      this.sendJson(res, 200, {
+        generatedAt: new Date().toISOString(),
+        widgets: rows,
+        widgetCount: all.length,
+        callAgent,
+      });
+      return;
+    }
+
     if (path==='/api/chrome-profile'||path==='/api/chrome-profile/view'||path==='/api/chrome-profile/screen') {
       if(!this.appAuth.authenticated(req)){this.sendJson(res,401,{error:'Sign in to use your private Chrome profile.'});return;}
       if(!this.isSameOrigin(req)){this.sendJson(res,403,{error:'cross-origin request rejected'});return;}
@@ -11658,9 +11934,8 @@ export class GituServer {
         const decision = await decideVoiceTurn(llm, context, text, AbortSignal.timeout(25_000));
         if (decision.kind === 'question') {
           const answer = credentialChatInput(decision.reply).safeText;
-          const userMsg = store.appendMessage(conv.id, { role: 'user', text, via: 'web', threadId: 'main', delivery: 'question', status: 'sent' });
-          store.appendMessage(conv.id, { role: 'agent', agentId: targetAgent.id, agentName, text: answer, via: 'web', threadId: 'main', delivery: 'question', referencedMessageIds: [userMsg.id] });
-          this.publishCowork(conv.id);
+          // Spoken Q&A from the host HUD stays in the HUD; it never becomes
+          // normal chat messages. Only dispatched work results post to chat.
           this.hostDesktop.setBubble({ role: 'agent', agentName, text: answer, speaking: true });
           this.sendJson(res, 200, { ok: true, kind: 'question', reply: answer, agentName, conversationId: conv.id, speak: true, status: this.hostDesktop.status() });
           return;
@@ -11677,7 +11952,7 @@ export class GituServer {
         }
         if (this.hostDesktop.status().control === 'user') this.hostDesktop.resume();
         const delivery: CoworkDelivery = decision.kind === 'steer' && context.busy ? 'steer' : 'queue';
-        const dispatched = this.dispatchCoworkMessage(conv.id, text, 'web', undefined, undefined, 'main', {
+        const dispatched = this.dispatchCoworkMessage(conv.id, text, 'voice', undefined, undefined, 'main', {
           id: 'jarvis-' + crypto.randomUUID(),
           mentionedAgentIds: [targetAgent.id],
           delivery,
@@ -13936,6 +14211,7 @@ export class GituServer {
         goal,
         status: 'running',
         startedAt: nowIso(),
+        workingSince: nowIso(),
         taskId: undefined,
         provider: resolvedInfo?.providerId ?? requestedProvider,
         model: resolvedInfo?.model ?? model,
@@ -13998,6 +14274,7 @@ export class GituServer {
           }
         }
         session.status = 'running';
+        session.workingSince = nowIso();
         session.finishedAt = undefined;
         return this.executeRun(session, runLlm, {
         goal,
@@ -14124,10 +14401,82 @@ export class GituServer {
       const session = this.sessions.get(mobileEventsMatch[1]!);
       if (!session) { this.sendJson(res, 404, { error: 'run not found' }); return; }
       const after = Math.max(-1, Number(url.searchParams.get('after') ?? '-1'));
-      if (!Number.isFinite(after)) { this.sendJson(res, 400, { error: 'invalid cursor' }); return; }
+      const framesAfter = Math.max(-1, Math.trunc(Number(url.searchParams.get('framesAfter') ?? '-1')));
+      if (!Number.isFinite(after) || !Number.isFinite(framesAfter)) { this.sendJson(res, 400, { error: 'invalid cursor' }); return; }
       const events = session.events.filter(event => event.i > after).slice(0, 200);
       const cursor = events.at(-1)?.i ?? after;
-      this.sendJson(res, 200, { session: this.sessionView(session), events, cursor, more: session.events.some(event => event.i > cursor) });
+      // Frames carry no row cursor (they have no `i`), so the client tracks how
+      // many it has consumed from the ever-growing total; see frameWindow.
+      const window = frameWindow(session.nativeFrames, session.nativeFrameTotal ?? session.nativeFrames.length, framesAfter);
+      this.sendJson(res, 200, { session: this.sessionView(session), events, cursor, more: session.events.some(event => event.i > cursor), nativeFrames: window.frames, frameCursor: window.frameCursor });
+      return;
+    }
+
+    // Live mobile run stream (Server-Sent Events). Pushes the same page shape as
+    // the polling endpoint as soon as runtime events arrive, and checks for
+    // state-only changes (status, gates, report) on a calm timer.
+    const mobileStreamMatch = path.match(/^\/api\/mobile\/runs\/([\w-]+)\/stream$/);
+    if (method === 'GET' && mobileStreamMatch) {
+      const session = this.sessions.get(mobileStreamMatch[1]!);
+      if (!session) { this.sendJson(res, 404, { error: 'run not found' }); return; }
+      let after = Math.max(-1, Number(url.searchParams.get('after') ?? '-1'));
+      let framesAfter = Math.max(-1, Math.trunc(Number(url.searchParams.get('framesAfter') ?? '-1')));
+      if (!Number.isFinite(after) || !Number.isFinite(framesAfter)) { this.sendJson(res, 400, { error: 'invalid cursor' }); return; }
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+      });
+      res.write('retry: 1000\n\n');
+      const safeWrite = (data: string): void => {
+        if (res.writableEnded || res.destroyed) return;
+        try { res.write(data); } catch { /* socket already gone */ }
+      };
+      let lastSession = '';
+      let closed = false;
+      let pushTimer: ReturnType<typeof setTimeout> | null = null;
+      const push = (force = false): void => {
+        if (closed) return;
+        const events = session.events.filter(event => event.i > after).slice(0, 500);
+        const cursor = events.at(-1)?.i ?? after;
+        const window = frameWindow(session.nativeFrames, session.nativeFrameTotal ?? session.nativeFrames.length, framesAfter);
+        const view = this.sessionView(session);
+        const sessionJson = JSON.stringify(view);
+        if (!force && events.length === 0 && window.frames.length === 0 && sessionJson === lastSession) return;
+        safeWrite(`event: page\ndata: ${JSON.stringify({
+          session: view,
+          events,
+          cursor,
+          more: session.events.some(event => event.i > cursor),
+          nativeFrames: window.frames,
+          frameCursor: window.frameCursor,
+        })}\n\n`);
+        after = cursor;
+        framesAfter = window.frameCursor;
+        lastSession = sessionJson;
+      };
+      // Coalesce bursts of token events into one page every ~60ms so the phone
+      // gets smooth updates without one HTTP write per token.
+      const schedulePush = (): void => {
+        if (closed || pushTimer) return;
+        pushTimer = setTimeout(() => { pushTimer = null; push(false); }, 60);
+      };
+      session.subscribers.add(schedulePush);
+      const interval = setInterval(() => push(false), 900);
+      const heartbeat = setInterval(() => safeWrite(': hb\n\n'), 15000);
+      const cleanup = (): void => {
+        if (closed) return;
+        closed = true;
+        if (pushTimer) clearTimeout(pushTimer);
+        clearInterval(interval);
+        clearInterval(heartbeat);
+        session.subscribers.delete(schedulePush);
+      };
+      req.on('close', cleanup);
+      res.on('error', cleanup);
+      res.on('close', cleanup);
+      push(true);
       return;
     }
 
@@ -14533,6 +14882,7 @@ export class GituServer {
       // Reserve the session against its automatic retry during async setup.
       this.cancelModelRecovery(session, false);
       session.status = 'running';
+      if (!wasRunning) session.workingSince = nowIso();
       try {
       const body = await this.readBody(req);
       const rawFiles = Array.isArray(body['files']) ? body['files'] : [];
@@ -14894,6 +15244,8 @@ export class GituServer {
       }
       const conversationHistory = this.conversationHistory(session);
       session.status = 'running';
+      if (!session.workingSince) session.workingSince = nowIso();
+      session.restartRecoveries = 0;
       session.report = undefined;
       session.finishedAt = undefined;
       session.error = undefined;
@@ -15064,6 +15416,30 @@ export class GituServer {
     if (clearState) session.modelRecovery = undefined;
   }
 
+  private scheduleInterruptedResumes(sessions: RunSession[]): void {
+    for (const session of sessions) {
+      const timer = setTimeout(() => {
+        this.restartResumeTimers.delete(timer);
+        if (this.stopping || this.sessions.get(session.runId) !== session || session.status !== 'running') return;
+        void this.resumeInterruptedRun(session);
+      }, 1000);
+      timer.unref();
+      this.restartResumeTimers.add(timer);
+    }
+  }
+
+  /** Continue a live run that an application restart interrupted, without a user message. */
+  private async resumeInterruptedRun(session: RunSession): Promise<void> {
+    if (this.stopping || this.sessions.get(session.runId) !== session || session.status !== 'running') return;
+    await this.resumeAfterCredential(
+      session,
+      'The previous run was interrupted by an application restart. Continue the task from where it stopped. Check the current state before continuing and do not repeat work that is already done.',
+      [],
+      [],
+      'automatic resume',
+    );
+  }
+
   private scheduleModelRecovery(session: RunSession, client?: LlmClient, original?: Parameters<GituServer['executeRun']>[2]): void {
     if (this.stopping || !session.modelRecovery || session.status !== 'waiting_for_model') return;
     this.cancelModelRecovery(session, false);
@@ -15081,6 +15457,7 @@ export class GituServer {
       try {
         const resolved = client ?? this.config.llm ?? resolveLlm({ provider: session.activeProvider ?? session.provider, model: session.activeModel ?? session.model, workingDirectory: root ?? this.config.cwd }).client;
         session.status = 'running';
+        session.workingSince = nowIso();
         session.error = undefined;
         session.report = undefined;
         session.finishedAt = undefined;
@@ -15146,6 +15523,7 @@ export class GituServer {
     const executionId = shortId('exec');
     session.currentExecutionId = executionId;
     const generation = session.executionGeneration = (session.executionGeneration ?? 0) + 1;
+    session.pausedForDiscussion = false;
     const recoveryAttempt = session.modelRecovery?.attempt ?? 0;
     this.cancelModelRecovery(session);
     const isCurrentExecution = (): boolean => !this.stopping && this.sessions.get(session.runId) === session && session.executionGeneration === generation && session.currentExecutionId === executionId && (activeGitu === undefined ? true : session.gitu === activeGitu);
@@ -15506,6 +15884,7 @@ export class GituServer {
             ? 'aborted'
             : report.failureReason?.startsWith('Work paused because') ? 'stalled' : 'failed';
       session.report = pausedForDiscussion ? undefined : report;
+      session.pausedForDiscussion = pausedForDiscussion;
       // Stalled/blocked runs previously left session.error null, so the UI
       // failure card had nothing to show and the end looked like a silent
       // crash. Surface the ledger blocker as the reason.
@@ -15534,6 +15913,7 @@ export class GituServer {
         // becomes a no-op and a user message steers the continuation instead
         // of starting a second concurrent run on the same worktree.
         session.status = 'running';
+        session.workingSince = nowIso();
         session.error = undefined;
         session.finishedAt = undefined;
         session.gitu = undefined;
@@ -15589,6 +15969,7 @@ export class GituServer {
             session.activeModel = next.model;
             session.actionProtocolMode = next.toolMode;
             session.status = 'running';
+            session.workingSince = nowIso();
             session.error = undefined;
             session.finishedAt = undefined;
             this.pushEvent(
@@ -15648,6 +16029,7 @@ export class GituServer {
       // its replacement's runtime instead, exactly as it keeps its engine.
       if (session.runtime === runtimeSession) session.runtime = undefined;
       session.gitu = undefined;
+      if (session.status === 'completed' || session.status === 'aborted' || session.status === 'cancelled') session.restartRecoveries = 0;
       session.finishedAt = session.status === 'waiting_for_model' ? undefined : nowIso();
       this.pushEvent(session, `run finished: ${session.status}`);
       if(session.coworkTask&&session.status!=='running'&&session.status!=='waiting_for_model')this.notifyCodingOutcome(session.runId);

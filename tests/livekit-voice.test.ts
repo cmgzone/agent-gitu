@@ -91,23 +91,38 @@ describe('LiveKit voice bridge', () => {
       expect(replay.data).toEqual(first.data);
       const view = (await request(route)).data;
       expect(view.busy).toBe(true);
-      expect(view.messages.filter((message: CoworkMessage) => message.text === payload.text)).toHaveLength(1);
-      expect(view.messages.find((message: CoworkMessage) => message.text === payload.text).status).toBe('sent');
-      expect(view.messages.find((message: CoworkMessage) => message.delivery === 'question' && message.role === 'agent').agentId).toBe(agent.id);
+      // Spoken Q&A belongs to the call transcript, never to normal chat.
+      expect(view.messages.filter((message: CoworkMessage) => message.text === payload.text)).toHaveLength(0);
+      expect(view.messages.some((message: CoworkMessage) => message.text === first.data.text)).toBe(false);
+      expect(view.messages.some((message: CoworkMessage) => message.delivery === 'question' && message.role === 'agent')).toBe(false);
       const task = { id: 'utterance-2', text: 'Take me to Facebook using my computer.' };
       const dispatched = await request(voiceRoute + '/reply', 'POST', task);
       expect(dispatched.data.text).toContain('queued');
       expect((await request(voiceRoute + '/reply', 'POST', task)).data).toEqual(dispatched.data);
-      expect((await request(route)).data.messages.filter((message: CoworkMessage) => message.text === task.text)).toHaveLength(1);
+      expect((await request(route)).data.messages.filter((message: CoworkMessage) => message.text === task.text)).toHaveLength(0);
+      // A late client transcript cannot overwrite or duplicate the server-recorded call transcript.
       await request(voiceRoute + '/transcript', 'POST', { transcript: [{ role: 'user', text: 'Hello' }, { role: 'agent', text: 'Hi there' }] });
       await request(voiceRoute, 'DELETE');
-      const callCard = (await request(route)).data.messages.find((message: CoworkMessage) => message.voiceCall);
+      const afterEnd = (await request(route)).data;
+      const callCard = afterEnd.messages.find((message: CoworkMessage) => message.voiceCall);
       expect(callCard.text).toMatch(/^Phone call · 0:/);
-      expect(callCard.voiceCall.transcript).toEqual([{ role: 'user', text: 'Hello' }, { role: 'agent', text: 'Hi there' }]);
-      expect((await request(route)).data.busy).toBe(true);
+      expect(callCard.voiceCall.transcript).toEqual([
+        { role: 'user', text: payload.text },
+        { role: 'agent', text: first.data.text },
+        { role: 'user', text: task.text },
+        { role: 'agent', text: dispatched.data.text },
+      ]);
+      expect(afterEnd.busy).toBe(true);
       expect((await request(voiceRoute + '/reply', 'POST', payload)).status).toBe(404);
       release('Done.');
-    } finally { release('Done.'); await server.stop(); if (oldHome === undefined) delete process.env.AGENT_GITU_HOME; else process.env.AGENT_GITU_HOME = oldHome; rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+      // The completed work itself still appears in normal chat.
+      let finished: CoworkMessage | undefined;
+      for (let i = 0; i < 100 && !finished; i++) {
+        finished = (await request(route)).data.messages.find((message: CoworkMessage) => message.role === 'agent' && message.text === 'Done.');
+        if (!finished) await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      expect(finished?.via).not.toBe('voice');
+    } finally { release('Done.'); await server.stop(); if (oldHome === undefined) delete process.env.AGENT_GITU_HOME; else process.env.AGENT_GITU_HOME = oldHome; try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows can briefly hold temp handles */ } }
   }, 20_000);
 
   it('fast-paths natural conversational questions in one LLM call, strips markdown for TTS, and retries failed turns cleanly', async () => {
@@ -182,12 +197,35 @@ describe('LiveKit voice bridge', () => {
       expect(cleanSpokenReply('Atlas: Here is the idea.', 'Atlas')).toBe('Here is the idea.');
       expect(cleanSpokenReply('[Atlas] Here is the idea.', 'Atlas')).toBe('Here is the idea.');
       expect(cleanSpokenReply('Atlas — sounds good.', 'Atlas')).toBe('sounds good.');
-      const convView = await (await fetch(base + '/api/cowork/conversations/' + conv.id + '/messages')).json() as { busy: boolean };
+      const messagesRoute = base + '/api/cowork/conversations/' + conv.id + '/messages';
+      const convView = await (await fetch(messagesRoute)).json() as { busy: boolean; messages: CoworkMessage[] };
       expect(convView.busy).toBe(false);
+      expect(convView.messages).toHaveLength(0);
+
+      // Server-recorded turns are authoritative for the phone-call card.
+      await post('/api/voice/calls/' + call.callId + '/transcript', { transcript: [{ role: 'user', text: 'Client caption' }] });
+      await fetch(base + '/api/voice/calls/' + call.callId, { method: 'DELETE' });
+      const endedView = await (await fetch(messagesRoute)).json() as { messages: CoworkMessage[] };
+      const callCard = endedView.messages.find(message => message.voiceCall);
+      expect(callCard?.voiceCall?.transcript).toEqual([
+        { role: 'agent', text: greeting.data.text },
+        { role: 'user', text: 'What is the status?' },
+        { role: 'agent', text: 'Everything looks good.' },
+        { role: 'user', text: 'What if we change the layout first?' },
+        { role: 'agent', text: 'Everything looks good.' },
+      ]);
+
+      // Calls with no server-observed turns fall back to the client-captured transcript.
+      const secondCall = (await post('/api/voice/calls', { kind: 'cowork', conversationId: conv.id, agentId: agent.id })).data;
+      await post('/api/voice/calls/' + secondCall.callId + '/transcript', { transcript: [{ role: 'user', text: 'Hello' }, { role: 'agent', text: 'Hi there' }] });
+      await fetch(base + '/api/voice/calls/' + secondCall.callId, { method: 'DELETE' });
+      const secondView = await (await fetch(messagesRoute)).json() as { messages: CoworkMessage[] };
+      const secondCard = secondView.messages.filter(message => message.voiceCall).at(-1);
+      expect(secondCard?.voiceCall?.transcript).toEqual([{ role: 'user', text: 'Hello' }, { role: 'agent', text: 'Hi there' }]);
     } finally {
       await server.stop();
       if (oldHome === undefined) delete process.env.AGENT_GITU_HOME; else process.env.AGENT_GITU_HOME = oldHome;
-      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows can briefly hold temp handles */ }
     }
   }, 20_000);
 
@@ -395,10 +433,21 @@ describe('LiveKit voice bridge', () => {
       expect(reply.data.text).toBe('Checked your inbox: 2 unread emails.');
       for (let i = 0; i < 100 && !coworkerRan; i++) await new Promise(resolve => setTimeout(resolve, 20));
       expect(coworkerRan).toBe(true);
+      const messagesRoute = base + '/api/cowork/conversations/' + conv.id + '/messages';
+      const view = await (await fetch(messagesRoute)).json() as { messages: CoworkMessage[] };
+      expect(view.messages.some(message => message.role === 'agent' && message.text === 'Checked your inbox: 2 unread emails.')).toBe(true);
+      expect(view.messages.some(message => message.text === 'Can you check my emails?')).toBe(false);
+      await fetch(base + '/api/voice/calls/' + call.callId, { method: 'DELETE' });
+      const ended = await (await fetch(messagesRoute)).json() as { messages: CoworkMessage[] };
+      const card = ended.messages.find(message => message.voiceCall);
+      expect(card?.voiceCall?.transcript).toEqual([
+        { role: 'user', text: 'Can you check my emails?' },
+        { role: 'agent', text: 'Checked your inbox: 2 unread emails.' },
+      ]);
     } finally {
       await server.stop();
       if (oldHome === undefined) delete process.env.AGENT_GITU_HOME; else process.env.AGENT_GITU_HOME = oldHome;
-      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows can briefly hold temp handles */ }
     }
   }, 20_000);
 
@@ -450,11 +499,21 @@ describe('LiveKit voice bridge', () => {
       expect(updates[0]?.text).toContain('Finished auditing auth');
       const secondPoll = await (await fetch(base + '/api/voice/calls/' + call.callId + '/updates')).json() as { announcements: unknown[] };
       expect(secondPoll.announcements).toEqual([]);
+      const messagesRoute = base + '/api/cowork/conversations/' + conv.id + '/messages';
+      const liveView = await (await fetch(messagesRoute)).json() as { messages: CoworkMessage[] };
+      // Voice requests stay in the call; completed work is visible in normal chat.
+      expect(liveView.messages.some(message => message.text === 'Audit the authentication flow.')).toBe(false);
+      expect(liveView.messages.some(message => message.role === 'agent' && message.text.includes('Finished auditing auth'))).toBe(true);
+      await fetch(base + '/api/voice/calls/' + call.callId, { method: 'DELETE' });
+      const ended = await (await fetch(messagesRoute)).json() as { messages: CoworkMessage[] };
+      const transcript = ended.messages.find(message => message.voiceCall)?.voiceCall?.transcript ?? [];
+      expect(transcript[0]).toEqual({ role: 'user', text: 'Audit the authentication flow.' });
+      expect(transcript.some(line => line.role === 'agent' && line.text.includes('Finished auditing auth'))).toBe(true);
     } finally {
       releaseTask('Done.');
       await server.stop();
       if (oldHome === undefined) delete process.env.AGENT_GITU_HOME; else process.env.AGENT_GITU_HOME = oldHome;
-      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows can briefly hold temp handles */ }
     }
   }, 20_000);
 
@@ -519,7 +578,7 @@ describe('LiveKit voice bridge', () => {
     } finally {
       await server.stop();
       if (oldHome === undefined) delete process.env.AGENT_GITU_HOME; else process.env.AGENT_GITU_HOME = oldHome;
-      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows can briefly hold temp handles */ }
     }
   }, 20_000);
 
@@ -574,7 +633,7 @@ describe('LiveKit voice bridge', () => {
     } finally {
       await server.stop();
       if (oldHome === undefined) delete process.env.AGENT_GITU_HOME; else process.env.AGENT_GITU_HOME = oldHome;
-      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows can briefly hold temp handles */ }
     }
   }, 20_000);
 });

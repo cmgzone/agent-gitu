@@ -25,6 +25,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -53,6 +54,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,6 +67,12 @@ import dev.agentgitu.mobile.ui.theme.LocalStitchPalette
 import dev.agentgitu.mobile.ui.viewmodel.AppUiState
 import dev.agentgitu.mobile.ui.viewmodel.GituAppViewModel
 import dev.agentgitu.mobile.ui.viewmodel.MainTab
+
+private data class CoworkTimelineEntry(
+    val key: String,
+    val ts: String,
+    val entry: Any,
+)
 
 private enum class HubFilter {
     ALL,
@@ -104,6 +112,14 @@ fun CoworkScreen(
     var deletingConversation by remember { mutableStateOf<TeamConversation?>(null) }
 
     val profileAgent = state.selectedProfileAgentId?.let { id -> state.teammates.firstOrNull { it.id == id } }
+    val hubVisible = profileAgent == null &&
+        state.selectedInboxRoomId == null &&
+        state.selectedConversationId == null &&
+        !showRoster
+    DisposableEffect(hubVisible) {
+        if (hubVisible) vm.startCoworkHubPolling()
+        onDispose { vm.stopCoworkHubPolling() }
+    }
     if (profileAgent != null) {
         AgentProfileScreen(
             teammate = profileAgent,
@@ -363,8 +379,21 @@ private fun CoworkHubContent(
     } else {
         emptyList()
     }
+    val workingAgents = remember(state.teammates, state.busyAgentIds, state.waitingAgentIds) {
+        state.teammates.filter { it.id in state.busyAgentIds || it.id in state.waitingAgentIds }
+    }
     val presenceChiefs = remember(state.teammates) {
         chiefOfStaffPresenceTeammates(state.teammates)
+    }
+    val presenceAgents = remember(workingAgents, presenceChiefs) {
+        (workingAgents + presenceChiefs).distinctBy { it.id }
+    }
+    val openAgentDm: (Teammate) -> Unit = { ag ->
+        val dm = state.conversations.firstOrNull {
+            it.kind == "dm" && it.memberIds == listOf(ag.id)
+        }
+        if (dm != null) vm.openConversation(dm.id)
+        else vm.createConversation(listOf(ag.id), ag.name, null)
     }
 
     Column(
@@ -434,16 +463,6 @@ private fun CoworkHubContent(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StitchCircleIconButton(
-                    icon = Icons.Default.CalendarMonth,
-                    contentDescription = "Schedules",
-                    onClick = { vm.openSchedules() },
-                )
-                StitchCircleIconButton(
-                    icon = Icons.Default.Extension,
-                    contentDescription = "Connections",
-                    onClick = { vm.openConnections() },
-                )
-                StitchCircleIconButton(
                     icon = if (showSearch) Icons.Default.Close else Icons.Default.Search,
                     contentDescription = "Search",
                     onClick = onToggleSearch,
@@ -499,7 +518,91 @@ private fun CoworkHubContent(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                // Chief of Staff Presence Strip (No heavy boxes — exact Stitch spec)
+                // Working Agents Card (live presence from /api/cowork/agents)
+                if (workingAgents.isNotEmpty()) {
+                    item(key = "working_now") {
+                        StitchCard(modifier = Modifier.fillMaxWidth().animateItem()) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(s.success),
+                                    )
+                                    Text(
+                                        text = "Working now",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = s.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    StitchBadge(
+                                        text = "${workingAgents.size} active",
+                                        tone = BadgeTone.SUCCESS,
+                                        showDot = true,
+                                    )
+                                }
+                                workingAgents.forEach { ag ->
+                                    val isWaiting = ag.id in state.waitingAgentIds
+                                    val activity = state.agentActivities[ag.id]?.label
+                                        ?: if (isWaiting) "Waiting for your answers…" else "Working…"
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .stitchPressBounce(pressedScale = 0.97f) { openAgentDm(ag) }
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        StitchCharacterAvatar(
+                                            label = ag.name,
+                                            accentHex = ag.avatar.color,
+                                            shapeName = ag.avatar.shape,
+                                            imageUrl = ag.avatar.imageUrl,
+                                            size = 40.dp,
+                                            floating = true,
+                                            working = !isWaiting,
+                                            statusDotColor = if (isWaiting) s.warning else s.success,
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = ag.name,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = s.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = activity,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (isWaiting) s.warning else s.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        StitchBadge(
+                                            text = if (isWaiting) "Needs you" else "Working",
+                                            tone = if (isWaiting) BadgeTone.WARNING else BadgeTone.SUCCESS,
+                                            showDot = !isWaiting,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Chief of Staff & Working Agents Presence Strip
                 item(key = "presence_strip") {
                     Row(
                         modifier = Modifier
@@ -508,20 +611,19 @@ private fun CoworkHubContent(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
-                        presenceChiefs.forEach { ag ->
+                        presenceAgents.forEach { ag ->
+                            val isBusy = ag.id in state.busyAgentIds
+                            val isWaiting = ag.id in state.waitingAgentIds
+                            val isActive = isBusy || isWaiting
+                            val activityLabel = state.agentActivities[ag.id]?.label
+                                ?: if (isWaiting) "Needs you" else "Working…"
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(5.dp),
                                 modifier = Modifier
                                     .width(64.dp)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .stitchPressBounce(pressedScale = 0.93f) {
-                                        val dm = state.conversations.firstOrNull {
-                                            it.kind == "dm" && it.memberIds == listOf(ag.id)
-                                        }
-                                        if (dm != null) vm.openConversation(dm.id)
-                                        else vm.createConversation(listOf(ag.id), ag.name, null)
-                                    },
+                                    .stitchPressBounce(pressedScale = 0.93f) { openAgentDm(ag) },
                             ) {
                                 StitchCharacterAvatar(
                                     label = ag.name,
@@ -530,7 +632,8 @@ private fun CoworkHubContent(
                                     imageUrl = ag.avatar.imageUrl,
                                     size = 58.dp,
                                     floating = true,
-                                    statusDotColor = s.success,
+                                    working = isBusy,
+                                    statusDotColor = if (isWaiting) s.warning else s.success,
                                 )
                                 Text(
                                     text = ag.name,
@@ -539,6 +642,17 @@ private fun CoworkHubContent(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                if (isActive) {
+                                    Text(
+                                        text = if (isWaiting) "Needs you" else activityLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                        color = if (isWaiting) s.warning else s.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                             }
                         }
 
@@ -716,6 +830,12 @@ private fun CoworkHubContent(
                         val convAgents = conv.memberIds.mapNotNull { id -> state.teammates.firstOrNull { it.id == id } }
                         val firstAgent = convAgents.firstOrNull()
                         val memberNames = convAgents.map { it.name }
+                        val busyMember = conv.memberIds.firstOrNull { it in state.busyAgentIds }
+                        val waitingMember = conv.memberIds.firstOrNull { it in state.waitingAgentIds }
+                        val activeMember = busyMember ?: waitingMember
+                        val isWaitingConv = busyMember == null && waitingMember != null
+                        val activeLabel = activeMember?.let { state.agentActivities[it]?.label }
+                            ?: if (isWaitingConv) "Waiting for your answers…" else "Working…"
                         StitchCard(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -735,6 +855,7 @@ private fun CoworkHubContent(
                                             shapeName = convAgents[0].avatar.shape,
                                             imageUrl = convAgents[0].avatar.imageUrl,
                                             size = 38.dp,
+                                            working = convAgents[0].id == busyMember,
                                         )
                                         Box(modifier = Modifier.align(Alignment.BottomEnd)) {
                                             StitchCharacterAvatar(
@@ -743,6 +864,7 @@ private fun CoworkHubContent(
                                                 shapeName = convAgents[1].avatar.shape,
                                                 imageUrl = convAgents[1].avatar.imageUrl,
                                                 size = 32.dp,
+                                                working = convAgents[1].id == busyMember,
                                             )
                                         }
                                     }
@@ -753,7 +875,8 @@ private fun CoworkHubContent(
                                         shapeName = firstAgent?.avatar?.shape,
                                         imageUrl = firstAgent?.avatar?.imageUrl,
                                         size = 48.dp,
-                                        statusDotColor = s.success,
+                                        working = busyMember != null,
+                                        statusDotColor = if (isWaitingConv) s.warning else s.success,
                                     )
                                 }
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -770,6 +893,14 @@ private fun CoworkHubContent(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
                                         )
+                                        if (activeMember != null) {
+                                            StitchBadge(
+                                                text = if (isWaitingConv) "Needs you" else "Working",
+                                                tone = if (isWaitingConv) BadgeTone.WARNING else BadgeTone.SUCCESS,
+                                                showDot = !isWaitingConv,
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                        }
                                         Text(
                                             text = formatShortTime(conv.updatedAt).ifBlank { conv.kind.uppercase() },
                                             style = MaterialTheme.typography.labelSmall,
@@ -788,13 +919,19 @@ private fun CoworkHubContent(
                                         }
                                     }
                                     Text(
-                                        text = if (conv.kind == "group") {
+                                        text = if (activeMember != null) {
+                                            activeLabel
+                                        } else if (conv.kind == "group") {
                                             "Team • ${memberNames.joinToString(", ").ifBlank { "${conv.memberIds.size} members" }}"
                                         } else {
                                             firstAgent?.tagline?.ifBlank { "Direct message with ${firstAgent.name}" } ?: "Direct message"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = s.onSurfaceVariant,
+                                        color = if (activeMember != null) {
+                                            if (isWaitingConv) s.warning else s.primary
+                                        } else {
+                                            s.onSurfaceVariant
+                                        },
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1081,9 +1218,23 @@ private fun CoworkChatScreen(
     val voiceState by vm.voiceState.collectAsStateWithLifecycle()
     var composer by remember { mutableStateOf("") }
     var delivery by remember(convId) { mutableStateOf("steer") }
+    // A widget action stages its prompt here so the user reviews and sends it.
+    LaunchedEffect(state.composerPrefill) {
+        val prefill = state.composerPrefill ?: return@LaunchedEffect
+        composer = if (composer.isBlank()) prefill else composer + "\n\n" + prefill
+        vm.clearComposerPrefill()
+    }
     var showNewThreadDialog by remember { mutableStateOf(false) }
     var showTagFolderDialog by remember { mutableStateOf(false) }
     var showWorkbenchDialog by remember { mutableStateOf(false) }
+    var workbenchInitialWidgetId by remember { mutableStateOf<String?>(null) }
+    // A home-screen widget tap asks for its panel to open once the chat is here.
+    LaunchedEffect(state.pendingWidgetPanelId) {
+        val panelId = state.pendingWidgetPanelId ?: return@LaunchedEffect
+        workbenchInitialWidgetId = panelId
+        showWorkbenchDialog = true
+        vm.consumeWidgetPanelTarget()
+    }
     var inlineMailAgentId by remember { mutableStateOf<String?>(null) }
     var inlineApiKeyConnect by remember { mutableStateOf<Triple<String, ConnectedServiceItem, String>?>(null) }
     var editingMessage by remember { mutableStateOf<TeamMessage?>(null) }
@@ -1165,7 +1316,7 @@ private fun CoworkChatScreen(
         view?.artifacts.orEmpty().associateBy { it.id }
     }
     val visibleMessages = remember(view?.messages) {
-        view?.messages.orEmpty()
+        view?.messages.orEmpty().filterNot { it.isVoiceOnly }
     }
     val messageById = remember(visibleMessages) {
         visibleMessages.associateBy { it.id }
@@ -1202,13 +1353,28 @@ private fun CoworkChatScreen(
             ((hasComputerHandoff || agentUsingDesktop) && state.inlineComputerDismissedKey != autoComputerDismissKey)
         )
 
-    // Interleave messages & open inline request cards chronologically
+    // Interleave messages & open inline request cards chronologically.
+    // Keys are forced unique so duplicate ids from the server never crash LazyColumn.
     val timelineEntries = remember(visibleMessages, visibleRequests) {
         val list = mutableListOf<Pair<String, Any>>()
         visibleMessages.forEach { m -> list.add((m.ts.ifBlank { "0" }) to m) }
         visibleRequests.forEach { r -> list.add((r.createdAt.ifBlank { "9999-12-31T23:59:59Z" }) to r) }
         list.sortBy { it.first }
-        list
+        val usedKeys = HashSet<String>(list.size)
+        list.map { (ts, entry) ->
+            val rawKey = when (entry) {
+                is TeamMessage -> "m_${entry.id}_${entry.revision}"
+                is TeamRequest -> "req_${entry.id}_${entry.status}"
+                else -> "entry_${entry.hashCode()}"
+            }
+            var key = rawKey
+            var suffix = 0
+            while (!usedKeys.add(key)) {
+                suffix++
+                key = "${rawKey}_$suffix"
+            }
+            CoworkTimelineEntry(key = key, ts = ts, entry = entry)
+        }
     }
 
     val uriHandler = LocalUriHandler.current
@@ -1229,7 +1395,8 @@ private fun CoworkChatScreen(
     LaunchedEffect(convId, state.selectedThreadId, timelineEntries.size, showInlineComputer) {
         val lastIdx = listState.layoutInfo.totalItemsCount - 1
         if (lastIdx >= 0 && (timelineEntries.isNotEmpty() || showInlineComputer)) {
-            listState.animateScrollToItem(lastIdx)
+            val firstVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: 0
+            if (lastIdx - firstVisible > 12) listState.scrollToItem(lastIdx) else listState.animateScrollToItem(lastIdx)
         }
     }
 
@@ -1269,14 +1436,9 @@ private fun CoworkChatScreen(
             ) {
                 items(
                     items = timelineEntries,
-                    key = { (_, entry) ->
-                        when (entry) {
-                            is TeamMessage -> "m_${entry.id}_${entry.revision}"
-                            is TeamRequest -> "req_${entry.id}_${entry.status}"
-                            else -> entry.hashCode().toString()
-                        }
-                    },
-                ) { (_, entry) ->
+                    key = { it.key },
+                ) { timelineEntry ->
+                    val entry = timelineEntry.entry
                     when (entry) {
                         is TeamMessage -> {
                             val attachedArtifacts = entry.artifactIds.orEmpty().mapNotNull { artifactById[it] }
@@ -1486,19 +1648,20 @@ private fun CoworkChatScreen(
                     !it.text.isNullOrBlank() || !it.tool.isNullOrBlank() || !it.appService.isNullOrBlank() || !it.webUrl.isNullOrBlank()
                 }
                 if (activeProgresses.isNotEmpty()) {
-                    activeProgresses.forEachIndexed { pIdx, prog ->
-                        item(key = "prog_${prog.agentId ?: pIdx}") {
-                            val progAgent = state.teammates.firstOrNull {
-                                it.id == prog.agentId || it.name.equals(prog.agentName, ignoreCase = true)
-                            }
-                            RichWorkingIndicator(
-                                agentName = prog.agentName.ifBlank { progAgent?.name ?: "AI" },
-                                accentHex = progAgent?.avatar?.color,
-                                shapeName = progAgent?.avatar?.shape,
-                                imageUrl = progAgent?.avatar?.imageUrl,
-                                progress = prog,
-                            )
+                    itemsIndexed(
+                        items = activeProgresses,
+                        key = { pIdx, prog -> "prog_${prog.agentId ?: "agent"}_$pIdx" },
+                    ) { _, prog ->
+                        val progAgent = state.teammates.firstOrNull {
+                            it.id == prog.agentId || it.name.equals(prog.agentName, ignoreCase = true)
                         }
+                        RichWorkingIndicator(
+                            agentName = prog.agentName.ifBlank { progAgent?.name ?: "AI" },
+                            accentHex = progAgent?.avatar?.color,
+                            shapeName = progAgent?.avatar?.shape,
+                            imageUrl = progAgent?.avatar?.imageUrl,
+                            progress = prog,
+                        )
                     }
                 } else if (view?.busy == true) {
                     item(key = "prog_busy") {
@@ -1620,24 +1783,13 @@ private fun CoworkChatScreen(
                     }
                 }
 
-                // Floating Action Buttons (right: Stop, In-Chat Computer w/ live dot, Voice Call)
+                // Floating Action Buttons (right: In-Chat Computer w/ live dot, Voice Call)
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (view?.busy == true) {
-                        Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
-                            StitchCircleIconButton(
-                                icon = Icons.Default.Stop,
-                                contentDescription = "Stop",
-                                danger = true,
-                                size = 36.dp,
-                                onClick = { vm.stopTeamChat() },
-                            )
-                        }
-                    }
                     computerAgent?.let { ag ->
                         Box {
                             Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
@@ -2244,7 +2396,11 @@ private fun CoworkChatScreen(
             vm = vm,
             conversationId = convId,
             members = members,
-            onDismiss = { showWorkbenchDialog = false },
+            initialWidgetId = workbenchInitialWidgetId,
+            onDismiss = {
+                showWorkbenchDialog = false
+                workbenchInitialWidgetId = null
+            },
         )
     }
 
@@ -2702,6 +2858,11 @@ private fun StitchChatMessageRow(
     val timeLabel = formatShortTime(msg.ts)
     val mentionNames = remember(teammates) { teammates.map { it.name } }
     var menuOpen by remember(msg.id, msg.revision) { mutableStateOf(false) }
+
+    if (msg.voiceCall != null) {
+        VoiceCallCardMessage(msg = msg, modifier = modifier)
+        return
+    }
 
     if (msg.role == "system") {
         val cleanSystem = remember(msg.text) { ChatMessageFilter.filterVisibleReply(msg.text) }

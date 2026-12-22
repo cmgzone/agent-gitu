@@ -173,6 +173,20 @@ export class FcmPushSender implements PushSender {
         },
       },
     });
+    if (notice.kind !== 'test') {
+      // A background notification payload does not wake GituMessagingService, so
+      // send a tiny high-priority data-only wake that refreshes installed home-screen
+      // widgets without showing a second notification. Best-effort only.
+      try {
+        await getMessaging(this.app).send({
+          token,
+          data: { ...data, widgetRefresh: '1' },
+          android: { priority: 'high', ttl: 60 * 1000 },
+        });
+      } catch {
+        /* the visible notification was already delivered */
+      }
+    }
   }
   async close(): Promise<void> {
     if (this.app) {

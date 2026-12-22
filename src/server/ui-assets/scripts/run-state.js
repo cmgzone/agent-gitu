@@ -51,7 +51,7 @@
 
   function composerTodoStatus(status) {
     if (status === 'in_progress') return { rank: 0, label: 'Working', className: 'active' };
-    if (status === 'blocked') return { rank: 1, label: 'Blocked', className: 'blocked' };
+    if (status === 'blocked') return { rank: 1, label: 'Needs you', className: 'blocked' };
     if (status === 'failed') return { rank: 1, label: 'Needs retry', className: 'failed' };
     if (status === 'done') return { rank: 3, label: 'Done', className: 'done' };
     return { rank: 2, label: 'Pending', className: 'pending' };
@@ -173,8 +173,8 @@
       var retryAt = session.modelRecovery && session.modelRecovery.nextRetryAt;
       var retrySeconds = retryAt ? Math.max(0, Math.ceil((Date.parse(retryAt) - now) / 1000)) : 0;
       return {
-        state: 'stuck',
-        label: 'Stuck',
+        state: 'working',
+        label: 'Recovering',
         sentence: 'The model is unavailable — retrying automatically' + (retrySeconds ? ' in ' + retrySeconds + 's' : '') + '. Your work is saved.',
         retry: true,
       };
@@ -190,11 +190,30 @@
     if (session.status === 'aborted' || session.status === 'cancelled') {
       return { state: 'done', label: 'Done', sentence: 'You stopped this run — completed work is saved and you can continue anytime.' };
     }
+    // A turn that answered a question and kept its unfinished plan is not a
+    // failure. Older runs carry no flag, so their empty error and report are
+    // the signature of the same pause.
+    if (session.pausedForDiscussion || (session.status === 'blocked' && !session.error && !session.report)) {
+      return {
+        state: 'waiting',
+        label: 'Waiting on you',
+        sentence: 'The agent answered and paused the task — reply to continue it.',
+      };
+    }
+    // Older builds parked a live run as blocked after an app restart. That is
+    // a pause waiting for the user, not a stuck or failed task.
+    if (session.status === 'blocked' && /interrupted by an application restart/i.test(String(session.error || ''))) {
+      return {
+        state: 'waiting',
+        label: 'Waiting on you',
+        sentence: 'The app restarted and paused this task — reply to continue it.',
+      };
+    }
     if (session.status === 'failed' || session.status === 'blocked' || session.status === 'stalled') {
       var failure = failureSummary(session.error);
       return {
-        state: 'stuck',
-        label: 'Stuck',
+        state: session.status === 'stalled' ? 'waiting' : 'stuck',
+        label: session.status === 'failed' ? 'Failed' : session.status === 'blocked' ? 'Needs you' : 'Paused',
         sentence: shortText(failure.title + (failure.hint ? ' — ' + failure.hint : ''), 210),
         retry: Boolean(failure.canSwitchModel),
       };
@@ -254,7 +273,21 @@
     root.hidden = false;
     root.setAttribute('data-state', info.state);
     var label = $('runStateLabel');
-    if (label) label.textContent = info.label;
+    if (label) {
+      var liveStart = info.state === 'working' && sess && sess.session ? Date.parse(sess.session.workingSince || sess.session.startedAt || '') : NaN;
+      if (info.state === 'working' && Number.isFinite(liveStart)) {
+        var liveText = 'Working for ' + (typeof homeElapsedText === 'function' ? homeElapsedText(Date.now() - liveStart) : Math.max(0, Math.floor((Date.now() - liveStart) / 1000)) + 's');
+        label.textContent = liveText;
+        label.setAttribute('data-session-live', '1');
+        label.setAttribute('data-session-started', String(liveStart));
+        label.setAttribute('aria-label', liveText);
+      } else {
+        label.textContent = info.label;
+        label.removeAttribute('data-session-live');
+        label.removeAttribute('data-session-started');
+        label.removeAttribute('aria-label');
+      }
+    }
     var copy = $('runStateCopy');
     if (copy) { copy.textContent = info.sentence; copy.title = info.sentence; }
     var spend = runSpendInfo(sess && sess.session);
@@ -287,6 +320,8 @@
     if (!S.notifyOnDecision || typeof document === 'undefined' || !document.hidden || typeof gituNotify !== 'function') return;
     var sess = S.sessions[runId];
     if (!sess || sess.outcomeNotified === session.status + ':' + (session.finishedAt || '')) return;
+    if (session.pausedForDiscussion) return;
+    if (session.status === 'blocked' && /interrupted by an application restart/i.test(String(session.error || ''))) return;
     if (session.status !== 'completed' && session.status !== 'failed' && session.status !== 'blocked' && session.status !== 'stalled') return;
     sess.outcomeNotified = session.status + ':' + (session.finishedAt || '');
     var info = runStatusFor(session, sess);
@@ -415,7 +450,8 @@
     if (!stream || !sess) return;
     var key = session && session.error ? String(session.error) : '';
     var existing = stream.querySelector('.run-stop-note');
-    if (!key || session.status === 'running' || session.status === 'waiting_for_model') {
+    if (!key || session.status === 'running' || session.status === 'waiting_for_model' ||
+        (session.status === 'blocked' && /interrupted by an application restart/i.test(key))) {
       if (existing) existing.remove();
       sess.errShownKey = '';
       return;
@@ -435,7 +471,8 @@
     if (isCreditsErr) actions += '<button type="button" class="btn dark" data-stop-topup>Top up credits</button>';
     if (failure.canSwitchModel) actions += '<button type="button" class="btn ' + (isCreditsErr ? 'ghost' : 'dark') + '" data-stop-retry>Switch model &amp; retry</button>';
     actions += '<button type="button" class="btn ghost" data-stop-details>Details</button>';
-    div.innerHTML = '<span>Run stopped — ' + esc(failure.title) + '.</span><span class="run-stop-actions">' + actions + '</span>';
+    var stopLead = (session.status === 'aborted' || session.status === 'cancelled') ? 'Run stopped' : 'Run needs attention';
+    div.innerHTML = '<span>' + stopLead + ' — ' + esc(failure.title) + '.</span><span class="run-stop-actions">' + actions + '</span>';
     var topup = div.querySelector('[data-stop-topup]');
     if (topup) topup.onclick = function () { if (typeof openPikRouterTopup === 'function') openPikRouterTopup(); };
     var retry = div.querySelector('[data-stop-retry]');

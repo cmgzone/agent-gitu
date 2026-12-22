@@ -19,6 +19,7 @@ import dev.agentgitu.mobile.data.network.GituApiClient
 import dev.agentgitu.mobile.data.network.GituApiException
 import dev.agentgitu.mobile.data.network.PikpamClient
 import dev.agentgitu.mobile.data.network.PikpamCloudInstance
+import dev.agentgitu.mobile.data.network.PikpamCloudPlan
 import dev.agentgitu.mobile.data.network.ServerUrlValidator
 import dev.agentgitu.mobile.push.GituLiveActivityNotifier
 import dev.agentgitu.mobile.push.GituMessagingService
@@ -27,6 +28,7 @@ import dev.agentgitu.mobile.push.PushNavigationTarget
 import dev.agentgitu.mobile.voice.LiveKitVoiceManager
 import dev.agentgitu.mobile.voice.VoiceCallTarget
 import dev.agentgitu.mobile.voice.VoiceCallUiState
+import dev.agentgitu.mobile.widget.AgentWidgetUpdater
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -37,6 +39,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
@@ -78,6 +82,11 @@ data class AppUiState(
     val pikpamCreditsLabel: String = "",
     val pikpamInstances: List<PikpamCloudInstance> = emptyList(),
     val pikpamFreeClaimEligible: Boolean = false,
+    val pikpamPlans: List<PikpamCloudPlan> = emptyList(),
+    val pikpamPaidWalletUsd: Double = 0.0,
+    val pikpamBuyBusy: Boolean = false,
+    val pikpamPendingReference: String? = null,
+    val pikpamCheckoutUrl: String? = null,
     val connectingInstanceId: String? = null,
     val themePreference: ThemePreference = ThemePreference.DARK,
     val deviceId: String = "",
@@ -86,6 +95,10 @@ data class AppUiState(
     val serverHealthOk: Boolean? = null,
     val bannerMessage: String? = null,
     val errorMessage: String? = null,
+    /** Text a widget action wants to place in the chat composer. */
+    val composerPrefill: String? = null,
+    /** Widget panel to open once its conversation is on screen (home-screen widget tap). */
+    val pendingWidgetPanelId: String? = null,
     val offlineMode: Boolean = false,
 
     // Agent Runs & Projects
@@ -96,7 +109,9 @@ data class AppUiState(
     val activeRun: Run? = null,
     val startingRun: Boolean = false,
     val activeRunEvents: List<RunEvent> = emptyList(),
+    val activeRunFrames: List<RunFrame> = emptyList(),
     val activeRunCursor: Int = -1,
+    val activeRunFrameCursor: Int = -1,
     val activeCheckpoints: List<RunCheckpoint> = emptyList(),
     val settledCodingGateIds: Set<String> = emptySet(),
     val gitStatus: GitStatus? = null,
@@ -110,6 +125,9 @@ data class AppUiState(
     // Cowork
     val teammates: List<Teammate> = emptyList(),
     val conversations: List<TeamConversation> = emptyList(),
+    val busyAgentIds: Set<String> = emptySet(),
+    val waitingAgentIds: Set<String> = emptySet(),
+    val agentActivities: Map<String, AgentActivity> = emptyMap(),
     val selectedConversationId: String? = null,
     val selectedThreadId: String = "main",
     val activeTeamView: TeamView? = null,
@@ -217,6 +235,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
     private var api: GituApiClient? = null
     private var runPollJob: Job? = null
     private var teamPollJob: Job? = null
+    private var hubPollJob: Job? = null
     private var inboxPollJob: Job? = null
     private var computerPollJob: Job? = null
     private var pendingPushTarget: PushNavigationTarget? = null
@@ -246,6 +265,12 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         onNotice = { message, isError ->
             _uiState.update {
                 if (isError) it.copy(errorMessage = message) else it.copy(bannerMessage = message)
+            }
+        },
+        onCallFinished = { target ->
+            if (target.kind == "cowork") {
+                refreshActiveConversationOnce()
+                refreshCowork()
             }
         },
     )
@@ -296,7 +321,8 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                     liveActivityShowPreview = saved.liveActivityShowPreview,
                     activeRun = cachedRun?.run,
                     activeRunEvents = cachedRun?.events.orEmpty(),
-                    activeTeamView = cachedTeam?.view,
+                    activeRunFrames = cachedRun?.frames.orEmpty(),
+                    activeTeamView = cachedTeam?.view?.let { boundTeamView(it) },
                     connected = restored,
                     connectedAgentName = "",
                     offlineMode = false,
@@ -357,17 +383,69 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
     private fun consumePendingPushTarget() {
         val target = pendingPushTarget ?: return
         pendingPushTarget = null
+        // Push and home-screen widget taps must land on their destination, so
+        // dismiss any full-screen surface or open detail view first.
+        _uiState.update {
+            it.copy(
+                showConnectionsScreen = false,
+                showSchedulesScreen = false,
+                showVaultScreen = false,
+                selectedProfileAgentId = null,
+                selectedInboxRoomId = null,
+                liveSurface = null,
+                showFilesExplorer = false,
+            )
+        }
         when (target.target) {
             "run" -> {
-                _uiState.update { it.copy(activeTab = MainTab.CODING) }
+                teamPollJob?.cancel()
+                computerPollJob?.cancel()
+                _uiState.update {
+                    it.copy(
+                        activeTab = MainTab.CODING,
+                        selectedConversationId = null,
+                        referencedMessageIds = emptyList(),
+                        inlineComputerAgentId = null,
+                        inlineComputerDismissedKey = null,
+                    )
+                }
                 openRun(target.targetId)
             }
             "cowork" -> {
-                _uiState.update { it.copy(activeTab = MainTab.COWORK) }
-                openConversation(target.targetId, target.threadId ?: "main")
+                if (target.targetId.isBlank()) {
+                    returnToCoworkHome()
+                } else {
+                    _uiState.update { it.copy(activeTab = MainTab.COWORK) }
+                    openConversation(target.targetId, target.threadId ?: "main")
+                    if (!target.widgetId.isNullOrBlank()) {
+                        _uiState.update { it.copy(pendingWidgetPanelId = target.widgetId) }
+                    }
+                }
             }
-            else -> _uiState.update { it.copy(activeTab = MainTab.COWORK) }
+            else -> returnToCoworkHome()
         }
+    }
+
+    fun consumeWidgetPanelTarget() {
+        _uiState.update { it.copy(pendingWidgetPanelId = null) }
+    }
+
+    /** Land on the Cowork roster (widget header / "more" / signed-in home target). */
+    private fun returnToCoworkHome() {
+        teamPollJob?.cancel()
+        computerPollJob?.cancel()
+        _uiState.update {
+            it.copy(
+                activeTab = MainTab.COWORK,
+                selectedConversationId = null,
+                selectedThreadId = "main",
+                activeTeamView = null,
+                referencedMessageIds = emptyList(),
+                inlineComputerAgentId = null,
+                inlineComputerDismissedKey = null,
+            )
+        }
+        refreshCowork()
     }
 
     fun clearNotices() {
@@ -488,6 +566,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
             if (formatted != null) "${"%.0f".format(avail)} credits ($formatted)" else "${"%.0f".format(avail)} credits"
         }.orEmpty()
         val eligible = account.freeClaim?.let { it.eligible && it.available && !it.claimed } == true
+        val paidWalletUsd = account.credits?.paidAvailableUsd ?: 0.0
         val discoveredCount = account.instances.size
         _uiState.update {
             it.copy(
@@ -499,6 +578,8 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 pikpamCreditsLabel = creditsLabel,
                 pikpamInstances = account.instances,
                 pikpamFreeClaimEligible = eligible,
+                pikpamPlans = account.plans.ifEmpty { it.pikpamPlans },
+                pikpamPaidWalletUsd = paidWalletUsd,
                 bannerMessage = if (discoveredCount > 0) {
                     "Found $discoveredCount Agent ${if (discoveredCount == 1) "instance" else "instances"} on your Pikpam account. Tap one to connect."
                 } else {
@@ -517,6 +598,11 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 pikpamInstances = emptyList(),
                 pikpamCreditsLabel = "",
                 pikpamFreeClaimEligible = false,
+                pikpamPlans = emptyList(),
+                pikpamPaidWalletUsd = 0.0,
+                pikpamBuyBusy = false,
+                pikpamPendingReference = null,
+                pikpamCheckoutUrl = null,
                 connectingInstanceId = null,
                 bannerMessage = "Signed out of Pikpam.",
                 errorMessage = null,
@@ -536,6 +622,101 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update { it.copy(pikpamBusy = false, errorMessage = err.message ?: "Could not claim free Cloud Agent.") }
             }
         }
+    }
+
+    fun buyPikpamCloud(
+        planId: String,
+        instanceName: String,
+        paymentMethod: String,
+        countryCode: String,
+    ) {
+        if (pikpamToken.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Sign in with Pikpam first.") }
+            return
+        }
+        if (planId.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Select a Cloud Agent plan.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(pikpamBuyBusy = true, errorMessage = null, bannerMessage = null) }
+            try {
+                val order = pikpam.orderCloud(
+                    token = pikpamToken,
+                    planId = planId,
+                    instanceName = instanceName.ifBlank { null },
+                    paymentMethod = paymentMethod,
+                    countryCode = countryCode,
+                )
+                if (paymentMethod.equals("PAYSTACK", ignoreCase = true)) {
+                    val checkoutUrl = order.authorizationUrl?.trim().orEmpty()
+                    if (!checkoutUrl.startsWith("https://")) {
+                        throw GituApiException("Pikpam did not return a valid checkout link.")
+                    }
+                    _uiState.update {
+                        it.copy(
+                            pikpamBuyBusy = false,
+                            pikpamPendingReference = order.reference?.takeIf { ref -> ref.isNotBlank() },
+                            pikpamCheckoutUrl = checkoutUrl,
+                            bannerMessage = "Finish payment in your browser, then tap Verify payment.",
+                        )
+                    }
+                    return@launch
+                }
+                loadPikpamAccountInternal(_uiState.value.pikpamEmail, _uiState.value.pikpamUserName)
+                _uiState.update {
+                    it.copy(
+                        pikpamBuyBusy = false,
+                        pikpamPendingReference = null,
+                        bannerMessage = "Cloud Agent purchased! It will appear active once provisioning finishes.",
+                    )
+                }
+            } catch (err: Exception) {
+                _uiState.update {
+                    it.copy(
+                        pikpamBuyBusy = false,
+                        errorMessage = err.message ?: "Cloud Agent order could not be placed.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun verifyPikpamCloudOrder(reference: String) {
+        if (pikpamToken.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Sign in with Pikpam first.") }
+            return
+        }
+        val cleanReference = reference.trim()
+        if (cleanReference.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Payment reference is missing.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(pikpamBuyBusy = true, errorMessage = null) }
+            try {
+                pikpam.verifyCloudOrder(pikpamToken, cleanReference)
+                loadPikpamAccountInternal(_uiState.value.pikpamEmail, _uiState.value.pikpamUserName)
+                _uiState.update {
+                    it.copy(
+                        pikpamBuyBusy = false,
+                        pikpamPendingReference = null,
+                        bannerMessage = "Payment confirmed. Cloud Agent provisioning started.",
+                    )
+                }
+            } catch (err: Exception) {
+                _uiState.update {
+                    it.copy(
+                        pikpamBuyBusy = false,
+                        errorMessage = err.message ?: "Payment verification failed.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearPikpamCheckoutUrl() {
+        _uiState.update { it.copy(pikpamCheckoutUrl = null) }
     }
 
     fun connectToPikpamAgent(instance: PikpamCloudInstance) {
@@ -665,6 +846,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         voiceManager.endCall()
         stopAllPolling()
         GituLiveActivityNotifier.dismiss(getApplication())
+        AgentWidgetUpdater.clear(getApplication())
         val client = api
         api = null
         viewModelScope.launch {
@@ -692,6 +874,8 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         refreshCowork()
         refreshInbox()
         refreshSettings()
+        // Keep the home-screen agents widget in sync after connect / resume.
+        AgentWidgetUpdater.refreshAsync(getApplication())
     }
 
     // --- Agent Runs, Git, Checkpoints ---
@@ -736,7 +920,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 selectedRunId = if (sameProject) it.selectedRunId else null,
                 activeRun = if (sameProject) it.activeRun else null,
                 activeRunEvents = if (sameProject) it.activeRunEvents else emptyList(),
+                activeRunFrames = if (sameProject) it.activeRunFrames else emptyList(),
                 activeRunCursor = if (sameProject) it.activeRunCursor else -1,
+                activeRunFrameCursor = if (sameProject) it.activeRunFrameCursor else -1,
                 activeCheckpoints = if (sameProject) it.activeCheckpoints else emptyList(),
             )
         }
@@ -788,7 +974,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                             selectedRunId = started.runId,
                             activeRun = placeholder,
                             activeRunEvents = emptyList(),
+                            activeRunFrames = emptyList(),
                             activeRunCursor = -1,
+                            activeRunFrameCursor = -1,
                             runs = listOf(placeholder) + state.runs.filterNot { it.runId == started.runId },
                         )
                     }
@@ -812,56 +1000,123 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 selectedRunId = runId,
                 activeRun = existing ?: it.activeRun?.takeIf { r -> r.runId == runId },
                 activeRunEvents = if (it.activeRun?.runId == runId) it.activeRunEvents else emptyList(),
+                activeRunFrames = if (it.activeRun?.runId == runId) it.activeRunFrames else emptyList(),
                 activeRunCursor = -1,
+                activeRunFrameCursor = -1,
                 activeCheckpoints = emptyList(),
             )
         }
         val client = api ?: return
         runPollJob = viewModelScope.launch {
             var cursor = -1
+            var frameCursor = -1
+            var failures = 0
+            var usePolling = false
+            suspend fun applyPage(page: EventPage) {
+                val current = _uiState.value
+                val merged = mergeRunEvents(current.activeRunEvents, page.events)
+                val mergedFrames = mergeRunFrames(current.activeRunFrames, page.nativeFrames)
+                cursor = maxOf(cursor, page.cursor)
+                frameCursor = page.frameCursor
+                val session = page.session
+                val hasIncoming = page.events.isNotEmpty() || page.nativeFrames.isNotEmpty()
+                if (hasIncoming || session != current.activeRun || current.offlineMode) {
+                    _uiState.update { state ->
+                        state.copy(
+                            activeRun = session,
+                            activeRunEvents = mergeRunEvents(state.activeRunEvents, page.events),
+                            activeRunFrames = mergeRunFrames(state.activeRunFrames, page.nativeFrames),
+                            activeRunCursor = cursor,
+                            activeRunFrameCursor = frameCursor,
+                            runs = if (state.runs.any { it.runId == session.runId }) {
+                                state.runs.map { if (it.runId == session.runId) session else it }
+                            } else {
+                                listOf(session) + state.runs
+                            },
+                            offlineMode = false,
+                        )
+                    }
+                    store.cacheRunSnapshot(session, merged, mergedFrames)
+                    syncLiveActivityFromRun(session, merged)
+                }
+            }
             while (isActive) {
-                try {
-                    var more = true
-                    var latestSession: Run? = null
-                    var merged = _uiState.value.activeRunEvents
-                    while (more && isActive) {
-                        val page = client.runEvents(runId, cursor)
-                        latestSession = page.session
-                        merged = mergeRunEvents(merged, page.events)
-                        cursor = maxOf(cursor, page.cursor)
-                        more = page.more
-                    }
-                    if (latestSession != null) {
-                        val session = latestSession
-                        _uiState.update { state ->
-                            state.copy(
-                                activeRun = session,
-                                activeRunEvents = merged,
-                                activeRunCursor = cursor,
-                                runs = if (state.runs.any { it.runId == session.runId }) {
-                                    state.runs.map { if (it.runId == session.runId) session else it }
-                                } else {
-                                    listOf(session) + state.runs
-                                },
-                                offlineMode = false,
-                            )
+                // Compatibility path for older servers without the live stream.
+                // Polling has its own error handling: a 404 here means the run is
+                // gone, not that the live endpoint is missing.
+                if (usePolling) {
+                    try {
+                        var more = true
+                        while (more && isActive) {
+                            val page = client.runEvents(runId, cursor, frameCursor)
+                            applyPage(page)
+                            more = page.more
                         }
-                        store.cacheRunSnapshot(session, merged)
-                        syncLiveActivityFromRun(session, merged)
+                        failures = 0
+                        val running = _uiState.value.activeRun?.isRunning == true
+                        delay(if (running) 1_000L else 3_000L)
+                    } catch (err: CancellationException) {
+                        throw err
+                    } catch (err: Exception) {
+                        if (err is GituApiException && (err.code == "APP_LOCKED" || err.statusCode == 401)) {
+                            handleApiError(err)
+                            break
+                        }
+                        if (err is GituApiException && err.statusCode == 404) {
+                            // The run no longer exists. Stop instead of spinning.
+                            handleApiError(GituApiException(err.message ?: "This run no longer exists.", statusCode = 404, code = err.code))
+                            break
+                        }
+                        failures += 1
+                        if (failures >= 2) {
+                            _uiState.update { it.copy(offlineMode = true) }
+                        }
+                        delay(minOf(5_000L, 1_000L * failures))
                     }
-                    val intervalMs = if (_uiState.value.activeRun?.isRunning == true) 1_500L else 5_000L
-                    delay(intervalMs)
+                    continue
+                }
+                try {
+                    var receivedPage = false
+                    client.streamRunEvents(runId, cursor, frameCursor).collect { page ->
+                        receivedPage = true
+                        failures = 0
+                        applyPage(page)
+                    }
+                    // Clean close: reconnect with the last cursors, without a gap.
+                    // If the server closed without sending a page, back off so a
+                    // broken proxy cannot make this a tight loop.
+                    if (receivedPage) {
+                        failures = 0
+                        val running = _uiState.value.activeRun?.isRunning == true
+                        delay(if (running) 500L else 3_000L)
+                    } else {
+                        failures += 1
+                        delay(minOf(5_000L, 1_000L * failures))
+                    }
+                } catch (err: CancellationException) {
+                    throw err
                 } catch (err: Exception) {
                     if (err is GituApiException && err.code == "APP_LOCKED") {
                         handleApiError(err)
                         break
                     }
+                    if (err is GituApiException && err.statusCode == 404) {
+                        // Live stream endpoint missing (older server): poll instead.
+                        usePolling = true
+                        continue
+                    }
+                    if (err is GituApiException && (err.statusCode == 401 || err.statusCode == 403 || err.statusCode == 410)) {
+                        // Session expired or run removed: retrying will not help.
+                        handleApiError(err)
+                        break
+                    }
+                    failures += 1
                     if (err is GituApiException && _uiState.value.activeRun == null) {
                         handleApiError(err)
-                    } else {
+                    } else if (failures >= 2) {
                         _uiState.update { it.copy(offlineMode = true) }
                     }
-                    delay(4_000L)
+                    delay(minOf(5_000L, 1_000L * failures))
                 }
             }
         }
@@ -875,7 +1130,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 selectedRunId = null,
                 activeRun = null,
                 activeRunEvents = emptyList(),
+                activeRunFrames = emptyList(),
                 activeRunCursor = -1,
+                activeRunFrameCursor = -1,
                 activeCheckpoints = emptyList(),
             )
         }
@@ -1151,27 +1408,52 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
     // --- Cowork / AI Teams ---
 
     fun refreshCowork() {
+        viewModelScope.launch { refreshCoworkNow() }
+    }
+
+    private suspend fun refreshCoworkNow() {
         val client = api ?: return
-        viewModelScope.launch {
-            try {
-                val resp = client.listAgentsResponse()
-                val convs = client.listConversations()
-                _uiState.update {
-                    it.copy(
-                        teammates = resp.agents,
-                        availableCoworkSkills = resp.availableSkillNames,
-                        agentMemoryCounts = resp.memoryCounts,
-                        cloudServers = resp.cloudServers,
-                        activeSpace = resp.space ?: it.activeSpace,
-                        spaces = resp.spaces.ifEmpty { it.spaces },
-                        conversations = dedupeDirectConversations(convs),
-                        offlineMode = false,
-                    )
-                }
-            } catch (err: Exception) {
-                handleApiError(err)
+        try {
+            val resp = client.listAgentsResponse()
+            val convs = client.listConversations()
+            _uiState.update {
+                it.copy(
+                    teammates = resp.agents,
+                    availableCoworkSkills = resp.availableSkillNames,
+                    agentMemoryCounts = resp.memoryCounts,
+                    cloudServers = resp.cloudServers,
+                    activeSpace = resp.space ?: it.activeSpace,
+                    spaces = resp.spaces.ifEmpty { it.spaces },
+                    conversations = dedupeDirectConversations(convs),
+                    busyAgentIds = resp.busyAgentIds.toSet(),
+                    waitingAgentIds = resp.waitingAgentIds.toSet(),
+                    agentActivities = resp.agentActivities,
+                    offlineMode = false,
+                )
+            }
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Exception) {
+            handleApiError(err)
+        }
+    }
+
+    /** Keeps the Cowork home working-agents strip live while the hub is visible. */
+    fun startCoworkHubPolling() {
+        if (hubPollJob?.isActive == true) return
+        hubPollJob = viewModelScope.launch {
+            while (isActive) {
+                if (_uiState.value.connected) refreshCoworkNow()
+                val anyActive = _uiState.value.busyAgentIds.isNotEmpty() ||
+                    _uiState.value.waitingAgentIds.isNotEmpty()
+                delay(if (anyActive) 2_500L else 6_000L)
             }
         }
+    }
+
+    fun stopCoworkHubPolling() {
+        hubPollJob?.cancel()
+        hubPollJob = null
     }
 
     fun saveTeammate(
@@ -1321,7 +1603,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
             var pollTick = 0
             while (isActive) {
                 try {
-                    val view = client.teamChat(conversationId, _uiState.value.selectedThreadId)
+                    val view = boundTeamView(client.teamChat(conversationId, _uiState.value.selectedThreadId))
                     _uiState.update { it.copy(activeTeamView = view, offlineMode = false) }
                     store.cacheTeamSnapshot(conversationId, _uiState.value.selectedThreadId, view)
                     syncLiveActivityFromTeamView(conversationId, _uiState.value.selectedThreadId, view)
@@ -1642,7 +1924,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                             selectedRunId = null,
                             activeRun = null,
                             activeRunEvents = emptyList(),
+                            activeRunFrames = emptyList(),
                             activeRunCursor = -1,
+                            activeRunFrameCursor = -1,
                             activeCheckpoints = emptyList(),
                             fileListing = null,
                             bannerMessage = "Project \"${created.name}\" created.",
@@ -3233,7 +3517,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true) }
             try {
-                val view = client.teamChat(convId, threadId)
+                val view = boundTeamView(client.teamChat(convId, threadId))
                 _uiState.update { it.copy(activeTeamView = view, offlineMode = false) }
                 store.cacheTeamSnapshot(convId, threadId, view)
                 if (primaryAgentId.isNotBlank()) {
@@ -3274,13 +3558,15 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
                 if (!activeRunId.isNullOrBlank()) {
-                    val page = runCatching { client.runEvents(activeRunId, -1) }.getOrNull()
+                    val page = runCatching { client.runEvents(activeRunId, -1, -1) }.getOrNull()
                     if (page != null) {
                         _uiState.update { st ->
                             st.copy(
                                 activeRun = page.session,
                                 activeRunEvents = page.events,
+                                activeRunFrames = mergeRunFrames(st.activeRunFrames, page.nativeFrames),
                                 activeRunCursor = page.cursor,
+                                activeRunFrameCursor = page.frameCursor,
                                 runs = st.runs.map { if (it.runId == page.session.runId) page.session else it },
                                 offlineMode = false,
                             )
@@ -3876,7 +4162,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                             selectedRunId = null,
                             activeRun = null,
                             activeRunEvents = emptyList(),
+                            activeRunFrames = emptyList(),
                             activeRunCursor = -1,
+                            activeRunFrameCursor = -1,
                             activeCheckpoints = emptyList(),
                             fileListing = null,
                             bannerMessage = "Added local folder \"${created.name}\".",
@@ -4308,6 +4596,29 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    suspend fun widgetAppHtml(widgetId: String): String? =
+        api?.let { client -> runCatching { client.widgetAppHtml(widgetId) }.getOrNull() }
+
+    suspend fun widgetRuntime(
+        widgetId: String,
+        op: String,
+        state: JsonElement? = null,
+        name: String? = null,
+        params: JsonObject? = null,
+    ): JsonObject? = api?.let { client ->
+        runCatching { client.widgetRuntime(widgetId, op, state, name, params) }.getOrNull()
+    }
+
+    /** Stage a widget action prompt in the composer instead of sending it silently. */
+    fun stageWidgetAction(prompt: String) {
+        if (prompt.isBlank()) return
+        _uiState.update { it.copy(composerPrefill = prompt) }
+    }
+
+    fun clearComposerPrefill() {
+        _uiState.update { it.copy(composerPrefill = null) }
+    }
+
     fun openCodingRunFromCowork(runId: String) {
         _uiState.update { it.copy(activeTab = MainTab.CODING, showFilesExplorer = false) }
         refreshAgentWorkspace()
@@ -4665,8 +4976,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             runCatching { client.teamChat(convId, threadId) }
                 .onSuccess { view ->
+                    val bounded = boundTeamView(view)
                     if (_uiState.value.selectedConversationId == convId) {
-                        _uiState.update { it.copy(activeTeamView = view) }
+                        _uiState.update { it.copy(activeTeamView = bounded) }
                     }
                 }
         }
@@ -4684,6 +4996,8 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
     private fun stopAllPolling() {
         runPollJob?.cancel()
         teamPollJob?.cancel()
+        hubPollJob?.cancel()
+        hubPollJob = null
         inboxPollJob?.cancel()
         computerPollJob?.cancel()
     }
@@ -4695,12 +5009,66 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     companion object {
+        const val MAX_TEAM_VIEW_MESSAGES = 300
+        const val MAX_TEAM_VIEW_REQUESTS = 100
+        const val MAX_TEAM_VIEW_ARTIFACTS = 300
+
+        /**
+         * Keeps a long chat light on memory and safe for list keys:
+         * one row per message id (newest revision wins) and only the newest rows.
+         */
+        fun boundTeamView(
+            view: TeamView,
+            maxMessages: Int = MAX_TEAM_VIEW_MESSAGES,
+            maxRequests: Int = MAX_TEAM_VIEW_REQUESTS,
+            maxArtifacts: Int = MAX_TEAM_VIEW_ARTIFACTS,
+        ): TeamView {
+            fun <T> dedupe(items: List<T>, key: (T) -> String): List<T> {
+                val out = LinkedHashMap<String, T>()
+                items.forEachIndexed { index, item ->
+                    val k = key(item).ifBlank { "index_$index" }
+                    val old = out[k] as? TeamMessage
+                    if (old == null || item !is TeamMessage || item.revision >= old.revision) {
+                        out[k] = item
+                    }
+                }
+                return out.values.toList()
+            }
+            // Voice turns live only in the phone-call transcript card; agent work
+            // results and the finished call card remain visible in chat.
+            val messages = dedupe(view.messages.filterNot { it.isVoiceOnly }) { m ->
+                m.id.ifBlank { "seq_${m.seq}_ts_${m.ts}_rev_${m.revision}" }
+            }.takeLast(maxMessages.coerceAtLeast(1))
+            val requests = dedupe(view.requests) { it.id }.takeLast(maxRequests.coerceAtLeast(1))
+            val artifacts = dedupe(view.artifacts) { it.id }.takeLast(maxArtifacts.coerceAtLeast(1))
+            val threads = dedupe(view.threads) { it.id }
+            return view.copy(
+                messages = messages,
+                requests = requests,
+                artifacts = artifacts,
+                threads = threads,
+            )
+        }
+
         fun mergeRunEvents(previous: List<RunEvent>, incoming: List<RunEvent>): List<RunEvent> {
             if (incoming.isEmpty()) return previous
             val map = LinkedHashMap<Int, RunEvent>(previous.size + incoming.size)
             for (ev in previous) map[ev.i] = ev
             for (ev in incoming) map[ev.i] = ev
             return map.values.sortedBy { it.i }.takeLast(2000)
+        }
+
+        /**
+         * Typed frames have no row cursor, so they merge on their content key:
+         * a stale cursor can resend frames, but a frame never duplicates.
+         */
+        fun mergeRunFrames(previous: List<RunFrame>, incoming: List<RunFrame>): List<RunFrame> {
+            if (incoming.isEmpty()) return previous
+            val seen = HashSet<String>(previous.size + incoming.size)
+            val out = ArrayList<RunFrame>(previous.size + incoming.size)
+            for (frame in previous) if (seen.add(frame.frameKey)) out.add(frame)
+            for (frame in incoming) if (seen.add(frame.frameKey)) out.add(frame)
+            return out.takeLast(1000)
         }
 
         /**

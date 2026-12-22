@@ -29,7 +29,7 @@ export const COWORK_CODING_CSS = String.raw`
 export const COWORK_CODING_JS = String.raw`
   function cwCodingState(task) {
     if(task.status==='running')return task.needsAttention?{key:'waiting',label:'Waiting for your response'}:{key:'working',label:'Coding in progress'};
-    if(task.status==='waiting_for_model')return {key:'waiting',label:'Waiting for model'};
+    if(task.status==='waiting_for_model')return {key:'waiting',label:'Recovering'};
     if(task.status==='completed')return {key:'completed',label:'Coding completed'};
     if(task.status==='aborted'||task.status==='cancelled')return {key:'stopped',label:'Coding stopped'};
     if(task.status==='failed')return {key:'failed',label:'Coding failed'};

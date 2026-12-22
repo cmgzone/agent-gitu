@@ -103,7 +103,8 @@ export interface CoworkMessage {
   /** Host-attributed mission session/outcome; ordinary chat cannot supply this provenance. */
   missionId?: string;
   text: string;
-  via: 'web' | 'telegram' | 'discord' | 'schedule' | 'agent';
+  /** Voice-originated messages stay in the conversation context but not the normal chat transcript. */
+  via: 'web' | 'telegram' | 'discord' | 'schedule' | 'agent' | 'voice';
   /** Explicit composer mode; never inferred from widget or webpage content. */
   widgetRequest?: { mode: 'create' | 'edit' | 'action'; widgetId?: string; action?: string; input?: Record<string, unknown> };
   /** Telegram author name / schedule label, for display. */

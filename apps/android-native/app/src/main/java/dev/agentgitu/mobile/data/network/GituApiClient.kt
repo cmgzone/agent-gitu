@@ -3,6 +3,9 @@ package dev.agentgitu.mobile.data.network
 import android.webkit.CookieManager
 import dev.agentgitu.mobile.data.model.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
@@ -370,8 +373,85 @@ class GituApiClient(
 
     suspend fun listRuns(): List<Run> = request("/api/runs")
 
-    suspend fun runEvents(runId: String, after: Int = -1): EventPage =
-        request("/api/mobile/runs/${encodeQuery(runId)}/events?after=$after")
+    suspend fun runEvents(runId: String, after: Int = -1, framesAfter: Int = -1): EventPage =
+        request("/api/mobile/runs/${encodeQuery(runId)}/events?after=$after&framesAfter=$framesAfter")
+
+    /**
+     * Live run stream (Server-Sent Events). The server pushes the same EventPage
+     * shape as [runEvents] when events, frames or run state change. Reconnect
+     * with the last cursors to resume without gaps.
+     */
+    fun streamRunEvents(runId: String, after: Int = -1, framesAfter: Int = -1): Flow<EventPage> = callbackFlow {
+        val request = Request.Builder()
+            .url("$baseUrl/api/mobile/runs/${encodeQuery(runId)}/stream?after=$after&framesAfter=$framesAfter")
+            .header("Origin", baseUrl)
+            .header("Accept", "text/event-stream")
+            .apply {
+                if (accessKey.isNotBlank()) header("Authorization", "Bearer $accessKey")
+                if (cookies.isNotEmpty()) {
+                    header("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
+                }
+            }
+            .get()
+            .build()
+        val call = httpClient.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+            .newCall(request)
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: IOException) {
+                if (!call.isCanceled()) {
+                    close(GituApiException("Could not reach the Gitu server: ${e.message ?: "network error"}"))
+                }
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                response.use { res ->
+                    if (!res.isSuccessful) {
+                        val raw = runCatching { res.body?.string().orEmpty() }.getOrDefault("")
+                        val payload = runCatching { json.decodeFromString<ErrorPayload>(raw) }.getOrNull()
+                        close(
+                            GituApiException(
+                                payload?.error?.takeIf { it.isNotBlank() } ?: "Request failed (${res.code}).",
+                                statusCode = res.code,
+                                code = payload?.code,
+                            ),
+                        )
+                        return
+                    }
+                    val source = res.body?.source() ?: run {
+                        close(GituApiException("Live stream returned no body."))
+                        return
+                    }
+                    val data = StringBuilder()
+                    while (!call.isCanceled()) {
+                        val line = try {
+                            source.readUtf8Line()
+                        } catch (err: IOException) {
+                            if (call.isCanceled()) break
+                            close(GituApiException("Live stream ended: ${err.message ?: "network error"}"))
+                            return
+                        } ?: break
+                        if (line.startsWith(":")) continue
+                        if (line.isEmpty()) {
+                            if (data.isNotEmpty()) {
+                                val page = runCatching { json.decodeFromString<EventPage>(data.toString()) }.getOrNull()
+                                data.clear()
+                                if (page != null) trySend(page)
+                            }
+                            continue
+                        }
+                        if (line.startsWith("data:")) {
+                            if (data.isNotEmpty()) data.append('\n')
+                            data.append(line.removePrefix("data:").trimStart())
+                        }
+                    }
+                    if (!call.isCanceled()) close()
+                }
+            }
+        })
+        awaitClose { call.cancel() }
+    }
 
     suspend fun startRun(
         goal: String,
@@ -391,7 +471,9 @@ class GituApiClient(
             if (!model.isNullOrBlank()) put("model", model)
             if (!effort.isNullOrBlank()) put("effort", effort)
             put("autoApprove", false)
-            put("review", mode == "agent")
+            // Match web/desktop default: Plan review is off unless the user turns it on.
+            // Forcing it on creates default plan steps and can block a finished turn.
+            put("review", false)
         },
     )
 
@@ -720,6 +802,28 @@ class GituApiClient(
         },
     )
 
+    /** The sandboxed HTML document for an interactive widget app. */
+    suspend fun widgetAppHtml(widgetId: String): String =
+        executeRawJson("/api/cowork/widgets/${encodeQuery(widgetId)}/app", "GET", body = null)
+
+    /** Runtime bridge used by widget apps: state, saveState and named data sources. */
+    suspend fun widgetRuntime(
+        widgetId: String,
+        op: String,
+        state: JsonElement? = null,
+        name: String? = null,
+        params: JsonObject? = null,
+    ): JsonObject = request(
+        "/api/cowork/widgets/${encodeQuery(widgetId)}/runtime",
+        method = "POST",
+        body = buildJsonObject {
+            put("op", op)
+            if (state != null) put("state", state)
+            if (name != null) put("name", name)
+            if (params != null) put("params", params)
+        },
+    )
+
     suspend fun deleteWidget(widgetId: String): JsonElement =
         request("/api/cowork/widgets/${encodeQuery(widgetId)}", method = "DELETE")
 
@@ -774,12 +878,16 @@ class GituApiClient(
         files: List<PendingAttachment> = emptyList(),
         referencedMessageIds: List<String> = emptyList(),
         delivery: String? = null,
+        via: String? = null,
     ): SendTeamMessageResponse = request(
         "/api/cowork/conversations/${encodeQuery(conversationId)}/messages",
         method = "POST",
         body = buildJsonObject {
             put("id", messageId)
             put("text", text)
+            if (via == "voice") {
+                put("via", via)
+            }
             if (delivery == "steer" || delivery == "queue" || delivery == "question") {
                 put("delivery", delivery)
             }
@@ -810,6 +918,43 @@ class GituApiClient(
             }
         },
         overrideClient = if (files.isNotEmpty()) uploadHttpClient else null,
+    )
+
+    /**
+     * Records a finished direct-Pikpam voice call as the same expandable
+     * phone-call transcript card the server persists for browser/voice-API calls.
+     */
+    suspend fun recordVoiceCallCard(
+        conversationId: String,
+        messageId: String,
+        durationSec: Int,
+        transcript: List<VoiceCallTranscriptLine>,
+        threadId: String? = null,
+        agentId: String? = null,
+        agentName: String? = null,
+    ): JsonElement = request(
+        "/api/cowork/conversations/${encodeQuery(conversationId)}/voice-calls",
+        method = "POST",
+        body = buildJsonObject {
+            put("id", messageId)
+            put("durationSec", durationSec.coerceAtLeast(0))
+            if (!threadId.isNullOrBlank() && threadId != "main") put("threadId", threadId)
+            if (!agentId.isNullOrBlank()) put("agentId", agentId)
+            if (!agentName.isNullOrBlank()) put("agentName", agentName)
+            put(
+                "transcript",
+                buildJsonArray {
+                    transcript.forEach { line ->
+                        add(
+                            buildJsonObject {
+                                put("role", line.role)
+                                put("text", line.text)
+                            },
+                        )
+                    }
+                },
+            )
+        },
     )
 
     /**
@@ -2125,7 +2270,7 @@ class GituApiClient(
     ): T {
         val rawText = executeRawJson(path, method, body, overrideClient = overrideClient)
         return try {
-            json.decodeFromString<T>(rawText)
+            withContext(Dispatchers.IO) { json.decodeFromString<T>(rawText) }
         } catch (err: Exception) {
             throw GituApiException("Unexpected server response on $path: ${err.message}")
         }

@@ -210,6 +210,11 @@ data class RunReport(
     val verification: List<String> = emptyList(),
     val filesChanged: List<String> = emptyList(),
     val blockers: List<String>? = null,
+    val status: String? = null,
+    val responseKind: String? = null,
+    val changes: List<String> = emptyList(),
+    val remainingRisks: List<String> = emptyList(),
+    val followUps: List<String> = emptyList(),
 )
 
 @Serializable
@@ -264,12 +269,25 @@ data class RunEvent(
     val typed: JsonObject? = null,
 )
 
+/** One typed-only runtime frame: a transition with no prose row (gate, policy, exit code). */
+@Serializable
+data class RunFrame(
+    val seq: Int = 0,
+    val t: String = "",
+    val typed: JsonObject? = null,
+) {
+    val frameKey: String
+        get() = "$seq|${typed?.get("type")?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()}|$t"
+}
+
 @Serializable
 data class EventPage(
     val session: Run,
     val events: List<RunEvent> = emptyList(),
     val cursor: Int = -1,
     val more: Boolean = false,
+    val nativeFrames: List<RunFrame> = emptyList(),
+    val frameCursor: Int = -1,
 )
 
 @Serializable
@@ -363,19 +381,38 @@ data class TeamConversation(
 )
 
 @Serializable
+data class VoiceCallTranscriptLine(
+    val role: String = "agent",
+    val text: String = "",
+)
+
+@Serializable
+data class VoiceCallCard(
+    val durationSec: Int = 0,
+    val transcript: List<VoiceCallTranscriptLine> = emptyList(),
+)
+
+@Serializable
 data class TeamMessage(
     val id: String = "",
     val seq: Int = 0,
     val role: String = "agent",
+    val agentId: String? = null,
     val agentName: String? = null,
     val text: String = "",
     val ts: String = "",
     val revision: Int = 0,
     val attempt: Int = 0,
     val status: String = "sent",
+    val via: String? = null,
+    val voiceCall: VoiceCallCard? = null,
     val artifactIds: List<String>? = null,
     val referencedMessageIds: List<String>? = null,
-)
+) {
+    /** Voice-originated messages stay in agent context but never render in normal chat. */
+    val isVoiceOnly: Boolean
+        get() = via == "voice"
+}
 
 @Serializable
 data class AgentComputerHandoff(
@@ -923,6 +960,33 @@ data class ConversationFolderResponse(
 )
 
 @Serializable
+data class AgentActivity(
+    val phase: String? = null,
+    val tool: String? = null,
+    val text: String? = null,
+    val detail: String? = null,
+    val webUrl: String? = null,
+    val mcpServer: String? = null,
+    val appService: String? = null,
+    val toolOk: Boolean? = null,
+    val waiting: Boolean = false,
+) {
+    /** Short human-readable status shown on the Cowork home presence strip. */
+    val label: String
+        get() {
+            val raw = text?.trim().orEmpty()
+            if (raw.isNotEmpty()) return raw
+            if (waiting) return "Waiting for your answers…"
+            return when (phase) {
+                "working" -> tool?.trim()?.takeIf { it.isNotEmpty() }?.let { "Running $it…" } ?: "Working…"
+                "responding" -> "Responding…"
+                "reasoning", "thinking" -> "Thinking…"
+                else -> "Working…"
+            }
+        }
+}
+
+@Serializable
 data class AgentsResponse(
     val agents: List<Teammate> = emptyList(),
     val availableSkills: List<JsonElement> = emptyList(),
@@ -931,6 +995,9 @@ data class AgentsResponse(
     val space: CoworkSpace? = null,
     val spaces: List<CoworkSpace> = emptyList(),
     val computers: List<AgentComputerStatus> = emptyList(),
+    val busyAgentIds: List<String> = emptyList(),
+    val waitingAgentIds: List<String> = emptyList(),
+    val agentActivities: Map<String, AgentActivity> = emptyMap(),
 ) {
     val availableSkillNames: List<String>
         get() = availableSkills.mapNotNull { el ->
@@ -1445,6 +1512,7 @@ data class VoiceReplyPayload(
 data class CachedRunSnapshot(
     val run: Run,
     val events: List<RunEvent> = emptyList(),
+    val frames: List<RunFrame> = emptyList(),
     val savedAtMs: Long = 0L,
 )
 

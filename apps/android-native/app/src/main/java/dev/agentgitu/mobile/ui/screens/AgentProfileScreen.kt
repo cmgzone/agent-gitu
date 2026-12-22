@@ -125,7 +125,7 @@ fun AgentProfileScreen(
 
     val agentAccounts = remember(state.connectedApps, state.connectionsAgentId, teammate.id) {
         if (state.connectionsAgentId == teammate.id) {
-            state.connectedApps.accounts + state.connectedApps.mail.accounts
+            (state.connectedApps.accounts + state.connectedApps.mail.accounts).distinctBy { it.id }
         } else {
             emptyList()
         }

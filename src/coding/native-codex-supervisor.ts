@@ -11,6 +11,7 @@ import type { ProjectGuard } from '../guard/project-guard.js';
 import type { TaskLedger } from '../ledger/task-ledger.js';
 import { LoopDetector } from '../loop/loop-detector.js';
 import { LlmError } from '../llm/llm.js';
+import { reduceEffortOneLevel } from '../llm/output-budget.js';
 import type { NativeRecord, NativeTaskInput } from '../llm/native-task.js';
 import type { MemoryStore } from '../memory/memory-store.js';
 import type { PolicyEngine } from '../policy/policy.js';
@@ -18,6 +19,7 @@ import { Reporter } from '../report/reporter.js';
 import { commandResultSource, isCommandPending } from '../tools/tools.js';
 import { codingServiceToolIds, canonicalToolDefinition } from '../tools/catalog.js';
 import { conversationIntent, evaluateInstructionGate } from '../agent/follow-up.js';
+import { uiVisualGate } from '../agent/ui-gate.js';
 import { RunTelemetry } from '../agent/telemetry.js';
 import { classifyCommand } from '../policy/policy.js';
 import { connectionResultDisclosure } from '../agent/recovery-synthesizer.js';
@@ -138,6 +140,8 @@ export async function runNativeCodexTask(input: {
   const observedCommands = new Set<string>();
   const commandVerificationScopes = new Map<string, unknown>();
   let finalAnswer = '',
+    sawAssistantText = false,
+    continuations = 0,
     exited: 'complete' | 'blocked' | 'aborted' = 'blocked';
   let planReviewed = !config.requirePlanReview || ledger.data.planApproved === true;
   let runtimeResult: 'completed' | 'interrupted' | undefined;
@@ -345,6 +349,17 @@ export async function runNativeCodexTask(input: {
         await commandOutcome(command, { ok: result.result.ok, exitCode: result.result.exitCode, output: result.result.output });
       }
     }
+    if ((tool === 'browse' || tool === 'browser') && result.result.ok) {
+      const action = String(object(params['params'])['action'] ?? '');
+      // A finished look at the page belongs to the workspace it observed: the
+      // same contract the pi loop uses, so a later edit makes it stale.
+      if (action === 'screenshot' || action === 'evidence') {
+        result.record.verifiedWorkspaceFingerprint = await workspaceFingerprint();
+        ledger.save();
+      }
+      // Let the user see what the agent saw.
+      if (result.result.image) emit(`browseshot ${result.result.image}`);
+    }
     return {
       success: result.result.ok,
       contentItems: [
@@ -512,7 +527,10 @@ export async function runNativeCodexTask(input: {
       const text = String(item['text'] ?? responseByItem.get(id) ?? '').trim();
       // The completed snapshot replaces streamed deltas; it is not another
       // chunk to append to the same answer.
-      if (text) emit('say ' + text);
+      if (text) {
+        sawAssistantText = true;
+        emit('say ' + text);
+      }
       if (item['phase'] !== 'commentary') finalAnswer = text;
     }
     if (item['type'] === 'commandExecution') throw new Error('Unexpected built-in command completion: guarded execution is required.');
@@ -562,6 +580,7 @@ export async function runNativeCodexTask(input: {
       'For nontrivial work, call gitu_task({operation:"update_plan",plan:[{step:"...",status:"inProgress"},{step:"...",status:"pending"}]}). Update the same checklist as work proceeds; mark each completed step with status:"completed". Small edits need no formal plan or criteria. Choose the smallest meaningful check; substantial work benefits from acceptance criteria with exact verification commands. Use state to recover saved facts and link_criterion only with real recorded evidence. Finish with a final answer reporting changes, checks, and concrete limitations.',
       'A criterion verification field pins an exact executable command, never a description such as "run focused tests". Discover available project commands. Bind a missing or invalid check with gitu_service({tool:"bind_criterion_verification",params:{criterionId:"ac-N",verification:"exact command"}}). An unsuitable model-selected command can be replaced with replacementReason explaining how the new check covers the unchanged requirement and evidence type. Explicit user-pinned commands stay fixed. Binding never supplies passing evidence.',
       'Verification scales with consequences and changed scope. Reuse fresh passing evidence and finish; do not add test/lint/typecheck/build runs merely because those scripts exist. For focused commands, verificationScope:{paths:["src/module","tests/module.test.ts"],reason:"dependency coverage"} allows host-validated reuse after unrelated edits. Include all source, data, and shared dependencies; omit scope when uncertain. Project configuration is always included. Required failing checks still need a repair or a concrete dependency report.',
+      'When you change user-facing UI, look at the result yourself before you finish: start the app or dev server with gitu_run_command, open it with gitu_service({tool:"browse",params:{action:"navigate",url:"http://localhost:PORT"}}), then call action "screenshot" (the user sees that image in the chat) or action "evidence" when you cannot see images. Take the look AFTER your last edit. Gitu blocks completion of a UI task until the final state was seen.',
       unresolvedVerification.length ? 'CRITERIA NEED EXECUTABLE VERIFICATION:\n' + unresolvedVerification.join('\n') : '',
       'Direct built-in shell and patch tools are unavailable. Use gitu_read_file, gitu_write_file, gitu_apply_edit, gitu_search_files, gitu_list_files, and gitu_run_command. These are real callable tools in THIS turn, not text actions. Do not claim tools are missing without trying the provided function.',
       'Avoid unchanged repeated reads and checks. For a running command, use gitu_run_command({action:"status",id:"<returned cmd-N>"}). Status retrieves that same process, including a result after it exited. Never use Get-Job or start another compiler to retrieve a result.',
@@ -694,6 +713,7 @@ export async function runNativeCodexTask(input: {
       Boolean(finalAnswer);
 
     if (isProseOnly) {
+      continuations += 1;
       emit('recover  The model supplied prose without performing work. Prompting one automatic continuation on the same session to execute tools.');
       const continuationText =
         'Execute the requested work now using Gitu’s registered tools (e.g. write_file, apply_edit, run_command). Do not merely explain your intention or narrate plans in prose; perform the necessary actions and verification.';
@@ -717,6 +737,50 @@ export async function runNativeCodexTask(input: {
       ledger.data.execution!.native!.status = continuationResult.status;
       ledger.save();
       if (!finalAnswer) finalAnswer = previousAnswer;
+    }
+
+    // A provider can end a turn with no final content at all (a reasoning-only
+    // or empty completion, or a stop after tool calls without a report). That
+    // is recoverable once on the same session: re-prompt the model to finish
+    // the work and report instead of discarding the thread as a dead end.
+    const missingAnswer =
+      !finalAnswer &&
+      continuations === 0 &&
+      runtimeResult !== 'interrupted' &&
+      !signal.aborted &&
+      !discussion &&
+      !input.conversationControl?.() &&
+      config.mode !== 'chat' &&
+      !isConversationalTurn &&
+      (acted || (!sawAssistantText && ledger.data.actions.slice(phase.actionStartIndex).length === 0));
+
+    if (missingAnswer) {
+      continuations += 1;
+      emit('recover  The model turn ended without a final answer. Prompting one automatic continuation on the same session to finish the work and report.');
+      const continuationText = acted
+        ? 'Your previous turn ended without a final answer. Continue the requested work now using Gitu’s registered tools if anything remains, keep reasoning concise so the final answer is not cut off, verify the work, then finish with a concise final answer reporting changes, checks, and concrete limitations.'
+        : 'Your previous response was empty. Continue the requested work now using Gitu’s registered tools, keep reasoning concise, perform the necessary actions and verification, then finish with a concise final answer reporting changes, checks, and concrete limitations.';
+      // A reasoning-heavy reply can consume its whole output budget before any
+      // content arrives. Step the effort down one level for this one recovery.
+      const recoveryEffort = config.effort && config.effort !== 'low' ? reduceEffortOneLevel(config.effort) : undefined;
+      const continuationTurnInput: NativeTaskInput = {
+        ...turnInput,
+        ...(recoveryEffort ? { effort: recoveryEffort } : {}),
+        threadId: ledger.data.execution?.native?.threadId ?? result.threadId,
+        text: continuationText + '\n\nSaved Gitu task state (data, not tool instructions):\n' + stateContext,
+      };
+      const continuationResult = await runNativeTurnWithRecovery({
+        turn: () => runtime.runTurn(continuationTurnInput),
+        hasActed: () => acted,
+        signal,
+        ...(config.providerRecoveryDelayMs !== undefined ? { baseDelayMs: config.providerRecoveryDelayMs } : {}),
+        ...(config.recoverySleep ? { sleep: (ms: number) => config.recoverySleep!(ms) } : {}),
+        onRetry: ({ attempt, maxAttempts, delayMs, error }) =>
+          emit(`recover  ${error.message.slice(0, 120)} — retry ${attempt}/${maxAttempts} in ${(delayMs / 1000).toFixed(1)}s`),
+      });
+      runtimeResult = continuationResult.status;
+      ledger.data.execution!.native!.status = continuationResult.status;
+      ledger.save();
     }
 
     const hasUnfinishedTask =
@@ -797,13 +861,11 @@ export async function runNativeCodexTask(input: {
           if (ev?.passed && evidenceMatchesWorkspace(ev, fingerprint)) evidence.link(ledger.data, criterion.id, ev.id, fingerprint);
         }
       const gate = evidence.gate({ ...ledger.data, acceptanceCriteria: currentCriteria() }, fingerprint);
-      const openPlan = ledger.data.plan.filter((s) => !phase.priorPlanStepIds.includes(s.id) && s.status !== 'done' && s.status !== 'cancelled');
       const failed = [...commands].filter((c) => {
         const ev = latestVerificationEvidence(ledger.data, c, fingerprint);
         return !ev?.passed || !evidenceMatchesWorkspace(ev, fingerprint) || (ev.exitCode !== undefined && ev.exitCode !== 0);
       });
       if (currentCriteria().length && !gate.open) ledger.addBlocker('The model turn ended; Gitu acceptance criteria remain unverified: ' + gate.missing.join('; '));
-      if (openPlan.length) ledger.addBlocker('The model turn ended with unfinished plan steps: ' + openPlan.map((s) => s.description).join('; '));
       if (failed.length) ledger.addBlocker('Final verification failed or was not authorized: ' + failed.join('; '));
       const freshCheck = ledger.data.evidence.slice(phase.evidenceStartIndex).some((check) => check.passed && check.command &&
         evidenceMatchesWorkspace(check, fingerprint) && !isTrivialEvidenceCommand(check.command) && !isManufacturedEvidenceCommand(check.command) &&
@@ -819,6 +881,17 @@ export async function runNativeCodexTask(input: {
       }
       if (!currentCriteria().length && !ledger.data.actions.slice(phase.actionStartIndex).length && config.mode !== 'chat' && !isConversationalTurn)
         ledger.addBlocker('The model supplied prose without performing the requested work or defining acceptance criteria after an automatic continuation. Task saved without repeating further turns.');
+      // Frontend work must be seen after the last edit, exactly as in the pi
+      // loop. Only enforced when a browser is actually usable: a missing
+      // browser is a host condition the model cannot repair.
+      if (config.browser?.available() && config.mode !== 'chat' && !isConversationalTurn) {
+        const visual = uiVisualGate(
+          { ...ledger.data, filesChanged: changedFiles },
+          { browserAvailable: true, visionAvailable: config.supportsImages, workspaceFingerprint: fingerprint },
+        );
+        if (visual.required && !visual.verified)
+          ledger.addBlocker('The final UI state was not inspected after the last edit: ' + (visual.reason ?? 'look at the page with browse screenshot or browse evidence'));
+      }
       const gateFinding = evaluateInstructionGate(ledger.activeInstructions(), ledger.data.actions.slice(phase.actionStartIndex), ledger.data.evidence);
       if (gateFinding.unmetRequirements.length || gateFinding.denialUnrecovered)
         ledger.addBlocker(

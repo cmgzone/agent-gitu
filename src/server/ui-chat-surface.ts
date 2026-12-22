@@ -157,7 +157,7 @@ export const CHAT_SURFACE_CSS = String.raw`
   .run-chat .tl-tool-group > .tl-body { width:100%; }
   .run-chat .tool-group-details { padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; }
   .run-chat .tool-group-details[open] { background:transparent; border-color:transparent; }
-  .run-chat .bottom-composer { position:absolute; inset:auto 0 0; z-index:3; padding:12px max(24px,calc((100% - var(--code-measure))/2)) calc(16px + env(safe-area-inset-bottom, 0px)); max-height:60%; overflow:visible; background:transparent; pointer-events:none; }
+  .run-chat .bottom-composer { position:absolute; inset:auto 0 0; z-index:3; padding:12px max(24px,calc((100% - var(--code-measure))/2)) calc(16px + env(safe-area-inset-bottom, 0px)); max-height:60%; overflow:visible; background:linear-gradient(to bottom, transparent 0, var(--workspace, var(--card)) 8px); pointer-events:none; }
   .run-chat .bottom-composer > * { pointer-events:auto; }
   .run-chat .composer { width:100%; padding:10px 12px; border-radius:var(--radius-chat,28px); border:1.5px solid var(--border2); background:var(--card2); box-shadow:var(--shadow-float); }
   .run-chat .composer:focus-within { background:var(--card); border-color:var(--dark); }

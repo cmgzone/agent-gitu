@@ -5,6 +5,8 @@ data class PushNavigationTarget(
     val targetId: String,
     val threadId: String? = null,
     val workspaceId: String? = null,
+    /** Opens this agent-built panel when the destination conversation loads. */
+    val widgetId: String? = null,
 )
 
 data class LiveActivityUpdate(
@@ -28,6 +30,7 @@ object PushDeepLink {
     const val EXTRA_TARGET_ID = "gitu_push_target_id"
     const val EXTRA_THREAD_ID = "gitu_push_thread_id"
     const val EXTRA_WORKSPACE_ID = "gitu_push_workspace_id"
+    const val EXTRA_WIDGET_ID = "gitu_push_widget_id"
 
     fun parsePayload(data: Map<String, String>): PushNavigationTarget? {
         val target = data["target"]?.trim()?.lowercase() ?: return null

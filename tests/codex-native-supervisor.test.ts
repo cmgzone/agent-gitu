@@ -560,6 +560,41 @@ describe('Gitu supervises the native loop', () => {
     expect(f.onEvent.mock.calls.some(([line]) => line.startsWith('recover  The model supplied prose'))).toBe(false);
   });
 
+  it('recovers once from a turn that ran tools but ended without a final answer', async () => {
+    let turn = 0;
+    const f = fixture(async (input) => {
+      turn++;
+      if (turn === 1) {
+        expect((await call(input, 'gitu_read_file', { path: 'answer.cjs' }))['success']).toBe(true);
+        await input.onEvent('item/completed', { turnId: 'turn-1', item: { id: 'progress', type: 'agentMessage', phase: 'commentary', text: 'Checked package.json.' } });
+      } else {
+        expect(input.text).toContain('ended without a final answer');
+        expect((await call(input, 'gitu_apply_edit', { path: 'answer.cjs', oldString: '1', newString: '2' }, 'call-edit'))['success']).toBe(true);
+        await input.onEvent('item/completed', { turnId: 'turn-2', item: { id: 'msg-2', type: 'agentMessage', phase: 'final_answer', text: 'Updated answer.cjs to 2.' } });
+      }
+    });
+    f.config.criteria = [{ text: 'answer syntax parses', verification: 'node --check answer.cjs', evidenceType: 'command_success' }];
+    const result = await f.run();
+    expect(turn).toBe(2);
+    expect(result.report.status, f.ledger.data.blockers.join('; ')).toBe('complete');
+    expect(readFileSync(path.join(f.root, 'answer.cjs'), 'utf8')).toContain('2');
+    expect(f.onEvent.mock.calls.some(([line]) => String(line).startsWith('recover  The model turn ended without a final answer.'))).toBe(true);
+  });
+
+  it('stops after one automatic continuation that still ends without a final answer', async () => {
+    let turn = 0;
+    const f = fixture(async (input) => {
+      turn++;
+      await call(input, 'gitu_read_file', { path: 'answer.cjs' }, 'read-' + turn);
+      await input.onEvent('item/completed', { turnId: 'turn-' + turn, item: { id: 'progress-' + turn, type: 'agentMessage', phase: 'commentary', text: 'Still checking.' } });
+    });
+    const result = await f.run();
+    expect(turn).toBe(2);
+    expect(result.report.status).toBe('blocked');
+    expect(f.ledger.data.blockers.join(' ')).toContain('without a final answer');
+    expect(f.onEvent.mock.calls.filter(([line]) => String(line).startsWith('recover  The model turn ended without a final answer.'))).toHaveLength(1);
+  });
+
   it('requires criteria or verification for consequential security/auth changes regardless of file count', async () => {
     const f = fixture(async (input) => {
       await call(input, 'gitu_write_file', { path: 'src/auth/session.ts', content: 'export const session = {};' });

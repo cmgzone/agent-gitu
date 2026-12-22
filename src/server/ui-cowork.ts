@@ -3447,6 +3447,10 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     return false;
   }
 
+  function cwIsVoiceOnlyMessage(message) {
+    return Boolean(message) && message.via === 'voice';
+  }
+
   function cwIsNoisySystemMessage(message) {
     if (!message || message.role !== 'system') return false;
     if (message.checkpoint || message.voiceCall) return false;
@@ -3577,7 +3581,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
   function cwTranscriptHtml() {
     var cw = cwEnsure();
     var entries = cw.msgs
-      .filter(function (message) { return !cwIsNoisySystemMessage(message); })
+      .filter(function (message) { return !cwIsNoisySystemMessage(message) && !cwIsVoiceOnlyMessage(message); })
       .map(function (message) { return { time: Date.parse(message.ts) || 0, message: message }; });
     (cw.requests || []).forEach(function (request) {
       if (request.status !== 'open') {

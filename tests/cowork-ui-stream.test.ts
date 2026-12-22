@@ -403,6 +403,25 @@ describe('Cowork UI live updates', () => {
     expect(html).toContain('Hi, how can I help?');
   });
 
+  it('keeps voice-originated messages out of normal chat while showing work results', () => {
+    const u = ui();
+    u.cw.msgs = [
+      { id: 'v1', seq: 1, role: 'user', via: 'voice', text: 'What are you working on?', ts: '2026-09-26T08:00:00Z' },
+      { id: 'v2', seq: 2, role: 'agent', agentId: 'chief', via: 'voice', delivery: 'question', text: 'I am still building the page.', ts: '2026-09-26T08:00:01Z' },
+      { id: 'v3', seq: 3, role: 'user', via: 'voice', text: 'Build the signup form.', ts: '2026-09-26T08:00:02Z' },
+      { id: 'w1', seq: 4, role: 'agent', agentId: 'chief', via: 'web', text: 'The signup form is finished and tested.', ts: '2026-09-26T08:00:03Z' },
+      { id: 'call-1', seq: 5, role: 'system', via: 'web', text: 'Phone call · 0:12', voiceCall: { durationSec: 12, transcript: [{ role: 'user', text: 'Build the signup form.' }, { role: 'agent', text: 'On it.' }] }, ts: '2026-09-26T08:00:04Z' },
+    ];
+    const html = u.context.cwTranscriptHtml() as string;
+    expect(html).not.toContain('What are you working on?');
+    expect(html).not.toContain('I am still building the page.');
+    // The spoken request appears only inside the phone-call card transcript, not as a chat bubble.
+    expect(html.match(/Build the signup form\./g)).toHaveLength(1);
+    expect(html).toContain('The signup form is finished and tested.');
+    expect(html).toContain('<details class="cw-voice-call"');
+    expect(html).toContain('On it.');
+  });
+
   it('keeps safe drafts separate by conversation and thread', () => {
     const u = ui();
     const values = new Map<string, string>();

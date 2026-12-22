@@ -36,6 +36,8 @@ function parseStoredIdentity(raw: string | null | undefined): ProjectIdentity | 
 export interface StoredSession {
   coworkTask?: { agentId: string; agentName: string; conversationId: string; missionId?: string; execution: 'host' | 'private'; workspacePath?: string; recoveryAttempts?:number; previousFailure?:string; recoveryRunId?:string; reviewRootId?:string };
   modelRecovery?: { attempt: number; nextRetryAt: string };
+  /** How many times a live run was automatically resumed after an app restart without finishing. */
+  restartRecoveries?: number;
   runId: string;
   taskId?: string;
   goal: string;
@@ -159,7 +161,8 @@ export class SessionStore {
          error TEXT,
          usage TEXT,
          failureClass TEXT,
-         updatedAt TEXT
+         updatedAt TEXT,
+         restartRecoveries INTEGER
        );
        CREATE TABLE IF NOT EXISTS events (
          runId TEXT,
@@ -214,6 +217,7 @@ export class SessionStore {
       // Per-turn failure taxonomy. Operator-facing only: no board or gate reads
       // it, so an old row without one behaves exactly as it always did.
       ['sessions', 'failureClass TEXT'],
+      ['sessions', 'restartRecoveries INTEGER'],
       // The typed companion on a prose row. Older rows simply have none and
       // restore as prose-only, exactly as they always have.
       ['events', 'typed TEXT'],
@@ -229,8 +233,8 @@ export class SessionStore {
   upsertSession(s: StoredSession): void {
     this.db
       .prepare(
-        `INSERT INTO sessions (runId, taskId, goal, project, projectPath, taggedFolders, writableFolders, branch, worktreePath, checkpointRoot, startedAt, status, finishedAt, mode, provider, model, requestedProvider, requestedModel, activeProvider, activeModel, report, error, usage, modelRecovery, updatedAt, coworkTask, failureClass, projectIdentity)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO sessions (runId, taskId, goal, project, projectPath, taggedFolders, writableFolders, branch, worktreePath, checkpointRoot, startedAt, status, finishedAt, mode, provider, model, requestedProvider, requestedModel, activeProvider, activeModel, report, error, usage, modelRecovery, updatedAt, coworkTask, failureClass, projectIdentity, restartRecoveries)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(runId) DO UPDATE SET
            taskId = excluded.taskId,
            goal = excluded.goal,
@@ -257,6 +261,7 @@ export class SessionStore {
            modelRecovery = excluded.modelRecovery,
            coworkTask = excluded.coworkTask,
            failureClass = excluded.failureClass,
+           restartRecoveries = excluded.restartRecoveries,
            updatedAt = excluded.updatedAt`,
       )
       .run(
@@ -288,6 +293,7 @@ export class SessionStore {
         s.coworkTask ? JSON.stringify(s.coworkTask) : null,
         s.failureClass ?? null,
         s.projectIdentity ? JSON.stringify(s.projectIdentity) : null,
+        s.restartRecoveries ?? null,
       );
   }
 
@@ -405,6 +411,7 @@ export class SessionStore {
         failureClass: string | null;
         modelRecovery: string | null;
         coworkTask: string | null;
+        restartRecoveries: number | null;
       }[];
     return rows.map((r) => ({
       runId: r.runId,
@@ -434,6 +441,7 @@ export class SessionStore {
       usage: parseUsage(r.usage),
       modelRecovery: parseModelRecovery(r.modelRecovery),
       coworkTask: parseCoworkTask(r.coworkTask),
+      restartRecoveries: r.restartRecoveries ?? undefined,
     }));
   }
 
@@ -468,6 +476,7 @@ export class SessionStore {
         failureClass: string | null;
         modelRecovery: string | null;
         coworkTask: string | null;
+        restartRecoveries: number | null;
       } | undefined;
     if (!r) return undefined;
     return {
@@ -498,6 +507,7 @@ export class SessionStore {
       usage: parseUsage(r.usage),
       modelRecovery: parseModelRecovery(r.modelRecovery),
       coworkTask: parseCoworkTask(r.coworkTask),
+      restartRecoveries: r.restartRecoveries ?? undefined,
     };
   }
 

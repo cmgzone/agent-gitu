@@ -242,9 +242,9 @@
   function providerIsUsable(p) { return Boolean(p && (p.usable || p.hasKey || p.signedIn)); }
   function chipFor(status) {
     if (status === 'completed') return '<span class="chip ok">complete</span>';
-    if (status === 'blocked') return '<span class="chip bad">blocked</span>';
+    if (status === 'blocked') return '<span class="chip warn">needs you</span>';
     if (status === 'failed') return '<span class="chip bad">failed</span>';
-    if (status === 'waiting_for_model') return '<span class="chip warn">retrying model</span>';
+    if (status === 'waiting_for_model') return '<span class="chip warn">recovering</span>';
     if (status === 'stalled') return '<span class="chip warn">paused</span>';
     if (status === 'aborted') return '<span class="chip warn">stopped</span>';
     if (status === 'review') return '<span class="chip warn">awaiting review</span>';

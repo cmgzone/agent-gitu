@@ -97,6 +97,9 @@ fun AgentScreen(
     val clipboard = LocalClipboardManager.current
     val voiceState by vm.voiceState.collectAsStateWithLifecycle()
     var sidebarOpen by remember { mutableStateOf(false) }
+    var sidebarSearch by remember { mutableStateOf("") }
+    var sidebarAllSessions by remember { mutableStateOf(true) }
+    var homeProjectFilter by remember { mutableStateOf("") }
     var codingMode by remember { mutableStateOf("agent") } // "agent" | "chat"
     var effort by remember { mutableStateOf("high") }
     var composer by remember { mutableStateOf("") }
@@ -111,11 +114,10 @@ fun AgentScreen(
     var showModelPicker by remember { mutableStateOf(false) }
     var fullViewBubbleText by remember { mutableStateOf<Pair<String, String>?>(null) }
 
-    // Isolate sessions & active run strictly to the currently selected project!
     val projectRuns = remember(state.runs, state.selectedProjectPath) {
         state.runs.filter { vm.isRunForProject(it, state.selectedProjectPath) }
     }
-    val activeRun = state.activeRun?.takeIf { vm.isRunForProject(it, state.selectedProjectPath) }
+    val activeRun = state.activeRun?.takeIf { state.selectedRunId != null }
     val selectedProject = state.projects.firstOrNull { it.path == state.selectedProjectPath }
     val codingTeammate = remember(state.teammates) {
         state.teammates.firstOrNull {
@@ -138,26 +140,41 @@ fun AgentScreen(
         buildCodingStream(activeRun, if (activeRun == null) emptyList() else state.activeRunEvents)
     }
 
-    // Auto-select latest run ONLY for the current project (never another project's messages!)
-    var userClearedRun by remember(state.selectedProjectPath) { mutableStateOf(false) }
-    LaunchedEffect(state.selectedRunId) {
-        if (state.selectedRunId != null) userClearedRun = false
-    }
-    LaunchedEffect(state.selectedProjectPath, projectRuns, userClearedRun, state.startingRun) {
-        if (!userClearedRun && !state.startingRun && state.selectedRunId == null && projectRuns.isNotEmpty()) {
-            vm.openRun(projectRuns.first().runId)
-        }
-    }
-
     val listState = rememberLazyListState()
     LaunchedEffect(activeRun?.runId, parsedStream.chatItems.size, parsedStream.activityEvents.size) {
-        val lastIdx = listState.layoutInfo.totalItemsCount - 1
-        if (lastIdx >= 0 && (parsedStream.chatItems.isNotEmpty() || activeRun != null)) {
-            listState.animateScrollToItem(lastIdx)
+        if (activeRun != null) {
+            val lastIdx = listState.layoutInfo.totalItemsCount - 1
+            if (lastIdx >= 0 && parsedStream.chatItems.isNotEmpty()) {
+                listState.animateScrollToItem(lastIdx)
+            }
         }
     }
 
     val pullState = rememberPullToRefreshState()
+    val hasActiveOrAttentionSession = remember(state.runs) {
+        state.runs.any { it.isRunning || it.needsInput }
+    }
+    val openSession: (Run) -> Unit = { run ->
+        val runProj = run.projectPath?.trim().orEmpty()
+        if (runProj.isNotBlank() && runProj != state.selectedProjectPath) {
+            vm.selectProject(runProj)
+        }
+        vm.openRun(run.runId)
+        sidebarOpen = false
+    }
+    val startNewTask: () -> Unit = {
+        val text = composer.trim()
+        if (text.isNotEmpty() && !state.startingRun) {
+            vm.startRun(
+                goal = text,
+                mode = codingMode,
+                provider = state.modelsCatalog.effectiveProvider,
+                model = state.modelsCatalog.effectiveModel,
+                effort = effort,
+            )
+            composer = ""
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -184,12 +201,12 @@ fun AgentScreen(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    top = 130.dp,
-                    bottom = 108.dp,
-                    start = 12.dp,
-                    end = 12.dp,
+                    top = if (activeRun == null) 78.dp else 130.dp,
+                    bottom = if (activeRun == null) 32.dp else 108.dp,
+                    start = if (activeRun == null) 16.dp else 12.dp,
+                    end = if (activeRun == null) 16.dp else 12.dp,
                 ),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (activeRun == null) 16.dp else 10.dp),
             ) {
                 if (state.offlineMode) {
                     item(key = "offline_banner") {
@@ -198,39 +215,547 @@ fun AgentScreen(
                 }
 
                 if (activeRun == null) {
-                    // Clean Cowork-style full-width welcome bubble (no side avatar — floating avatar is centered above)
-                    item(key = "welcome_chat") {
+                    // ── CODING HOME: Centered Hero + Prompt Box, Projects Down Below ──
+                    item(key = "home_hero_prompt") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(top = 12.dp)
                                 .animateItem(),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(coderName, style = MaterialTheme.typography.labelMedium, color = s.onSurface)
-                                Text(
-                                    text = "• ${if (codingMode == "chat") "Chat" else "Coding Agent"}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    color = s.onSurfaceVariant,
-                                )
-                            }
+                            StitchCharacterAvatar(
+                                label = coderName,
+                                accentHex = coderColor,
+                                shapeName = coderShape,
+                                imageUrl = coderImageUrl,
+                                size = 54.dp,
+                                floating = true,
+                                working = false,
+                                statusDotColor = s.success,
+                            )
                             Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp))
-                                    .background(s.surfaceContainerLowest)
-                                    .border(1.dp, s.outlineVariant, RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp))
-                                    .padding(horizontal = 13.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    text = "Ready in ${selectedProject?.name ?: "your workspace"}. Tell me what to build, debug, or inspect — I'll handle edits, diffs, browser checks, and checkpoints right here.",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    text = "What shall we build?",
+                                    style = MaterialTheme.typography.headlineSmall,
                                     color = s.onSurface,
                                 )
+                                Text(
+                                    text = "Describe your coding task or pick a project below.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = s.onSurfaceVariant,
+                                )
+                            }
+
+                            // Active project & permissions bar directly above the centered prompt box
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = s.surfaceContainerLowest,
+                                    border = BorderStroke(1.dp, s.outlineVariant),
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .clickable { showCreateProjectDialog = true },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Folder,
+                                            contentDescription = null,
+                                            tint = s.primary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = selectedProject?.name ?: "Default workspace",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = s.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                CodingFloatingPill(
+                                    label = if (state.codingPermissions.access == "auto") "Full access" else "Ask first",
+                                    selected = state.codingPermissions.access == "auto",
+                                    onClick = {
+                                        vm.updateCodingPermissions(if (state.codingPermissions.access == "auto") "ask" else "auto")
+                                    },
+                                )
+                            }
+
+                            // Centered Elevated Prompt Box Card
+                            AnimatedVisibility(visible = voiceState.active && voiceState.minimized) {
+                                InlineVoiceActiveRibbon(
+                                    voiceState = voiceState,
+                                    onExpand = { vm.setVoiceMinimized(false) },
+                                    onToggleMute = { vm.toggleVoiceMute() },
+                                    onEndCall = { vm.endVoiceCall() },
+                                )
+                            }
+                            if (voiceState.active && !voiceState.minimized) {
+                                AnimatedInlineVoiceComposer(
+                                    voiceState = voiceState,
+                                    onToggleMute = { vm.toggleVoiceMute() },
+                                    onToggleSpeaker = { vm.toggleVoiceSpeaker() },
+                                    onSwitchToTyping = { vm.setVoiceMinimized(true) },
+                                    onEndCall = { vm.endVoiceCall() },
+                                    onRetry = { vm.retryVoiceCall() },
+                                    onOpenByokSetup = { vm.openLiveKitByokSetup() },
+                                )
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = s.surfaceContainerLowest,
+                                    border = BorderStroke(1.dp, s.outlineVariant),
+                                    shadowElevation = 6.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 68.dp),
+                                        ) {
+                                            if (composer.isEmpty()) {
+                                                Text(
+                                                    text = "What would you like to build or fix?",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = s.onSurfaceVariant,
+                                                )
+                                            }
+                                            BasicTextField(
+                                                value = composer,
+                                                onValueChange = { composer = it },
+                                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = s.onSurface),
+                                                cursorBrush = SolidColor(s.primary),
+                                                maxLines = 6,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = s.surfaceContainerLow,
+                                                    border = BorderStroke(1.dp, s.outlineVariant),
+                                                    modifier = Modifier.clickable {
+                                                        vm.refreshModels()
+                                                        showModelPicker = true
+                                                    },
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    ) {
+                                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = s.primary, modifier = Modifier.size(12.dp))
+                                                        Text(
+                                                            text = state.modelsCatalog.effectiveModel?.substringAfterLast('/')?.take(16) ?: "Model",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                                            color = s.onSurface,
+                                                            maxLines = 1,
+                                                        )
+                                                    }
+                                                }
+                                                CodingFloatingPill(
+                                                    label = if (codingMode == "agent") "Agent" else "Chat",
+                                                    selected = codingMode == "agent",
+                                                    onClick = { codingMode = if (codingMode == "agent") "chat" else "agent" },
+                                                )
+                                                CodingFloatingPill(
+                                                    label = effort.replaceFirstChar { it.uppercase() },
+                                                    selected = false,
+                                                    onClick = {
+                                                        effort = when (effort) {
+                                                            "low" -> "medium"
+                                                            "medium" -> "high"
+                                                            else -> "low"
+                                                        }
+                                                    },
+                                                )
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = s.surfaceContainerLow,
+                                                    border = BorderStroke(1.dp, s.outlineVariant),
+                                                    modifier = Modifier.clickable { showTagFolderDialog = true },
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.CreateNewFolder,
+                                                        contentDescription = "Tag folder",
+                                                        tint = s.onSurfaceVariant,
+                                                        modifier = Modifier
+                                                            .padding(6.dp)
+                                                            .size(14.dp),
+                                                    )
+                                                }
+                                            }
+                                            StitchCircleIconButton(
+                                                icon = Icons.Default.GraphicEq,
+                                                contentDescription = "Voice session",
+                                                outlined = true,
+                                                size = 34.dp,
+                                                onClick = { vm.startCodingVoiceCall() },
+                                            )
+                                            StitchCircleIconButton(
+                                                icon = Icons.Default.ArrowUpward,
+                                                contentDescription = "Start coding task",
+                                                primary = composer.isNotBlank() && !state.startingRun,
+                                                outlined = composer.isBlank() || state.startingRun,
+                                                size = 36.dp,
+                                                onClick = startNewTask,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Clean quick-starter prompt chips beneath the centered prompt box
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                listOf(
+                                    "Fix a failing test" to "Find the failing test in this project, fix the cause, and verify it passes.",
+                                    "Explain this codebase" to "Give me a concise tour of this project: main entry points, architecture, and where to start.",
+                                    "Add a small feature" to "Add a small, useful feature to this project, implement it cleanly, and verify it works.",
+                                    "Review changes" to "Review uncommitted changes in this project for bugs, missing tests, and risks.",
+                                ).forEach { (label, promptText) ->
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = s.surfaceContainerLow,
+                                        border = BorderStroke(1.dp, s.outlineVariant),
+                                        modifier = Modifier.clickable { composer = promptText },
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                            color = s.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ── PROJECTS SECTION DOWN BELOW ──
+                    item(key = "home_projects_header") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            HorizontalDivider(color = s.outlineVariant)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.FolderOpen,
+                                        contentDescription = null,
+                                        tint = s.onSurfaceVariant,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                    Text(
+                                        text = "Projects",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = s.onSurface,
+                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = s.surfaceContainerLow,
+                                        border = BorderStroke(1.dp, s.outlineVariant),
+                                    ) {
+                                        Text(
+                                            text = "${state.projects.size}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                            color = s.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = s.primary,
+                                    modifier = Modifier.clickable { showCreateProjectDialog = true },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = null, tint = s.onPrimary, modifier = Modifier.size(14.dp))
+                                        Text("Add project", style = MaterialTheme.typography.labelSmall, color = s.onPrimary)
+                                    }
+                                }
+                            }
+                            if (state.projects.size > 3) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = s.surfaceContainerLow,
+                                    border = BorderStroke(1.dp, s.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(Icons.Default.Search, contentDescription = null, tint = s.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            if (homeProjectFilter.isEmpty()) {
+                                                Text("Filter projects…", style = MaterialTheme.typography.bodySmall, color = s.onSurfaceVariant)
+                                            }
+                                            BasicTextField(
+                                                value = homeProjectFilter,
+                                                onValueChange = { homeProjectFilter = it },
+                                                textStyle = MaterialTheme.typography.bodySmall.copy(color = s.onSurface),
+                                                cursorBrush = SolidColor(s.primary),
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                        if (homeProjectFilter.isNotEmpty()) {
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "Clear filter",
+                                                tint = s.onSurfaceVariant,
+                                                modifier = Modifier
+                                                    .size(15.dp)
+                                                    .clickable { homeProjectFilter = "" },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val filteredProjects = state.projects.filter { proj ->
+                        val q = homeProjectFilter.trim()
+                        q.isEmpty() || proj.name.contains(q, ignoreCase = true) || proj.path.contains(q, ignoreCase = true)
+                    }
+                    if (filteredProjects.isEmpty()) {
+                        item(key = "home_projects_empty") {
+                            StitchCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                containerColor = s.surfaceContainerLow,
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(18.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = if (homeProjectFilter.isNotBlank()) "No matching projects" else "Add your first project",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = s.onSurface,
+                                    )
+                                    Text(
+                                        text = if (homeProjectFilter.isNotBlank()) {
+                                            "Try another filter or add a new project."
+                                        } else {
+                                            "Open an existing local folder or create a new project workspace."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = s.onSurfaceVariant,
+                                    )
+                                    StitchPrimaryButton(
+                                        text = "Add local folder or project",
+                                        onClick = { showCreateProjectDialog = true },
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        items(filteredProjects, key = { "home_proj_${it.path}" }) { proj ->
+                            val isCurrent = proj.path == state.selectedProjectPath
+                            val runsForProj = state.runs.filter { vm.isRunForProject(it, proj.path) }
+                            val latestRun = runsForProj.firstOrNull()
+                            val runningCount = runsForProj.count { it.isRunning }
+                            val attentionCount = runsForProj.count { it.needsInput }
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (isCurrent) s.primary.copy(alpha = 0.06f) else s.surfaceContainerLowest,
+                                border = BorderStroke(1.dp, if (isCurrent) s.primary.copy(alpha = 0.55f) else s.outlineVariant),
+                                shadowElevation = if (isCurrent) 3.dp else 1.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem()
+                                    .clickable { vm.selectProject(proj.path) },
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(13.dp),
+                                    verticalArrangement = Arrangement.spacedBy(9.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (isCurrent) s.primary.copy(alpha = 0.14f) else s.surfaceContainerLow)
+                                                .border(1.dp, if (isCurrent) s.primary.copy(alpha = 0.3f) else s.outlineVariant, RoundedCornerShape(10.dp)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = if (proj.external) Icons.Default.FolderOpen else Icons.Default.Folder,
+                                                contentDescription = null,
+                                                tint = if (isCurrent) s.primary else s.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = proj.name,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = s.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (isCurrent) {
+                                                    StitchBadge(text = "Active", tone = BadgeTone.PRIMARY)
+                                                }
+                                                if (proj.external) {
+                                                    StitchBadge(text = "Local", tone = BadgeTone.NEUTRAL)
+                                                }
+                                            }
+                                            Text(
+                                                text = proj.path,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontSize = 10.5.sp),
+                                                color = s.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { projectToDelete = proj },
+                                            modifier = Modifier.size(28.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Default.DeleteOutline,
+                                                contentDescription = "Remove project",
+                                                tint = s.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = if (runsForProj.isEmpty()) "No sessions yet" else "${runsForProj.size} ${if (runsForProj.size == 1) "session" else "sessions"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = s.onSurfaceVariant,
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (runningCount > 0) {
+                                                StitchBadge(text = "$runningCount running", tone = BadgeTone.PRIMARY)
+                                            }
+                                            if (attentionCount > 0) {
+                                                StitchBadge(text = "$attentionCount needs you", tone = BadgeTone.WARNING)
+                                            }
+                                        }
+                                    }
+
+                                    if (latestRun != null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = s.surfaceContainerLow,
+                                            border = BorderStroke(1.dp, s.outlineVariant),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { openSession(latestRun) },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            when {
+                                                                latestRun.needsInput -> s.warning
+                                                                latestRun.isRunning -> s.primary
+                                                                latestRun.status == "failed" -> s.error
+                                                                else -> s.onSurfaceVariant.copy(alpha = 0.55f)
+                                                            },
+                                                        ),
+                                                )
+                                                Text(
+                                                    text = latestRun.goal.ifBlank { "Untitled session" },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = s.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                Text(
+                                                    text = if (latestRun.isRunning) "Running" else "Resume",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                    color = if (latestRun.isRunning) s.primary else s.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1074,434 +1599,524 @@ fun AgentScreen(
             )
         }
 
-        // 2. FLOATING TOP OVERLAY: Compact Scrim + Floating AI Character + Floating Action Buttons
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.0f to s.surface.copy(alpha = 0.94f),
-                            0.72f to s.surface.copy(alpha = 0.72f),
-                            1.0f to Color.Transparent,
-                        ),
-                    ),
-                )
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                // Floating Sidebar Menu Button (left)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(top = 4.dp)
-                        .shadow(6.dp, CircleShape),
-                ) {
-                    StitchCircleIconButton(
-                        icon = Icons.Default.Menu,
-                        contentDescription = "Sessions & workspace",
-                        outlined = true,
-                        size = 36.dp,
-                        onClick = { sidebarOpen = true },
-                    )
-                }
-
-                // Floating Official Coding Character + Compact Frosted Project/Status Pill (center)
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                    modifier = Modifier.align(Alignment.TopCenter),
-                ) {
-                    StitchCharacterAvatar(
-                        label = coderName,
-                        accentHex = coderColor,
-                        shapeName = coderShape,
-                        imageUrl = coderImageUrl,
-                        size = 44.dp,
-                        floating = true,
-                        working = activeRun?.isRunning == true,
-                        statusDotColor = if (activeRun?.isRunning == true) s.primary else s.success,
-                    )
-
-                    Surface(
-                        shape = CircleShape,
-                        color = s.surfaceContainerLowest.copy(alpha = 0.90f),
-                        border = BorderStroke(1.dp, s.outlineVariant),
-                        shadowElevation = 3.dp,
-                        modifier = Modifier.clickable { sidebarOpen = true },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (activeRun?.isRunning == true) s.primary else s.success),
-                            )
-                            Text(
-                                text = selectedProject?.name ?: activeRun?.project ?: coderName,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = s.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val subtitle = if (activeRun?.isRunning == true) {
-                                "• working"
-                            } else {
-                                state.gitStatus?.branch?.ifBlank { activeRun?.branch } ?: activeRun?.branch
-                            }
-                            if (!subtitle.isNullOrBlank()) {
-                                Text(
-                                    text = if (subtitle.startsWith("•")) subtitle else "• $subtitle",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    color = s.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Floating Action Buttons (right: Stop, Files/Diff, Browser)
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (activeRun?.isRunning == true) {
-                        Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
-                            StitchCircleIconButton(
-                                icon = Icons.Default.Stop,
-                                contentDescription = "Stop run",
-                                danger = true,
-                                size = 36.dp,
-                                onClick = { vm.stopRun(activeRun.runId) },
-                            )
-                        }
-                    }
-                    Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
-                        StitchCircleIconButton(
-                            icon = Icons.Default.FolderOpen,
-                            contentDescription = "Files & diff",
-                            outlined = true,
-                            size = 36.dp,
-                            onClick = { vm.openFilesExplorer() },
-                        )
-                    }
-                    Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
-                        StitchCircleIconButton(
-                            icon = Icons.Default.Call,
-                            contentDescription = "Voice call",
-                            primary = true,
-                            size = 36.dp,
-                            onClick = { vm.startCodingVoiceCall() },
-                        )
-                    }
-                    Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
-                        StitchCircleIconButton(
-                            icon = Icons.Default.Language,
-                            contentDescription = "Agent browser",
-                            outlined = true,
-                            size = 36.dp,
-                            onClick = { vm.openServerBrowser() },
-                        )
-                    }
-                }
-            }
-
-            // Floating Mode & Quick Context Pills (just like Cowork's floating thread pills)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CodingFloatingPill(
-                    label = "Agent",
-                    selected = codingMode == "agent",
-                    onClick = { codingMode = "agent" },
-                )
-                CodingFloatingPill(
-                    label = "Chat",
-                    selected = codingMode == "chat",
-                    onClick = { codingMode = "chat" },
-                )
-                CodingFloatingPill(
-                    label = if (state.codingPermissions.access == "auto") "Access: Auto" else "Access: Ask",
-                    selected = state.codingPermissions.access == "auto",
-                    onClick = {
-                        vm.updateCodingPermissions(if (state.codingPermissions.access == "auto") "ask" else "auto")
-                    },
-                )
-                state.gitStatus?.takeIf { it.isRepo }?.let { git ->
-                    val changes = git.changed.size + git.modified.size + git.untracked.size
-                    CodingFloatingPill(
-                        label = if (git.clean) "git clean" else "$changes changed",
-                        selected = false,
-                        onClick = { vm.openFilesExplorer() },
-                    )
-                }
-                if (activeRun != null) {
-                    CodingFloatingPill(
-                        label = "Folders (${activeRun.taggedFolders.size})",
-                        selected = activeRun.taggedFolders.isNotEmpty(),
-                        onClick = { showRunFoldersDialog = true },
-                    )
-                    CodingFloatingPill(
-                        label = "+ New",
-                        selected = false,
-                        onClick = {
-                            userClearedRun = true
-                            vm.closeRun()
-                        },
-                    )
-                }
-            }
-        }
-
-        // 3. FLOATING BOTTOM COMPOSER OVERLAY (matching Cowork Chat)
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color.Transparent,
-                            0.35f to s.surface.copy(alpha = 0.85f),
-                            1.0f to s.surface.copy(alpha = 0.98f),
-                        ),
-                    ),
-                )
-                .imePadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+        // 2. FLOATING TOP OVERLAY: Clean Home Header when idle, full Run Header when in a session
+        if (activeRun == null) {
             Row(
                 modifier = Modifier
+                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // 1-tap AI Model Switcher Pill
-                Surface(
-                    shape = CircleShape,
-                    color = s.surfaceContainerLowest.copy(alpha = 0.92f),
-                    border = BorderStroke(1.dp, s.outlineVariant),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.clickable {
-                        vm.refreshModels()
-                        showModelPicker = true
-                    },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = s.primary, modifier = Modifier.size(12.dp))
-                        Text(
-                            text = state.modelsCatalog.effectiveModel?.substringAfterLast('/')?.take(18) ?: "Model",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = s.onSurface,
-                        )
-                        Icon(Icons.Default.ExpandMore, contentDescription = null, tint = s.onSurfaceVariant, modifier = Modifier.size(12.dp))
-                    }
-                }
-                // Effort toggle pill
-                Surface(
-                    shape = CircleShape,
-                    color = s.surfaceContainerLowest.copy(alpha = 0.92f),
-                    border = BorderStroke(1.dp, s.outlineVariant),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.clickable {
-                        effort = when (effort) {
-                            "low" -> "medium"
-                            "medium" -> "high"
-                            else -> "low"
-                        }
-                    },
-                ) {
-                    Text(
-                        text = effort.replaceFirstChar { it.uppercase() },
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        color = s.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to s.surface.copy(alpha = 0.96f),
+                                0.78f to s.surface.copy(alpha = 0.82f),
+                                1.0f to Color.Transparent,
+                            ),
+                        ),
                     )
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = s.surfaceContainerLowest.copy(alpha = 0.92f),
-                    border = BorderStroke(1.dp, s.outlineVariant),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.clickable { showTagFolderDialog = true },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = s.onSurfaceVariant, modifier = Modifier.size(13.dp))
-                        Text("Tag folder", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = s.onSurfaceVariant)
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                Surface(
-                    shape = CircleShape,
-                    color = s.surfaceContainerLowest.copy(alpha = 0.92f),
-                    border = BorderStroke(1.dp, s.outlineVariant),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.clickable {
-                        if (voiceState.active && voiceState.minimized) {
-                            vm.setVoiceMinimized(false)
-                        } else {
-                            vm.startCodingVoiceCall()
-                        }
-                    },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(Icons.Default.GraphicEq, contentDescription = null, tint = s.onSurface, modifier = Modifier.size(13.dp))
-                        Text("LiveKit", style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp), color = s.onSurface)
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box {
+                    StitchCircleIconButton(
+                        icon = Icons.Default.Menu,
+                        contentDescription = "Sessions sidebar",
+                        outlined = true,
+                        size = 38.dp,
+                        onClick = { sidebarOpen = true },
+                    )
+                    if (hasActiveOrAttentionSession) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(s.primary)
+                                .border(1.5.dp, s.surface, CircleShape),
+                        )
                     }
                 }
                 Surface(
                     shape = CircleShape,
-                    color = s.surfaceContainerLowest.copy(alpha = 0.92f),
+                    color = s.surfaceContainerLowest.copy(alpha = 0.94f),
                     border = BorderStroke(1.dp, s.outlineVariant),
                     shadowElevation = 2.dp,
                     modifier = Modifier.clickable { sidebarOpen = true },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(Icons.Default.History, contentDescription = null, tint = s.onSurface, modifier = Modifier.size(13.dp))
-                        Text("Sessions (${projectRuns.size})", style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp), color = s.onSurface)
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = null,
+                            tint = s.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Sessions (${state.runs.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = s.onSurface,
+                        )
                     }
                 }
-            }
-
-            AnimatedVisibility(visible = voiceState.active && voiceState.minimized) {
-                InlineVoiceActiveRibbon(
-                    voiceState = voiceState,
-                    onExpand = { vm.setVoiceMinimized(false) },
-                    onToggleMute = { vm.toggleVoiceMute() },
-                    onEndCall = { vm.endVoiceCall() },
-                )
-            }
-
-            AnimatedContent(
-                targetState = voiceState.active && !voiceState.minimized,
-                transitionSpec = {
-                    (fadeIn(tween(240)) + expandVertically(
-                        animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
-                        expandFrom = Alignment.Bottom,
-                    )) togetherWith (fadeOut(tween(180)) + shrinkVertically(
-                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                        shrinkTowards = Alignment.Bottom,
-                    ))
-                },
-                label = "codingVoiceComposerMorph",
-            ) { voiceInlineActive ->
-                if (voiceInlineActive) {
-                    AnimatedInlineVoiceComposer(
-                        voiceState = voiceState,
-                        onToggleMute = { vm.toggleVoiceMute() },
-                        onToggleSpeaker = { vm.toggleVoiceSpeaker() },
-                        onSwitchToTyping = { vm.setVoiceMinimized(true) },
-                        onEndCall = { vm.endVoiceCall() },
-                        onRetry = { vm.retryVoiceCall() },
-                        onOpenByokSetup = { vm.openLiveKitByokSetup() },
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StitchCircleIconButton(
+                        icon = Icons.Default.FolderOpen,
+                        contentDescription = "Files & diff",
+                        outlined = true,
+                        size = 38.dp,
+                        onClick = { vm.openFilesExplorer() },
                     )
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    StitchCircleIconButton(
+                        icon = Icons.Default.Language,
+                        contentDescription = "Agent browser",
+                        outlined = true,
+                        size = 38.dp,
+                        onClick = { vm.openServerBrowser() },
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to s.surface.copy(alpha = 0.94f),
+                                0.72f to s.surface.copy(alpha = 0.72f),
+                                1.0f to Color.Transparent,
+                            ),
+                        ),
+                    )
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    // Floating Sidebar Menu Button (left)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(top = 4.dp)
+                            .shadow(6.dp, CircleShape),
                     ) {
+                        StitchCircleIconButton(
+                            icon = Icons.Default.Menu,
+                            contentDescription = "Sessions sidebar",
+                            outlined = true,
+                            size = 36.dp,
+                            onClick = { sidebarOpen = true },
+                        )
+                    }
+
+                    // Floating Official Coding Character + Compact Frosted Project/Status Pill (center)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    ) {
+                        StitchCharacterAvatar(
+                            label = coderName,
+                            accentHex = coderColor,
+                            shapeName = coderShape,
+                            imageUrl = coderImageUrl,
+                            size = 44.dp,
+                            floating = true,
+                            working = activeRun.isRunning,
+                            statusDotColor = if (activeRun.isRunning) s.primary else s.success,
+                        )
+
                         Surface(
                             shape = CircleShape,
-                            color = s.surfaceContainerLowest.copy(alpha = 0.95f),
+                            color = s.surfaceContainerLowest.copy(alpha = 0.90f),
                             border = BorderStroke(1.dp, s.outlineVariant),
-                            shadowElevation = 6.dp,
-                            modifier = Modifier.weight(1f),
+                            shadowElevation = 3.dp,
+                            modifier = Modifier.clickable { sidebarOpen = true },
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
-                                if (composer.isEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (activeRun.isRunning) s.primary else s.success),
+                                )
+                                Text(
+                                    text = selectedProject?.name ?: activeRun.project ?: coderName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = s.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val subtitle = if (activeRun.isRunning) {
+                                    "• working"
+                                } else {
+                                    state.gitStatus?.branch?.ifBlank { activeRun.branch } ?: activeRun.branch
+                                }
+                                if (!subtitle.isNullOrBlank()) {
                                     Text(
-                                        text = if (activeRun?.isRunning == true) "Steer run or follow up…" else "What should we build or fix?",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        text = if (subtitle.startsWith("•")) subtitle else "• $subtitle",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                                         color = s.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                BasicTextField(
-                                    value = composer,
-                                    onValueChange = { composer = it },
-                                    textStyle = MaterialTheme.typography.bodySmall.copy(color = s.onSurface),
-                                    cursorBrush = SolidColor(s.primary),
-                                    maxLines = 4,
-                                    modifier = Modifier.fillMaxWidth(),
+                            }
+                        }
+                    }
+
+                    // Floating Action Buttons (right: Stop, Files/Diff, Voice, Browser)
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (activeRun.isRunning) {
+                            Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
+                                StitchCircleIconButton(
+                                    icon = Icons.Default.Stop,
+                                    contentDescription = "Stop run",
+                                    danger = true,
+                                    size = 36.dp,
+                                    onClick = { vm.stopRun(activeRun.runId) },
                                 )
                             }
                         }
-                        // Dynamic Send ↔ Stop button: Stop while working & empty, Send as soon as user starts typing!
-                        val showStop = activeRun?.isRunning == true && composer.isBlank()
                         Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
                             StitchCircleIconButton(
-                                icon = if (showStop) Icons.Default.Stop else Icons.Default.ArrowUpward,
-                                contentDescription = if (showStop) "Stop run" else "Send",
-                                primary = !showStop && composer.isNotBlank() && !state.startingRun,
-                                outlined = !showStop && (composer.isBlank() || state.startingRun),
-                                danger = showStop,
-                                size = 38.dp,
-                                onClick = {
-                                    if (showStop && activeRun != null) {
-                                        vm.stopRun(activeRun.runId)
-                                    } else if (!state.startingRun) {
-                                        val text = composer.trim()
-                                        if (text.isNotEmpty()) {
-                                            if (activeRun != null && activeRun.isRunning) {
-                                                vm.sendRunMessage(activeRun.runId, text)
-                                            } else {
-                                                vm.startRun(
-                                                    goal = text,
-                                                    mode = codingMode,
-                                                    provider = state.modelsCatalog.effectiveProvider,
-                                                    model = state.modelsCatalog.effectiveModel,
-                                                    effort = effort,
-                                                )
-                                            }
-                                            composer = ""
-                                        }
-                                    }
-                                },
+                                icon = Icons.Default.FolderOpen,
+                                contentDescription = "Files & diff",
+                                outlined = true,
+                                size = 36.dp,
+                                onClick = { vm.openFilesExplorer() },
                             )
+                        }
+                        Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
+                            StitchCircleIconButton(
+                                icon = Icons.Default.Call,
+                                contentDescription = "Voice call",
+                                primary = true,
+                                size = 36.dp,
+                                onClick = { vm.startCodingVoiceCall() },
+                            )
+                        }
+                        Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
+                            StitchCircleIconButton(
+                                icon = Icons.Default.Language,
+                                contentDescription = "Agent browser",
+                                outlined = true,
+                                size = 36.dp,
+                                onClick = { vm.openServerBrowser() },
+                            )
+                        }
+                    }
+                }
+
+                // Floating Mode & Quick Context Pills
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CodingFloatingPill(
+                        label = "Home",
+                        selected = false,
+                        onClick = { vm.closeRun() },
+                    )
+                    CodingFloatingPill(
+                        label = "Agent",
+                        selected = codingMode == "agent",
+                        onClick = { codingMode = "agent" },
+                    )
+                    CodingFloatingPill(
+                        label = "Chat",
+                        selected = codingMode == "chat",
+                        onClick = { codingMode = "chat" },
+                    )
+                    CodingFloatingPill(
+                        label = if (state.codingPermissions.access == "auto") "Access: Auto" else "Access: Ask",
+                        selected = state.codingPermissions.access == "auto",
+                        onClick = {
+                            vm.updateCodingPermissions(if (state.codingPermissions.access == "auto") "ask" else "auto")
+                        },
+                    )
+                    state.gitStatus?.takeIf { it.isRepo }?.let { git ->
+                        val changes = git.changed.size + git.modified.size + git.untracked.size
+                        CodingFloatingPill(
+                            label = if (git.clean) "git clean" else "$changes changed",
+                            selected = false,
+                            onClick = { vm.openFilesExplorer() },
+                        )
+                    }
+                    CodingFloatingPill(
+                        label = "Folders (${activeRun.taggedFolders.size})",
+                        selected = activeRun.taggedFolders.isNotEmpty(),
+                        onClick = { showRunFoldersDialog = true },
+                    )
+                }
+            }
+        }
+
+        // 3. FLOATING BOTTOM COMPOSER OVERLAY (shown only during an active session; Home centers the prompt box)
+        if (activeRun != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Transparent,
+                                0.35f to s.surface.copy(alpha = 0.85f),
+                                1.0f to s.surface.copy(alpha = 0.98f),
+                            ),
+                        ),
+                    )
+                    .imePadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // 1-tap AI Model Switcher Pill
+                    Surface(
+                        shape = CircleShape,
+                        color = s.surfaceContainerLowest.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, s.outlineVariant),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.clickable {
+                            vm.refreshModels()
+                            showModelPicker = true
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = s.primary, modifier = Modifier.size(12.dp))
+                            Text(
+                                text = state.modelsCatalog.effectiveModel?.substringAfterLast('/')?.take(18) ?: "Model",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = s.onSurface,
+                            )
+                            Icon(Icons.Default.ExpandMore, contentDescription = null, tint = s.onSurfaceVariant, modifier = Modifier.size(12.dp))
+                        }
+                    }
+                    // Effort toggle pill
+                    Surface(
+                        shape = CircleShape,
+                        color = s.surfaceContainerLowest.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, s.outlineVariant),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.clickable {
+                            effort = when (effort) {
+                                "low" -> "medium"
+                                "medium" -> "high"
+                                else -> "low"
+                            }
+                        },
+                    ) {
+                        Text(
+                            text = effort.replaceFirstChar { it.uppercase() },
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = s.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = s.surfaceContainerLowest.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, s.outlineVariant),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.clickable { showTagFolderDialog = true },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = s.onSurfaceVariant, modifier = Modifier.size(13.dp))
+                            Text("Tag folder", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = s.onSurfaceVariant)
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Surface(
+                        shape = CircleShape,
+                        color = s.surfaceContainerLowest.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, s.outlineVariant),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.clickable {
+                            if (voiceState.active && voiceState.minimized) {
+                                vm.setVoiceMinimized(false)
+                            } else {
+                                vm.startCodingVoiceCall()
+                            }
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Default.GraphicEq, contentDescription = null, tint = s.onSurface, modifier = Modifier.size(13.dp))
+                            Text("LiveKit", style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp), color = s.onSurface)
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = s.surfaceContainerLowest.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, s.outlineVariant),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.clickable { sidebarOpen = true },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Default.History, contentDescription = null, tint = s.onSurface, modifier = Modifier.size(13.dp))
+                            Text("Sessions (${state.runs.size})", style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp), color = s.onSurface)
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = voiceState.active && voiceState.minimized) {
+                    InlineVoiceActiveRibbon(
+                        voiceState = voiceState,
+                        onExpand = { vm.setVoiceMinimized(false) },
+                        onToggleMute = { vm.toggleVoiceMute() },
+                        onEndCall = { vm.endVoiceCall() },
+                    )
+                }
+
+                AnimatedContent(
+                    targetState = voiceState.active && !voiceState.minimized,
+                    transitionSpec = {
+                        (fadeIn(tween(240)) + expandVertically(
+                            animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
+                            expandFrom = Alignment.Bottom,
+                        )) togetherWith (fadeOut(tween(180)) + shrinkVertically(
+                            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                            shrinkTowards = Alignment.Bottom,
+                        ))
+                    },
+                    label = "codingVoiceComposerMorph",
+                ) { voiceInlineActive ->
+                    if (voiceInlineActive) {
+                        AnimatedInlineVoiceComposer(
+                            voiceState = voiceState,
+                            onToggleMute = { vm.toggleVoiceMute() },
+                            onToggleSpeaker = { vm.toggleVoiceSpeaker() },
+                            onSwitchToTyping = { vm.setVoiceMinimized(true) },
+                            onEndCall = { vm.endVoiceCall() },
+                            onRetry = { vm.retryVoiceCall() },
+                            onOpenByokSetup = { vm.openLiveKitByokSetup() },
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = s.surfaceContainerLowest.copy(alpha = 0.95f),
+                                border = BorderStroke(1.dp, s.outlineVariant),
+                                shadowElevation = 6.dp,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                ) {
+                                    if (composer.isEmpty()) {
+                                        Text(
+                                            text = if (activeRun.isRunning) "Steer run or follow up…" else "Follow up on this session…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = s.onSurfaceVariant,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = composer,
+                                        onValueChange = { composer = it },
+                                        textStyle = MaterialTheme.typography.bodySmall.copy(color = s.onSurface),
+                                        cursorBrush = SolidColor(s.primary),
+                                        maxLines = 4,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                            // Dynamic Send ↔ Stop button: Stop while working & empty, Send as soon as user starts typing!
+                            val showStop = activeRun.isRunning && composer.isBlank()
+                            Box(modifier = Modifier.shadow(6.dp, CircleShape)) {
+                                StitchCircleIconButton(
+                                    icon = if (showStop) Icons.Default.Stop else Icons.Default.ArrowUpward,
+                                    contentDescription = if (showStop) "Stop run" else "Send",
+                                    primary = !showStop && composer.isNotBlank() && !state.startingRun,
+                                    outlined = !showStop && (composer.isBlank() || state.startingRun),
+                                    danger = showStop,
+                                    size = 38.dp,
+                                    onClick = {
+                                        if (showStop) {
+                                            vm.stopRun(activeRun.runId)
+                                        } else if (!state.startingRun) {
+                                            val text = composer.trim()
+                                            if (text.isNotEmpty()) {
+                                                if (activeRun.isRunning) {
+                                                    vm.sendRunMessage(activeRun.runId, text)
+                                                } else {
+                                                    vm.startRun(
+                                                        goal = text,
+                                                        mode = codingMode,
+                                                        provider = state.modelsCatalog.effectiveProvider,
+                                                        model = state.modelsCatalog.effectiveModel,
+                                                        effort = effort,
+                                                    )
+                                                }
+                                                composer = ""
+                                            }
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 4. SLIDE-OVER SESSIONS & WORKSPACE SIDEBAR DRAWER
+        // 4. SLIDE-OVER SESSIONS SIDEBAR DRAWER (dedicated to Sessions + compact tools)
         if (sidebarOpen) {
+            val baseSessions = if (sidebarAllSessions || selectedProject == null) state.runs else projectRuns
+            val filteredSessions = baseSessions.filter { run ->
+                val q = sidebarSearch.trim()
+                q.isEmpty() ||
+                    run.goal.contains(q, ignoreCase = true) ||
+                    (run.project ?: "").contains(q, ignoreCase = true) ||
+                    (run.projectPath ?: "").contains(q, ignoreCase = true)
+            }
+            val activeSessions = filteredSessions.filter { it.isRunning || it.needsInput }
+            val recentSessions = filteredSessions.filterNot { it.isRunning || it.needsInput }
+
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1510,11 +2125,11 @@ fun AgentScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .fillMaxWidth(0.82f)
+                        .fillMaxWidth(0.84f)
                         .background(s.surfaceContainerLowest)
                         .border(1.dp, s.outlineVariant)
                         .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1530,16 +2145,186 @@ fun AgentScreen(
                                 accentHex = coderColor,
                                 shapeName = coderShape,
                                 imageUrl = coderImageUrl,
-                                size = 38.dp,
+                                size = 34.dp,
                             )
-                            Text("Coding workspace", style = MaterialTheme.typography.headlineSmall, color = s.onSurface)
+                            Column {
+                                Text("Sessions", style = MaterialTheme.typography.titleMedium, color = s.onSurface)
+                                Text("${state.runs.size} total", style = MaterialTheme.typography.labelSmall, color = s.onSurfaceVariant)
+                            }
                         }
-                        StitchCircleIconButton(icon = Icons.Default.Close, contentDescription = "Close", onClick = { sidebarOpen = false }, size = 36.dp)
+                        StitchCircleIconButton(icon = Icons.Default.Close, contentDescription = "Close", onClick = { sidebarOpen = false }, size = 34.dp)
                     }
 
-                    // Workspace Features 2x2 Grid (Files / Git diff / Browser / Cron)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Primary New Session CTA (returns to Coding Home)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = s.surfaceContainerLow,
+                        border = BorderStroke(1.dp, s.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                vm.closeRun()
+                                sidebarOpen = false
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = null, tint = s.primary, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(7.dp))
+                            Text("New session", style = MaterialTheme.typography.labelMedium, color = s.onSurface)
+                        }
+                    }
+
+                    // Search Sessions input
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = s.surfaceContainerLow,
+                        border = BorderStroke(1.dp, s.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Default.Search, contentDescription = null, tint = s.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (sidebarSearch.isEmpty()) {
+                                    Text("Search sessions…", style = MaterialTheme.typography.bodySmall, color = s.onSurfaceVariant)
+                                }
+                                BasicTextField(
+                                    value = sidebarSearch,
+                                    onValueChange = { sidebarSearch = it },
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(color = s.onSurface),
+                                    cursorBrush = SolidColor(s.primary),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            if (sidebarSearch.isNotEmpty()) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Clear search",
+                                    tint = s.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .size(15.dp)
+                                        .clickable { sidebarSearch = "" },
+                                )
+                            }
+                        }
+                    }
+
+                    // Scope toggle: All sessions vs Selected project
+                    if (selectedProject != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(s.surfaceContainerLow)
+                                .border(1.dp, s.outlineVariant, RoundedCornerShape(10.dp))
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                true to "All (${state.runs.size})",
+                                false to "${selectedProject.name.take(14)} (${projectRuns.size})",
+                            ).forEach { (isAll, label) ->
+                                val selectedTab = sidebarAllSessions == isAll
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (selectedTab) s.surfaceContainerLowest else Color.Transparent)
+                                        .clickable { sidebarAllSessions = isAll }
+                                        .padding(vertical = 6.dp, horizontal = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selectedTab) s.onSurface else s.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Dedicated Scrollable Sessions List filling the sidebar
+                    if (filteredSessions.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (sidebarSearch.isNotBlank()) "No matching sessions." else "No sessions yet. Start a coding task to see it here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = s.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (activeSessions.isNotEmpty()) {
+                                item(key = "sb_grp_active") {
+                                    Text(
+                                        text = "ACTIVE",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = s.primary,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                    )
+                                }
+                                items(activeSessions, key = { "sb_act_${it.runId}" }) { run ->
+                                    SidebarSessionRow(
+                                        run = run,
+                                        selected = run.runId == activeRun?.runId,
+                                        onOpen = { openSession(run) },
+                                        onDelete = { runToDelete = run },
+                                    )
+                                }
+                            }
+                            if (recentSessions.isNotEmpty()) {
+                                item(key = "sb_grp_recent") {
+                                    Text(
+                                        text = "RECENT",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = s.onSurfaceVariant,
+                                        modifier = Modifier.padding(
+                                            start = 4.dp,
+                                            end = 4.dp,
+                                            top = if (activeSessions.isNotEmpty()) 8.dp else 2.dp,
+                                            bottom = 2.dp,
+                                        ),
+                                    )
+                                }
+                                items(recentSessions, key = { "sb_rec_${it.runId}" }) { run ->
+                                    SidebarSessionRow(
+                                        run = run,
+                                        selected = run.runId == activeRun?.runId,
+                                        onOpen = { openSession(run) },
+                                        onDelete = { runToDelete = run },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Compact Workspace Tools anchored cleanly at the bottom of the drawer
+                    HorizontalDivider(color = s.outlineVariant)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             SidebarTile(Icons.Default.FolderOpen, "Files", Modifier.weight(1f)) {
                                 sidebarOpen = false
                                 vm.openFilesExplorer()
@@ -1549,7 +2334,7 @@ fun AgentScreen(
                                 vm.openFilesExplorer()
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             SidebarTile(Icons.Default.Language, "Browser", Modifier.weight(1f)) {
                                 sidebarOpen = false
                                 vm.openServerBrowser()
@@ -1559,143 +2344,6 @@ fun AgentScreen(
                                 vm.openSchedules()
                             }
                         }
-                    }
-
-                    // Projects selector + Add / Remove Project
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Projects (${state.projects.size})", style = MaterialTheme.typography.labelMedium, color = s.onSurfaceVariant)
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (selectedProject != null) {
-                                Text(
-                                    text = "Remove",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = s.error,
-                                    modifier = Modifier.clickable {
-                                        sidebarOpen = false
-                                        projectToDelete = selectedProject
-                                    },
-                                )
-                            }
-                            Text(
-                                text = "+ Add project",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = s.primary,
-                                modifier = Modifier.clickable {
-                                    sidebarOpen = false
-                                    showCreateProjectDialog = true
-                                },
-                            )
-                        }
-                    }
-                    if (state.projects.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            state.projects.forEach { proj ->
-                                val sel = proj.path == state.selectedProjectPath
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (sel) s.primary else s.surfaceContainerLow)
-                                        .clickable { vm.selectProject(proj.path) }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                ) {
-                                    if (proj.external) {
-                                        Icon(
-                                            Icons.Default.FolderOpen,
-                                            contentDescription = "Local folder",
-                                            tint = if (sel) s.onPrimary else s.primary,
-                                            modifier = Modifier.size(13.dp),
-                                        )
-                                    }
-                                    Text(proj.name, style = MaterialTheme.typography.labelSmall, color = if (sel) s.onPrimary else s.onSurface)
-                                }
-                            }
-                        }
-                    }
-
-                    // Sessions List (scoped strictly to the selected project)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Sessions (${projectRuns.size})", style = MaterialTheme.typography.labelMedium, color = s.onSurfaceVariant)
-                        Text(
-                            text = "+ New",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = s.primary,
-                            modifier = Modifier.clickable {
-                                userClearedRun = true
-                                vm.closeRun()
-                                sidebarOpen = false
-                            },
-                        )
-                    }
-
-                    if (projectRuns.isEmpty()) {
-                        Text(
-                            text = "No sessions in this project yet.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = s.onSurfaceVariant,
-                        )
-                    } else {
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(projectRuns, key = { "sb_${it.runId}" }) { run ->
-                            val isSel = run.runId == activeRun?.runId
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(if (isSel) s.secondaryContainer else s.surfaceContainerLow)
-                                    .clickable {
-                                        userClearedRun = false
-                                        vm.openRun(run.runId)
-                                        sidebarOpen = false
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = run.goal.ifBlank { "Untitled session" },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (isSel) s.onSecondaryContainer else s.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "${run.status.replaceFirstChar { it.uppercase() }} • ${run.project ?: "workspace"}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = s.onSurfaceVariant,
-                                        maxLines = 1,
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { runToDelete = run },
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Default.DeleteOutline,
-                                        contentDescription = "Delete session",
-                                        tint = s.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
                     }
                 }
                 Box(
@@ -1979,18 +2627,90 @@ private fun CodingFloatingPill(
 }
 
 @Composable
+private fun SidebarSessionRow(
+    run: Run,
+    selected: Boolean,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val s = LocalStitchPalette.current
+    val statusDotColor = when {
+        run.needsInput -> s.warning
+        run.isRunning -> s.primary
+        run.status == "failed" -> s.error
+        else -> s.onSurfaceVariant.copy(alpha = 0.55f)
+    }
+    val statusLabel = when {
+        run.needsInput -> "Needs you"
+        run.isRunning -> "Running"
+        run.status == "completed" -> "Done"
+        run.status == "failed" -> "Failed"
+        else -> run.status.replaceFirstChar { it.uppercase() }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) s.secondaryContainer else s.surfaceContainerLow)
+            .border(
+                width = 1.dp,
+                color = if (selected) s.primary.copy(alpha = 0.35f) else Color.Transparent,
+                shape = RoundedCornerShape(12.dp),
+            )
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(statusDotColor),
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = run.goal.ifBlank { "Untitled session" },
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) s.onSecondaryContainer else s.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "${run.project ?: "workspace"} • $statusLabel",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = if (run.needsInput) s.warning else if (run.isRunning) s.primary else s.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        IconButton(
+            onClick = onDelete,
+            modifier = Modifier.size(28.dp),
+        ) {
+            Icon(
+                Icons.Default.DeleteOutline,
+                contentDescription = "Delete session",
+                tint = s.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun SidebarTile(icon: ImageVector, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val s = LocalStitchPalette.current
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(s.surfaceContainerLow)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = s.primary, modifier = Modifier.size(18.dp))
+        Icon(icon, contentDescription = null, tint = s.primary, modifier = Modifier.size(17.dp))
         Text(label, style = MaterialTheme.typography.labelMedium, color = s.onSurface)
     }
 }

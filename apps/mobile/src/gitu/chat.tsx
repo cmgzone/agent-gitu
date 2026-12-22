@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Check, FileText, Info, Square, X } from 'lucide-react-native';
+import { ArrowDown, ArrowUp, Check, FileText, Folder, Info, Square, X } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { Button, Card, colors, ErrorNotice, Field, IconButton, Mascot, s, Sheet } from '../ui';
@@ -7,8 +7,17 @@ import { ProjectPicker } from './files';
 import { useRun } from './hooks';
 import { isRunning, needsInput, type Project, type Run, type RunEvent } from './types';
 
-type ChatProps = { api: GituApi; runId?: string; project: string; projects: Project[]; selectProject: (path: string) => void; onStarted: (id: string) => void };
-export function Chat({ api, runId, project, projects, selectProject, onStarted }: ChatProps) {
+type ChatProps = {
+  api: GituApi;
+  runId?: string;
+  runs?: Run[];
+  project: string;
+  projects: Project[];
+  selectProject: (path: string) => void;
+  onStarted: (id: string) => void;
+  onOpenRun?: (run: Run) => void;
+};
+export function Chat({ api, runId, runs = [], project, projects, selectProject, onStarted, onOpenRun }: ChatProps) {
   const [draft, setDraft] = useState('');
   const [mode, setMode] = useState<'agent' | 'chat'>('agent');
   const [provider, setProvider] = useState('');
@@ -91,16 +100,143 @@ export function Chat({ api, runId, project, projects, selectProject, onStarted }
         contentContainerStyle={{ flexGrow: 1, padding: 22, gap: 18, maxWidth: 850, width: '100%', alignSelf: 'center' }}
       >
         {!runId && (
-          <View style={{ flex: 1, justifyContent: 'center', gap: 22, minHeight: 240 }}>
-            <Mascot size={72} />
-            <Text style={[s.title, { fontSize: 34, maxWidth: 500 }]}>What shall we work on?</Text>
-            <Text style={s.muted}>Give Gitu a goal. Follow its work and review decisions as they come up.</Text>
+          <View style={{ gap: 24, paddingTop: 18, paddingBottom: 24 }}>
+            <View style={{ alignItems: 'center', gap: 10 }}>
+              <Mascot size={62} />
+              <Text style={[s.title, { fontSize: 28, textAlign: 'center' }]}>What shall we build?</Text>
+              <Text style={[s.muted, { textAlign: 'center', maxWidth: 460 }]}>
+                Describe your coding task below, or select a project to work in.
+              </Text>
+            </View>
+
+            {/* Centered Prompt Box */}
             <View style={{ gap: 10 }}>
-              {['Review this project and suggest improvements', 'Find and fix a bug, then verify the change'].map((text) => (
-                <Pressable accessibilityRole="button" key={text} onPress={() => setDraft(text)} style={{ padding: 16, borderRadius: 18, backgroundColor: colors.sky }}>
-                  <Text style={s.text}>{text}</Text>
-                </Pressable>
-              ))}
+              <View style={[s.between, { gap: 10 }]}>
+                <ProjectPicker projects={projects} project={project} select={selectProject} />
+                <Button small onPress={() => setOptions(true)}>
+                  {mode === 'agent' ? 'Agent' : 'Chat'}
+                  {model ? ` · ${model}` : ''}
+                </Button>
+              </View>
+              <View style={{ backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line, borderRadius: 22, padding: 12, gap: 10 }}>
+                <TextInput
+                  accessibilityLabel="Message Gitu"
+                  value={draft}
+                  onChangeText={setDraft}
+                  multiline
+                  placeholder="What would you like to build or fix?"
+                  placeholderTextColor={colors.muted}
+                  style={{ minHeight: 74, maxHeight: 160, padding: 6, fontSize: 16, color: colors.text, textAlignVertical: 'top' }}
+                />
+                <View style={[s.between, { gap: 10 }]}>
+                  <Text style={s.small} numberOfLines={1}>
+                    {projects.find((item) => item.path === project)?.name || 'Workspace'}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Send message"
+                    disabled={busy || !draft.trim() || !project}
+                    onPress={() => void send()}
+                    style={{ padding: 11, borderRadius: 22, backgroundColor: colors.blue, opacity: busy || !draft.trim() || !project ? 0.45 : 1 }}
+                  >
+                    {busy ? <ActivityIndicator size="small" color={colors.text} /> : <ArrowUp size={18} color={colors.text} />}
+                  </Pressable>
+                </View>
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
+                {[
+                  { label: 'Fix a failing test', goal: 'Find the failing test in this project, fix the cause, and verify it passes.' },
+                  { label: 'Explain this codebase', goal: 'Give me a concise tour of this project and its main entry points.' },
+                  { label: 'Add a small feature', goal: 'Add a small, useful feature to this project and verify it works.' },
+                  { label: 'Review changes', goal: 'Review recent changes in this project for bugs and missing tests.' },
+                ].map((sample) => (
+                  <Pressable
+                    accessibilityRole="button"
+                    key={sample.label}
+                    onPress={() => setDraft(sample.goal)}
+                    style={{ paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line }}
+                  >
+                    <Text style={s.small}>{sample.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+
+            {/* Projects Section Down Below */}
+            <View style={{ borderTopWidth: 1, borderColor: colors.line, paddingTop: 18, gap: 12 }}>
+              <View style={[s.between, { gap: 10 }]}>
+                <View style={[s.row, { gap: 8 }]}>
+                  <Folder size={16} color={colors.muted} />
+                  <Text style={s.heading}>Projects</Text>
+                  <Text style={s.small}>({projects.length})</Text>
+                </View>
+              </View>
+              <View style={{ gap: 10 }}>
+                {projects.map((item) => {
+                  const active = item.path === project;
+                  const projRuns = runs.filter((r) => (r.projectPath || '').replace(/[\\/]+$/, '').toLowerCase() === item.path.replace(/[\\/]+$/, '').toLowerCase());
+                  const latestRun = projRuns[0];
+                  return (
+                    <Pressable
+                      key={item.path}
+                      accessibilityRole="button"
+                      onPress={() => selectProject(item.path)}
+                      style={{
+                        padding: 14,
+                        borderRadius: 16,
+                        backgroundColor: active ? colors.sky : colors.card,
+                        borderWidth: 1,
+                        borderColor: active ? colors.blueDark : colors.line,
+                        gap: 8,
+                      }}
+                    >
+                      <View style={[s.between, { gap: 8 }]}>
+                        <View style={{ flex: 1, gap: 2 }}>
+                          <View style={[s.row, { gap: 6 }]}>
+                            <Text style={s.heading} numberOfLines={1}>
+                              {item.name}
+                            </Text>
+                            {active && (
+                              <Text style={[s.small, { color: colors.blueDark, fontWeight: '600' }]}>Active</Text>
+                            )}
+                          </View>
+                          <Text style={s.small} numberOfLines={1}>
+                            {item.path}
+                          </Text>
+                        </View>
+                        <Text style={s.small}>
+                          {projRuns.length ? `${projRuns.length} ${projRuns.length === 1 ? 'session' : 'sessions'}` : 'No sessions'}
+                        </Text>
+                      </View>
+                      {latestRun && onOpenRun && (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => onOpenRun(latestRun)}
+                          style={[
+                            s.between,
+                            {
+                              gap: 8,
+                              paddingHorizontal: 10,
+                              paddingVertical: 7,
+                              borderRadius: 10,
+                              backgroundColor: colors.canvas,
+                              borderWidth: 1,
+                              borderColor: colors.line,
+                            },
+                          ]}
+                        >
+                          <Text style={[s.small, { flex: 1, color: colors.text }]} numberOfLines={1}>
+                            {latestRun.goal || 'Untitled session'}
+                          </Text>
+                          <Text style={[s.small, { color: isRunning(latestRun) ? colors.blueDark : colors.muted }]}>
+                            {isRunning(latestRun) ? 'Running' : 'Resume'}
+                          </Text>
+                        </Pressable>
+                      )}
+                    </Pressable>
+                  );
+                })}
+              </View>
             </View>
           </View>
         )}
@@ -166,23 +302,15 @@ export function Chat({ api, runId, project, projects, selectProject, onStarted }
           </Button>
         </View>
       )}
+      {!!runId && (
       <View style={{ paddingHorizontal: 20, paddingTop: 10, paddingBottom: 16, gap: 10, borderTopWidth: 1, borderColor: colors.line }}>
-        {!runId && (
-          <View style={[s.between, { gap: 10 }]}>
-            <ProjectPicker projects={projects} project={project} select={selectProject} />
-            <Button small onPress={() => setOptions(true)}>
-              {mode === 'agent' ? 'Agent' : 'Chat'}
-              {model ? ` · ${model}` : ''}
-            </Button>
-          </View>
-        )}
         <View style={[s.row, { alignItems: 'flex-end', gap: 10, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line, borderRadius: 26, padding: 10 }]}>
           <TextInput
             accessibilityLabel="Message Gitu"
             value={draft}
             onChangeText={setDraft}
             multiline
-            placeholder={runId ? 'Reply or give Gitu direction…' : 'Describe your goal…'}
+            placeholder="Reply or give Gitu direction…"
             placeholderTextColor={colors.muted}
             style={{ flex: 1, minHeight: 42, maxHeight: 150, padding: 10, fontSize: 16, color: colors.text, textAlignVertical: 'top' }}
           />
@@ -200,7 +328,7 @@ export function Chat({ api, runId, project, projects, selectProject, onStarted }
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Send message"
-            disabled={busy || !draft.trim() || (!runId && !project)}
+            disabled={busy || !draft.trim()}
             onPress={() => void send()}
             style={{ padding: 12, borderRadius: 22, backgroundColor: colors.blue, opacity: busy || !draft.trim() ? 0.5 : 1 }}
           >
@@ -208,6 +336,7 @@ export function Chat({ api, runId, project, projects, selectProject, onStarted }
           </Pressable>
         </View>
       </View>
+      )}
       {options && (
         <Sheet title="New task options" onClose={() => setOptions(false)}>
           <View style={[s.row, { gap: 12, marginBottom: 20 }]}>

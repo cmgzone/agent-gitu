@@ -172,11 +172,12 @@ function Workspace({ api, disconnect }: { api: GituApi; disconnect: () => void }
             >
               New task
             </Button>
-            <Text style={s.label}>Recent tasks</Text>
-            <ScrollView>
-              {runs.slice(0, 20).map((run) => (
+            <Text style={s.label}>Sessions ({runs.length})</Text>
+            <ScrollView style={{ flex: 1 }}>
+              {runs.slice(0, 30).map((run) => (
                 <RunRow key={run.runId} run={run} open={() => openRun(run)} compact />
               ))}
+              {!runs.length && <Text style={[s.small, { marginTop: 8 }]}>No sessions yet.</Text>}
             </ScrollView>
           </View>
         )}
@@ -211,7 +212,7 @@ function Workspace({ api, disconnect }: { api: GituApi; disconnect: () => void }
           ) : !projects.length && !error ? (
             <ActivityIndicator style={{ margin: 32 }} color={colors.blueDark} />
           ) : section === 'chat' ? (
-            <Chat key={selected || 'new'} api={api} runId={selected} project={project} projects={projects} selectProject={setProject} onStarted={setSelected} />
+            <Chat key={selected || 'new'} api={api} runId={selected} runs={runs} project={project} projects={projects} selectProject={setProject} onStarted={setSelected} onOpenRun={openRun} />
           ) : section === 'activity' ? (
             <ScrollView contentContainerStyle={{ padding: 22, gap: 16 }}>
               <Text style={s.title}>Your work, in view.</Text>
@@ -270,7 +271,7 @@ function Workspace({ api, disconnect }: { api: GituApi; disconnect: () => void }
         </View>
       )}
       {threads && (
-        <Sheet title="Your tasks" subtitle="Work stays saved on your Gitu server." onClose={() => setThreads(false)}>
+        <Sheet title="Sessions" subtitle="Coding sessions saved on your Gitu server." onClose={() => setThreads(false)}>
           <Button
             icon={Plus}
             primary

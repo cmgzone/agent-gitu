@@ -187,18 +187,19 @@ describe('Home projects', () => {
     expect(f.elements.homeSessionCount.textContent).toBe('4');
   });
 
-  it('keeps coding tools in the Code sidebar and renders New project triggers', () => {
-    expect(HOME_CSS).toContain('.home-sidebar-body { display:flex; flex-direction:column; flex:1; min-height:0; padding:0 10px 12px; overflow-y:auto; overflow-x:hidden; }');
-    expect(HOME_CSS).toContain('.home-sidebar-scroll { flex:none; overflow:visible; margin-top:10px; }');
+  it('dedicates the Code Home sidebar to sessions, places projects below the prompt box, and keeps coding tools accessible', () => {
+    expect(HOME_CSS).toContain('.home-sidebar-body { display:flex; flex-direction:column; flex:1; min-height:0; padding:0 10px 8px; overflow:hidden; gap:6px; }');
+    expect(HOME_CSS).toContain('.home-projects-section { width:100%; display:flex; flex-direction:column; gap:14px; padding-top:24px; border-top:1px solid var(--border); }');
+    expect(HOME_CSS).toContain('.home-project-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }');
 
     const f = fixture();
     const html = f.context.homeNavigationHtml(null);
     expect(html).toContain('id="homeRail"');
     expect(html).toContain('id="homeRailToggle"');
     expect(html).toContain('id="homeRailNew"');
+    expect(html).toContain('id="homeNewChat"');
     expect(html).toContain('id="homeSessionsDropdown"');
     expect(html).toContain('id="homeScheduledBtn"');
-    expect(html).toContain('id="homeNewProject"');
     expect(html).toContain('id="homeSettings"');
     expect(html).toContain('id="homeBrowserBtn"');
     expect(html).toContain('id="homeGitBtn"');
@@ -206,15 +207,27 @@ describe('Home projects', () => {
     expect(html).toContain('id="homeRailBrowser"');
     expect(html).toContain('id="homeRailGit"');
     expect(html).toContain('id="homeRailSkills"');
+    expect(html).not.toContain('id="homeProjectCards"');
     expect(html).not.toContain('id="homeTaskDetailsBtn"');
     expect(html).not.toContain('id="homeRailDetails"');
     expect(html).not.toContain('id="homeNewProjectNav"');
     expect(html).not.toContain('class="home-groups"');
 
+    const projectsSection = f.context.homeProjectsSectionHtml();
+    expect(projectsSection).toContain('id="homeProjectsSection"');
+    expect(projectsSection).toContain('id="homeProjectCards"');
+    expect(projectsSection).toContain('id="homeNewProject"');
+    expect(projectsSection).toContain('id="homeLocalProject"');
+    expect(projectsSection).toContain('id="homeProjectSearch"');
+    expect(projectsSection).toContain('id="homeViewProjects"');
+    expect(projectsSection).toContain('id="homeArchivedProjects"');
+
     f.state.active = 'run-1';
     const runHtml = f.context.homeNavigationHtml(null);
     expect(runHtml).toContain('id="homeTaskDetailsBtn"');
     expect(runHtml).toContain('id="homeRailDetails"');
+    expect(runHtml).toContain('id="homeSidebarProjectsDd"');
+    expect(runHtml).toContain('id="homeProjectCards"');
     f.state.active = 'home';
 
     f.state.settings.projectPath = '';

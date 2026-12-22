@@ -257,13 +257,16 @@
     var keyless = S.modelsLoaded && !hasAnyProviderKey();
     $('view').innerHTML =
       '<div class="home home-sky">' + homeNavigationHtml(cwProfileAgent()) + '<main class="home-main">' +
+      '<div class="home-hero-stage">' +
       '<header class="home-brand">' +
-      '<div class="home-brand-lockup">' + /* GITU_VALUE_HOME_CHARACTER_JSON */ null + '<div><h1>What shall we build?</h1><p class="home-brand-copy">Choose a project and describe your task.</p></div></div></header>' +
+      '<div class="home-brand-lockup">' + /* GITU_VALUE_HOME_CHARACTER_JSON */ null + '<div><h1>What shall we build?</h1><p class="home-brand-copy">Describe your task below, or pick a project to focus on.</p></div></div></header>' +
       (keyless ? homeProviderSetupHtml() : '') +
-      '<div class="home-composer-wrap"><div class="composer-topline"><span class="home-project-label">Project</span><button type="button" class="composer-workspace" id="homeProj" aria-label="Project '+esc(name)+'" title="Choose project">'+icon('folder')+'<span>'+esc(name)+'</span></button>' + codingAccessPillHtml() + '</div>' +
+      '<div class="home-composer-wrap"><div class="composer-topline"><span class="home-project-label">Project</span><button type="button" class="composer-workspace" id="homeProj" aria-label="Project '+esc(name)+'" title="Choose project">'+icon('folder')+'<span>'+esc(name)+'</span></button><span class="home-proj-path-hint" id="homeProjPath" title="'+esc(effProj||'')+'">'+esc(effProj||'')+'</span>' + codingAccessPillHtml() + '</div>' +
       '<div class="composer"><textarea id="goal" aria-label="Describe your task" rows="2" placeholder="What would you like to build or fix?"></textarea>' +
       '<div class="thumbs" id="thumbs" hidden></div>' +
       '<div class="composer-bar">' + controlsHtml() + '<button class="send" id="send" title="Start task" aria-label="Start task"' + (S.modelsLoaded && hasAnyProviderKey() ? '' : ' disabled') + '>&#8593;</button></div></div>' + homeSamplesHtml() + '</div>' +
+      '</div>' +
+      homeProjectsSectionHtml() +
       '</main></div>';
     $('cwHomeBtn').onclick=function(){$('goal').focus();};$('cwCurrentChat').onclick=function(){cwEnterWorkspace('chat',cwEnsure().selectedAgentId);};var homeInfoBtn=$('cwInfoBtn');if(homeInfoBtn)homeInfoBtn.onclick=function(){homeCloseNavigation();var agent=cwProfileAgent()||cwEnsure().agents[0];cwEnterWorkspace(agent?'profile':'new',agent&&agent.id);};$('homeSettings').onclick=function(){homeCloseNavigation();openSettings('overview');};homeBindNavigation();homeLoadProjects();homeLoadProfile();
     var ta = $('goal');

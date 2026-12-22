@@ -1017,32 +1017,84 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
             var frameCursor = initialFrameCursor
             var failures = 0
             var usePolling = false
-            suspend fun applyPage(page: EventPage) {
+            var lastCacheAtMs = 0L
+            var lastLiveActivityAtMs = 0L
+            var lastUiEmitAtMs = 0L
+            var pendingEvents = ArrayList<RunEvent>()
+            var pendingFrames = ArrayList<RunFrame>()
+            var pendingSession: Run? = null
+            var flushJob: Job? = null
+
+            suspend fun flushPending(forceSideEffects: Boolean = false) {
+                val session = pendingSession ?: return
+                val incomingEvents = if (pendingEvents.isEmpty()) emptyList() else pendingEvents.toList()
+                val incomingFrames = if (pendingFrames.isEmpty()) emptyList() else pendingFrames.toList()
+                pendingEvents.clear()
+                pendingFrames.clear()
+                pendingSession = null
+
                 val current = _uiState.value
-                val merged = mergeRunEvents(current.activeRunEvents, page.events)
-                val mergedFrames = mergeRunFrames(current.activeRunFrames, page.nativeFrames)
+                val prevSession = current.activeRun
+                val statusChanged = prevSession == null ||
+                    prevSession.status != session.status ||
+                    prevSession.needsInput != session.needsInput ||
+                    prevSession.report != session.report
+                val hasIncoming = incomingEvents.isNotEmpty() || incomingFrames.isNotEmpty()
+                if (!hasIncoming && session == prevSession && !current.offlineMode) return
+
+                val merged = mergeRunEvents(current.activeRunEvents, incomingEvents)
+                val mergedFrames = mergeRunFrames(current.activeRunFrames, incomingFrames)
+                lastUiEmitAtMs = System.currentTimeMillis()
+                _uiState.update { state ->
+                    state.copy(
+                        activeRun = session,
+                        activeRunEvents = merged,
+                        activeRunFrames = mergedFrames,
+                        activeRunCursor = cursor,
+                        activeRunFrameCursor = frameCursor,
+                        runs = if (state.runs.any { it.runId == session.runId }) {
+                            state.runs.map { if (it.runId == session.runId) session else it }
+                        } else {
+                            listOf(session) + state.runs
+                        },
+                        offlineMode = false,
+                    )
+                }
+
+                val now = System.currentTimeMillis()
+                if (forceSideEffects || statusChanged || !session.isRunning || now - lastCacheAtMs >= 3_000L) {
+                    lastCacheAtMs = now
+                    store.cacheRunSnapshot(session, merged, mergedFrames)
+                }
+                if (forceSideEffects || statusChanged || !session.isRunning || now - lastLiveActivityAtMs >= 1_500L) {
+                    lastLiveActivityAtMs = now
+                    syncLiveActivityFromRun(session, merged)
+                }
+            }
+
+            suspend fun applyPage(page: EventPage) {
                 cursor = maxOf(cursor, page.cursor)
                 frameCursor = page.frameCursor
-                val session = page.session
-                val hasIncoming = page.events.isNotEmpty() || page.nativeFrames.isNotEmpty()
-                if (hasIncoming || session != current.activeRun || current.offlineMode) {
-                    _uiState.update { state ->
-                        state.copy(
-                            activeRun = session,
-                            activeRunEvents = mergeRunEvents(state.activeRunEvents, page.events),
-                            activeRunFrames = mergeRunFrames(state.activeRunFrames, page.nativeFrames),
-                            activeRunCursor = cursor,
-                            activeRunFrameCursor = frameCursor,
-                            runs = if (state.runs.any { it.runId == session.runId }) {
-                                state.runs.map { if (it.runId == session.runId) session else it }
-                            } else {
-                                listOf(session) + state.runs
-                            },
-                            offlineMode = false,
-                        )
+                if (page.events.isNotEmpty()) pendingEvents.addAll(page.events)
+                if (page.nativeFrames.isNotEmpty()) pendingFrames.addAll(page.nativeFrames)
+                val prev = pendingSession ?: _uiState.value.activeRun
+                pendingSession = page.session
+                val urgent = prev == null ||
+                    prev.status != page.session.status ||
+                    prev.needsInput != page.session.needsInput ||
+                    !page.session.isRunning
+                val elapsed = System.currentTimeMillis() - lastUiEmitAtMs
+                if (urgent || elapsed >= 65L) {
+                    flushJob?.cancel()
+                    flushJob = null
+                    flushPending(forceSideEffects = urgent)
+                } else if (flushJob == null) {
+                    val waitMs = (65L - elapsed).coerceAtLeast(16L)
+                    flushJob = launch {
+                        delay(waitMs)
+                        flushJob = null
+                        flushPending()
                     }
-                    store.cacheRunSnapshot(session, merged, mergedFrames)
-                    syncLiveActivityFromRun(session, merged)
                 }
             }
             while (isActive) {
@@ -1087,6 +1139,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                         failures = 0
                         applyPage(page)
                     }
+                    flushJob?.cancel()
+                    flushJob = null
+                    flushPending(forceSideEffects = true)
                     // Clean close: reconnect with the last cursors, without a gap.
                     // If the server closed without sending a page, back off so a
                     // broken proxy cannot make this a tight loop.

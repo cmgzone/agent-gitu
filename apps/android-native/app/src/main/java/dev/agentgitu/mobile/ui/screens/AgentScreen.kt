@@ -18,9 +18,11 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
@@ -306,17 +308,11 @@ fun AgentScreen(
         if (activeRun == null || !autoFollow) return@LaunchedEffect
         val lastIdx = listState.layoutInfo.totalItemsCount - 1
         if (lastIdx >= 0 && parsedTimeline.items.isNotEmpty()) {
-            val firstVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: 0
-            if (lastIdx - firstVisible > 12) listState.scrollToItem(lastIdx) else listState.animateScrollToItem(lastIdx)
+            // Instant bottom-pinning avoids canceling/restarting scroll animations on
+            // every streamed chunk, which caused visible jitter and lag.
+            listState.scrollToItem(lastIdx, scrollOffset = 10_000)
         }
     }
-    val statusPulse = rememberInfiniteTransition(label = "codingStatusPulse")
-    val workingDotAlpha by statusPulse.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(750, easing = LinearEasing), RepeatMode.Reverse),
-        label = "workingDotAlpha",
-    )
 
     val pullState = rememberPullToRefreshState()
 
@@ -402,17 +398,17 @@ fun AgentScreen(
                         when (item) {
                             is CodingTimelineItem.Hidden -> Unit
 
-                            is CodingTimelineItem.Tools -> Box(Modifier.fillMaxWidth().animateItem()) { CodingToolGroupRow(item) }
+                            is CodingTimelineItem.Tools -> Box(Modifier.fillMaxWidth()) { CodingToolGroupRow(item) }
 
-                            is CodingTimelineItem.Meta -> Box(Modifier.fillMaxWidth().animateItem()) { CodingMetaRow(item) }
+                            is CodingTimelineItem.Meta -> Box(Modifier.fillMaxWidth()) { CodingMetaRow(item) }
 
-                            is CodingTimelineItem.Evidence -> Box(Modifier.fillMaxWidth().animateItem()) { CodingEvidenceRow(item) }
+                            is CodingTimelineItem.Evidence -> Box(Modifier.fillMaxWidth()) { CodingEvidenceRow(item) }
 
-                            is CodingTimelineItem.Policy -> Box(Modifier.fillMaxWidth().animateItem()) { CodingPolicyRow(item) }
+                            is CodingTimelineItem.Policy -> Box(Modifier.fillMaxWidth()) { CodingPolicyRow(item) }
 
-                            is CodingTimelineItem.Intake -> Box(Modifier.fillMaxWidth().animateItem()) { CodingIntakeRow(item) }
+                            is CodingTimelineItem.Intake -> Box(Modifier.fillMaxWidth()) { CodingIntakeRow(item) }
 
-                            is CodingTimelineItem.Media -> Box(Modifier.fillMaxWidth().animateItem()) {
+                            is CodingTimelineItem.Media -> Box(Modifier.fillMaxWidth()) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -457,7 +453,7 @@ fun AgentScreen(
                                 }
                             }
 
-                            is CodingTimelineItem.Agent -> Box(Modifier.fillMaxWidth().animateItem()) { CodingAgentRow(
+                            is CodingTimelineItem.Agent -> Box(Modifier.fillMaxWidth()) { CodingAgentRow(
                                 item = item,
                                 coderName = coderName,
                                 modelLabel = activeRun.model?.substringAfterLast('/')?.take(14),
@@ -1308,11 +1304,10 @@ fun AgentScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (activeRun?.isRunning == true) s.primary.copy(alpha = workingDotAlpha) else s.success),
+                            PulsingStatusDot(
+                                color = if (activeRun?.isRunning == true) s.primary else s.success,
+                                active = activeRun?.isRunning == true,
+                                size = 6.dp,
                             )
                             Text(
                                 text = selectedProject?.name ?: activeRun?.project ?: coderName,
@@ -1673,11 +1668,10 @@ fun AgentScreen(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     if (activeRun?.isRunning == true) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(s.primary.copy(alpha = workingDotAlpha)),
+                        PulsingStatusDot(
+                            color = s.primary,
+                            active = true,
+                            size = 6.dp,
                         )
                     }
                     Text(
@@ -1891,6 +1885,7 @@ private fun nextEffort(current: String): String = when (current) {
     else -> "low"
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CodingLandingPage(
     state: AppUiState,
@@ -2333,257 +2328,107 @@ private fun CodingLandingPage(
                     }
                 }
             } else {
-                items(filteredProjects, key = { "landing_proj_${it.path}" }) { proj ->
-                    val isCurrent = proj.path == state.selectedProjectPath
-                    val runsForProj = state.runs.filter { vm.isRunForProject(it, proj.path) }
-                    val latestRun = runsForProj.firstOrNull()
-                    val runningCount = runsForProj.count { it.isRunning }
-                    val attentionCount = runsForProj.count { it.needsInput }
+                val projectRows = filteredProjects.chunked(2)
+                items(projectRows, key = { row -> "landing_proj_row_${row.joinToString("|") { it.path }}" }) { rowProjects ->
                     val media = LocalGituMediaContext.current
                     val ctx = LocalContext.current
-                    val thumbUrl = remember(proj.previewUrl, proj.path, media.baseUrl) {
-                        val raw = proj.previewUrl?.takeIf { it.isNotBlank() }
-                            ?: "/api/projects/thumbnail?path=${Uri.encode(proj.path)}"
-                        resolveMediaUrl(raw, media.baseUrl)
-                    }
                     val imageLoader = media.imageLoader ?: remember(ctx) { ImageLoader(ctx) }
-                    val thumbBadge = when {
-                        proj.previewKind == "screenshot" -> "Live capture"
-                        !proj.stackLabel.isNullOrBlank() -> proj.stackLabel
-                        proj.previewKind == "html" -> "Web Site"
-                        proj.external -> "Local"
-                        else -> "Cloud"
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (isCurrent) s.primary.copy(alpha = 0.06f) else s.surfaceContainerLowest,
-                        border = BorderStroke(1.dp, if (isCurrent) s.primary.copy(alpha = 0.55f) else s.outlineVariant),
-                        shadowElevation = if (isCurrent) 3.dp else 1.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { vm.selectProject(proj.path) },
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            // Visual site/app thumbnail banner
-                            if (thumbUrl.isNotBlank()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(148.dp)
-                                        .background(s.surfaceContainerLow),
-                                ) {
-                                    SubcomposeAsyncImage(
-                                        model = ImageRequest.Builder(ctx)
-                                            .data(thumbUrl)
-                                            .crossfade(true)
-                                            .build(),
-                                        imageLoader = imageLoader,
-                                        contentDescription = "${proj.name} preview",
-                                        contentScale = ContentScale.Crop,
-                                        alignment = Alignment.TopCenter,
-                                        modifier = Modifier.fillMaxSize(),
-                                        loading = {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .background(
-                                                        Brush.linearGradient(
-                                                            listOf(
-                                                                s.surfaceContainerLow,
-                                                                s.surfaceContainer,
-                                                            ),
-                                                        ),
-                                                    ),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (proj.external) Icons.Default.FolderOpen else Icons.Default.Cloud,
-                                                    contentDescription = null,
-                                                    tint = s.onSurfaceVariant.copy(alpha = 0.35f),
-                                                    modifier = Modifier.size(28.dp),
-                                                )
-                                            }
-                                        },
-                                        error = {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .background(
-                                                        Brush.linearGradient(
-                                                            listOf(
-                                                                s.surfaceContainerLow,
-                                                                s.primary.copy(alpha = 0.08f),
-                                                            ),
-                                                        ),
-                                                    ),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Column(
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                                ) {
-                                                    Icon(
-                                                        imageVector = if (proj.external) Icons.Default.FolderOpen else Icons.Default.Web,
-                                                        contentDescription = null,
-                                                        tint = s.primary.copy(alpha = 0.7f),
-                                                        modifier = Modifier.size(26.dp),
-                                                    )
-                                                    Text(
-                                                        text = proj.appTitle?.takeIf { it.isNotBlank() } ?: proj.name,
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        color = s.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                            }
-                                        },
-                                    )
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = Color(0xB80F1116),
+                        rowProjects.forEach { proj ->
+                            val isCurrent = proj.path == state.selectedProjectPath
+                            val thumbUrl = remember(proj.previewUrl, proj.path, media.baseUrl) {
+                                val raw = proj.previewUrl?.takeIf { it.isNotBlank() }
+                                    ?: "/api/projects/thumbnail?path=${Uri.encode(proj.path)}"
+                                resolveMediaUrl(raw, media.baseUrl)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = s.surfaceContainerLowest,
+                                border = BorderStroke(
+                                    width = if (isCurrent) 1.5.dp else 1.dp,
+                                    color = if (isCurrent) s.primary else s.outlineVariant,
+                                ),
+                                shadowElevation = if (isCurrent) 3.dp else 1.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .combinedClickable(
+                                        onClick = { vm.selectProject(proj.path) },
+                                        onLongClick = { onDeleteProject(proj) },
+                                    ),
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Box(
                                         modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .padding(8.dp),
+                                            .fillMaxWidth()
+                                            .aspectRatio(16f / 10f)
+                                            .background(s.surfaceContainerLow),
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        ) {
-                                            if (proj.previewKind == "screenshot" || proj.previewKind == "html") {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(5.dp)
-                                                        .clip(CircleShape)
-                                                        .background(Color(0xFF34D399)),
-                                                )
-                                            }
-                                            Text(
-                                                text = thumbBadge,
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                color = Color(0xFFF8FAFC),
+                                        if (thumbUrl.isNotBlank()) {
+                                            SubcomposeAsyncImage(
+                                                model = ImageRequest.Builder(ctx)
+                                                    .data(thumbUrl)
+                                                    .crossfade(true)
+                                                    .build(),
+                                                imageLoader = imageLoader,
+                                                contentDescription = "${proj.name} preview",
+                                                contentScale = ContentScale.Crop,
+                                                alignment = Alignment.TopCenter,
+                                                modifier = Modifier.fillMaxSize(),
+                                                loading = {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .background(
+                                                                Brush.linearGradient(
+                                                                    listOf(s.surfaceContainerLow, s.surfaceContainer),
+                                                                ),
+                                                            ),
+                                                    )
+                                                },
+                                                error = {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .background(
+                                                                Brush.linearGradient(
+                                                                    listOf(
+                                                                        s.surfaceContainerLow,
+                                                                        s.primary.copy(alpha = 0.08f),
+                                                                    ),
+                                                                ),
+                                                            ),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (proj.external) Icons.Default.FolderOpen else Icons.Default.Web,
+                                                            contentDescription = null,
+                                                            tint = s.primary.copy(alpha = 0.65f),
+                                                            modifier = Modifier.size(24.dp),
+                                                        )
+                                                    }
+                                                },
                                             )
                                         }
                                     }
-                                }
-                                HorizontalDivider(color = s.outlineVariant.copy(alpha = 0.6f))
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(13.dp),
-                                verticalArrangement = Arrangement.spacedBy(9.dp),
-                            ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (isCurrent) s.primary.copy(alpha = 0.14f) else s.surfaceContainerLow)
-                                        .border(1.dp, if (isCurrent) s.primary.copy(alpha = 0.3f) else s.outlineVariant, RoundedCornerShape(10.dp)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = if (proj.external) Icons.Default.FolderOpen else Icons.Default.Cloud,
-                                        contentDescription = null,
-                                        tint = if (isCurrent) s.primary else s.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            text = proj.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = s.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        if (isCurrent) StitchBadge(text = "Active", tone = BadgeTone.PRIMARY)
-                                        StitchBadge(text = if (proj.external) "Local" else "Cloud", tone = BadgeTone.NEUTRAL)
-                                    }
+                                    HorizontalDivider(color = s.outlineVariant.copy(alpha = 0.6f))
                                     Text(
-                                        text = proj.path,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontSize = 10.5.sp),
-                                        color = s.onSurfaceVariant,
+                                        text = proj.name,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
+                                        color = s.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
                                     )
                                 }
-                                IconButton(onClick = { onDeleteProject(proj) }, modifier = Modifier.size(28.dp)) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Remove project", tint = s.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                                }
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = if (runsForProj.isEmpty()) "No sessions yet" else "${runsForProj.size} ${if (runsForProj.size == 1) "session" else "sessions"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = s.onSurfaceVariant,
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (runningCount > 0) StitchBadge(text = "$runningCount working", tone = BadgeTone.PRIMARY)
-                                    if (attentionCount > 0) StitchBadge(text = "$attentionCount needs you", tone = BadgeTone.WARNING)
-                                }
-                            }
-                            if (latestRun != null) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = s.surfaceContainerLow,
-                                    border = BorderStroke(1.dp, s.outlineVariant),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onOpenSession(latestRun) },
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    when {
-                                                        latestRun.needsInput -> s.warning
-                                                        latestRun.isRunning -> s.primary
-                                                        latestRun.status == "failed" -> s.error
-                                                        else -> s.onSurfaceVariant.copy(alpha = 0.55f)
-                                                    },
-                                                ),
-                                        )
-                                        Text(
-                                            text = latestRun.goal.ifBlank { "Untitled session" },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = s.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Text(
-                                            text = if (latestRun.needsInput) "Needs you" else if (latestRun.isRunning) "Working" else "Resume",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                            color = if (latestRun.needsInput) s.warning else if (latestRun.isRunning) s.primary else s.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
-                            }
+                        }
+                        if (rowProjects.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }

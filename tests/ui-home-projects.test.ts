@@ -109,7 +109,7 @@ describe('Home projects', () => {
     const f = fixture();
     f.context.api.mockImplementation((path: string) => path === '/api/projects' ? Promise.reject(new Error('unavailable')) : Promise.resolve([{ runId: 'alpha-chat', projectPath: 'C:\\work\\alpha', goal: 'Continue my work' }]));
     await f.context.homeLoadProjects();
-    expect(f.target.innerHTML).toContain('data-home-chat="0:0"');
+    expect(f.target.innerHTML).toContain('data-home-project="0"');
     expect(f.target.innerHTML).toContain('C:\\work\\alpha');
     expect(f.target.insertAdjacentHTML).toHaveBeenCalledWith('beforeend', expect.stringContaining('Some projects or conversations could not load'));
     expect(f.elements.homeRetryProjects.onclick).toBeTypeOf('function');
@@ -190,7 +190,7 @@ describe('Home projects', () => {
   it('dedicates the Code Home sidebar to sessions, places projects below the prompt box, and keeps coding tools accessible', () => {
     expect(HOME_CSS).toContain('.home-sidebar-body { display:flex; flex-direction:column; flex:1; min-height:0; padding:0 10px 8px; overflow:hidden; gap:6px; }');
     expect(HOME_CSS).toContain('.home-projects-section { width:100%; display:flex; flex-direction:column; gap:14px; padding-top:24px; border-top:1px solid var(--border); }');
-    expect(HOME_CSS).toContain('.home-project-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }');
+    expect(HOME_CSS).toContain('.home-project-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; align-items:start; }');
 
     const f = fixture();
     const html = f.context.homeNavigationHtml(null);

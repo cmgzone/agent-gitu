@@ -171,75 +171,35 @@ export function Chat({ api, runId, runs = [], project, projects, selectProject, 
                   <Text style={s.small}>({projects.length})</Text>
                 </View>
               </View>
-              <View style={{ gap: 10 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
                 {projects.map((item) => {
                   const active = item.path === project;
-                  const projRuns = runs.filter((r) => (r.projectPath || '').replace(/[\\/]+$/, '').toLowerCase() === item.path.replace(/[\\/]+$/, '').toLowerCase());
-                  const latestRun = projRuns[0];
+                  const thumbUri = item.previewUrl
+                    ? (item.previewUrl.startsWith('http') ? item.previewUrl : `${api.baseUrl}${item.previewUrl}`)
+                    : `${api.baseUrl}/api/projects/thumbnail?path=${encodeURIComponent(item.path)}`;
                   return (
                     <Pressable
                       key={item.path}
                       accessibilityRole="button"
                       onPress={() => selectProject(item.path)}
                       style={{
+                        width: '48%',
                         borderRadius: 16,
-                        backgroundColor: active ? colors.sky : colors.card,
-                        borderWidth: 1,
+                        backgroundColor: colors.card,
+                        borderWidth: active ? 2 : 1,
                         borderColor: active ? colors.blueDark : colors.line,
                         overflow: 'hidden',
                       }}
                     >
-                      {item.previewUrl ? (
-                        <Image
-                          source={{ uri: item.previewUrl.startsWith('http') ? item.previewUrl : `${api.baseUrl}${item.previewUrl}` }}
-                          resizeMode="cover"
-                          style={{ width: '100%', height: 140, backgroundColor: colors.canvas }}
-                        />
-                      ) : null}
-                      <View style={{ padding: 14, gap: 8 }}>
-                      <View style={[s.between, { gap: 8 }]}>
-                        <View style={{ flex: 1, gap: 2 }}>
-                          <View style={[s.row, { gap: 6 }]}>
-                            <Text style={s.heading} numberOfLines={1}>
-                              {item.name}
-                            </Text>
-                            {active && (
-                              <Text style={[s.small, { color: colors.blueDark, fontWeight: '600' }]}>Active</Text>
-                            )}
-                          </View>
-                          <Text style={s.small} numberOfLines={1}>
-                            {item.path}
-                          </Text>
-                        </View>
-                        <Text style={s.small}>
-                          {projRuns.length ? `${projRuns.length} ${projRuns.length === 1 ? 'session' : 'sessions'}` : 'No sessions'}
+                      <Image
+                        source={{ uri: thumbUri }}
+                        resizeMode="cover"
+                        style={{ width: '100%', aspectRatio: 16 / 10, backgroundColor: colors.canvas }}
+                      />
+                      <View style={{ paddingHorizontal: 12, paddingVertical: 10 }}>
+                        <Text style={s.heading} numberOfLines={1}>
+                          {item.name}
                         </Text>
-                      </View>
-                      {latestRun && onOpenRun && (
-                        <Pressable
-                          accessibilityRole="button"
-                          onPress={() => onOpenRun(latestRun)}
-                          style={[
-                            s.between,
-                            {
-                              gap: 8,
-                              paddingHorizontal: 10,
-                              paddingVertical: 7,
-                              borderRadius: 10,
-                              backgroundColor: colors.canvas,
-                              borderWidth: 1,
-                              borderColor: colors.line,
-                            },
-                          ]}
-                        >
-                          <Text style={[s.small, { flex: 1, color: colors.text }]} numberOfLines={1}>
-                            {latestRun.goal || 'Untitled session'}
-                          </Text>
-                          <Text style={[s.small, { color: isRunning(latestRun) ? colors.blueDark : colors.muted }]}>
-                            {isRunning(latestRun) ? 'Running' : 'Resume'}
-                          </Text>
-                        </Pressable>
-                      )}
                       </View>
                     </Pressable>
                   );

@@ -232,6 +232,7 @@ interface DetectedProjectMeta {
   navItems: string[];
   routeHint: string;
   isHtml: boolean;
+  canIframeHtml: boolean;
   htmlEntry?: { absPath: string; rootDir: string; mtimeMs: number };
 }
 
@@ -332,9 +333,16 @@ function detectProjectMeta(projectPath: string, fallbackName?: string): Detected
 
   // 2. HTML metadata & CSS theme extraction (when HTML exists)
   const htmlEntry = findProjectHtmlEntry(projectPath);
+  let canIframeHtml = false;
   if (htmlEntry) {
     if (stackLabel === 'Project') stackLabel = 'Web Site';
     const html = safeReadUtf8(htmlEntry.absPath, 48_000);
+    const hasInlineStyle = /<style\b[^>]*>[\s\S]*?\{[\s\S]*?\}[\s\S]*?<\/style>/i.test(html);
+    const hasExternalCdnCss = /<link[^>]+rel=["']stylesheet["'][^>]+href=["']https?:\/\//i.test(html) || /cdn\.tailwindcss\.com/i.test(html);
+    const looksLikeJsSpaShell =
+      /<script[^>]+type=["']module["'][^>]+src=["'][^"']*\/src\//i.test(html) ||
+      /<div\s+id=["'](?:root|app|__next)["']\s*>\s*<\/div>/i.test(html);
+    let hasLocalCssFile = false;
     const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     if (titleMatch?.[1]) {
       const t = stripTags(titleMatch[1]).slice(0, 56);
@@ -368,9 +376,11 @@ function detectProjectMeta(projectPath: string, fallbackName?: string): Detected
       const cleanHref = cssHref.replace(/^\//, '').split('?')[0] || '';
       const cssAbs = nodePath.resolve(htmlEntry.rootDir, cleanHref);
       if (cssAbs.startsWith(htmlEntry.rootDir) && existsSync(cssAbs)) {
+        hasLocalCssFile = true;
         styleBlob += '\n' + safeReadUtf8(cssAbs, 24_000);
       }
     }
+    canIframeHtml = (hasInlineStyle || hasLocalCssFile) && !hasExternalCdnCss && !looksLikeJsSpaShell;
     const foundAccent =
       extractColorHex(styleBlob, /<meta[^>]+name=["']theme-color["'][^>]+content=["'](#[0-9a-f]{3,6})["']/i) ??
       extractColorHex(styleBlob, /--(?:accent|primary|brand)[^:]*:\s*(#[0-9a-f]{3,6})/i);
@@ -408,6 +418,7 @@ function detectProjectMeta(projectPath: string, fallbackName?: string): Detected
     navItems,
     routeHint,
     isHtml: Boolean(htmlEntry),
+    canIframeHtml,
     htmlEntry: htmlEntry ?? undefined,
   };
 }
@@ -558,7 +569,7 @@ export function inspectProjectPreview(
     };
   }
 
-  if (meta.htmlEntry) {
+  if (meta.htmlEntry && meta.canIframeHtml) {
     return {
       previewUrl: `/api/projects/thumbnail?path=${encodedPath}&v=${meta.htmlEntry.mtimeMs}`,
       previewKind: 'html',

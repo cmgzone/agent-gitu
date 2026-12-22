@@ -83,7 +83,6 @@ internal fun CodingAgentRow(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .animateContentSize()
                 .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp))
                 .background(s.surfaceContainerLowest)
                 .border(
@@ -159,7 +158,7 @@ internal fun CodingAgentRow(
 @Composable
 private fun StreamingDots(color: Color) {
     val transition = rememberInfiniteTransition(label = "streamDots")
-    val phase by transition.animateFloat(
+    val phaseState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 3f,
         animationSpec = infiniteRepeatable(tween(950, easing = LinearEasing)),
@@ -170,13 +169,15 @@ private fun StreamingDots(color: Color) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         for (index in 0..2) {
-            val distance = kotlin.math.abs(phase - index)
-            val alpha = (1f - distance.coerceAtMost(1f)) * 0.65f + 0.25f
             Box(
                 modifier = Modifier
                     .size(3.dp)
+                    .graphicsLayer {
+                        val distance = kotlin.math.abs(phaseState.value - index)
+                        alpha = (1f - distance.coerceAtMost(1f)) * 0.65f + 0.25f
+                    }
                     .clip(CircleShape)
-                    .background(color.copy(alpha = alpha)),
+                    .background(color),
             )
         }
     }
@@ -184,34 +185,26 @@ private fun StreamingDots(color: Color) {
 
 @Composable
 private fun StreamingReplyText(text: String, color: Color, caretColor: Color) {
-    val transition = rememberInfiniteTransition(label = "streamCaret")
-    val caretAlpha by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.12f,
-        animationSpec = infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse),
-        label = "streamCaretAlpha",
-    )
+    // Plain text avoids rebuilding AnnotatedString + re-measuring multi-paragraph
+    // layout at 60fps for a blinking caret while tokens stream in.
     Text(
-        text = buildAnnotatedString {
-            append(text)
-            withStyle(SpanStyle(color = caretColor.copy(alpha = caretAlpha))) { append(" ▍") }
-        },
+        text = text,
         style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp, lineHeight = 20.sp),
         color = color,
     )
 }
 
 @Composable
-private fun PulsingStatusDot(color: Color, active: Boolean, size: Dp = 7.dp) {
+internal fun PulsingStatusDot(color: Color, active: Boolean, size: Dp = 7.dp) {
     if (active) {
         val transition = rememberInfiniteTransition(label = "statusDot")
-        val alpha by transition.animateFloat(
+        val alphaState = transition.animateFloat(
             initialValue = 0.35f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(tween(650, easing = LinearEasing), RepeatMode.Reverse),
             label = "statusDotAlpha",
         )
-        val scale by transition.animateFloat(
+        val scaleState = transition.animateFloat(
             initialValue = 0.85f,
             targetValue = 1.15f,
             animationSpec = infiniteRepeatable(tween(650, easing = LinearEasing), RepeatMode.Reverse),
@@ -221,9 +214,10 @@ private fun PulsingStatusDot(color: Color, active: Boolean, size: Dp = 7.dp) {
             modifier = Modifier
                 .size(size)
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    this.alpha = alpha
+                    val sc = scaleState.value
+                    scaleX = sc
+                    scaleY = sc
+                    alpha = alphaState.value
                 }
                 .clip(CircleShape)
                 .background(color),

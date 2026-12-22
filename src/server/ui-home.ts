@@ -203,17 +203,22 @@ export const HOME_CSS = String.raw`
   .home-action-btn.is-primary { background:var(--dark); border-color:var(--dark); color:var(--bg); font-weight:600; }
   .home-action-btn.is-primary:hover { opacity:.9; background:var(--dark); border-color:var(--dark); color:var(--bg); }
   .home-action-btn.is-primary svg { color:var(--bg); }
-  /* Project Cards Grid */
-  .home-project-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
-  .home-project-card { display:flex; flex-direction:column; gap:10px; min-width:0; padding:12px 13px 14px; border:1px solid var(--border); border-radius:16px; background:var(--card); transition:border-color .16s ease,background-color .16s ease,box-shadow .16s ease,transform .14s ease; overflow:hidden; }
-  .home-project-card:hover { border-color:var(--border2); box-shadow:var(--shadow); transform:translateY(-1px); }
-  .home-project-card.is-current { border-color:color-mix(in srgb,var(--accent) 48%,var(--border2)); background:color-mix(in srgb,var(--accent) 5%,var(--card)); box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 16%,transparent), var(--shadow); }
-  .home-project-thumb { position:relative; display:block; width:100%; aspect-ratio:16 / 10; padding:0; border:1px solid var(--border); border-radius:11px; background:var(--card2); overflow:hidden; cursor:pointer; text-align:left; }
+  /* Project Cards Grid — clean gallery cards: thumbnail + project name only */
+  .home-project-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; align-items:start; }
+  .home-project-card { position:relative; display:flex; flex-direction:column; min-width:0; padding:0; border:1px solid var(--border); border-radius:16px; background:var(--card); transition:border-color .16s ease,box-shadow .16s ease,transform .14s ease; overflow:hidden; }
+  .home-project-card:hover { border-color:var(--border2); box-shadow:var(--shadow); transform:translateY(-2px); }
+  .home-project-card.is-current { border-color:var(--accent); box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 30%,transparent), var(--shadow); }
+  .home-project-card-hit { display:flex; flex-direction:column; width:100%; min-width:0; padding:0; border:0; background:transparent; color:var(--text); text-align:left; cursor:pointer; }
+  .home-project-thumb { position:relative; display:block; width:100%; aspect-ratio:16 / 10; background:var(--card2); overflow:hidden; border-bottom:1px solid var(--border); }
   .home-project-thumb-img { display:block; width:100%; height:100%; object-fit:cover; object-position:top center; transition:transform .24s ease; }
-  .home-project-card:hover .home-project-thumb-img { transform:scale(1.02); }
-  .home-project-thumb-frame { position:absolute; inset:0; width:1280px; height:800px; border:0; pointer-events:none; transform-origin:top left; transform:scale(0.29); background:#fff; }
-  .home-project-thumb-badge { position:absolute; left:8px; bottom:8px; z-index:2; display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:999px; background:rgba(15,17,22,.72); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); color:#f8fafc; font-size:10px; font-weight:600; letter-spacing:.01em; pointer-events:none; }
-  .home-project-thumb-badge.is-live::before { content:''; width:5px; height:5px; border-radius:50%; background:#34d399; }
+  .home-project-card:hover .home-project-thumb-img { transform:scale(1.025); }
+  .home-project-thumb-frame { position:absolute; inset:0; width:1280px; height:800px; border:0; pointer-events:none; transform-origin:top left; transform:scale(0.305); background:#fff; }
+  .home-project-card-foot { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:11px 14px; min-width:0; }
+  .home-project-card-name { font-size:13.5px; font-weight:600; color:var(--text); letter-spacing:-.01em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1; }
+  .home-project-card .home-project-options { position:absolute; top:8px; right:8px; z-index:3; display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; padding:0; border-radius:999px; background:rgba(15,17,22,.62)!important; backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); color:#f8fafc!important; opacity:0; transition:opacity .14s ease,background-color .14s ease; }
+  .home-project-card:hover .home-project-options, .home-project-card:focus-within .home-project-options { opacity:1; }
+  .home-project-card .home-project-options:hover { background:rgba(15,17,22,.85)!important; }
+  @media(hover:none) { .home-project-card .home-project-options { opacity:.85; } }
   .home-project-card-top { display:flex; align-items:flex-start; gap:8px; min-width:0; }
   .home-project-card-open { display:flex; align-items:flex-start; gap:11px; flex:1; min-width:0; padding:0; border:0; background:transparent; color:var(--text); text-align:left; cursor:pointer; border-radius:10px; }
   .home-project-icon-tile { display:grid; place-items:center; width:34px; height:34px; border-radius:10px; border:1px solid var(--border); background:var(--card2); color:var(--muted); flex:none; transition:background-color .15s ease,border-color .15s ease,color .15s ease; }
@@ -677,40 +682,18 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
         }).join('')+'</div>';
       } else {
         html='<div class="home-project-grid">'+projects.map(function(project,index){
-          var pref=project.preference,expanded=pref.expanded===true,current=project.current,groupId='homeProjectChats-'+index;
-          var sessionCount=project.sessions.length,dateLabel=homeProjectDate(project);
-          var statText=sessionCount?(sessionCount+(sessionCount===1?' session':' sessions')+(dateLabel?' · '+dateLabel:'')):'No sessions yet';
-          var latest=project.latest,latestStatus=latest?homeRunStatus(latest):null;
-          var latestHtml=!expanded&&latest?'<button type="button" class="home-project-latest" data-home-chat="'+index+':0" data-home-focus="chat:'+esc(latest.runId)+'" title="'+esc(latest.goal||'Untitled session')+' · '+esc(latestStatus.label)+'"><span class="home-chat-dot '+latestStatus.kind+'" aria-hidden="true"></span><span class="home-project-latest-title">'+esc(sessionTitle(latest.goal)||'Untitled session')+'</span><small>'+esc(latestStatus.kind!=='idle'?latestStatus.label:homeRelativeTime(homeSessionStamp(latest))||latestStatus.label)+'</small></button>':'';
-          var chatRows=expanded?project.sessions.slice(0,pref.moreChats?project.sessions.length:6).map(function(run,runIndex){var status=homeRunStatus(run);return '<button type="button" class="home-project-chat'+(S.active===run.runId?' is-active':'')+'" data-home-chat="'+index+':'+runIndex+'" data-home-focus="chat:'+esc(run.runId)+'" aria-current="'+(S.active===run.runId)+'" title="'+esc(run.goal||'Untitled chat')+' · '+esc(status.label)+'"><span class="home-chat-dot '+status.kind+'" aria-hidden="true"></span><span>'+esc(sessionTitle(run.goal)||'Untitled chat')+'</span><small>'+esc(status.label)+'</small></button>';}).join(''):'';
+          var current=project.current;
           var thumbUrl=project.previewUrl||('/api/projects/thumbnail?path='+encodeURIComponent(project.path));
-          var thumbBadge=project.previewKind==='screenshot'?'Live capture':(project.stackLabel||(project.previewKind==='html'?'Live HTML':'Workspace'));
           var thumbInner=project.previewKind==='html'&&project.livePreviewUrl
             ? '<img class="home-project-thumb-img" src="'+esc(thumbUrl)+'" loading="lazy" alt="'+esc(project.name)+' preview" />'+
               '<iframe class="home-project-thumb-frame" src="'+esc(project.livePreviewUrl)+'" sandbox="" loading="lazy" tabindex="-1" aria-hidden="true"></iframe>'
             : '<img class="home-project-thumb-img" src="'+esc(thumbUrl)+'" loading="lazy" alt="'+esc(project.name)+' preview" />';
-          var thumbHtml='<button type="button" class="home-project-thumb" data-home-project="'+index+'" aria-label="Preview of '+esc(project.name)+'">'+
-            thumbInner+
-            '<span class="home-project-thumb-badge'+(project.previewKind==='screenshot'||project.previewKind==='html'?' is-live':'')+'">'+esc(thumbBadge)+'</span>'+
-          '</button>';
           return '<article class="home-project-card'+(current?' is-current':'')+'">'+
-            thumbHtml+
-            '<div class="home-project-card-top">'+
-              '<button type="button" class="home-project-card-open" data-home-project="'+index+'" data-home-focus="select:'+esc(project.path)+'" aria-current="'+current+'" title="'+esc(project.path)+'" aria-label="Select project '+esc(project.name)+'">'+
-                '<span class="home-project-icon-tile" aria-hidden="true">'+icon('folder')+'</span>'+
-                '<span class="home-project-copy">'+
-                  '<span class="home-project-title"><strong>'+esc(project.name)+'</strong>'+(pref.pinned?'<span class="home-project-pin" title="Pinned" aria-label="Pinned">'+icon('pin')+'</span>':'')+(current?'<span class="home-project-active-pill" aria-label="Selected">Active</span>':'')+'</span>'+
-                  '<span class="home-project-path">'+esc(project.path)+'</span>'+
-                '</span>'+
-              '</button>'+
-              '<span class="home-project-card-controls">'+
-                (sessionCount>1?'<button type="button" class="home-project-expand" data-home-expand="'+index+'" data-home-focus="expand:'+esc(project.path)+'" aria-label="'+(expanded?'Collapse':'Expand')+' sessions for '+esc(project.name)+'" aria-expanded="'+expanded+'" aria-controls="'+groupId+'" title="'+(expanded?'Collapse sessions':'Show all sessions')+'">'+icon(expanded?'chevDown':'chevRight')+'</button>':'')+
-                '<button type="button" class="home-project-options" data-home-options="'+index+'" data-home-focus="options:'+esc(project.path)+'" aria-label="Actions for '+esc(project.name)+'" title="Project actions">'+icon('more')+'</button>'+
-              '</span>'+
-            '</div>'+
-            '<div class="home-project-card-meta"><span class="home-project-stat">'+esc(statText)+'</span><span class="home-project-badges">'+project.status.map(homeProjectBadge).join('')+'</span></div>'+
-            latestHtml+
-            '<div class="home-project-chats" id="'+groupId+'"'+(expanded?'':' hidden')+'>'+chatRows+(expanded&&!project.sessions.length?'<p>No sessions yet.</p>':'')+(expanded&&project.sessions.length>6?'<button type="button" class="home-project-more" data-home-more="'+index+'" data-home-focus="more:'+esc(project.path)+'">'+(pref.moreChats?'Show fewer sessions':'Show all '+project.sessions.length+' sessions')+'</button>':'')+'</div>'+
+            '<button type="button" class="home-project-card-hit" data-home-project="'+index+'" data-home-focus="select:'+esc(project.path)+'" aria-current="'+current+'" title="'+esc(project.path)+'" aria-label="Select project '+esc(project.name)+'">'+
+              '<span class="home-project-thumb">'+thumbInner+'</span>'+
+              '<span class="home-project-card-foot"><strong class="home-project-card-name">'+esc(project.name)+'</strong></span>'+
+            '</button>'+
+            '<button type="button" class="home-project-options" data-home-options="'+index+'" data-home-focus="options:'+esc(project.path)+'" aria-label="Actions for '+esc(project.name)+'" title="Project actions">'+icon('more')+'</button>'+
           '</article>';
         }).join('')+'</div>';
       }

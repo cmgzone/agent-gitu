@@ -686,6 +686,13 @@ export class GituServer {
    * is the authority; this map only remembers what to release when a run ends.
    */
   private readonly taskResumeLocks = new Map<string, { taskId: string; runId: string; release: () => void }>();
+  /**
+   * Tracks which running session currently owns a repository's shared checkout
+   * (keyed by normalized repoRoot). Any second session starting on the same
+   * repo while this owner is active is provisioned in its own linked Git
+   * worktree upfront so parallel sessions never collide on files or branches.
+   */
+  private readonly sharedCheckoutOwners = new Map<string, string>();
   private scheduler?: CronScheduler;
   private cronStore?: CronStore;
   private store?: SessionStore;
@@ -1350,6 +1357,64 @@ export class GituServer {
     return this.recoverSessionWorktree(repoRoot, taskId, branch);
   }
 
+  private repoCheckoutKey(repoRoot: string): string {
+    try {
+      return nodePath.resolve(realpathSync(repoRoot)).toLowerCase();
+    } catch {
+      return nodePath.resolve(repoRoot).toLowerCase();
+    }
+  }
+
+  /** Claim the shared checkout for `session`, or return false if another live
+   *  session already owns it so the newcomer can run in an isolated worktree. */
+  private claimSharedCheckout(repoRoot: string, session: RunSession): boolean {
+    const key = this.repoCheckoutKey(repoRoot);
+    const existingId = this.sharedCheckoutOwners.get(key);
+    if (existingId && existingId !== session.runId) {
+      const owner = this.sessions.get(existingId);
+      if (owner && owner.status === 'running' && !owner.worktreePath) return false;
+      this.sharedCheckoutOwners.delete(key);
+    }
+    this.sharedCheckoutOwners.set(key, session.runId);
+    return true;
+  }
+
+  private releaseSharedCheckout(runId: string): void {
+    for (const [key, ownerId] of this.sharedCheckoutOwners) {
+      if (ownerId === runId) this.sharedCheckoutOwners.delete(key);
+    }
+  }
+
+  /** Create a task branch from HEAD (without switching the shared checkout) and
+   *  open a dedicated linked worktree so a parallel session never collides with
+   *  another active session on the same repository. */
+  private async provisionParallelWorktree(
+    repoRoot: string,
+    taskId: string,
+  ): Promise<{ branch: string; worktreePath: string } | undefined> {
+    if (!taskId || !isGitRepo(repoRoot)) return undefined;
+    const hasHead = await gitExec(repoRoot, ['rev-parse', '--verify', '--quiet', 'HEAD']).then(
+      () => true,
+      () => false,
+    );
+    if (!hasHead) return undefined;
+    const branch = `gitu/${taskId}`;
+    const exists = await gitExec(repoRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(
+      () => true,
+      () => false,
+    );
+    if (!exists) {
+      try {
+        await gitExec(repoRoot, ['branch', branch, 'HEAD']);
+      } catch {
+        return undefined;
+      }
+    }
+    const worktreePath = await this.ensureSessionWorktree(repoRoot, taskId, branch);
+    if (!worktreePath) return undefined;
+    return { branch, worktreePath };
+  }
+
   /**
    * Automatically heals, restores, or provisions a session worktree.
    *
@@ -1664,6 +1729,7 @@ export class GituServer {
    * cannot overwrite user-visible state or resurrect a deleted session row.
    */
   private detachRun(session: RunSession, reason: string): void {
+    this.releaseSharedCheckout(session.runId);
     this.cancelModelRecovery(session);
     session.executionGeneration = (session.executionGeneration ?? 0) + 1;
     const gitu = session.gitu;
@@ -1688,6 +1754,7 @@ export class GituServer {
 
   /** A setup failure before executeRun's guarded region must not leave a run "running". */
   private failRunSetup(session: RunSession, error: unknown): void {
+    this.releaseSharedCheckout(session.runId);
     if (this.sessions.get(session.runId) !== session) return;
     session.status = 'failed';
     session.finishedAt = nowIso();
@@ -14994,6 +15061,7 @@ export class GituServer {
 
       // A stop must immediately release any held resume lock and record the stop
       // in the task ledger so subsequent reads or continuations see consistent state.
+      this.releaseSharedCheckout(session.runId);
       this.releaseTaskResumeLock(session);
       if (session.taskId) {
         try {
@@ -15708,13 +15776,59 @@ export class GituServer {
     // than when the engine happens to emit its first line — is what makes a
     // session without a task impossible, including runs that fail in setup.
     const reservedTaskId = this.ensureRunLedger(session, root, projectLock, opts);
+    const repoDisplayRoot = session.projectPath ?? root;
+    let effectiveWorkspaceRoot = opts.projectPath ?? this.config.cwd;
+    if (!session.worktreePath) {
+      if (!this.claimSharedCheckout(root, session) && reservedTaskId && isGitRepo(root)) {
+        const isolated = await this.provisionParallelWorktree(root, reservedTaskId);
+        if (!isCurrentExecution()) return;
+        if (isolated) {
+          const originalRoot = root;
+          const relSubdir = opts.projectPath ? nodePath.relative(originalRoot, nodePath.resolve(opts.projectPath)) : '';
+          const worktreeSubdir =
+            relSubdir && !relSubdir.startsWith('..') && !nodePath.isAbsolute(relSubdir) && existsSync(nodePath.join(isolated.worktreePath, relSubdir))
+              ? nodePath.join(isolated.worktreePath, relSubdir)
+              : isolated.worktreePath;
+          root = isolated.worktreePath;
+          effectiveWorkspaceRoot = worktreeSubdir;
+          session.worktreePath = isolated.worktreePath;
+          session.branch = isolated.branch;
+          session.checkpointRoot = isolated.worktreePath;
+          const isolatedLedger = TaskLedger.load(originalRoot, reservedTaskId);
+          if (isolatedLedger) {
+            isolatedLedger.data.gitBranch = isolated.branch;
+            isolatedLedger.data.worktreePath = isolated.worktreePath;
+            this.rebindNativeWorkspace(isolatedLedger, isolated.worktreePath);
+            isolatedLedger.save();
+          }
+          try {
+            const wtAccess = this.projectAccessOptions(worktreeSubdir, true);
+            projectLock = (await ProjectGuard.detectAsync(worktreeSubdir, wtAccess)).lock;
+            ignorePaths = projectLock.ignorePaths;
+          } catch {
+            /* keep original projectLock if worktree re-detect fails */
+          }
+          this.persistSession(session);
+          this.pushEvent(
+            session,
+            `git     starting in isolated worktree ${isolated.worktreePath} on ${isolated.branch} — another session is active in ${originalRoot}`,
+          );
+        }
+      }
+    }
     const index = llm.nativeTask ? undefined : this.sharedIndex(root, ignorePaths);
     if (index && !index.isFresh()) this.pushEvent(session, 'activity indexing-project');
     if (index) await index.ensureFreshAsync(root, ignorePaths ?? []);
-    if (!isCurrentExecution()) return;
+    if (!isCurrentExecution()) {
+      this.releaseSharedCheckout(session.runId);
+      return;
+    }
     this.pushEvent(session, 'activity preparing-model');
     const catalog = await fetchModelCatalog();
-    if (!isCurrentExecution()) return;
+    if (!isCurrentExecution()) {
+      this.releaseSharedCheckout(session.runId);
+      return;
+    }
     const selectedModel = opts.model ?? session.model ?? '';
     const modelMeta = modelMetadataFor(catalog, session.provider ?? '', selectedModel);
     const contextWindowTokens = modelMeta?.contextTokens;
@@ -15782,7 +15896,7 @@ export class GituServer {
             },
           })
         : undefined;
-    session.project = root.split(/[\\/]/).filter(Boolean).pop();
+    session.project = repoDisplayRoot.split(/[\\/]/).filter(Boolean).pop();
     session.mode ??= opts.mode;
     const lsp = (session.lsp ??= new LspManager(root, undefined, {
       autoInstall: this.config.autoInstallLsp !== false,
@@ -15798,7 +15912,7 @@ export class GituServer {
     const runtimeSession = this.gituRuntime.createSession({
       autoApprove: () => codingAutoApprove(opts.autoApprove),
       goal: opts.goal,
-      workspace: { type: 'host', path: opts.projectPath ?? this.config.cwd },
+      workspace: { type: 'host', path: effectiveWorkspaceRoot },
       chief,parentBudget,
       gateTimeoutMs: this.config.approvalTimeoutMs ?? APPROVAL_TIMEOUT_MS,
       onApprovalRequired: (request) => {
@@ -15940,7 +16054,7 @@ export class GituServer {
     });
     const gitu = createGitu(
       {
-        workspaceRoot: opts.projectPath ?? this.config.cwd,
+        workspaceRoot: effectiveWorkspaceRoot,
         deploymentAllowed: () => this.codingDeploymentAllowed(session),
         llm: trackedLlm,
         index,
@@ -16178,6 +16292,7 @@ export class GituServer {
       if (!isCurrent) {
         return;
       }
+      this.releaseSharedCheckout(session.runId);
       this.releaseTaskResumeLock(session);
       // Stop holding a runtime session whose run is over. A superseded run keeps
       // its replacement's runtime instead, exactly as it keeps its engine.

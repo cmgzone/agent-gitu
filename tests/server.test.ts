@@ -843,6 +843,81 @@ describe('HermesServer', () => {
     expect(again.resumed).toBe(true);
   }, 60000);
 
+  it('isolates a second simultaneous session on the same project in its own worktree upfront', async () => {
+    const dir = makeProject('parallel-worktrees');
+    const g = initGitRepo(dir);
+    let releaseFirst!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let holdFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      holdFirst = resolve;
+    });
+    const firstLlm = standardTaskLlm('done-1');
+    const secondLlm = standardTaskLlm('done-2');
+    let firstHeld = false;
+    let releasedFirst = false;
+    const runMock = async (messages: Array<{ role: string; content: string }>): Promise<string> => {
+      if (!firstHeld) {
+        firstHeld = true;
+        releaseFirst();
+        await firstGate;
+        return firstLlm.complete(messages as never);
+      }
+      return releasedFirst ? firstLlm.complete(messages as never) : secondLlm.complete(messages as never);
+    };
+    const llm = {
+      name: 'parallel-mock',
+      complete: runMock,
+      async completeStream(messages: Array<{ role: string; content: string }>, _options: unknown, onDelta: (d: string) => void) {
+        const out = await runMock(messages);
+        onDelta(out);
+        return out;
+      },
+    };
+    const { base } = await startServer(dir, llm as never);
+
+    const run1 = await fetch(`${base}/api/runs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ goal: 'parallel task one', mode: 'standard', review: false, projectPath: dir }),
+    }).then((r) => r.json());
+
+    // Wait until run 1 is actively executing inside the shared checkout.
+    await firstStarted;
+
+    // Start run 2 on the exact same project while run 1 is still active.
+    const run2 = await fetch(`${base}/api/runs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ goal: 'parallel task two', mode: 'standard', review: false, projectPath: dir }),
+    }).then((r) => r.json());
+
+    // Run 2 should complete in its own linked worktree even while run 1 is still blocked on its LLM call.
+    const done2 = await waitFor(async () => {
+      const s = await fetch(`${base}/api/runs/${run2.runId}`).then((r) => r.json());
+      return s.status !== 'running' ? s : undefined;
+    });
+    expect(done2.status).toBe('completed');
+    expect(done2.worktreePath).toBeTruthy();
+    expect(existsSync(done2.worktreePath)).toBe(true);
+    expect(done2.project).toBe(path.basename(dir));
+    expect(execSync('git rev-parse --abbrev-ref HEAD', { cwd: done2.worktreePath }).toString().trim()).toBe(`gitu/${done2.taskId}`);
+
+    // Now let run 1 finish; its shared checkout must still be on run 1's own branch.
+    releasedFirst = true;
+    holdFirst();
+    const done1 = await waitFor(async () => {
+      const s = await fetch(`${base}/api/runs/${run1.runId}`).then((r) => r.json());
+      return s.status !== 'running' ? s : undefined;
+    });
+    expect(done1.status, String(done1.error)).toBe('completed');
+    expect(done1.worktreePath).toBeUndefined();
+    expect(g('rev-parse --abbrev-ref HEAD')).toBe(`gitu/${done1.taskId}`);
+    expect(done1.taskId).not.toBe(done2.taskId);
+  }, 60000);
+
   it('resumes an older session even while another run is using the project checkout', async () => {
     const dir = makeProject('branch-busy');
     const g = initGitRepo(dir);

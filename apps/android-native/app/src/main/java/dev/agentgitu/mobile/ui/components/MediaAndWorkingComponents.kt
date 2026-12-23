@@ -41,6 +41,8 @@ import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import dev.agentgitu.mobile.data.model.TeamProgress
 import dev.agentgitu.mobile.ui.theme.LocalStitchPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 data class GituMediaContext(
     val baseUrl: String = "",
@@ -88,8 +90,19 @@ fun InlineMediaImageCard(
     val s = LocalStitchPalette.current
     val media = LocalGituMediaContext.current
     val context = LocalContext.current
-    val imageModel = remember(url, media.baseUrl) { resolveImageModel(url, media.baseUrl) }
-    if (imageModel == null) return
+    val resolved = remember(url, media.baseUrl) { resolveMediaUrl(url, media.baseUrl) }
+    if (resolved.isBlank()) return
+    val imageModel by produceState<Any?>(
+        initialValue = if (resolved.startsWith("data:", ignoreCase = true)) null else resolved,
+        resolved,
+    ) {
+        value = if (resolved.startsWith("data:", ignoreCase = true)) {
+            withContext(Dispatchers.Default) { resolveImageModel(resolved, media.baseUrl) }
+        } else {
+            resolved
+        }
+    }
+    val readyModel = imageModel ?: return
 
     var fullScreen by remember { mutableStateOf(false) }
     val loader = media.imageLoader ?: remember(context) { ImageLoader(context) }
@@ -104,7 +117,7 @@ fun InlineMediaImageCard(
     ) {
         SubcomposeAsyncImage(
             model = ImageRequest.Builder(context)
-                .data(imageModel)
+                .data(readyModel)
                 .crossfade(true)
                 .build(),
             imageLoader = loader,
@@ -168,7 +181,7 @@ fun InlineMediaImageCard(
                 contentAlignment = Alignment.Center,
             ) {
                 SubcomposeAsyncImage(
-                    model = ImageRequest.Builder(context).data(imageModel).crossfade(true).build(),
+                    model = ImageRequest.Builder(context).data(readyModel).crossfade(true).build(),
                     imageLoader = loader,
                     contentDescription = caption.ifBlank { "Full image" },
                     contentScale = ContentScale.Fit,

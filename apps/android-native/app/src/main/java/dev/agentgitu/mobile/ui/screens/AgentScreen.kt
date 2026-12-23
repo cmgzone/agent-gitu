@@ -62,6 +62,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import dev.agentgitu.mobile.data.model.*
 import dev.agentgitu.mobile.ui.components.*
 import dev.agentgitu.mobile.ui.theme.LocalStitchPalette
@@ -153,14 +155,24 @@ fun AgentScreen(
     val coderColor = codingTeammate?.avatar?.color ?: "#3fd68f"
     val coderImageUrl = codingTeammate?.avatar?.imageUrl
 
-    // One chronological inline timeline, exactly like the web coding page:
-    // streamed replies, grouped tool cards, narration, evidence and refusals.
-    val parsedTimeline = remember(activeRun, state.activeRunEvents, state.activeRunFrames) {
-        buildCodingTimeline(
-            activeRun,
-            if (activeRun == null) emptyList() else state.activeRunEvents,
-            if (activeRun == null) emptyList() else state.activeRunFrames,
-        )
+    // One chronological inline timeline parsed off the main thread so large
+    // coding sessions never block input dispatch or cause ANRs.
+    val parsedTimeline by produceState(
+        initialValue = ParsedCodingTimeline(emptyList()),
+        activeRun,
+        state.activeRunEvents,
+        state.activeRunFrames,
+    ) {
+        val runSnapshot = activeRun
+        if (runSnapshot == null) {
+            value = ParsedCodingTimeline(emptyList())
+        } else {
+            val eventsSnapshot = state.activeRunEvents
+            val framesSnapshot = state.activeRunFrames
+            value = withContext(Dispatchers.Default) {
+                buildCodingTimeline(runSnapshot, eventsSnapshot, framesSnapshot)
+            }
+        }
     }
     val reasoningText = parsedTimeline.reasoning
 

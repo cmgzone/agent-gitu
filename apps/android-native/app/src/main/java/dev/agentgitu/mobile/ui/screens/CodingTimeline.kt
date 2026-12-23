@@ -184,15 +184,33 @@ internal fun splitToolSummary(body: String): String = body.substringBefore(" —
 internal fun splitToolReason(body: String): String =
     if (body.contains(" — ")) body.substringAfter(" — ").trim() else ""
 
+private val TERMINAL_TOOL_SUMMARY_RE = Regex("^(.*?)(?:\\s+\\(\\d+ms\\))$")
+private val LEADING_DOLLAR_RE = Regex("^\\$\\s*")
+private val WHITESPACE_RE = Regex("\\s+")
+private val TOOL_HINT_RE = Regex("^(read|write|edit|list|search)\\s+([\\s\\S]*)$")
+private val THINK_PREFIX_RE = Regex("^think\\s*")
+private val BRACKET_NOISE_RE = Regex("[{}\\[\\]]")
+private val CHANGES_HEADER_RE = Regex("\\bCHANGES?\\s*\\(", RegexOption.IGNORE_CASE)
+private val CHANGE_BULLET_RE = Regex("[-\\u2022]\\s*(NEW|CREATED|UPDATED|MODIFIED|REWROTE|DELETED|REMOVED)\\s+([^\\s(,;:]+)")
+private val DURATION_MS_RE = Regex("\\((\\d+)ms\\)$")
+private val PATCH_HEADER_RE = Regex("(?m)^(?:diff --git |@@ |--- )")
+private val LINES_COUNT_RE = Regex("\\s+\\+(\\d+)(?:\\s+-(\\d+))?\\s+lines.*$", RegexOption.IGNORE_CASE)
+private val LEADING_INT_RE = Regex("^(\\d+)")
+private val INTAKE_PROJECT_RE = Regex("^locked:\\s*([^@\\n]+?)\\s+@")
+private val INTAKE_EFFORT_RE = Regex("^([a-z]+)", RegexOption.IGNORE_CASE)
+private val INTAKE_CONTEXT_RE = Regex("^(\\d+) primary")
+private val TELEMETRY_TOOLS_RE = Regex("toolCalls=(\\d+)")
+private val TELEMETRY_INPUT_RE = Regex("input=(\\d+)")
+
 internal fun terminalToolSummary(value: String): String =
-    Regex("^(.*?)(?:\\s+\\(\\d+ms\\))$").find(value.trim())?.groupValues?.get(1)?.trim() ?: ""
+    TERMINAL_TOOL_SUMMARY_RE.find(value.trim())?.groupValues?.get(1)?.trim() ?: ""
 
 internal fun normalizeToolKey(value: String): String =
-    value.replace(Regex("^\\$\\s*"), "").replace(Regex("\\s+"), " ").trim()
+    value.replace(LEADING_DOLLAR_RE, "").replace(WHITESPACE_RE, " ").trim()
 
 internal fun codingToolActivityHint(summary: String, working: Boolean): String {
     val text = summary.trim()
-    val match = Regex("^(read|write|edit|list|search)\\s+([\\s\\S]*)$").find(text)
+    val match = TOOL_HINT_RE.find(text)
     if (match != null) {
         val verb = match.groupValues[1]
         val rest = match.groupValues[2]
@@ -276,7 +294,7 @@ internal fun sanitizeVisibleReasoning(raw: String): String {
             if (cleanedLines.isNotEmpty() && cleanedLines.last().isNotEmpty()) cleanedLines.add("")
             continue
         }
-        val tokens = line.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val tokens = line.split(WHITESPACE_RE).filter { it.isNotEmpty() }
         val kept = tokens.filterNot { isOpaqueReasoningToken(it) }
         if (kept.isNotEmpty()) {
             cleanedLines.add(kept.joinToString(" "))
@@ -288,14 +306,14 @@ internal fun sanitizeVisibleReasoning(raw: String): String {
 }
 
 internal fun publicThinkingStatus(text: String): String {
-    val description = text.replace(Regex("^think\\s*"), "").replace(Regex("\\s+"), " ").trim()
-    if (description.isEmpty() || Regex("[{}\\[\\]]").containsMatchIn(description)) return "Thinking…"
+    val description = text.replace(THINK_PREFIX_RE, "").replace(WHITESPACE_RE, " ").trim()
+    if (description.isEmpty() || BRACKET_NOISE_RE.containsMatchIn(description)) return "Thinking…"
     val cut = if (description.length > 90) description.take(89).trim() + "…" else description
     return "Thinking · " + cut.replaceFirstChar { it.uppercase() }.trimEnd('.', '!', '?') + "…"
 }
 
 internal fun shortText(text: String, limit: Int): String {
-    val clean = text.replace(Regex("\\s+"), " ").trim()
+    val clean = text.replace(WHITESPACE_RE, " ").trim()
     return if (clean.length > limit) clean.take((limit - 1).coerceAtLeast(1)).trim() + "…" else clean
 }
 
@@ -333,12 +351,12 @@ private val CHANGE_VERBS = mapOf(
 
 internal fun parseCodingOutcome(summary: String): ParsedOutcome {
     val text = summary.trim()
-    val cut = Regex("\\bCHANGES?\\s*\\(", RegexOption.IGNORE_CASE).find(text)?.range?.first ?: -1
+    val cut = CHANGES_HEADER_RE.find(text)?.range?.first ?: -1
     val head = if (cut >= 0) text.substring(0, cut).trim() else text
     val rest = if (cut >= 0) text.substring(cut) else ""
     val changes = mutableListOf<Pair<String, String>>()
     if (rest.isNotEmpty()) {
-        Regex("[-\\u2022]\\s*(NEW|CREATED|UPDATED|MODIFIED|REWROTE|DELETED|REMOVED)\\s+([^\\s(,;:]+)")
+        CHANGE_BULLET_RE
             .findAll(rest)
             .forEach { m -> changes.add(m.groupValues[1].uppercase() to m.groupValues[2].trimEnd(')', '.', ',')) }
     }
@@ -731,7 +749,7 @@ private class CodingTimelineParser(private val run: Run?) {
     private fun onToolFinish(statusWord: String, body: String) {
         val key = terminalToolSummary(body)
         if (key.isEmpty()) return
-        val duration = Regex("\\((\\d+)ms\\)$").find(body)?.groupValues?.get(1)?.toLongOrNull()
+        val duration = DURATION_MS_RE.find(body)?.groupValues?.get(1)?.toLongOrNull()
         val status = when (statusWord) {
             "ok" -> CodingToolStatus.OK
             "error" -> CodingToolStatus.ERROR
@@ -768,7 +786,7 @@ private class CodingTimelineParser(private val run: Run?) {
     private fun onToolOutput(body: String) {
         val key = lastOutputRowKey ?: lastToolRowKey ?: findRow("", allowFallback = true)?.key ?: return
         val clean = body.replace(" ⏎ ", "\n")
-        val patch = Regex("(?m)^(?:diff --git |@@ |--- )").containsMatchIn(clean)
+        val patch = PATCH_HEADER_RE.containsMatchIn(clean)
         updateRow(key) { row ->
             if (row.kind == "edit" && patch) {
                 val added = clean.lineSequence().count { it.startsWith("+") && !it.startsWith("+++") }
@@ -781,7 +799,7 @@ private class CodingTimelineParser(private val run: Run?) {
     }
 
     private fun onLines(raw: String) {
-        val counts = Regex("\\s+\\+(\\d+)(?:\\s+-(\\d+))?\\s+lines.*$", RegexOption.IGNORE_CASE).find(raw)
+        val counts = LINES_COUNT_RE.find(raw)
         var hint = raw.removePrefix("lines")
         if (counts != null) hint = hint.replace(counts.value, "")
         hint = hint.trim()
@@ -862,6 +880,13 @@ private class CodingTimelineParser(private val run: Run?) {
         }
     }
 
+    private fun queuePendingUpgrade(typed: JsonObject) {
+        pendingUpgrades.add(typed)
+        if (pendingUpgrades.size > 32) {
+            pendingUpgrades.removeAt(0)
+        }
+    }
+
     private fun applyCommandFinish(typed: JsonObject) {
         val command = typed.str("command") ?: return
         val ok = typed.bool("ok") == true
@@ -870,7 +895,7 @@ private class CodingTimelineParser(private val run: Run?) {
         if (finishRow(command, if (ok) CodingToolStatus.OK else CodingToolStatus.ERROR, duration, exitCode, exactOnly = true)) return
         val normalized = normalizeToolKey(command)
         val recent = recentFinished.lastOrNull { it.first == normalized } ?: run {
-            pendingUpgrades.add(typed)
+            queuePendingUpgrade(typed)
             return
         }
         updateRow(recent.second) { row ->
@@ -886,7 +911,7 @@ private class CodingTimelineParser(private val run: Run?) {
         val path = typed.str("path") ?: return
         val row = findRow(path, allowFallback = true)
         if (row == null) {
-            pendingUpgrades.add(typed)
+            queuePendingUpgrade(typed)
             return
         }
         val added = typed.int("linesAdded")
@@ -988,7 +1013,7 @@ private class CodingTimelineParser(private val run: Run?) {
         val typed = ev.typed?.takeIf { it.str("type") == "plan_created" }
         val followUp = typed == null && body.endsWith(" follow-up steps")
         val count = typed?.int("steps")
-            ?: Regex("^(\\d+)").find(body)?.groupValues?.get(1)?.toIntOrNull()
+            ?: LEADING_INT_RE.find(body)?.groupValues?.get(1)?.toIntOrNull()
             ?: 0
         addMeta(
             "plan",
@@ -1000,11 +1025,11 @@ private class CodingTimelineParser(private val run: Run?) {
     private fun onIntake(tag: String, body: String) {
         if (!intakeSeen.add("$tag::$body")) return
         when (tag) {
-            "project" -> Regex("^locked:\\s*([^@\\n]+?)\\s+@").find(body)?.groupValues?.get(1)
+            "project" -> INTAKE_PROJECT_RE.find(body)?.groupValues?.get(1)
                 ?.let { intakeDigest["project"] = it }
-            "effort" -> Regex("^([a-z]+)", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)
+            "effort" -> INTAKE_EFFORT_RE.find(body)?.groupValues?.get(1)
                 ?.let { intakeDigest["effort"] = "$it effort" }
-            "context" -> Regex("^(\\d+) primary").find(body)?.groupValues?.get(1)
+            "context" -> INTAKE_CONTEXT_RE.find(body)?.groupValues?.get(1)
                 ?.let { intakeDigest["context"] = "$it files" }
         }
         val started = intakeSeen.any { it.startsWith("ledger::created:") }
@@ -1022,8 +1047,8 @@ private class CodingTimelineParser(private val run: Run?) {
     }
 
     private fun onTelemetry(text: String) {
-        val tools = Regex("toolCalls=(\\d+)").find(text)?.groupValues?.get(1)
-        val input = Regex("input=(\\d+)").find(text)?.groupValues?.get(1)?.toIntOrNull()
+        val tools = TELEMETRY_TOOLS_RE.find(text)?.groupValues?.get(1)
+        val input = TELEMETRY_INPUT_RE.find(text)?.groupValues?.get(1)?.toIntOrNull()
         val bits = mutableListOf<String>()
         if (tools != null) bits.add("$tools tool actions")
         if (input != null && input > 0) bits.add(humanTokenCount(input) + " tokens used")

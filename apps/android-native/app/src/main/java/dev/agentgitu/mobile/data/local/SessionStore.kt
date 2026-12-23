@@ -123,7 +123,7 @@ class SessionStore(private val context: Context) {
     suspend fun cacheRunSnapshot(run: Run, events: List<RunEvent>, frames: List<RunFrame> = emptyList()) {
         val bounded = CachedRunSnapshot(
             run = run,
-            events = events.takeLast(400),
+            events = events.filterNot { it.text.startsWith("browseshot data:") && it.text.length > 32_768 }.takeLast(400),
             frames = frames.takeLast(400),
             savedAtMs = System.currentTimeMillis(),
         )

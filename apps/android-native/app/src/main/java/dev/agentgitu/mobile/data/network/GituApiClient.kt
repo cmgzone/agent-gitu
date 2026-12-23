@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -475,6 +476,7 @@ class GituApiClient(
             .mapNotNull { (_, payload) ->
                 runCatching { json.decodeFromString<EventPage>(payload) }.getOrNull()
             }
+            .flowOn(Dispatchers.IO)
 
     suspend fun startRun(
         goal: String,
@@ -921,7 +923,7 @@ class GituApiClient(
             "/api/cowork/conversations/${encodeQuery(conversationId)}/stream?after=$after&change=$sinceChange&compact=1$threadParam",
         ).mapNotNull { (_, payload) ->
             runCatching { json.decodeFromString<TeamStreamFrame>(payload) }.getOrNull()
-        }
+        }.flowOn(Dispatchers.IO)
     }
 
     /** Live Cowork hub stream (SSE) pushing teammates, conversations, and live working presence. */
@@ -930,6 +932,7 @@ class GituApiClient(
             .mapNotNull { (_, payload) ->
                 runCatching { json.decodeFromString<CoworkHubSnapshot>(payload) }.getOrNull()
             }
+            .flowOn(Dispatchers.IO)
 
     suspend fun sendTeamMessage(
         conversationId: String,
@@ -1178,6 +1181,7 @@ class GituApiClient(
             .mapNotNull { (_, payload) ->
                 runCatching { json.decodeFromString<ComputersStreamPayload>(payload) }.getOrNull()
             }
+            .flowOn(Dispatchers.IO)
 
     suspend fun agentComputerAction(
         agentId: String,
@@ -1583,6 +1587,7 @@ class GituApiClient(
                     ts = obj?.get("ts")?.jsonPrimitive?.longOrNull,
                 )
             }
+            .flowOn(Dispatchers.IO)
 
     suspend fun inboxMessagesResponse(roomId: String): InboxMessagesResponse =
         request("/api/inbox/rooms/${encodeQuery(roomId)}/messages")

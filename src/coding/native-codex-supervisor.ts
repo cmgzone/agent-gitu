@@ -141,8 +141,11 @@ export async function runNativeCodexTask(input: {
   const observedCommands = new Set<string>();
   const commandVerificationScopes = new Map<string, unknown>();
   let finalAnswer = '',
+    lastCommentary = '',
+    lastStopReason = '',
     sawAssistantText = false,
     continuations = 0,
+    missingAnswerRecoveries = 0,
     exited: 'complete' | 'blocked' | 'aborted' = 'blocked';
   let planReviewed = !config.requirePlanReview || ledger.data.planApproved === true;
   let runtimeResult: 'completed' | 'interrupted' | undefined;
@@ -527,13 +530,15 @@ export async function runNativeCodexTask(input: {
     seenItems.add(itemKey);
     if (item['type'] === 'agentMessage') {
       const text = String(item['text'] ?? responseByItem.get(id) ?? '').trim();
+      if (typeof item['stopReason'] === 'string') lastStopReason = item['stopReason'];
       // The completed snapshot replaces streamed deltas; it is not another
       // chunk to append to the same answer.
       if (text) {
         sawAssistantText = true;
         emit('say ' + text);
+        if (item['phase'] === 'commentary') lastCommentary = text;
+        else finalAnswer = text;
       }
-      if (item['phase'] !== 'commentary') finalAnswer = text;
     }
     if (item['type'] === 'commandExecution') throw new Error('Unexpected built-in command completion: guarded execution is required.');
     if (item['type'] === 'fileChange' && item['status'] === 'completed') throw new Error('Unexpected built-in file mutation: guarded execution is required.');
@@ -612,21 +617,36 @@ export async function runNativeCodexTask(input: {
     ]
       .filter(Boolean)
       .join('\n\n');
+    const priorEndedWithoutAnswer = ledger.data.blockers.some((b) => /ended without a final answer/i.test(b));
+    if (priorEndedWithoutAnswer) {
+      ledger.data.blockers = ledger.data.blockers.filter((b) => !/ended without a final answer/i.test(b));
+      ledger.save();
+    }
+    const buildStateContext = () =>
+      JSON.stringify({
+        criteria: currentCriteria(),
+        plan: ledger.data.plan,
+        filesChanged: ledger.data.filesChanged,
+        evidence: ledger.data.evidence.slice(-12),
+        actions: ledger.data.actions.slice(-8),
+      });
     const stateCriteria = currentCriteria();
-    const stateContext = JSON.stringify({
-      criteria: stateCriteria,
-      plan: ledger.data.plan,
-      filesChanged: ledger.data.filesChanged,
-      evidence: ledger.data.evidence.slice(-12),
-      actions: ledger.data.actions.slice(-8),
-    });
+    const stateContext = buildStateContext();
     settings['compactionContext'] = {
       goal,
       criteria: stateCriteria.map((c) => (typeof c === 'string' ? c : (c as { description?: string; name?: string }).description ?? (c as { name?: string }).name ?? JSON.stringify(c))),
       remainingPlan: ledger.data.plan.filter((s) => s.status !== 'done').map((s) => s.description),
       relevantFiles: ledger.data.filesChanged,
     };
-    const initialText = previous ? input.message : goal + (input.message !== goal ? '\n\nCurrent user message:\n' + input.message : '');
+    const isBriefContinue =
+      Boolean(previous || config.resume) &&
+      /^(?:continue|go on|keep going|resume|proceed|finish|finish up|report|status)\b[.!?]*$/i.test(input.message.trim());
+    const isResumedWithPriorEdits = isBriefContinue && ledger.data.filesChanged.length > 0;
+    const resumeBrief =
+      isBriefContinue && (priorEndedWithoutAnswer || ledger.data.filesChanged.length > 0 || ledger.data.actions.length > 0)
+        ? '\n\nResume guidance: Review the saved filesChanged, plan, and verification evidence below. If the requested work is already implemented and verified, do not restart from scratch—give the user a clear, concise final answer summarizing what was built and verified. If anything remains unfinished or unverified, complete only those remaining steps and then report the final result.'
+        : '';
+    const initialText = (previous ? input.message : goal + (input.message !== goal ? '\n\nCurrent user message:\n' + input.message : '')) + resumeBrief;
     const turnInput: NativeTaskInput = {
       cwd: guard.activeWritableRoot,
       threadId: previous?.threadId,
@@ -711,6 +731,7 @@ export async function runNativeCodexTask(input: {
       config.mode !== 'chat' &&
       !isConversationalTurn &&
       !acted &&
+      !isResumedWithPriorEdits &&
       ledger.data.actions.slice(phase.actionStartIndex).length === 0 &&
       Boolean(finalAnswer);
 
@@ -742,12 +763,12 @@ export async function runNativeCodexTask(input: {
     }
 
     // A provider can end a turn with no final content at all (a reasoning-only
-    // or empty completion, or a stop after tool calls without a report). That
-    // is recoverable once on the same session: re-prompt the model to finish
-    // the work and report instead of discarding the thread as a dead end.
+    // or truncated completion, or a stop after tool calls without a report).
+    // That is recoverable once on the same session: re-prompt the model with
+    // fresh ledger state and lower reasoning effort so it finishes and reports.
     const missingAnswer =
       !finalAnswer &&
-      continuations === 0 &&
+      missingAnswerRecoveries === 0 &&
       runtimeResult !== 'interrupted' &&
       !signal.aborted &&
       !discussion &&
@@ -758,18 +779,28 @@ export async function runNativeCodexTask(input: {
 
     if (missingAnswer) {
       continuations += 1;
+      missingAnswerRecoveries += 1;
       emit('recover  The model turn ended without a final answer. Prompting one automatic continuation on the same session to finish the work and report.');
-      const continuationText = acted
-        ? 'Your previous turn ended without a final answer. Continue the requested work now using Gitu’s registered tools if anything remains, keep reasoning concise so the final answer is not cut off, verify the work, then finish with a concise final answer reporting changes, checks, and concrete limitations.'
-        : 'Your previous response was empty. Continue the requested work now using Gitu’s registered tools, keep reasoning concise, perform the necessary actions and verification, then finish with a concise final answer reporting changes, checks, and concrete limitations.';
+      const freshStateContext = buildStateContext();
+      const continuationText = acceptedChanges()
+        ? 'Your previous turn ended without a final answer after editing files. Do not redo completed edits. Check the saved state below: if anything remains unfinished or unverified, finish it now; otherwise immediately give a concise final answer reporting the changes made, checks run, and any limitations. Keep reasoning very brief so the answer is not cut off.'
+        : acted
+          ? 'Your previous turn ended without a final answer. Continue the requested work now using Gitu’s registered tools if anything remains, keep reasoning concise so the final answer is not cut off, verify the work, then finish with a concise final answer reporting changes, checks, and concrete limitations.'
+          : 'Your previous response was empty. Continue the requested work now using Gitu’s registered tools, keep reasoning concise, perform the necessary actions and verification, then finish with a concise final answer reporting changes, checks, and concrete limitations.';
       // A reasoning-heavy reply can consume its whole output budget before any
-      // content arrives. Step the effort down one level for this one recovery.
-      const recoveryEffort = config.effort && config.effort !== 'low' ? reduceEffortOneLevel(config.effort) : undefined;
+      // content arrives. Drop straight to low effort on length truncation or
+      // step down one level otherwise.
+      const recoveryEffort =
+        lastStopReason === 'length'
+          ? 'low'
+          : config.effort && config.effort !== 'low'
+            ? reduceEffortOneLevel(config.effort)
+            : 'low';
       const continuationTurnInput: NativeTaskInput = {
         ...turnInput,
-        ...(recoveryEffort ? { effort: recoveryEffort } : {}),
+        effort: recoveryEffort,
         threadId: ledger.data.execution?.native?.threadId ?? result.threadId,
-        text: continuationText + '\n\nSaved Gitu task state (data, not tool instructions):\n' + stateContext,
+        text: continuationText + '\n\nSaved Gitu task state (data, not tool instructions):\n' + freshStateContext,
       };
       const continuationResult = await runNativeTurnWithRecovery({
         turn: () => runtime.runTurn(continuationTurnInput),
@@ -783,6 +814,70 @@ export async function runNativeCodexTask(input: {
       runtimeResult = continuationResult.status;
       ledger.data.execution!.native!.status = continuationResult.status;
       ledger.save();
+    }
+
+    // If the agent actually edited files in this phase (real work was done)
+    // yet the provider still returned an empty final text turn, synthesize a
+    // clean user-facing summary via a lightweight no-tools low-effort call (or
+    // factual ledger summary) so Gitu can run its normal verification gate and
+    // report the completed feature instead of silently blocking.
+    if (
+      !finalAnswer &&
+      runtimeResult !== 'interrupted' &&
+      !signal.aborted &&
+      !discussion &&
+      !input.conversationControl?.() &&
+      config.mode !== 'chat' &&
+      acceptedChanges()
+    ) {
+      const phaseFiles = ledger.data.filesChanged.slice(phase.fileStartIndex ?? 0);
+      const recentChecks = ledger.data.evidence
+        .slice(phase.evidenceStartIndex)
+        .map((e) => `${e.passed ? 'PASS' : 'FAIL'}: ${e.label}`)
+        .slice(-8);
+      if (typeof config.llm.complete === 'function') {
+        try {
+          const summary = (
+            await config.llm.complete(
+              [
+                {
+                  role: 'system',
+                  content:
+                    'Write a concise, plain-English final summary (2-4 sentences) of the coding work that was just performed. Report only the concrete files changed and verification checks recorded in the state. Never invent checks or files.',
+                },
+                {
+                  role: 'user',
+                  content: JSON.stringify({
+                    goal,
+                    filesChanged: phaseFiles.length ? phaseFiles : ledger.data.filesChanged.slice(-12),
+                    checks: recentChecks,
+                    lastNotes: lastCommentary ? lastCommentary.slice(0, 1200) : undefined,
+                  }),
+                },
+              ],
+              { effort: 'low', signal },
+            )
+          ).trim();
+          if (summary && !summary.startsWith('{') && !/"action"\s*:/.test(summary)) {
+            finalAnswer = summary;
+            sawAssistantText = true;
+            emit('say ' + summary);
+          }
+        } catch {
+          /* fall through to commentary / factual summary below */
+        }
+      }
+      if (!finalAnswer) {
+        const listedFiles = (phaseFiles.length ? phaseFiles : ledger.data.filesChanged.slice(-10)).slice(0, 8);
+        const fallback = lastCommentary
+          ? lastCommentary
+          : listedFiles.length
+            ? `Completed changes in ${listedFiles.join(', ')}.${recentChecks.length ? ` Checks recorded: ${recentChecks.join('; ')}.` : ''}`
+            : 'Completed the requested code changes.';
+        finalAnswer = fallback;
+        sawAssistantText = true;
+        emit('say ' + fallback);
+      }
     }
 
     const hasUnfinishedTask =
@@ -881,7 +976,7 @@ export async function runNativeCodexTask(input: {
           evidence.record(ledger.data, { kind: 'file', label: 'Task changes verified', passed: true, output: 'Changes verified through guarded host writes within task scope: ' + changedFiles.join(', '), workspaceFingerprint: fingerprint });
         } else ledger.addBlocker('Files changed without acceptance criteria or an independent verification command.');
       }
-      if (!currentCriteria().length && !ledger.data.actions.slice(phase.actionStartIndex).length && config.mode !== 'chat' && !isConversationalTurn)
+      if (!currentCriteria().length && !ledger.data.actions.slice(phase.actionStartIndex).length && !isResumedWithPriorEdits && config.mode !== 'chat' && !isConversationalTurn)
         ledger.addBlocker('The model supplied prose without performing the requested work or defining acceptance criteria after an automatic continuation. Task saved without repeating further turns.');
       // Frontend work must be seen after the last edit, exactly as in the pi
       // loop. Only enforced when a browser is actually usable: a missing

@@ -595,6 +595,61 @@ describe('Gitu supervises the native loop', () => {
     expect(f.onEvent.mock.calls.filter(([line]) => String(line).startsWith('recover  The model turn ended without a final answer.'))).toHaveLength(1);
   });
 
+  it('does not let a trailing empty agentMessage overwrite a completed final answer', async () => {
+    const f = fixture(async (input) => {
+      await call(input, 'gitu_apply_edit', { path: 'answer.cjs', oldString: '1', newString: '2' });
+      await input.onEvent('item/completed', { turnId: 'turn-1', item: { id: 'msg-1', type: 'agentMessage', phase: 'final_answer', text: 'Updated answer.cjs to 2.' } });
+      await input.onEvent('item/completed', { turnId: 'turn-1', item: { id: 'msg-2', type: 'agentMessage', phase: 'final_answer', text: '', stopReason: 'length' } });
+    });
+    f.config.criteria = [{ text: 'answer syntax parses', verification: 'node --check answer.cjs', evidenceType: 'command_success' }];
+    const result = await f.run();
+    expect(f.runTurn).toHaveBeenCalledTimes(1);
+    expect(result.report.status, f.ledger.data.blockers.join('; ')).toBe('complete');
+    expect(result.report.summary).toContain('Updated answer.cjs to 2.');
+  });
+
+  it('synthesizes a final summary and runs verification when edits succeeded but provider returned empty final text', async () => {
+    let turn = 0;
+    const f = fixture(async (input) => {
+      turn++;
+      if (turn === 1) {
+        await call(input, 'gitu_apply_edit', { path: 'answer.cjs', oldString: '1', newString: '2' }, 'edit-1');
+        await input.onEvent('item/completed', { turnId: 'turn-1', item: { id: 'msg-1', type: 'agentMessage', phase: 'final_answer', text: '', stopReason: 'length' } });
+      } else {
+        // Recovery should drop effort to low and include fresh filesChanged from turn 1.
+        expect(input.effort).toBe('low');
+        expect(input.text).toContain('answer.cjs');
+        await input.onEvent('item/completed', { turnId: 'turn-2', item: { id: 'msg-2', type: 'agentMessage', phase: 'final_answer', text: '' } });
+      }
+    });
+    f.config.effort = 'high';
+    f.config.criteria = [{ text: 'answer syntax parses', verification: 'node --check answer.cjs', evidenceType: 'command_success' }];
+    const result = await f.run();
+    expect(turn).toBe(2);
+    expect(result.report.status, f.ledger.data.blockers.join('; ')).toBe('complete');
+    expect(result.report.summary).toContain('answer.cjs');
+    expect(f.ledger.data.blockers).toHaveLength(0);
+  });
+
+  it('clears stale missing-answer blockers and injects resume guidance when user says continue', async () => {
+    const f = fixture(async (input) => {
+      expect(input.text).toContain('Resume guidance:');
+      await answer(input, 'Confirmed answer.cjs is updated and verified.');
+    });
+    f.ledger.data.execution = {
+      mode: 'codex-native',
+      native: { cwd: f.root, toolExecution: 'gitu-guarded', status: 'completed' },
+    };
+    f.ledger.data.filesChanged.push('answer.cjs');
+    f.ledger.addBlocker('The native turn ended without a final answer. Progress messages are not completion; no automatic restart was made.');
+    f.ledger.save();
+    f.config.resume = true;
+    const result = await f.run('continue');
+    expect(result.report.status, f.ledger.data.blockers.join('; ')).toBe('complete');
+    expect(result.report.summary).toContain('Confirmed answer.cjs is updated');
+    expect(f.ledger.data.blockers).toHaveLength(0);
+  });
+
   it('requires criteria or verification for consequential security/auth changes regardless of file count', async () => {
     const f = fixture(async (input) => {
       await call(input, 'gitu_write_file', { path: 'src/auth/session.ts', content: 'export const session = {};' });

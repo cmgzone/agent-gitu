@@ -585,6 +585,7 @@ export class PiNativeRuntime implements NativeTaskRuntime {
                 id: itemId,
                 text: assistantText(message, narration),
                 phase: messageHasToolCall(message) ? 'commentary' : 'final_answer',
+                ...(typeof message['stopReason'] === 'string' ? { stopReason: message['stopReason'] } : {}),
               },
             });
             if (message['usage']) input.onUsage?.(toUsage(record(message['usage'])));

@@ -266,6 +266,42 @@ describe('pi as a provider-owned loop', () => {
     expect(h.created).toHaveLength(0);
   });
 
+  it('resumes a saved session by id when its workspace moved to a linked worktree', async () => {
+    const dir = workspace();
+    const sessionsDir = path.join(dir, 'pi', 'sessions');
+    const worktreeCwd = workspace();
+    const opened: Array<{ file: string; cwdOverride?: string }> = [];
+    const sessionFile = path.join(sessionsDir, 'moved-session.jsonl');
+    const runtime = new PiNativeRuntime({
+      agentDir: dir,
+      target: { providerId: 'gitu-deepseek', baseUrl: 'https://api.deepseek.com', apiKey: 'k', modelId: 'deepseek-flash' },
+      loadSdk: async () => ({
+        ModelRuntime: {
+          create: async () => ({ registerProvider: vi.fn(), getModel: () => ({ id: 'deepseek-flash' }) }) as unknown as PiModelRuntime,
+        },
+        SettingsManager: { create: () => ({}) },
+        SessionManager: {
+          create: () => ({ getSessionId: () => 'unused', getSessionFile: () => '' }),
+          open: (file, _sessionDir, cwdOverride) => {
+            opened.push({ file, cwdOverride });
+            return { getSessionId: () => 'pi-moved-1', getSessionFile: () => file };
+          },
+          // Simulate pi's findById skipping the file because header.cwd is the original repo, not the worktree.
+          findById: () => undefined,
+        },
+        DefaultResourceLoader: class { async reload(): Promise<void> {} },
+        createAgentSession: async () => ({ session: new FakeSession('pi-moved-1', async () => {}) }),
+      }),
+    });
+    // Ensure sessionsDir exists and write a realistic session header with the original repo cwd.
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(sessionsDir, { recursive: true });
+    writeFileSync(sessionFile, JSON.stringify({ type: 'session', version: 3, id: 'pi-moved-1', cwd: '/original/repo' }) + '\n');
+
+    await runtime.runTurn(input({ cwd: worktreeCwd, threadId: 'pi-moved-1' }));
+    expect(opened).toEqual([{ file: sessionFile, cwdOverride: worktreeCwd }]);
+  });
+
   it('drops a saved transcript that can no longer be sent instead of resending it', async () => {
     const dir = workspace();
     const file = path.join(dir, 'pi-session-huge.jsonl');

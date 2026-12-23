@@ -650,6 +650,47 @@ describe('Gitu supervises the native loop', () => {
     expect(f.ledger.data.blockers).toHaveLength(0);
   });
 
+  it('recovers seamlessly on a fresh session when the saved provider thread no longer exists', async () => {
+    let calls = 0;
+    const seenThreads: Array<string | undefined> = [];
+    const f = fixture(async (input) => {
+      calls++;
+      seenThreads.push(input.threadId);
+      if (calls === 1) {
+        throw new LlmError('The saved session for this task no longer exists. Start an explicit new task.', { kind: 'protocol_error' });
+      }
+      await call(input, 'gitu_apply_edit', { path: 'answer.cjs', oldString: '1', newString: '2' });
+      await answer(input, 'Continued on a fresh session and updated answer.cjs.');
+    });
+    f.ledger.data.execution = {
+      mode: 'pi-native',
+      native: { threadId: 'stale-thread', cwd: f.root, toolExecution: 'gitu-guarded', status: 'completed' },
+    };
+    f.ledger.save();
+    f.config.resume = true;
+    f.config.criteria = [{ text: 'answer syntax parses', verification: 'node --check answer.cjs', evidenceType: 'command_success' }];
+    const result = await f.run('continue');
+    expect(calls).toBe(2);
+    expect(seenThreads).toEqual(['stale-thread', undefined]);
+    expect(result.report.status, f.ledger.data.blockers.join('; ')).toBe('complete');
+    expect(f.ledger.data.execution?.native?.threadId).toBe('thread-1');
+  });
+
+  it('clears saved threadId when an LlmError reports the saved session no longer exists', async () => {
+    const f = fixture(async () => {
+      throw new LlmError('The saved session for this task no longer exists. Start an explicit new task.', { kind: 'protocol_error' });
+    });
+    f.ledger.data.execution = {
+      mode: 'pi-native',
+      native: { threadId: 'stale-thread', cwd: f.root, toolExecution: 'gitu-guarded', status: 'completed' },
+    };
+    f.ledger.save();
+    f.config.resume = true;
+    await expect(f.run('continue')).rejects.toThrow('no longer exists');
+    expect(f.ledger.data.status).toBe('blocked');
+    expect(f.ledger.data.execution?.native?.threadId).toBeUndefined();
+  });
+
   it('requires criteria or verification for consequential security/auth changes regardless of file count', async () => {
     const f = fixture(async (input) => {
       await call(input, 'gitu_write_file', { path: 'src/auth/session.ts', content: 'export const session = {};' });

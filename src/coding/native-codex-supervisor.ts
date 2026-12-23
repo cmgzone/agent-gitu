@@ -13,7 +13,7 @@ import { LoopDetector } from '../loop/loop-detector.js';
 import { LlmError } from '../llm/llm.js';
 import { sanitizeVisibleReasoning } from '../llm/reasoning-sanitize.js';
 import { reduceEffortOneLevel } from '../llm/output-budget.js';
-import type { NativeRecord, NativeTaskInput } from '../llm/native-task.js';
+import type { NativeRecord, NativeTaskInput, NativeTaskResult } from '../llm/native-task.js';
 import type { MemoryStore } from '../memory/memory-store.js';
 import type { PolicyEngine } from '../policy/policy.js';
 import { Reporter } from '../report/reporter.js';
@@ -704,17 +704,40 @@ export async function runNativeCodexTask(input: {
           throw new Error('The user-selected model-turn budget is exhausted. Native progress is saved.');
       },
     };
+    const isMissingSavedSession = (err: unknown): boolean =>
+      err instanceof Error && err.message.includes('The saved session for this task no longer exists');
     // The turn is the retryable unit, not the request: it is re-entered only
     // while `acted` is false, so no completed tool call can be replayed.
-    const result = await runNativeTurnWithRecovery({
-      turn: () => runtime.runTurn(turnInput),
-      hasActed: () => acted,
-      signal,
-      ...(config.providerRecoveryDelayMs !== undefined ? { baseDelayMs: config.providerRecoveryDelayMs } : {}),
-      ...(config.recoverySleep ? { sleep: (ms: number) => config.recoverySleep!(ms) } : {}),
-      onRetry: ({ attempt, maxAttempts, delayMs, error }) =>
-        emit(`recover  ${error.message.slice(0, 120)} — retry ${attempt}/${maxAttempts} in ${(delayMs / 1000).toFixed(1)}s`),
-    });
+    // If a resumed provider transcript is missing on disk (for instance after a
+    // failed first turn before flush or a rotated container), drop the stale
+    // threadId once and continue seamlessly on a fresh session seeded with
+    // Gitu's saved task state.
+    const runInitialTurn = (currentInput: NativeTaskInput) =>
+      runNativeTurnWithRecovery({
+        turn: () => runtime.runTurn(currentInput),
+        hasActed: () => acted,
+        signal,
+        ...(config.providerRecoveryDelayMs !== undefined ? { baseDelayMs: config.providerRecoveryDelayMs } : {}),
+        ...(config.recoverySleep ? { sleep: (ms: number) => config.recoverySleep!(ms) } : {}),
+        onRetry: ({ attempt, maxAttempts, delayMs, error }) =>
+          emit(`recover  ${error.message.slice(0, 120)} — retry ${attempt}/${maxAttempts} in ${(delayMs / 1000).toFixed(1)}s`),
+      });
+    let result: NativeTaskResult;
+    try {
+      result = await runInitialTurn(turnInput);
+    } catch (error) {
+      if (turnInput.threadId && !acted && !signal.aborted && isMissingSavedSession(error)) {
+        if (ledger.data.execution?.native) {
+          delete ledger.data.execution.native.threadId;
+          ledger.save();
+        }
+        emit('recover  Saved provider session was unavailable; continuing on a fresh session with saved Gitu task state.');
+        turnInput.threadId = undefined;
+        result = await runInitialTurn(turnInput);
+      } else {
+        throw error;
+      }
+    }
     runtimeResult = result.status;
     ledger.data.execution!.native!.status = result.status;
     ledger.save();
@@ -1008,10 +1031,11 @@ export async function runNativeCodexTask(input: {
       // A thread whose transcript is over the prompt ceiling, or already gone,
       // must not be resumed again: the next turn starts a fresh provider
       // session seeded with the saved task state instead.
+      const missingSavedSession =
+        error instanceof Error && error.message.includes('The saved session for this task no longer exists');
       const resetThread =
-        error instanceof LlmError
-          ? error.details.kind === 'prompt_too_large'
-          : error instanceof Error && error.message.includes('The saved session for this task no longer exists');
+        (error instanceof LlmError && error.details.kind === 'prompt_too_large') ||
+        missingSavedSession;
       if (resetThread) {
         delete ledger.data.execution.native.threadId;
         ledger.save();

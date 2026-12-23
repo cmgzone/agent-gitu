@@ -13,7 +13,7 @@
  * admission, narration and usage reporting all keep working unchanged — and so
  * do cron and channel runs, which drive the same runners.
  */
-import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { AgentToolResult, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { LlmError, PLATFORM_SAFETY_MAX_CHARS, PLATFORM_SAFETY_MAX_TOKENS, type LlmUsage } from './llm.js';
@@ -372,6 +372,52 @@ function rememberSessionFile(sessionsDir: string, sessionId: string, file: strin
   }
 }
 
+/**
+ * Fallback discovery by session id across `sessionsDir` without filtering on
+ * the header's original `cwd`. When a new coding session switches the shared
+ * repo branch and Gitu moves an older session into a linked git worktree, the
+ * transcript header still holds the original repo path while `input.cwd` is the
+ * worktree path; pi's `SessionManager.findById` skips it because of `filterCwd`.
+ * Gitu already enforces workspace/worktree ownership before calling pi.
+ */
+function findSessionFileById(sessionsDir: string, threadId: string): string | undefined {
+  let entries: string[];
+  try {
+    entries = readdirSync(sessionsDir);
+  } catch {
+    return undefined;
+  }
+  const buffer = Buffer.allocUnsafe(8192);
+  for (const name of entries) {
+    if (!name.endsWith('.jsonl')) continue;
+    const filePath = path.join(sessionsDir, name);
+    let fd: number | undefined;
+    try {
+      fd = openSync(filePath, 'r');
+      const bytesRead = readSync(fd, buffer, 0, buffer.length, 0);
+      if (bytesRead <= 0) continue;
+      const head = buffer.toString('utf8', 0, bytesRead);
+      const firstLine = head.split(/\r?\n/).find((line) => line.trim().length > 0);
+      if (!firstLine) continue;
+      const header = JSON.parse(firstLine) as { id?: unknown };
+      if (header && typeof header === 'object' && header.id === threadId) {
+        return filePath;
+      }
+    } catch {
+      /* ignore unreadable or non-JSONL files */
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
 /** One pi `AgentSession` owns every model and tool round of a turn. */
 export class PiNativeRuntime implements NativeTaskRuntime {
   readonly mode = 'pi-native' as const;
@@ -442,7 +488,6 @@ export class PiNativeRuntime implements NativeTaskRuntime {
         const sessionManager = resumed?.manager ?? sdk.SessionManager.create(input.cwd, sessionsDir);
         const sessionId = sessionManager.getSessionId();
         rememberSessionFile(sessionsDir, sessionId, sessionManager.getSessionFile());
-        input.onThread(sessionId);
 
         // The allowlist is exact: only tools this task declared are exposed.
         const declared = (input.tools ?? [])
@@ -525,6 +570,7 @@ export class PiNativeRuntime implements NativeTaskRuntime {
         });
         session = created.session;
         this.active = { session, sessionId, turnId };
+        input.onThread(sessionId);
         input.onTurn(turnId);
         input.onSettings?.({ model: this.options.target.modelId, requestedEffort: input.effort, effectiveEffort: input.effort });
 
@@ -685,7 +731,7 @@ export class PiNativeRuntime implements NativeTaskRuntime {
     let file = cached && existsSync(cached) ? cached : undefined;
     if (!file) {
       if (cached) sessionFileCache.delete(cacheKey);
-      file = sdk.SessionManager.findById(cwd, threadId, sessionsDir);
+      file = sdk.SessionManager.findById(cwd, threadId, sessionsDir) ?? findSessionFileById(sessionsDir, threadId);
       if (file) rememberSessionFile(sessionsDir, threadId, file);
     }
     if (!file) {

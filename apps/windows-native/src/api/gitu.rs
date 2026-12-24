@@ -35,6 +35,27 @@ pub fn normalize_server_url(raw: &str) -> String {
     }
 }
 
+/// Public release page for the Agent Gitu local server.
+pub const LOCAL_SERVER_RELEASES_URL: &str = "https://github.com/cmgzone/agent-gitu/releases/latest";
+const LOCAL_SERVER_WINDOWS_SUFFIX: &str = "-win32-x64.tar.gz";
+
+/// Pick the Windows local server archive URL from a GitHub release payload.
+pub fn pick_local_server_download_url(release: &Value) -> Option<String> {
+    let assets = release.get("assets")?.as_array()?;
+    assets.iter().find_map(|asset| {
+        let name = asset.get("name").and_then(Value::as_str).unwrap_or("");
+        let url = asset.get("browser_download_url").and_then(Value::as_str).unwrap_or("");
+        if name.starts_with("agent-gitu-")
+            && name.ends_with(LOCAL_SERVER_WINDOWS_SUFFIX)
+            && !url.is_empty()
+        {
+            Some(url.to_string())
+        } else {
+            None
+        }
+    })
+}
+
 #[derive(Clone)]
 pub struct GituApiClient {
     base_url: String,
@@ -1983,5 +2004,194 @@ impl GituApiClient {
             return Err("Image is too large to preview inline.".to_string());
         }
         Ok(bytes.to_vec())
+    }
+
+    // --- Voice Mode ---
+
+    pub async fn voice_config(&self) -> Result<crate::models::VoiceConfigResponse, String> {
+        self.request(Method::GET, "/api/voice/config", None).await
+    }
+
+    pub async fn save_voice_config(
+        &self,
+        url: &str,
+        api_key: &str,
+        api_secret: &str,
+    ) -> Result<crate::models::VoiceConfigResponse, String> {
+        self.request(
+            Method::PUT,
+            "/api/voice/config",
+            Some(&json!({
+                "url": url.trim(),
+                "apiKey": api_key.trim(),
+                "apiSecret": api_secret.trim(),
+            })),
+        )
+        .await
+    }
+
+    pub async fn start_voice_call(
+        &self,
+        kind: &str,
+        conversation_id: Option<&str>,
+        agent_id: Option<&str>,
+        run_id: Option<&str>,
+        provider: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<crate::models::VoiceCallStartResponse, String> {
+        let mut obj = serde_json::Map::new();
+        obj.insert("kind".into(), json!(kind));
+        if let Some(v) = conversation_id.filter(|s| !s.is_empty()) {
+            obj.insert("conversationId".into(), json!(v));
+        }
+        if let Some(v) = agent_id.filter(|s| !s.is_empty()) {
+            obj.insert("agentId".into(), json!(v));
+        }
+        if let Some(v) = run_id.filter(|s| !s.is_empty()) {
+            obj.insert("runId".into(), json!(v));
+        }
+        if let Some(v) = provider.filter(|s| !s.is_empty()) {
+            obj.insert("provider".into(), json!(v));
+        }
+        if let Some(v) = model.filter(|s| !s.is_empty()) {
+            obj.insert("model".into(), json!(v));
+        }
+        self.request(Method::POST, "/api/voice/calls", Some(&Value::Object(obj)))
+            .await
+    }
+
+    pub async fn send_voice_turn(
+        &self,
+        call_id: &str,
+        turn_id: &str,
+        text: &str,
+    ) -> Result<crate::models::VoiceTurnReply, String> {
+        let cid = urlencoding_component(call_id);
+        self.request(
+            Method::POST,
+            &format!("/api/voice/calls/{cid}/reply"),
+            Some(&json!({ "id": turn_id, "text": text.trim() })),
+        )
+        .await
+    }
+
+    pub async fn poll_voice_updates(
+        &self,
+        call_id: &str,
+    ) -> Result<crate::models::VoiceUpdatesResponse, String> {
+        let cid = urlencoding_component(call_id);
+        self.request(Method::GET, &format!("/api/voice/calls/{cid}/updates"), None)
+            .await
+    }
+
+    pub async fn save_voice_transcript(
+        &self,
+        call_id: &str,
+        lines: &[crate::models::VoiceTranscriptLine],
+    ) -> Result<(), String> {
+        let cid = urlencoding_component(call_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/voice/calls/{cid}/transcript"),
+            Some(&json!({ "transcript": lines })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn end_voice_call(&self, call_id: &str) -> Result<(), String> {
+        let cid = urlencoding_component(call_id);
+        self.execute_raw(Method::POST, &format!("/api/voice/calls/{cid}/end"), None)
+            .await?;
+        Ok(())
+    }
+
+    // --- Onboarding / Setup Wizard ---
+
+    #[allow(dead_code)]
+    pub async fn get_onboarding(&self) -> Result<crate::models::OnboardingPrefsResponse, String> {
+        self.request(Method::GET, "/api/onboarding", None).await
+    }
+
+    pub async fn complete_onboarding(
+        &self,
+        theme: &str,
+        mode: &str,
+        model: &str,
+        timezone: &str,
+    ) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/onboarding",
+            Some(&json!({
+                "theme": theme,
+                "mode": mode,
+                "model": model,
+                "timezone": timezone,
+            })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn patch_onboarding_theme(&self, theme: &str) -> Result<(), String> {
+        self.execute_raw(
+            Method::PATCH,
+            "/api/onboarding",
+            Some(&json!({ "theme": theme })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Resolve the latest downloadable Windows local server archive.
+    /// Falls back to the release page when the GitHub API is unavailable.
+    pub async fn latest_local_server_download_url(&self) -> String {
+        let request = self
+            .asset_http
+            .get("https://api.github.com/repos/cmgzone/agent-gitu/releases/latest")
+            .header("accept", "application/vnd.github+json");
+        if let Ok(resp) = request.send().await {
+            if resp.status().is_success() {
+                if let Ok(json) = resp.json::<Value>().await {
+                    if let Some(url) = pick_local_server_download_url(&json) {
+                        return url;
+                    }
+                }
+            }
+        }
+        LOCAL_SERVER_RELEASES_URL.to_string()
+    }
+
+    pub async fn save_api_key(&self, env_var: &str, key: &str) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/keys",
+            Some(&json!({ "envVar": env_var, "key": key })),
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_windows_local_server_archive_from_release() {
+        let release = json!({
+            "assets": [
+                { "name": "Agent-Gitu-Setup-0.4.22.exe", "browser_download_url": "https://github.com/cmgzone/agent-gitu/releases/download/v0.4.22/Agent-Gitu-Setup-0.4.22.exe" },
+                { "name": "agent-gitu-0.4.22-win32-x64.tar.gz", "browser_download_url": "https://github.com/cmgzone/agent-gitu/releases/download/v0.4.22/agent-gitu-0.4.22-win32-x64.tar.gz" },
+                { "name": "agent-gitu-0.4.22-linux-x64.tar.gz", "browser_download_url": "https://github.com/cmgzone/agent-gitu/releases/download/v0.4.22/agent-gitu-0.4.22-linux-x64.tar.gz" }
+            ]
+        });
+        assert_eq!(
+            pick_local_server_download_url(&release).as_deref(),
+            Some("https://github.com/cmgzone/agent-gitu/releases/download/v0.4.22/agent-gitu-0.4.22-win32-x64.tar.gz")
+        );
+        assert!(pick_local_server_download_url(&json!({ "assets": [] })).is_none());
+        assert!(pick_local_server_download_url(&json!({})).is_none());
     }
 }

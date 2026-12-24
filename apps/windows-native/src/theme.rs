@@ -1,52 +1,254 @@
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke, TextStyle, Visuals};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-// Cohesive dark surface, border, and ink system (Linear / Raycast / Vercel / Claude Desktop).
-pub const BG_APP: Color32 = Color32::from_rgb(0x0E, 0x0E, 0x10);
-pub const BG_RAIL: Color32 = Color32::from_rgb(0x0B, 0x0B, 0x0D);
-pub const BG_SIDEBAR: Color32 = Color32::from_rgb(0x12, 0x12, 0x15);
-pub const BG_CHROME: Color32 = Color32::from_rgb(0x0E, 0x0E, 0x10);
-pub const BG_CARD: Color32 = Color32::from_rgb(0x16, 0x16, 0x19);
-pub const BG_NODE: Color32 = Color32::from_rgb(0x16, 0x16, 0x19);
-pub const BG_NODE_HEADER: Color32 = Color32::from_rgb(0x12, 0x12, 0x15);
-pub const BG_ELEVATED: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x22);
-pub const BG_HOVER: Color32 = Color32::from_rgb(0x25, 0x25, 0x2B);
-pub const BG_INPUT: Color32 = Color32::from_rgb(0x11, 0x11, 0x14);
-#[allow(dead_code)]
-pub const BG_ISLAND: Color32 = Color32::from_rgb(0x06, 0x06, 0x08);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+impl ThemeMode {
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "light" => Self::Light,
+            "system" => Self::System,
+            _ => Self::Dark,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+            Self::System => "system",
+        }
+    }
+}
+
+static IS_LIGHT: AtomicBool = AtomicBool::new(false);
+
+pub fn is_light_mode() -> bool {
+    IS_LIGHT.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+pub fn set_light_mode_flag(light: bool) {
+    IS_LIGHT.store(light, Ordering::Relaxed);
+}
+
+#[cfg(windows)]
+pub fn detect_windows_light_theme() -> bool {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+        .encode_utf16()
+        .collect();
+    let value: Vec<u16> = "AppsUseLightTheme\0".encode_utf16().collect();
+    let mut data: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut data as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    if status == 0 {
+        data != 0
+    } else {
+        false
+    }
+}
+
+#[cfg(not(windows))]
+pub fn detect_windows_light_theme() -> bool {
+    false
+}
+
+// Dynamic dark/light surface, border, and ink system (matching src/server/ui-theme.ts).
+#[allow(non_snake_case)]
+pub fn BG_APP() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0xF7, 0xF8, 0xFA) } else { Color32::from_rgb(0x0E, 0x0E, 0x10) }
+}
+#[allow(non_snake_case)]
+pub fn BG_RAIL() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0xEE, 0xF0, 0xF4) } else { Color32::from_rgb(0x0B, 0x0B, 0x0D) }
+}
+#[allow(non_snake_case)]
+pub fn BG_SIDEBAR() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0xFF, 0xFF, 0xFF) } else { Color32::from_rgb(0x12, 0x12, 0x15) }
+}
+#[allow(non_snake_case)]
+pub fn BG_CHROME() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0xEE, 0xF0, 0xF4) } else { Color32::from_rgb(0x0E, 0x0E, 0x10) }
+}
+#[allow(non_snake_case)]
+pub fn BG_CARD() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0xFF, 0xFF, 0xFF) } else { Color32::from_rgb(0x16, 0x16, 0x19) }
+}
+#[allow(non_snake_case)]
+pub fn BG_NODE() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0xFF, 0xFF, 0xFF) } else { Color32::from_rgb(0x16, 0x16, 0x19) }
+}
+#[allow(non_snake_case)]
+pub fn BG_NODE_HEADER() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0xF3, 0xF5, 0xF8) } else { Color32::from_rgb(0x12, 0x12, 0x15) }
+}
+#[allow(non_snake_case)]
+pub fn BG_ELEVATED() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0xEE, 0xF1, 0xF6) } else { Color32::from_rgb(0x1E, 0x1E, 0x22) }
+}
+#[allow(non_snake_case)]
+pub fn BG_HOVER() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0xE4, 0xE8, 0xF0) } else { Color32::from_rgb(0x25, 0x25, 0x2B) }
+}
+#[allow(non_snake_case)]
+pub fn BG_INPUT() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0xF3, 0xF5, 0xF8) } else { Color32::from_rgb(0x11, 0x11, 0x14) }
+}
+#[allow(dead_code, non_snake_case)]
+pub fn BG_ISLAND() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0xEA, 0xED, 0xF2) } else { Color32::from_rgb(0x06, 0x06, 0x08) }
+}
 
 // Soft, almost-faded colorless bubble surface for Cowork agent replies.
-pub const BG_AGENT_BUBBLE: Color32 = Color32::from_rgb(0x13, 0x13, 0x16);
-pub const BORDER_AGENT_BUBBLE: Color32 = Color32::from_rgba_premultiplied(12, 12, 12, 12);
+#[allow(non_snake_case)]
+pub fn BG_AGENT_BUBBLE() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0xF4, 0xF5, 0xF8) } else { Color32::from_rgb(0x13, 0x13, 0x16) }
+}
+#[allow(non_snake_case)]
+pub fn BORDER_AGENT_BUBBLE() -> Color32 {
+    if is_light_mode() { Color32::from_rgba_unmultiplied(15, 23, 42, 20) } else { Color32::from_rgba_premultiplied(12, 12, 12, 12) }
+}
 
-// Premultiplied white hairlines: (a, a, a, a) === rgba(255, 255, 255, a/255).
-pub const BORDER_HAIRLINE: Color32 = Color32::from_rgba_premultiplied(16, 16, 16, 16);
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgba_premultiplied(24, 24, 24, 24);
-pub const BORDER_STRONG: Color32 = Color32::from_rgba_premultiplied(40, 40, 40, 40);
-#[allow(dead_code)]
-pub const BORDER_ISLAND: Color32 = Color32::from_rgba_premultiplied(20, 20, 20, 20);
+// Hairline borders: subtle white in dark mode, soft slate in light mode.
+#[allow(non_snake_case)]
+pub fn BORDER_HAIRLINE() -> Color32 {
+    if is_light_mode() { Color32::from_rgba_unmultiplied(15, 23, 42, 22) } else { Color32::from_rgba_premultiplied(16, 16, 16, 16) }
+}
+#[allow(non_snake_case)]
+pub fn BORDER_SUBTLE() -> Color32 {
+    if is_light_mode() { Color32::from_rgba_unmultiplied(15, 23, 42, 36) } else { Color32::from_rgba_premultiplied(24, 24, 24, 24) }
+}
+#[allow(non_snake_case)]
+pub fn BORDER_STRONG() -> Color32 {
+    if is_light_mode() { Color32::from_rgba_unmultiplied(15, 23, 42, 58) } else { Color32::from_rgba_premultiplied(40, 40, 40, 40) }
+}
+#[allow(dead_code, non_snake_case)]
+pub fn BORDER_ISLAND() -> Color32 {
+    if is_light_mode() { Color32::from_rgba_unmultiplied(15, 23, 42, 28) } else { Color32::from_rgba_premultiplied(20, 20, 20, 20) }
+}
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xF3, 0xF3, 0xF5);
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0xB4, 0xB4, 0xBC);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x7C, 0x7C, 0x86);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x52, 0x52, 0x5C);
+#[allow(non_snake_case)]
+pub fn TEXT_PRIMARY() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0x09, 0x09, 0x0B) } else { Color32::from_rgb(0xF3, 0xF3, 0xF5) }
+}
+#[allow(non_snake_case)]
+pub fn TEXT_SECONDARY() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0x3F, 0x3F, 0x46) } else { Color32::from_rgb(0xB4, 0xB4, 0xBC) }
+}
+#[allow(non_snake_case)]
+pub fn TEXT_MUTED() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0x52, 0x52, 0x5B) } else { Color32::from_rgb(0x7C, 0x7C, 0x86) }
+}
+#[allow(non_snake_case)]
+pub fn TEXT_FAINT() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0x71, 0x71, 0x7A) } else { Color32::from_rgb(0x52, 0x52, 0x5C) }
+}
 
-pub const BRAND_LAVENDER: Color32 = Color32::from_rgb(0xD8, 0xB4, 0xFE);
-#[allow(dead_code)]
-pub const BRAND_LAVENDER_LIGHT: Color32 = Color32::from_rgb(0xE9, 0xD5, 0xFF);
-#[allow(dead_code)]
-pub const BRAND_LAVENDER_DEEP: Color32 = Color32::from_rgb(0xC0, 0x84, 0xFC);
+#[allow(non_snake_case)]
+pub fn BRAND_LAVENDER() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0x7C, 0x3A, 0xED) } else { Color32::from_rgb(0xD8, 0xB4, 0xFE) }
+}
+#[allow(dead_code, non_snake_case)]
+pub fn BRAND_LAVENDER_LIGHT() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0x6D, 0x28, 0xD9) } else { Color32::from_rgb(0xE9, 0xD5, 0xFF) }
+}
+#[allow(dead_code, non_snake_case)]
+pub fn BRAND_LAVENDER_DEEP() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0x5B, 0x21, 0xB6) } else { Color32::from_rgb(0xC0, 0x84, 0xFC) }
+}
 
-pub const ACCENT_WHITE_BTN: Color32 = Color32::from_rgb(0xF4, 0xF4, 0xF6);
-pub const ACCENT_WHITE_BTN_HOVER: Color32 = Color32::from_rgb(0xE4, 0xE4, 0xEA);
-pub const ACCENT_WHITE_BTN_TEXT: Color32 = Color32::from_rgb(0x11, 0x11, 0x13);
+#[allow(non_snake_case)]
+pub fn ACCENT_WHITE_BTN() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0x11, 0x11, 0x14) } else { Color32::from_rgb(0xF4, 0xF4, 0xF6) }
+}
+#[allow(dead_code, non_snake_case)]
+pub fn ACCENT_WHITE_BTN_HOVER() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0x27, 0x27, 0x2A) } else { Color32::from_rgb(0xE4, 0xE4, 0xEA) }
+}
+#[allow(non_snake_case)]
+pub fn ACCENT_WHITE_BTN_TEXT() -> Color32 {
+    if is_light_mode() { Color32::WHITE } else { Color32::from_rgb(0x11, 0x11, 0x13) }
+}
 
-pub const ACCENT_AMBER: Color32 = Color32::from_rgb(0xF5, 0x9E, 0x0B);
-pub const ACCENT_BLUE: Color32 = Color32::from_rgb(0x5E, 0x8B, 0xFF);
-pub const PORT_TEAL: Color32 = Color32::from_rgb(0x4D, 0x7C, 0x8A);
-pub const ACCENT_GREEN: Color32 = Color32::from_rgb(0x34, 0xD3, 0x99);
-pub const ACCENT_RED: Color32 = Color32::from_rgb(0xEF, 0x44, 0x44);
-pub const ACCENT_PURPLE: Color32 = Color32::from_rgb(0xA7, 0x8B, 0xFA);
+#[allow(non_snake_case)]
+pub fn ACCENT_AMBER() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0xB4, 0x53, 0x09) } else { Color32::from_rgb(0xF5, 0x9E, 0x0B) }
+}
+#[allow(non_snake_case)]
+pub fn ACCENT_BLUE() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0x00, 0x57, 0xD8) } else { Color32::from_rgb(0x5E, 0x8B, 0xFF) }
+}
+#[allow(non_snake_case)]
+pub fn PORT_TEAL() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0x0F, 0x76, 0x6E) } else { Color32::from_rgb(0x4D, 0x7C, 0x8A) }
+}
+#[allow(non_snake_case)]
+pub fn ACCENT_GREEN() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0x15, 0x80, 0x3D) } else { Color32::from_rgb(0x34, 0xD3, 0x99) }
+}
+#[allow(non_snake_case)]
+pub fn ACCENT_RED() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0xB9, 0x1C, 0x1C) } else { Color32::from_rgb(0xEF, 0x44, 0x44) }
+}
+#[allow(non_snake_case)]
+pub fn ACCENT_PURPLE() -> Color32 {
+    if is_light_mode() { Color32::from_rgb(0x6D, 0x28, 0xD9) } else { Color32::from_rgb(0xA7, 0x8B, 0xFA) }
+}
+
+pub fn hover_tint() -> Color32 {
+    if is_light_mode() {
+        with_alpha(Color32::BLACK, 14)
+    } else {
+        with_alpha(Color32::WHITE, 14)
+    }
+}
+
+pub fn card_highlight_bg() -> Color32 {
+    if is_light_mode() {
+        Color32::from_rgb(0xF0, 0xF4, 0xFF)
+    } else {
+        Color32::from_rgb(0x19, 0x19, 0x1F)
+    }
+}
+
+pub fn modal_scrim() -> Color32 {
+    if is_light_mode() {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 96)
+    } else {
+        Color32::from_black_alpha(155)
+    }
+}
+
+pub fn popover_shadow() -> egui::epaint::Shadow {
+    egui::epaint::Shadow {
+        offset: [0, 10],
+        blur: 28,
+        spread: 0,
+        color: if is_light_mode() {
+            Color32::from_rgba_unmultiplied(15, 23, 42, 36)
+        } else {
+            Color32::from_black_alpha(185)
+        },
+    }
+}
 
 pub const RAIL_WIDTH: f32 = 54.0;
 pub const SIDEBAR_WIDTH: f32 = 256.0;
@@ -108,7 +310,7 @@ pub fn with_alpha(c: Color32, alpha: u8) -> Color32 {
 
 /// Color accent reserved exclusively for highlighted / selected text inside colorless bubbles.
 pub fn highlight_text_bg() -> Color32 {
-    with_alpha(ACCENT_BLUE, 64)
+    with_alpha(ACCENT_BLUE(), if is_light_mode() { 42 } else { 64 })
 }
 
 #[allow(dead_code)]
@@ -268,11 +470,11 @@ pub fn paint_horizontal_gradient_bar(
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// Renders a restrained dark neutral status pill with a subtle colored dot and label.
+/// Renders a restrained neutral status pill with a subtle colored dot and label.
 pub fn paint_status_pill(ui: &mut egui::Ui, label: &str, dot_color: Color32) {
     egui::Frame::NONE
-        .fill(BG_ELEVATED)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_ELEVATED())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
@@ -280,7 +482,7 @@ pub fn paint_status_pill(ui: &mut egui::Ui, label: &str, dot_color: Color32) {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 let (dr, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
                 ui.painter().circle_filled(dr.center(), 2.8, dot_color);
-                ui.label(egui::RichText::new(label).font(medium_font(10.5)).color(TEXT_SECONDARY));
+                ui.label(egui::RichText::new(label).font(medium_font(10.5)).color(TEXT_SECONDARY()));
             });
         });
 }
@@ -427,69 +629,93 @@ pub fn configure_style_and_fonts(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Monospace, mono_chain);
 
     ctx.set_fonts(fonts);
+    apply_theme_mode(ctx, ThemeMode::Dark);
+}
 
-    // Lock Dark Mode permanently so Windows Light Mode never turns inputs white
-    // or swaps panel dividers to harsh bright lines.
-    ctx.set_theme(egui::Theme::Dark);
+pub fn apply_theme_mode(ctx: &egui::Context, mode: ThemeMode) -> bool {
+    let light = match mode {
+        ThemeMode::Light => true,
+        ThemeMode::Dark => false,
+        ThemeMode::System => detect_windows_light_theme(),
+    };
+    IS_LIGHT.store(light, Ordering::Relaxed);
+
+    ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
     ctx.options_mut(|o| {
-        o.theme_preference = egui::ThemePreference::Dark;
+        o.theme_preference = if light {
+            egui::ThemePreference::Light
+        } else {
+            egui::ThemePreference::Dark
+        };
+        o.line_scroll_speed = 96.0;
     });
 
     let mut style = egui::Style::default();
-    let mut visuals = Visuals::dark();
-    visuals.dark_mode = true;
-    visuals.override_text_color = Some(TEXT_PRIMARY);
-    visuals.panel_fill = BG_APP;
-    visuals.window_fill = BG_CARD;
-    visuals.faint_bg_color = BG_ELEVATED;
-    visuals.extreme_bg_color = BG_INPUT;
-    visuals.code_bg_color = BG_INPUT;
-    visuals.hyperlink_color = ACCENT_BLUE;
-    visuals.warn_fg_color = ACCENT_AMBER;
-    visuals.error_fg_color = ACCENT_RED;
+    let mut visuals = if light { Visuals::light() } else { Visuals::dark() };
+    visuals.dark_mode = !light;
+    visuals.override_text_color = Some(TEXT_PRIMARY());
+    visuals.panel_fill = BG_APP();
+    visuals.window_fill = BG_CARD();
+    visuals.faint_bg_color = BG_ELEVATED();
+    visuals.extreme_bg_color = BG_INPUT();
+    visuals.code_bg_color = BG_INPUT();
+    visuals.hyperlink_color = ACCENT_BLUE();
+    visuals.warn_fg_color = ACCENT_AMBER();
+    visuals.error_fg_color = ACCENT_RED();
 
     visuals.window_corner_radius = CornerRadius::same(12);
     visuals.menu_corner_radius = CornerRadius::same(10);
-    visuals.window_stroke = Stroke::new(1.0, BORDER_SUBTLE);
-    visuals.popup_shadow = egui::epaint::Shadow {
-        offset: [0, 12],
-        blur: 28,
-        spread: 0,
-        color: Color32::from_black_alpha(180),
+    visuals.window_stroke = Stroke::new(1.0, BORDER_SUBTLE());
+    visuals.popup_shadow = popover_shadow();
+    visuals.window_shadow = popover_shadow();
+
+    visuals.selection.bg_fill = with_alpha(ACCENT_BLUE(), if light { 54 } else { 76 });
+    visuals.selection.stroke = Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 165));
+
+    let inactive_bg = if light {
+        Color32::from_rgb(0xFF, 0xFF, 0xFF)
+    } else {
+        Color32::from_rgb(0x1B, 0x1B, 0x1F)
     };
-    visuals.window_shadow = visuals.popup_shadow;
+    let active_bg = if light {
+        Color32::from_rgb(0xDC, 0xE2, 0xEC)
+    } else {
+        Color32::from_rgb(0x2C, 0x2C, 0x33)
+    };
+    let open_bg = if light {
+        Color32::from_rgb(0xE8, 0xEC, 0xF3)
+    } else {
+        Color32::from_rgb(0x22, 0x22, 0x27)
+    };
 
-    visuals.selection.bg_fill = with_alpha(ACCENT_BLUE, 76);
-    visuals.selection.stroke = Stroke::new(1.0, with_alpha(ACCENT_BLUE, 165));
-
-    visuals.widgets.noninteractive.bg_fill = BG_CARD;
-    visuals.widgets.noninteractive.weak_bg_fill = BG_CARD;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER_HAIRLINE);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_SECONDARY);
+    visuals.widgets.noninteractive.bg_fill = BG_CARD();
+    visuals.widgets.noninteractive.weak_bg_fill = BG_CARD();
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER_HAIRLINE());
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_SECONDARY());
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(10);
 
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x1B, 0x1B, 0x1F);
-    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x1B, 0x1B, 0x1F);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_SUBTLE);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.inactive.bg_fill = inactive_bg;
+    visuals.widgets.inactive.weak_bg_fill = inactive_bg;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_SUBTLE());
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY());
     visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.hovered.bg_fill = BG_HOVER;
-    visuals.widgets.hovered.weak_bg_fill = BG_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.hovered.bg_fill = BG_HOVER();
+    visuals.widgets.hovered.weak_bg_fill = BG_HOVER();
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, BORDER_STRONG());
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY());
     visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.active.bg_fill = Color32::from_rgb(0x2C, 0x2C, 0x33);
-    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(0x2C, 0x2C, 0x33);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.active.bg_fill = active_bg;
+    visuals.widgets.active.weak_bg_fill = active_bg;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, BORDER_STRONG());
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY());
     visuals.widgets.active.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.open.bg_fill = Color32::from_rgb(0x22, 0x22, 0x27);
-    visuals.widgets.open.weak_bg_fill = Color32::from_rgb(0x22, 0x22, 0x27);
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
-    visuals.widgets.open.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.open.bg_fill = open_bg;
+    visuals.widgets.open.weak_bg_fill = open_bg;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, BORDER_STRONG());
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY());
     visuals.widgets.open.corner_radius = CornerRadius::same(8);
 
     style.visuals = visuals;
@@ -497,9 +723,22 @@ pub fn configure_style_and_fonts(ctx: &egui::Context) {
     style.spacing.item_spacing = egui::vec2(8.0, 7.0);
     style.spacing.button_padding = egui::vec2(10.0, 6.0);
     style.spacing.window_margin = Margin::same(14);
-    style.spacing.scroll.bar_width = 5.0;
-    style.spacing.scroll.floating = true;
-    style.spacing.scroll.foreground_color = false;
+    style.spacing.scroll = egui::style::ScrollStyle {
+        floating: true,
+        bar_width: 10.0,
+        handle_min_length: 32.0,
+        bar_inner_margin: 3.0,
+        bar_outer_margin: 2.0,
+        floating_width: 5.0,
+        floating_allocated_width: 6.0,
+        foreground_color: true,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.14,
+        interact_background_opacity: 0.28,
+        dormant_handle_opacity: 0.35,
+        active_handle_opacity: 0.65,
+        interact_handle_opacity: 0.92,
+    };
 
     style.text_styles.insert(TextStyle::Heading, bold_font(20.0));
     style.text_styles.insert(TextStyle::Body, regular_font(14.0));
@@ -507,9 +746,107 @@ pub fn configure_style_and_fonts(ctx: &egui::Context) {
     style.text_styles.insert(TextStyle::Small, regular_font(11.5));
     style.text_styles.insert(TextStyle::Monospace, mono_font(12.5));
 
-    // Apply dark style to BOTH Theme::Dark and Theme::Light so nothing can ever flash white.
     ctx.set_style_of(egui::Theme::Dark, style.clone());
     ctx.set_style_of(egui::Theme::Light, style);
+    light
+}
+
+/// Renders the 3 Web UI-style Appearance preview cards (`Light`, `Dark`, `System`).
+/// Returns `Some(mode)` when the user clicks a card.
+pub fn paint_appearance_picker(
+    ui: &mut egui::Ui,
+    current_theme: &str,
+    id_salt: &str,
+) -> Option<String> {
+    let mut picked = None;
+    let cur = ThemeMode::parse(current_theme).as_str();
+    let avail = ui.available_width().max(320.0);
+    let gap = 12.0;
+    let card_w = ((avail - gap * 2.0) / 3.0).clamp(110.0, 220.0);
+    let card_h = 104.0;
+
+    let options = [
+        ("light", "Light", "Clean bright workspace"),
+        ("dark", "Dark", "Low-glare dark workspace"),
+        ("system", "System", "Match Windows setting"),
+    ];
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (mode, label, _sub) in options {
+            let selected = cur == mode;
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::click());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let bg = if selected {
+                card_highlight_bg()
+            } else if resp.hovered() {
+                BG_HOVER()
+            } else {
+                BG_CARD()
+            };
+            let border = if selected {
+                Stroke::new(1.5, ACCENT_BLUE())
+            } else if resp.hovered() {
+                Stroke::new(1.0, BORDER_STRONG())
+            } else {
+                Stroke::new(1.0, BORDER_SUBTLE())
+            };
+            ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
+            ui.painter().rect_stroke(rect, CornerRadius::same(12), border, egui::StrokeKind::Inside);
+
+            // Mini preview window inside the card.
+            let prev = egui::Rect::from_min_max(
+                egui::pos2(rect.min.x + 10.0, rect.min.y + 10.0),
+                egui::pos2(rect.max.x - 10.0, rect.max.y - 32.0),
+            );
+            let draw_half = |r: egui::Rect, light_side: bool| {
+                let win_bg = if light_side { Color32::from_rgb(0xF7, 0xF8, 0xFA) } else { Color32::from_rgb(0x0E, 0x0E, 0x10) };
+                let bar_bg = if light_side { Color32::from_rgb(0xE8, 0xEC, 0xF3) } else { Color32::from_rgb(0x16, 0x16, 0x1A) };
+                let line_col = if light_side { Color32::from_rgb(0xC5, 0xCC, 0xD8) } else { Color32::from_rgb(0x36, 0x36, 0x3E) };
+                let accent = if light_side { Color32::from_rgb(0x00, 0x57, 0xD8) } else { Color32::from_rgb(0x5E, 0x8B, 0xFF) };
+                ui.painter().rect_filled(r, CornerRadius::same(5), win_bg);
+                let side = egui::Rect::from_min_max(r.min, egui::pos2((r.min.x + r.width() * 0.30).min(r.max.x), r.max.y));
+                ui.painter().rect_filled(side, CornerRadius::same(4), bar_bg);
+                if r.width() > 36.0 {
+                    let tx = side.max.x + 7.0;
+                    let w1 = (r.max.x - tx - 8.0).max(8.0);
+                    ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(tx, r.min.y + 11.0), egui::vec2(w1 * 0.65, 5.0)), CornerRadius::same(2), line_col);
+                    ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(tx, r.min.y + 21.0), egui::vec2(w1 * 0.90, 4.0)), CornerRadius::same(2), with_alpha(line_col, 150));
+                    ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(tx, r.max.y - 16.0), egui::vec2((w1 * 0.45).max(10.0), 8.0)), CornerRadius::same(4), accent);
+                }
+            };
+            match mode {
+                "light" => draw_half(prev, true),
+                "dark" => draw_half(prev, false),
+                _ => {
+                    let mid = prev.center().x;
+                    draw_half(egui::Rect::from_min_max(prev.min, egui::pos2(mid, prev.max.y)), true);
+                    draw_half(egui::Rect::from_min_max(egui::pos2(mid, prev.min.y), prev.max), false);
+                }
+            }
+            ui.painter().rect_stroke(prev, CornerRadius::same(6), Stroke::new(1.0, BORDER_HAIRLINE()), egui::StrokeKind::Inside);
+
+            // Label + selected check.
+            let ly = rect.max.y - 16.0;
+            ui.painter().text(
+                egui::pos2(rect.min.x + 12.0, ly),
+                egui::Align2::LEFT_CENTER,
+                label,
+                if selected { bold_font(12.0) } else { medium_font(12.0) },
+                if selected { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
+            );
+            if selected {
+                let cc = egui::pos2(rect.max.x - 18.0, ly);
+                ui.painter().circle_filled(cc, 7.5, ACCENT_BLUE());
+                crate::ui::icons::paint_check(ui.painter(), cc, 9.0, Color32::WHITE);
+            }
+            let _ = ui.interact(rect, egui::Id::new((id_salt, mode)), egui::Sense::hover());
+            if resp.clicked() {
+                picked = Some(mode.to_string());
+            }
+        }
+    });
+    picked
 }
 
 // ---------------------------------------------------------------------------
@@ -533,19 +870,19 @@ pub fn paint_toggle_switch(
     }
     let track_col = if *value {
         if resp.hovered() {
-            blend(ACCENT_GREEN, Color32::WHITE, 0.12)
+            blend(ACCENT_GREEN(), Color32::WHITE, 0.12)
         } else {
-            ACCENT_GREEN
+            ACCENT_GREEN()
         }
     } else if resp.hovered() {
-        BG_HOVER
+        BG_HOVER()
     } else {
-        BG_ELEVATED
+        BG_ELEVATED()
     };
     let track_stroke = if *value {
-        Stroke::new(1.0, with_alpha(ACCENT_GREEN, 180))
+        Stroke::new(1.0, with_alpha(ACCENT_GREEN(), 180))
     } else {
-        Stroke::new(1.0, BORDER_STRONG)
+        Stroke::new(1.0, BORDER_STRONG())
     };
     ui.painter()
         .rect_filled(rect, CornerRadius::same(11), track_col);
@@ -592,10 +929,10 @@ pub fn styled_text_input_opts(
     } else {
         ui.available_width().max(80.0)
     };
-    let fill = if interactive { BG_INPUT } else { Color32::from_rgb(0x13, 0x13, 0x16) };
+    let fill = if interactive { BG_INPUT() } else { BG_ELEVATED() };
     egui::Frame::NONE
         .fill(fill)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
@@ -604,8 +941,8 @@ pub fn styled_text_input_opts(
                 .frame(false)
                 .password(password)
                 .font(regular_font(12.5))
-                .text_color(if interactive { TEXT_PRIMARY } else { TEXT_MUTED })
-                .hint_text(egui::RichText::new(hint).color(TEXT_FAINT))
+                .text_color(if interactive { TEXT_PRIMARY() } else { TEXT_MUTED() })
+                .hint_text(egui::RichText::new(hint).color(TEXT_FAINT()))
                 .desired_width(f32::INFINITY)
                 .interactive(interactive);
             let r = ui.add(te);
@@ -614,7 +951,7 @@ pub fn styled_text_input_opts(
                 ui.painter().rect_stroke(
                     outer,
                     CornerRadius::same(8),
-                    Stroke::new(1.2, with_alpha(ACCENT_BLUE, 160)),
+                    Stroke::new(1.2, with_alpha(ACCENT_BLUE(), 160)),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -633,8 +970,8 @@ pub fn styled_multiline_input(
     let mut inner_resp: Option<egui::Response> = None;
     let avail = ui.available_width().max(120.0);
     egui::Frame::NONE
-        .fill(BG_INPUT)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(BG_INPUT())
+        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
@@ -642,8 +979,8 @@ pub fn styled_multiline_input(
             let te = egui::TextEdit::multiline(buf)
                 .frame(false)
                 .font(regular_font(12.5))
-                .text_color(TEXT_PRIMARY)
-                .hint_text(egui::RichText::new(hint).color(TEXT_FAINT))
+                .text_color(TEXT_PRIMARY())
+                .hint_text(egui::RichText::new(hint).color(TEXT_FAINT()))
                 .desired_rows(rows)
                 .desired_width(f32::INFINITY);
             let r = ui.add(te);
@@ -652,7 +989,7 @@ pub fn styled_multiline_input(
                 ui.painter().rect_stroke(
                     outer,
                     CornerRadius::same(8),
-                    Stroke::new(1.2, with_alpha(ACCENT_BLUE, 160)),
+                    Stroke::new(1.2, with_alpha(ACCENT_BLUE(), 160)),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -665,15 +1002,15 @@ pub fn styled_multiline_input(
 pub fn field_label(ui: &mut egui::Ui, label: &str, required: bool, hint: Option<&str>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(egui::RichText::new(label).font(medium_font(12.0)).color(TEXT_SECONDARY));
+        ui.label(egui::RichText::new(label).font(medium_font(12.0)).color(TEXT_SECONDARY()));
         if required {
-            ui.label(egui::RichText::new("*").font(bold_font(11.5)).color(ACCENT_RED));
+            ui.label(egui::RichText::new("*").font(bold_font(11.5)).color(ACCENT_RED()));
         } else {
-            ui.label(egui::RichText::new("optional").font(regular_font(10.5)).color(TEXT_FAINT));
+            ui.label(egui::RichText::new("optional").font(regular_font(10.5)).color(TEXT_FAINT()));
         }
     });
     if let Some(h) = hint.filter(|s| !s.is_empty()) {
-        ui.label(egui::RichText::new(h).font(regular_font(10.5)).color(TEXT_MUTED));
+        ui.label(egui::RichText::new(h).font(regular_font(10.5)).color(TEXT_MUTED()));
     }
 }
 
@@ -688,10 +1025,53 @@ pub fn paint_modal_backdrop(ctx: &egui::Context, id: &str) -> bool {
         .interactable(true)
         .show(ctx, |ui| {
             let (r, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-            ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(155));
+            ui.painter().rect_filled(r, CornerRadius::ZERO, modal_scrim());
             if resp.clicked() {
                 dismiss = true;
             }
         });
     dismiss
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configures_smooth_scroll_speed_and_visible_scrollbar() {
+        let ctx = egui::Context::default();
+        configure_style_and_fonts(&ctx);
+        let speed = ctx.options(|o| o.line_scroll_speed);
+        assert!((speed - 96.0).abs() < f32::EPSILON);
+        let style = ctx.style_of(egui::Theme::Dark);
+        assert!(style.spacing.scroll.bar_width >= 10.0);
+        assert!(style.spacing.scroll.dormant_handle_opacity > 0.0);
+        assert!(style.spacing.scroll.handle_min_length >= 32.0);
+    }
+
+    #[test]
+    fn theme_mode_switches_palette_contrast_correctly() {
+        assert_eq!(ThemeMode::parse("light"), ThemeMode::Light);
+        assert_eq!(ThemeMode::parse("SYSTEM"), ThemeMode::System);
+        assert_eq!(ThemeMode::parse("unknown"), ThemeMode::Dark);
+
+        set_light_mode_flag(false);
+        let dark_bg = BG_APP();
+        let dark_fg = TEXT_PRIMARY();
+        let dark_btn = ACCENT_WHITE_BTN();
+        assert!(color_luminance(dark_bg) < 0.05);
+        assert!(color_luminance(dark_fg) > 0.80);
+        assert!(color_luminance(dark_btn) > 0.80);
+
+        set_light_mode_flag(true);
+        let light_bg = BG_APP();
+        let light_fg = TEXT_PRIMARY();
+        let light_btn = ACCENT_WHITE_BTN();
+        assert!(color_luminance(light_bg) > 0.85);
+        assert!(color_luminance(light_fg) < 0.05);
+        assert!(color_luminance(light_btn) < 0.05);
+
+        // Restore default dark flag for parallel tests.
+        set_light_mode_flag(false);
+    }
 }

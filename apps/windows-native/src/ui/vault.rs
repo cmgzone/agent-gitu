@@ -61,9 +61,9 @@ impl VaultCategory {
 
     pub fn accent(self) -> Color32 {
         match self {
-            Self::Login => ACCENT_BLUE,
-            Self::Card => ACCENT_AMBER,
-            Self::Identity => ACCENT_PURPLE,
+            Self::Login => ACCENT_BLUE(),
+            Self::Card => ACCENT_AMBER(),
+            Self::Identity => ACCENT_PURPLE(),
             Self::Note => Color32::from_rgb(0x64, 0x74, 0x8B),
         }
     }
@@ -534,35 +534,35 @@ pub fn show_vault_section(
     let autofill_on = vault.is_some_and(|v| v.policy.agent_access_enabled);
     ui.horizontal(|ui| {
         let (badge_r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-        ui.painter().rect_filled(badge_r, CornerRadius::same(11), with_alpha(ACCENT_BLUE, 30));
-        ui.painter().rect_stroke(badge_r, CornerRadius::same(11), Stroke::new(1.0, with_alpha(ACCENT_BLUE, 82)), StrokeKind::Inside);
+        ui.painter().rect_filled(badge_r, CornerRadius::same(11), with_alpha(ACCENT_BLUE(), 30));
+        ui.painter().rect_stroke(badge_r, CornerRadius::same(11), Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 82)), StrokeKind::Inside);
         paint_lock(ui.painter(), badge_r.center(), 18.0, Color32::from_rgb(0x93, 0xB4, 0xFF));
 
         ui.add_space(6.0);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Personal Vault").font(bold_font(21.0)).color(TEXT_PRIMARY));
+                ui.label(egui::RichText::new("Personal Vault").font(bold_font(21.0)).color(TEXT_PRIMARY()));
                 if vault.is_some() {
                     paint_status_pill(
                         ui,
                         if autofill_on { "Blind autofill on" } else { "Autofill paused" },
-                        if autofill_on { ACCENT_GREEN } else { TEXT_MUTED },
+                        if autofill_on { ACCENT_GREEN() } else { TEXT_MUTED() },
                     );
                 }
                 egui::Frame::NONE
-                    .fill(BG_ELEVATED)
-                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                    .fill(BG_ELEVATED())
+                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::symmetric(7, 2))
                     .show(ui, |ui| {
-                        ui.label(egui::RichText::new("AES-256-GCM").font(mono_font(9.5)).color(TEXT_MUTED));
+                        ui.label(egui::RichText::new("AES-256-GCM").font(mono_font(9.5)).color(TEXT_MUTED()));
                     });
             });
             ui.label(
                 egui::RichText::new("Store passwords, cards, and identities encrypted. Agents blind-fill forms without ever seeing your secrets.")
                     .font(regular_font(12.0))
-                    .color(TEXT_MUTED),
+                    .color(TEXT_MUTED()),
             );
         });
 
@@ -572,10 +572,10 @@ pub fn show_vault_section(
             ui.painter().rect_filled(
                 ar,
                 CornerRadius::same(8),
-                if aresp.hovered() { Color32::from_rgb(0xE4, 0xE4, 0xEA) } else { ACCENT_WHITE_BTN },
+                if aresp.hovered() { Color32::from_rgb(0xE4, 0xE4, 0xEA) } else { ACCENT_WHITE_BTN() },
             );
-            paint_plus(ui.painter(), pos2(ar.min.x + 15.0, ar.center().y), 11.0, ACCENT_WHITE_BTN_TEXT);
-            ui.painter().text(pos2(ar.min.x + 28.0, ar.center().y), Align2::LEFT_CENTER, "Add item", medium_font(12.0), ACCENT_WHITE_BTN_TEXT);
+            paint_plus(ui.painter(), pos2(ar.min.x + 15.0, ar.center().y), 11.0, ACCENT_WHITE_BTN_TEXT());
+            ui.painter().text(pos2(ar.min.x + 28.0, ar.center().y), Align2::LEFT_CENTER, "Add item", medium_font(12.0), ACCENT_WHITE_BTN_TEXT());
             if aresp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
@@ -587,10 +587,10 @@ pub fn show_vault_section(
 
             let (rr, _) = ui.allocate_exact_size(vec2(86.0, 32.0), Sense::empty());
             let rresp = ui.interact(rr, Id::new("vault_refresh_btn"), Sense::click());
-            ui.painter().rect_filled(rr, CornerRadius::same(8), if rresp.hovered() { BG_HOVER } else { BG_CARD });
-            ui.painter().rect_stroke(rr, CornerRadius::same(8), Stroke::new(1.0, if rresp.hovered() { BORDER_STRONG } else { BORDER_SUBTLE }), StrokeKind::Inside);
-            paint_refresh(ui.painter(), pos2(rr.min.x + 15.0, rr.center().y), 12.0, TEXT_SECONDARY);
-            ui.painter().text(pos2(rr.min.x + 28.0, rr.center().y), Align2::LEFT_CENTER, "Refresh", medium_font(12.0), TEXT_PRIMARY);
+            ui.painter().rect_filled(rr, CornerRadius::same(8), if rresp.hovered() { BG_HOVER() } else { BG_CARD() });
+            ui.painter().rect_stroke(rr, CornerRadius::same(8), Stroke::new(1.0, if rresp.hovered() { BORDER_STRONG() } else { BORDER_SUBTLE() }), StrokeKind::Inside);
+            paint_refresh(ui.painter(), pos2(rr.min.x + 15.0, rr.center().y), 12.0, TEXT_SECONDARY());
+            ui.painter().text(pos2(rr.min.x + 28.0, rr.center().y), Align2::LEFT_CENTER, "Refresh", medium_font(12.0), TEXT_PRIMARY());
             if rresp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
@@ -604,8 +604,8 @@ pub fn show_vault_section(
 
     let Some(data) = vault else {
         egui::Frame::NONE
-            .fill(BG_CARD)
-            .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+            .fill(BG_CARD())
+            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(24))
             .show(ui, |ui| {
@@ -613,7 +613,7 @@ pub fn show_vault_section(
                 ui.label(
                     egui::RichText::new("Connect to a workspace server to view your encrypted Personal Vault.")
                         .font(regular_font(12.5))
-                        .color(TEXT_MUTED),
+                        .color(TEXT_MUTED()),
                 );
             });
         return action;
@@ -643,23 +643,23 @@ pub fn show_vault_section(
             if selected {
                 with_alpha(accent, 22)
             } else if resp.hovered() {
-                BG_ELEVATED
+                BG_ELEVATED()
             } else {
-                BG_CARD
+                BG_CARD()
             },
         );
         ui.painter().rect_stroke(
             cr,
             CornerRadius::same(11),
-            Stroke::new(1.0, if selected { with_alpha(accent, 110) } else if resp.hovered() { BORDER_STRONG } else { BORDER_HAIRLINE }),
+            Stroke::new(1.0, if selected { with_alpha(accent, 110) } else if resp.hovered() { BORDER_STRONG() } else { BORDER_HAIRLINE() }),
             StrokeKind::Inside,
         );
         let ir = Rect::from_center_size(pos2(cr.min.x + 28.0, cr.center().y), vec2(32.0, 32.0));
         ui.painter().rect_filled(ir, CornerRadius::same(8), with_alpha(accent, 28));
         paint_category_icon(ui.painter(), *cat_enum, ir.center(), 15.0, accent);
 
-        ui.painter().text(pos2(ir.max.x + 12.0, cr.center().y - 9.0), Align2::LEFT_CENTER, cnt.to_string(), bold_font(16.0), TEXT_PRIMARY);
-        ui.painter().text(pos2(ir.max.x + 12.0, cr.center().y + 10.0), Align2::LEFT_CENTER, *title, regular_font(11.0), TEXT_MUTED);
+        ui.painter().text(pos2(ir.max.x + 12.0, cr.center().y - 9.0), Align2::LEFT_CENTER, cnt.to_string(), bold_font(16.0), TEXT_PRIMARY());
+        ui.painter().text(pos2(ir.max.x + 12.0, cr.center().y + 10.0), Align2::LEFT_CENTER, *title, regular_font(11.0), TEXT_MUTED());
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -672,16 +672,16 @@ pub fn show_vault_section(
 
     // Blind Agent Autofill Controls card
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(18))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (sr, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                paint_shield_check(ui.painter(), sr.center(), 16.0, ACCENT_GREEN);
-                ui.label(egui::RichText::new("Blind Agent Autofill Controls").font(bold_font(14.0)).color(TEXT_PRIMARY));
+                paint_shield_check(ui.painter(), sr.center(), 16.0, ACCENT_GREEN());
+                ui.label(egui::RichText::new("Blind Agent Autofill Controls").font(bold_font(14.0)).color(TEXT_PRIMARY()));
             });
             ui.add_space(12.0);
 
@@ -738,10 +738,10 @@ pub fn show_vault_section(
                     egui::Button::new(
                         egui::RichText::new(lbl)
                             .font(if active { medium_font(11.5) } else { regular_font(11.5) })
-                            .color(if active { ACCENT_WHITE_BTN_TEXT } else { TEXT_SECONDARY }),
+                            .color(if active { ACCENT_WHITE_BTN_TEXT() } else { TEXT_SECONDARY() }),
                     )
-                    .fill(if active { ACCENT_WHITE_BTN } else { BG_CARD })
-                    .stroke(Stroke::new(1.0, if active { Color32::TRANSPARENT } else { BORDER_SUBTLE }))
+                    .fill(if active { ACCENT_WHITE_BTN() } else { BG_CARD() })
+                    .stroke(Stroke::new(1.0, if active { Color32::TRANSPARENT } else { BORDER_SUBTLE() }))
                     .corner_radius(CornerRadius::same(8))
                     .min_size(vec2(64.0, 30.0)),
                 )
@@ -753,26 +753,26 @@ pub fn show_vault_section(
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             egui::Frame::NONE
-                .fill(BG_INPUT)
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                .fill(BG_INPUT())
+                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::symmetric(9, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         let (sr, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                        paint_search(ui.painter(), sr.center(), 12.0, TEXT_MUTED);
+                        paint_search(ui.painter(), sr.center(), 12.0, TEXT_MUTED());
                         ui.add(
                             egui::TextEdit::singleline(&mut state.search_query)
                                 .frame(false)
                                 .font(regular_font(12.0))
-                                .text_color(TEXT_PRIMARY)
-                                .hint_text(egui::RichText::new("Search label, email, or site…").color(TEXT_FAINT))
+                                .text_color(TEXT_PRIMARY())
+                                .hint_text(egui::RichText::new("Search label, email, or site…").color(TEXT_FAINT()))
                                 .desired_width(196.0),
                         );
                         if !state.search_query.is_empty() {
                             let (cr, cresp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::click());
-                            paint_close(ui.painter(), cr.center(), 10.0, if cresp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED });
+                            paint_close(ui.painter(), cr.center(), 10.0, if cresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
                             if cresp.clicked() {
                                 state.search_query.clear();
                             }
@@ -803,8 +803,8 @@ pub fn show_vault_section(
         .collect();
 
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(if filtered.is_empty() { 30 } else { 6 }))
         .show(ui, |ui| {
@@ -812,8 +812,8 @@ pub fn show_vault_section(
             if filtered.is_empty() {
                 ui.vertical_centered(|ui| {
                     let (ir, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
-                    ui.painter().rect_filled(ir, CornerRadius::same(14), with_alpha(ACCENT_BLUE, 24));
-                    ui.painter().rect_stroke(ir, CornerRadius::same(14), Stroke::new(1.0, with_alpha(ACCENT_BLUE, 64)), StrokeKind::Inside);
+                    ui.painter().rect_filled(ir, CornerRadius::same(14), with_alpha(ACCENT_BLUE(), 24));
+                    ui.painter().rect_stroke(ir, CornerRadius::same(14), Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 64)), StrokeKind::Inside);
                     paint_lock(ui.painter(), ir.center(), 22.0, Color32::from_rgb(0x93, 0xB4, 0xFF));
                     ui.add_space(12.0);
                     ui.label(
@@ -823,7 +823,7 @@ pub fn show_vault_section(
                             "No matching vault entries"
                         })
                         .font(bold_font(15.5))
-                        .color(TEXT_PRIMARY),
+                        .color(TEXT_PRIMARY()),
                     );
                     ui.add_space(4.0);
                     ui.label(
@@ -833,7 +833,7 @@ pub fn show_vault_section(
                             "Try clearing your search or switching category filters."
                         })
                         .font(regular_font(12.0))
-                        .color(TEXT_MUTED),
+                        .color(TEXT_MUTED()),
                     );
                     if data.items.is_empty() {
                         ui.add_space(16.0);
@@ -842,8 +842,8 @@ pub fn show_vault_section(
                             ui.add_space(offset);
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new("+ Add login").font(medium_font(12.0)).color(ACCENT_WHITE_BTN_TEXT))
-                                        .fill(ACCENT_WHITE_BTN)
+                                    egui::Button::new(egui::RichText::new("+ Add login").font(medium_font(12.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                                        .fill(ACCENT_WHITE_BTN())
                                         .corner_radius(CornerRadius::same(8))
                                         .min_size(vec2(106.0, 32.0)),
                                 )
@@ -853,9 +853,9 @@ pub fn show_vault_section(
                             }
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new("+ Add card").font(medium_font(12.0)).color(TEXT_PRIMARY))
-                                        .fill(BG_ELEVATED)
-                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                    egui::Button::new(egui::RichText::new("+ Add card").font(medium_font(12.0)).color(TEXT_PRIMARY()))
+                                        .fill(BG_ELEVATED())
+                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                         .corner_radius(CornerRadius::same(8))
                                         .min_size(vec2(106.0, 32.0)),
                                 )
@@ -865,9 +865,9 @@ pub fn show_vault_section(
                             }
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new("+ Add identity").font(medium_font(12.0)).color(TEXT_PRIMARY))
-                                        .fill(BG_ELEVATED)
-                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                    egui::Button::new(egui::RichText::new("+ Add identity").font(medium_font(12.0)).color(TEXT_PRIMARY()))
+                                        .fill(BG_ELEVATED())
+                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                         .corner_radius(CornerRadius::same(8))
                                         .min_size(vec2(116.0, 32.0)),
                                 )
@@ -882,7 +882,7 @@ pub fn show_vault_section(
                 for (idx, item) in filtered.iter().enumerate() {
                     if idx > 0 {
                         let (dr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                        ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE);
+                        ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE());
                     }
                     render_vault_item_row(ui, item, state, app_logos, &mut action);
                 }
@@ -909,8 +909,8 @@ fn policy_switch_row(
         ui.vertical(|ui| {
             ui.set_max_width(text_w);
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(egui::RichText::new(title).font(medium_font(12.5)).color(TEXT_PRIMARY));
-            ui.label(egui::RichText::new(desc).font(regular_font(11.0)).color(TEXT_MUTED));
+            ui.label(egui::RichText::new(title).font(medium_font(12.5)).color(TEXT_PRIMARY()));
+            ui.label(egui::RichText::new(desc).font(regular_font(11.0)).color(TEXT_MUTED()));
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             paint_toggle_switch(ui, value, id_salt);
@@ -922,7 +922,7 @@ fn policy_switch_row(
 fn policy_divider(ui: &mut egui::Ui) {
     ui.add_space(10.0);
     let (dr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE);
+    ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE());
     ui.add_space(10.0);
 }
 
@@ -938,7 +938,7 @@ fn render_vault_item_row(
     let (rr, _) = ui.allocate_exact_size(vec2(full_w, 60.0), Sense::empty());
     let hovered = ui.rect_contains_pointer(rr);
     if hovered {
-        ui.painter().rect_filled(rr, CornerRadius::same(9), with_alpha(Color32::WHITE, 6));
+        ui.painter().rect_filled(rr, CornerRadius::same(9), crate::theme::hover_tint());
     }
 
     // Icon or real site favicon
@@ -966,13 +966,13 @@ fn render_vault_item_row(
     if row_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    ui.painter().text(pos2(text_area.min.x, rr.center().y - 9.0), Align2::LEFT_CENTER, &item.label, bold_font(13.0), TEXT_PRIMARY);
+    ui.painter().text(pos2(text_area.min.x, rr.center().y - 9.0), Align2::LEFT_CENTER, &item.label, bold_font(13.0), TEXT_PRIMARY());
     let summary = if item.summary.trim().is_empty() {
         cat.label().to_string()
     } else {
         item.summary.clone()
     };
-    ui.painter().text(pos2(text_area.min.x, rr.center().y + 10.0), Align2::LEFT_CENTER, summary, regular_font(11.5), TEXT_MUTED);
+    ui.painter().text(pos2(text_area.min.x, rr.center().y + 10.0), Align2::LEFT_CENTER, summary, regular_font(11.5), TEXT_MUTED());
     if row_resp.clicked() {
         state.editor.open_edit(item);
     }
@@ -980,16 +980,16 @@ fn render_vault_item_row(
     // Category pill badge
     let badge_w = if cat == VaultCategory::Note { 82.0 } else { 58.0 };
     let badge_r = Rect::from_min_size(pos2(rr.max.x - 110.0 - badge_w, rr.center().y - 10.0), vec2(badge_w, 20.0));
-    ui.painter().rect_filled(badge_r, CornerRadius::same(8), BG_ELEVATED);
-    ui.painter().rect_stroke(badge_r, CornerRadius::same(8), Stroke::new(1.0, BORDER_HAIRLINE), StrokeKind::Inside);
-    ui.painter().text(badge_r.center(), Align2::CENTER_CENTER, cat.label(), medium_font(10.0), TEXT_SECONDARY);
+    ui.painter().rect_filled(badge_r, CornerRadius::same(8), BG_ELEVATED());
+    ui.painter().rect_stroke(badge_r, CornerRadius::same(8), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
+    ui.painter().text(badge_r.center(), Align2::CENTER_CENTER, cat.label(), medium_font(10.0), TEXT_SECONDARY());
 
     // Edit button
     let edit_r = Rect::from_min_size(pos2(rr.max.x - 94.0, rr.center().y - 14.0), vec2(50.0, 28.0));
     let eresp = ui.interact(edit_r, Id::new(("vault_row_edit", &item.id)), Sense::click());
-    ui.painter().rect_filled(edit_r, CornerRadius::same(7), if eresp.hovered() { BG_HOVER } else { BG_ELEVATED });
-    ui.painter().rect_stroke(edit_r, CornerRadius::same(7), Stroke::new(1.0, BORDER_SUBTLE), StrokeKind::Inside);
-    ui.painter().text(edit_r.center(), Align2::CENTER_CENTER, "Edit", medium_font(11.0), TEXT_PRIMARY);
+    ui.painter().rect_filled(edit_r, CornerRadius::same(7), if eresp.hovered() { BG_HOVER() } else { BG_ELEVATED() });
+    ui.painter().rect_stroke(edit_r, CornerRadius::same(7), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+    ui.painter().text(edit_r.center(), Align2::CENTER_CENTER, "Edit", medium_font(11.0), TEXT_PRIMARY());
     if eresp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -1000,9 +1000,9 @@ fn render_vault_item_row(
     // Delete icon button
     let del_r = Rect::from_min_size(pos2(rr.max.x - 38.0, rr.center().y - 14.0), vec2(28.0, 28.0));
     let dresp = ui.interact(del_r, Id::new(("vault_row_del", &item.id)), Sense::click()).on_hover_text("Delete item");
-    ui.painter().rect_filled(del_r, CornerRadius::same(7), if dresp.hovered() { with_alpha(ACCENT_RED, 34) } else { BG_ELEVATED });
-    ui.painter().rect_stroke(del_r, CornerRadius::same(7), Stroke::new(1.0, if dresp.hovered() { with_alpha(ACCENT_RED, 110) } else { BORDER_SUBTLE }), StrokeKind::Inside);
-    paint_trash(ui.painter(), del_r.center(), 12.5, if dresp.hovered() { ACCENT_RED } else { TEXT_MUTED });
+    ui.painter().rect_filled(del_r, CornerRadius::same(7), if dresp.hovered() { with_alpha(ACCENT_RED(), 34) } else { BG_ELEVATED() });
+    ui.painter().rect_stroke(del_r, CornerRadius::same(7), Stroke::new(1.0, if dresp.hovered() { with_alpha(ACCENT_RED(), 110) } else { BORDER_SUBTLE() }), StrokeKind::Inside);
+    paint_trash(ui.painter(), del_r.center(), 12.5, if dresp.hovered() { ACCENT_RED() } else { TEXT_MUTED() });
     if dresp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -1036,15 +1036,15 @@ fn show_vault_editor_modal(
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .frame(
             egui::Frame::NONE
-                .fill(BG_CARD)
-                .stroke(Stroke::new(1.0, BORDER_STRONG))
+                .fill(BG_CARD())
+                .stroke(Stroke::new(1.0, BORDER_STRONG()))
                 .corner_radius(CornerRadius::same(14))
                 .inner_margin(Margin::same(0))
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 18],
                     blur: 42,
                     spread: 0,
-                    color: Color32::from_black_alpha(210),
+                    color: crate::theme::popover_shadow().color,
                 }),
         )
         .show(ctx, |ui| {
@@ -1054,7 +1054,7 @@ fn show_vault_editor_modal(
             let (hr, _) = ui.allocate_exact_size(vec2(modal_w, 60.0), Sense::hover());
             ui.painter().line_segment(
                 [pos2(hr.min.x, hr.max.y), pos2(hr.max.x, hr.max.y)],
-                Stroke::new(1.0, BORDER_HAIRLINE),
+                Stroke::new(1.0, BORDER_HAIRLINE()),
             );
             let mut h_ui = ui.new_child(egui::UiBuilder::new().max_rect(hr.shrink2(vec2(22.0, 12.0))));
             h_ui.horizontal_centered(|ui| {
@@ -1069,14 +1069,14 @@ fn show_vault_editor_modal(
                 } else {
                     "Add to Personal Vault".to_string()
                 };
-                ui.label(egui::RichText::new(title).font(bold_font(16.0)).color(TEXT_PRIMARY));
+                ui.label(egui::RichText::new(title).font(bold_font(16.0)).color(TEXT_PRIMARY()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (cr, cresp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
                     if cresp.hovered() {
-                        ui.painter().rect_filled(cr, CornerRadius::same(7), BG_HOVER);
+                        ui.painter().rect_filled(cr, CornerRadius::same(7), BG_HOVER());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    paint_close(ui.painter(), cr.center(), 12.0, TEXT_MUTED);
+                    paint_close(ui.painter(), cr.center(), 12.0, TEXT_MUTED());
                     if cresp.clicked() && !state.editor.saving {
                         state.editor.open = false;
                     }
@@ -1096,13 +1096,13 @@ fn show_vault_editor_modal(
 
                             if let Some(err) = state.editor.form_error.clone() {
                                 egui::Frame::NONE
-                                    .fill(with_alpha(ACCENT_RED, 22))
-                                    .stroke(Stroke::new(1.0, with_alpha(ACCENT_RED, 80)))
+                                    .fill(with_alpha(ACCENT_RED(), 22))
+                                    .stroke(Stroke::new(1.0, with_alpha(ACCENT_RED(), 80)))
                                     .corner_radius(CornerRadius::same(8))
                                     .inner_margin(Margin::symmetric(12, 8))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
-                                        ui.label(egui::RichText::new(err).font(regular_font(12.0)).color(ACCENT_RED));
+                                        ui.label(egui::RichText::new(err).font(regular_font(12.0)).color(ACCENT_RED()));
                                     });
                                 ui.add_space(12.0);
                             }
@@ -1110,8 +1110,8 @@ fn show_vault_editor_modal(
                             // Category picker (create) or badge + reveal/mask controls (edit)
                             if !is_editing {
                                 egui::Frame::NONE
-                                    .fill(BG_INPUT)
-                                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                                    .fill(BG_INPUT())
+                                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                                     .corner_radius(CornerRadius::same(9))
                                     .inner_margin(Margin::same(3))
                                     .show(ui, |ui| {
@@ -1130,10 +1130,10 @@ fn show_vault_editor_modal(
                                                         egui::Button::new(
                                                             egui::RichText::new(cat.label())
                                                                 .font(if active { medium_font(11.5) } else { regular_font(11.5) })
-                                                                .color(if active { TEXT_PRIMARY } else { TEXT_MUTED }),
+                                                                .color(if active { TEXT_PRIMARY() } else { TEXT_MUTED() }),
                                                         )
-                                                        .fill(if active { BG_ELEVATED } else { Color32::TRANSPARENT })
-                                                        .stroke(if active { Stroke::new(1.0, BORDER_SUBTLE) } else { Stroke::NONE })
+                                                        .fill(if active { BG_ELEVATED() } else { Color32::TRANSPARENT })
+                                                        .stroke(if active { Stroke::new(1.0, BORDER_SUBTLE()) } else { Stroke::NONE })
                                                         .corner_radius(CornerRadius::same(7))
                                                         .min_size(vec2(seg_w, 28.0)),
                                                     )
@@ -1159,10 +1159,10 @@ fn show_vault_editor_modal(
                                                             "Reveal saved values"
                                                         })
                                                         .font(medium_font(11.5))
-                                                        .color(TEXT_PRIMARY),
+                                                        .color(TEXT_PRIMARY()),
                                                     )
-                                                    .fill(BG_ELEVATED)
-                                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                                    .fill(BG_ELEVATED())
+                                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                                     .corner_radius(CornerRadius::same(7))
                                                     .min_size(vec2(138.0, 28.0)),
                                                 )
@@ -1181,10 +1181,10 @@ fn show_vault_editor_modal(
                                                         "Show secrets"
                                                     })
                                                     .font(medium_font(11.5))
-                                                    .color(TEXT_SECONDARY),
+                                                    .color(TEXT_SECONDARY()),
                                                 )
-                                                .fill(BG_ELEVATED)
-                                                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                                .fill(BG_ELEVATED())
+                                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                                 .corner_radius(CornerRadius::same(7))
                                                 .min_size(vec2(108.0, 28.0)),
                                             )
@@ -1405,17 +1405,17 @@ fn show_vault_editor_modal(
                             // Custom fields builder
                             ui.add_space(16.0);
                             let (div_r, _) = ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
-                            ui.painter().rect_filled(div_r, CornerRadius::ZERO, BORDER_HAIRLINE);
+                            ui.painter().rect_filled(div_r, CornerRadius::ZERO, BORDER_HAIRLINE());
                             ui.add_space(10.0);
 
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("Custom fields").font(medium_font(12.0)).color(TEXT_SECONDARY));
+                                ui.label(egui::RichText::new("Custom fields").font(medium_font(12.0)).color(TEXT_SECONDARY()));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if ui
                                         .add(
-                                            egui::Button::new(egui::RichText::new("+ Add field").font(medium_font(11.0)).color(TEXT_PRIMARY))
-                                                .fill(BG_ELEVATED)
-                                                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                            egui::Button::new(egui::RichText::new("+ Add field").font(medium_font(11.0)).color(TEXT_PRIMARY()))
+                                                .fill(BG_ELEVATED())
+                                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                                 .corner_radius(CornerRadius::same(7)),
                                         )
                                         .clicked()
@@ -1435,8 +1435,8 @@ fn show_vault_editor_modal(
                             for (i, cf) in state.editor.custom_fields.iter_mut().enumerate() {
                                 ui.add_space(8.0);
                                 egui::Frame::NONE
-                                    .fill(BG_INPUT)
-                                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                                    .fill(BG_INPUT())
+                                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                                     .corner_radius(CornerRadius::same(10))
                                     .inner_margin(Margin::same(12))
                                     .show(ui, |ui| {
@@ -1456,8 +1456,8 @@ fn show_vault_editor_modal(
                                                 half,
                                             );
                                             let (dr, dresp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-                                            ui.painter().rect_filled(dr, CornerRadius::same(6), if dresp.hovered() { with_alpha(ACCENT_RED, 34) } else { BG_ELEVATED });
-                                            paint_trash(ui.painter(), dr.center(), 12.0, if dresp.hovered() { ACCENT_RED } else { TEXT_MUTED });
+                                            ui.painter().rect_filled(dr, CornerRadius::same(6), if dresp.hovered() { with_alpha(ACCENT_RED(), 34) } else { BG_ELEVATED() });
+                                            paint_trash(ui.painter(), dr.center(), 12.0, if dresp.hovered() { ACCENT_RED() } else { TEXT_MUTED() });
                                             if dresp.clicked() {
                                                 remove_idx = Some(i);
                                             }
@@ -1468,7 +1468,7 @@ fn show_vault_editor_modal(
                                             ui.label(
                                                 egui::RichText::new("Treat as secret (blind-fill & redact)")
                                                     .font(regular_font(11.0))
-                                                    .color(TEXT_MUTED),
+                                                    .color(TEXT_MUTED()),
                                             );
                                         });
                                     });
@@ -1484,18 +1484,18 @@ fn show_vault_editor_modal(
             ui.painter().rect_filled(
                 fr,
                 CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 },
-                BG_INPUT,
+                BG_INPUT(),
             );
             ui.painter().line_segment(
                 [pos2(fr.min.x, fr.min.y), pos2(fr.max.x, fr.min.y)],
-                Stroke::new(1.0, BORDER_HAIRLINE),
+                Stroke::new(1.0, BORDER_HAIRLINE()),
             );
             let mut f_ui = ui.new_child(egui::UiBuilder::new().max_rect(fr.shrink2(vec2(22.0, 12.0))));
             f_ui.horizontal_centered(|ui| {
                 if ui
                     .add_enabled(
                         !state.editor.saving,
-                        egui::Button::new(egui::RichText::new("Cancel").font(medium_font(12.0)).color(TEXT_SECONDARY))
+                        egui::Button::new(egui::RichText::new("Cancel").font(medium_font(12.0)).color(TEXT_SECONDARY()))
                             .fill(Color32::TRANSPARENT)
                             .min_size(vec2(72.0, 32.0)),
                     )
@@ -1510,9 +1510,9 @@ fn show_vault_editor_modal(
                             egui::Button::new(
                                 egui::RichText::new(if state.editor.saving { "Saving…" } else { "Save to Vault" })
                                     .font(medium_font(12.0))
-                                    .color(ACCENT_WHITE_BTN_TEXT),
+                                    .color(ACCENT_WHITE_BTN_TEXT()),
                             )
-                            .fill(ACCENT_WHITE_BTN)
+                            .fill(ACCENT_WHITE_BTN())
                             .corner_radius(CornerRadius::same(8))
                             .min_size(vec2(128.0, 34.0)),
                         )
@@ -1550,12 +1550,12 @@ fn secret_input_row(ui: &mut egui::Ui, buf: &mut String, hint: &str, show_secret
         let w = ui.available_width() - 40.0;
         styled_text_input(ui, buf, hint, !*show_secrets, w);
         let (er, eresp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-        ui.painter().rect_filled(er, CornerRadius::same(8), if eresp.hovered() { BG_HOVER } else { BG_ELEVATED });
-        ui.painter().rect_stroke(er, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE), StrokeKind::Inside);
+        ui.painter().rect_filled(er, CornerRadius::same(8), if eresp.hovered() { BG_HOVER() } else { BG_ELEVATED() });
+        ui.painter().rect_stroke(er, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
         if *show_secrets {
-            paint_eye_off(ui.painter(), er.center(), 15.0, TEXT_SECONDARY);
+            paint_eye_off(ui.painter(), er.center(), 15.0, TEXT_SECONDARY());
         } else {
-            paint_eye(ui.painter(), er.center(), 15.0, TEXT_SECONDARY);
+            paint_eye(ui.painter(), er.center(), 15.0, TEXT_SECONDARY());
         }
         if eresp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1687,20 +1687,20 @@ fn show_vault_delete_modal(
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .frame(
             egui::Frame::NONE
-                .fill(BG_CARD)
-                .stroke(Stroke::new(1.0, BORDER_STRONG))
+                .fill(BG_CARD())
+                .stroke(Stroke::new(1.0, BORDER_STRONG()))
                 .corner_radius(CornerRadius::same(14))
                 .inner_margin(Margin::same(22))
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 14],
                     blur: 36,
                     spread: 0,
-                    color: Color32::from_black_alpha(200),
+                    color: crate::theme::popover_shadow().color,
                 }),
         )
         .show(ctx, |ui| {
             ui.set_width(390.0);
-            ui.label(egui::RichText::new("Delete Vault Item").font(bold_font(15.5)).color(TEXT_PRIMARY));
+            ui.label(egui::RichText::new("Delete Vault Item").font(bold_font(15.5)).color(TEXT_PRIMARY()));
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new(format!(
@@ -1708,7 +1708,7 @@ fn show_vault_delete_modal(
                     target.label
                 ))
                 .font(regular_font(12.5))
-                .color(TEXT_SECONDARY),
+                .color(TEXT_SECONDARY()),
             );
             ui.add_space(18.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1720,7 +1720,7 @@ fn show_vault_delete_modal(
                                 .font(medium_font(12.0))
                                 .color(Color32::WHITE),
                         )
-                        .fill(ACCENT_RED)
+                        .fill(ACCENT_RED())
                         .corner_radius(CornerRadius::same(8))
                         .min_size(vec2(88.0, 32.0)),
                     )
@@ -1732,8 +1732,8 @@ fn show_vault_delete_modal(
                 if ui
                     .add_enabled(
                         !state.deleting_busy,
-                        egui::Button::new(egui::RichText::new("Cancel").font(medium_font(12.0)).color(TEXT_SECONDARY))
-                            .fill(BG_ELEVATED)
+                        egui::Button::new(egui::RichText::new("Cancel").font(medium_font(12.0)).color(TEXT_SECONDARY()))
+                            .fill(BG_ELEVATED())
                             .corner_radius(CornerRadius::same(8))
                             .min_size(vec2(76.0, 32.0)),
                     )

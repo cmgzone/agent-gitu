@@ -7,6 +7,7 @@ mod storage;
 mod system;
 mod theme;
 mod ui;
+mod voice_audio;
 
 use app::PikpamApp;
 use eframe::egui;

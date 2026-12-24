@@ -1,7 +1,7 @@
 use crate::models::{
     ChiefDecisionItem, ChiefSettingsResponse, CodingPermissions, ConnectedAppsResponse,
     CoworkLearningResponse, CustomConnectionProfile, FileListing, HostDesktopSettingsResponse,
-    InboxMessage, InboxStateResponse, InboxWorkspaceResponse, LocalLinkPairCodeResponse,
+    LocalLinkPairCodeResponse,
     LocalLinkStatusResponse, McpResponse, ModelsCatalogResponse, PendingSkillItem,
     PersonalVaultListResponse, PikpamAccountState, Project, Run, SkillItem, TeamProfileData,
     Teammate, UsageSummaryResponse,
@@ -16,8 +16,8 @@ use crate::theme::{
 use crate::ui::app_logos::AppLogoCache;
 use crate::ui::connections::{show_connections_section, ConnectionsAction, ConnectionsViewState};
 use crate::ui::icons::{
-    paint_check, paint_cpu, paint_external_link, paint_memory, paint_refresh, paint_sparkle,
-    paint_storage,
+    paint_check, paint_close, paint_code_brackets, paint_cpu, paint_external_link, paint_globe,
+    paint_memory, paint_refresh, paint_search, paint_sparkle, paint_storage,
 };
 use crate::ui::mascots::paint_agent_avatar;
 use crate::ui::onboarding::LANGUAGES;
@@ -43,6 +43,10 @@ pub struct SecondaryViewState {
     pub inbox_new_room_open: bool,
     pub inbox_new_room_title: String,
     pub inbox_workspace_open: bool,
+    pub inbox_ui: crate::ui::inbox::InboxUiState,
+
+    pub agents_search: String,
+    pub agents_section: String, // "" | "all" | "agents" | "skills" | "apps"
 
     pub selected_project: Option<String>,
     pub current_file_path: String,
@@ -86,7 +90,7 @@ pub struct SecondaryAction {
 
     pub select_inbox_room: Option<String>,
     pub send_inbox_msg: Option<(String, String)>,
-    pub create_inbox_room: Option<(String, String)>, // (title, kind)
+    pub create_inbox_room: Option<(String, String, Vec<String>)>, // (title, kind, agent_ids)
     pub summarize_inbox_room: Option<String>,
     pub load_inbox_workspace: Option<String>,
 
@@ -98,8 +102,11 @@ pub struct SecondaryAction {
     pub claim_free_cloud: bool,
     pub order_plan: Option<String>,
     pub connect_local: Option<(String, String)>,
+    pub download_local_server: bool,
     pub save_model: Option<(String, String)>,
     pub set_language: Option<String>,
+    pub set_theme: Option<String>,
+    pub open_setup_wizard: bool,
     pub sign_out: bool,
     pub open_onboarding: bool,
     pub refresh_data: bool,
@@ -133,7 +140,7 @@ pub struct SecondaryAction {
 // ---------------------------------------------------------------------------
 pub fn show_agents_view(
     ctx: &egui::Context,
-    _state: &mut SecondaryViewState,
+    state: &mut SecondaryViewState,
     agents: &[Teammate],
     skills: &[SkillItem],
     apps: Option<&ConnectedAppsResponse>,
@@ -141,415 +148,491 @@ pub fn show_agents_view(
     time: f64,
 ) -> SecondaryAction {
     let mut action = SecondaryAction::default();
+    let q = state.agents_search.trim().to_ascii_lowercase();
+    let sec = if state.agents_section.is_empty() {
+        "all".to_string()
+    } else {
+        state.agents_section.clone()
+    };
+
+    let filtered_agents: Vec<&Teammate> = agents
+        .iter()
+        .filter(|a| {
+            q.is_empty()
+                || a.name.to_ascii_lowercase().contains(&q)
+                || a.tagline.to_ascii_lowercase().contains(&q)
+                || a.skills.iter().any(|s| s.to_ascii_lowercase().contains(&q))
+        })
+        .collect();
+    let filtered_skills: Vec<&SkillItem> = skills
+        .iter()
+        .filter(|s| {
+            q.is_empty()
+                || s.name.to_ascii_lowercase().contains(&q)
+                || s.description.to_ascii_lowercase().contains(&q)
+                || s.scope.to_ascii_lowercase().contains(&q)
+        })
+        .collect();
+    let all_accounts_len = apps.map(|a| a.accounts.len()).unwrap_or(0);
+    let filtered_accounts: Vec<&crate::models::ConnectedAppAccount> = apps
+        .map(|a| {
+            a.accounts
+                .iter()
+                .filter(|acc| {
+                    if q.is_empty() {
+                        return true;
+                    }
+                    let svc_name = a
+                        .services
+                        .iter()
+                        .find(|s| s.slug.eq_ignore_ascii_case(&acc.toolkit))
+                        .map(|s| s.name.as_str())
+                        .unwrap_or(&acc.toolkit);
+                    svc_name.to_ascii_lowercase().contains(&q)
+                        || acc.toolkit.to_ascii_lowercase().contains(&q)
+                        || acc.address.as_deref().unwrap_or("").to_ascii_lowercase().contains(&q)
+                        || acc.label.as_deref().unwrap_or("").to_ascii_lowercase().contains(&q)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP).inner_margin(egui::Margin::same(24)))
+        .frame(egui::Frame::NONE.fill(BG_APP()).inner_margin(egui::Margin::symmetric(28, 22)))
         .show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Agents & Skills").font(bold_font(22.0)).color(TEXT_PRIMARY));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(egui::RichText::new("+ Create Agent").font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT))
-                                    .fill(ACCENT_WHITE_BTN)
-                                    .corner_radius(CornerRadius::same(8))
-                                    .min_size(vec2(118.0, 30.0)),
-                            )
-                            .clicked()
-                        {
-                            action.open_create_agent = true;
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(egui::RichText::new("Deploy 10 Specialists").font(medium_font(11.5)).color(TEXT_PRIMARY))
-                                    .fill(BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                                    .corner_radius(CornerRadius::same(8))
-                                    .min_size(vec2(148.0, 30.0)),
-                            )
-                            .clicked()
-                        {
-                            action.create_all_team = true;
-                        }
-                        if ui.button("Refresh").clicked() {
-                            action.refresh_data = true;
+            egui::ScrollArea::vertical()
+                .id_salt("agents_skills_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    // Header & Overview Bar
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(egui::RichText::new("Agents & Skills").font(bold_font(22.0)).color(TEXT_PRIMARY()));
+                            ui.label(
+                                egui::RichText::new("Manage your AI teammates, workspace skills, and connected apps.")
+                                    .font(regular_font(12.5))
+                                    .color(TEXT_MUTED()),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("+ Create Agent").font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                                        .fill(ACCENT_WHITE_BTN())
+                                        .corner_radius(CornerRadius::same(8))
+                                        .min_size(vec2(120.0, 32.0)),
+                                )
+                                .clicked()
+                            {
+                                action.open_create_agent = true;
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("Deploy 10 Specialists").font(medium_font(11.5)).color(TEXT_PRIMARY()))
+                                        .fill(BG_ELEVATED())
+                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .min_size(vec2(150.0, 32.0)),
+                                )
+                                .clicked()
+                            {
+                                action.create_all_team = true;
+                            }
+                            let (rr, rresp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+                            ui.painter().rect_filled(rr, CornerRadius::same(8), if rresp.hovered() { BG_ELEVATED() } else { BG_CARD() });
+                            ui.painter().rect_stroke(rr, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+                            paint_refresh(ui.painter(), rr.center(), 13.0, if rresp.hovered() { TEXT_PRIMARY() } else { TEXT_SECONDARY() });
+                            if rresp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if rresp.on_hover_text("Refresh agents, skills, and apps").clicked() {
+                                action.refresh_data = true;
+                            }
+                        });
+                    });
+
+                    ui.add_space(16.0);
+
+                    // Search & Section Filter Strip
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let search_w = (ui.available_width() * 0.34).clamp(210.0, 320.0);
+                        egui::Frame::NONE
+                            .fill(BG_INPUT())
+                            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(search_w);
+                                ui.horizontal(|ui| {
+                                    let (sr, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                    paint_search(ui.painter(), sr.center(), 11.5, TEXT_FAINT());
+                                    let cw = if state.agents_search.is_empty() { 0.0 } else { 18.0 };
+                                    ui.add(
+                                        TextEdit::singleline(&mut state.agents_search)
+                                            .hint_text(egui::RichText::new("Search teammates, skills, or apps…").color(TEXT_FAINT()))
+                                            .font(regular_font(12.0))
+                                            .frame(false)
+                                            .desired_width((search_w - cw - 24.0).max(80.0)),
+                                    );
+                                    if !state.agents_search.is_empty() {
+                                        let (xr, xresp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+                                        if xresp.hovered() {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        paint_close(ui.painter(), xr.center(), 8.0, TEXT_MUTED());
+                                        if xresp.clicked() {
+                                            state.agents_search.clear();
+                                        }
+                                    }
+                                });
+                            });
+
+                        let tabs = [
+                            ("all", "All".to_string()),
+                            ("agents", format!("Teammates ({})", agents.len())),
+                            ("skills", format!("Skills ({})", skills.len())),
+                            ("apps", format!("Apps ({all_accounts_len})")),
+                        ];
+                        for (tid, tlbl) in tabs {
+                            let sel = sec == tid;
+                            let tw = (tlbl.len() as f32 * 6.5 + 22.0).max(54.0);
+                            let (pr, presp) = ui.allocate_exact_size(vec2(tw, 30.0), Sense::click());
+                            if sel {
+                                ui.painter().rect_filled(pr, CornerRadius::same(15), BG_ELEVATED());
+                                ui.painter().rect_stroke(pr, CornerRadius::same(15), Stroke::new(1.0, BORDER_STRONG()), StrokeKind::Inside);
+                            } else if presp.hovered() {
+                                ui.painter().rect_filled(pr, CornerRadius::same(15), BG_HOVER());
+                            } else {
+                                ui.painter().rect_filled(pr, CornerRadius::same(15), BG_CARD());
+                                ui.painter().rect_stroke(pr, CornerRadius::same(15), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
+                            }
+                            ui.painter().text(
+                                pr.center(),
+                                Align2::CENTER_CENTER,
+                                tlbl,
+                                if sel { medium_font(11.5) } else { regular_font(11.5) },
+                                if sel { TEXT_PRIMARY() } else { TEXT_MUTED() },
+                            );
+                            if presp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if presp.clicked() {
+                                state.agents_section = tid.to_string();
+                            }
                         }
                     });
-                });
-                ui.add_space(16.0);
 
-                ui.label(egui::RichText::new("Your AI Teammates").font(bold_font(14.0)).color(TEXT_SECONDARY));
-                ui.add_space(8.0);
-                if agents.is_empty() {
-                    empty_card(ui, "No teammates loaded yet. Connect to a server or click + Create Agent.");
-                } else {
-                    let avail = ui.available_width();
-                    let gap = 12.0;
-                    let cols = if avail >= 960.0 { 4 } else if avail >= 660.0 { 3 } else if avail >= 440.0 { 2 } else { 1 };
-                    let card_w = ((avail - gap * (cols - 1) as f32) / cols as f32).max(200.0);
-                    let card_h = 136.0;
-                    for row in agents.chunks(cols) {
-                        let (row_rect, _) = ui.allocate_exact_size(vec2(avail, card_h), Sense::empty());
-                        for (ri, ag) in row.iter().enumerate() {
-                            let cr = Rect::from_min_size(
-                                pos2(row_rect.min.x + ri as f32 * (card_w + gap), row_rect.min.y),
-                                vec2(card_w, card_h),
-                            );
-                            let hovered = ui.rect_contains_pointer(cr);
-                            ui.painter().rect_filled(cr, CornerRadius::same(12), BG_CARD);
-                            ui.painter().rect_stroke(
-                                cr,
-                                CornerRadius::same(12),
-                                Stroke::new(1.0, if hovered { BORDER_STRONG } else { BORDER_HAIRLINE }),
-                                StrokeKind::Inside,
-                            );
-                            let inner = cr.shrink(14.0);
-                            let mut card_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-                            card_ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    let (ar, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
-                                    paint_agent_avatar(
-                                        ui.ctx(),
-                                        ui.painter(),
-                                        ar,
-                                        Some(ag),
-                                        AvatarExpression::Idle,
-                                        time,
-                                        ri as f64 * 0.6,
+                    let show_agents = sec == "all" || sec == "agents";
+                    let show_skills = sec == "all" || sec == "skills";
+                    let show_apps = sec == "all" || sec == "apps";
+
+                    // Section 1: AI Teammates
+                    if show_agents {
+                        ui.add_space(22.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Your AI Teammates").font(bold_font(14.5)).color(TEXT_PRIMARY()));
+                            ui.label(egui::RichText::new(format!("{}", filtered_agents.len())).font(mono_font(11.0)).color(TEXT_FAINT()));
+                        });
+                        ui.add_space(10.0);
+                        if filtered_agents.is_empty() {
+                            empty_card(ui, if agents.is_empty() { "No teammates loaded yet. Connect to a server or click + Create Agent." } else { "No teammates match your search." });
+                        } else {
+                            let avail = ui.available_width();
+                            let gap = 12.0;
+                            let cols = if avail >= 1040.0 { 4 } else if avail >= 700.0 { 3 } else if avail >= 460.0 { 2 } else { 1 };
+                            let card_w = ((avail - gap * (cols - 1) as f32) / cols as f32).max(200.0);
+                            let card_h = 142.0;
+                            for row in filtered_agents.chunks(cols) {
+                                let (row_rect, _) = ui.allocate_exact_size(vec2(avail, card_h), Sense::empty());
+                                for (ri, ag) in row.iter().enumerate() {
+                                    let cr = Rect::from_min_size(
+                                        pos2(row_rect.min.x + ri as f32 * (card_w + gap), row_rect.min.y),
+                                        vec2(card_w, card_h),
                                     );
-                                    ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                    let hovered = ui.rect_contains_pointer(cr);
+                                    ui.painter().rect_filled(cr, CornerRadius::same(12), if hovered { BG_ELEVATED() } else { BG_CARD() });
+                                    ui.painter().rect_stroke(
+                                        cr,
+                                        CornerRadius::same(12),
+                                        Stroke::new(1.0, if hovered { BORDER_STRONG() } else { BORDER_HAIRLINE() }),
+                                        StrokeKind::Inside,
+                                    );
+                                    let inner = cr.shrink(14.0);
+                                    let mut card_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                                    card_ui.vertical(|ui| {
                                         ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(&ag.name).font(bold_font(13.5)).color(TEXT_PRIMARY));
-                                            if ag.chief_of_staff {
-                                                paint_status_pill(ui, "Chief", ACCENT_AMBER);
-                                            }
+                                            let (ar, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());
+                                            paint_agent_avatar(
+                                                ui.ctx(),
+                                                ui.painter(),
+                                                ar,
+                                                Some(ag),
+                                                AvatarExpression::Idle,
+                                                time,
+                                                ri as f64 * 0.6,
+                                            );
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 2.0;
+                                                ui.horizontal(|ui| {
+                                                    ui.label(egui::RichText::new(&ag.name).font(bold_font(13.5)).color(TEXT_PRIMARY()));
+                                                    if ag.chief_of_staff {
+                                                        paint_status_pill(ui, "Chief", ACCENT_AMBER());
+                                                    }
+                                                });
+                                                if !ag.tagline.is_empty() {
+                                                    let max_t = ((inner.width() - 52.0) / 6.2).max(12.0) as usize;
+                                                    let clip: String = if ag.tagline.chars().count() > max_t {
+                                                        format!("{}…", ag.tagline.chars().take(max_t.saturating_sub(1)).collect::<String>())
+                                                    } else {
+                                                        ag.tagline.clone()
+                                                    };
+                                                    ui.label(egui::RichText::new(clip).font(regular_font(11.0)).color(TEXT_MUTED()));
+                                                }
+                                            });
                                         });
-                                        if !ag.tagline.is_empty() {
-                                            let max_t = ((inner.width() - 48.0) / 6.2).max(12.0) as usize;
-                                            let clip: String = if ag.tagline.chars().count() > max_t {
-                                                format!("{}…", ag.tagline.chars().take(max_t.saturating_sub(1)).collect::<String>())
-                                            } else {
-                                                ag.tagline.clone()
-                                            };
-                                            ui.label(egui::RichText::new(clip).font(regular_font(11.0)).color(TEXT_MUTED));
+                                        if !ag.skills.is_empty() {
+                                            ui.add_space(8.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                                                for sk in ag.skills.iter().take(2) {
+                                                    let label: String = sk.chars().take(18).collect();
+                                                    egui::Frame::NONE
+                                                        .fill(BG_INPUT())
+                                                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                                                        .corner_radius(CornerRadius::same(6))
+                                                        .inner_margin(egui::Margin::symmetric(6, 2))
+                                                        .show(ui, |ui| {
+                                                            ui.label(egui::RichText::new(label).font(mono_font(9.5)).color(TEXT_SECONDARY()));
+                                                        });
+                                                }
+                                                if ag.skills.len() > 2 {
+                                                    ui.label(egui::RichText::new(format!("+{}", ag.skills.len() - 2)).font(mono_font(9.5)).color(TEXT_FAINT()));
+                                                }
+                                            });
                                         }
                                     });
-                                });
-                                if !ag.skills.is_empty() {
-                                    ui.add_space(6.0);
-                                    let sline: String = ag.skills.iter().take(3).cloned().collect::<Vec<_>>().join(" · ");
-                                    let sclip: String = sline.chars().take(32).collect();
-                                    ui.label(egui::RichText::new(sclip).font(mono_font(10.0)).color(TEXT_FAINT));
+                                    let btn_h = 28.0;
+                                    let btn_gap = 8.0;
+                                    let bw = (inner.width() - btn_gap) * 0.5;
+                                    let btn_y = inner.max.y - btn_h;
+                                    let chat_r = Rect::from_min_size(pos2(inner.min.x, btn_y), vec2(bw, btn_h));
+                                    let edit_r = Rect::from_min_size(pos2(inner.min.x + bw + btn_gap, btn_y), vec2(bw, btn_h));
+                                    let mut chat_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(chat_r)
+                                            .layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
+                                    );
+                                    if chat_ui
+                                        .add(
+                                            egui::Button::new(egui::RichText::new("Chat").font(medium_font(11.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                                                .fill(ACCENT_WHITE_BTN())
+                                                .corner_radius(CornerRadius::same(7)),
+                                        )
+                                        .clicked()
+                                    {
+                                        action.open_agent_chat = Some(ag.id.clone());
+                                    }
+                                    let mut edit_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(edit_r)
+                                            .layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
+                                    );
+                                    if edit_ui
+                                        .add(
+                                            egui::Button::new(egui::RichText::new("Edit").font(medium_font(11.5)).color(TEXT_PRIMARY()))
+                                                .fill(BG_INPUT())
+                                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                                .corner_radius(CornerRadius::same(7)),
+                                        )
+                                        .clicked()
+                                    {
+                                        action.open_edit_agent = Some(ag.id.clone());
+                                    }
                                 }
-                            });
-                            // Bottom-pinned action buttons
-                            let btn_h = 28.0;
-                            let btn_gap = 8.0;
-                            let bw = (inner.width() - btn_gap) * 0.5;
-                            let btn_y = inner.max.y - btn_h;
-                            let chat_r = Rect::from_min_size(pos2(inner.min.x, btn_y), vec2(bw, btn_h));
-                            let edit_r = Rect::from_min_size(pos2(inner.min.x + bw + btn_gap, btn_y), vec2(bw, btn_h));
-                            let mut chat_ui = ui.new_child(
-                                egui::UiBuilder::new()
-                                    .max_rect(chat_r)
-                                    .layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
-                            );
-                            if chat_ui
-                                .add(
-                                    egui::Button::new(egui::RichText::new("Chat").font(medium_font(11.5)).color(ACCENT_WHITE_BTN_TEXT))
-                                        .fill(ACCENT_WHITE_BTN)
-                                        .corner_radius(CornerRadius::same(7)),
-                                )
-                                .clicked()
-                            {
-                                action.open_agent_chat = Some(ag.id.clone());
-                            }
-                            let mut edit_ui = ui.new_child(
-                                egui::UiBuilder::new()
-                                    .max_rect(edit_r)
-                                    .layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
-                            );
-                            if edit_ui
-                                .add(
-                                    egui::Button::new(egui::RichText::new("Edit").font(medium_font(11.5)).color(TEXT_PRIMARY))
-                                        .fill(BG_ELEVATED)
-                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                                        .corner_radius(CornerRadius::same(7)),
-                                )
-                                .clicked()
-                            {
-                                action.open_edit_agent = Some(ag.id.clone());
+                                ui.add_space(gap);
                             }
                         }
-                        ui.add_space(gap);
                     }
-                }
 
-                ui.add_space(22.0);
-                ui.label(egui::RichText::new("Workspace Skills").font(bold_font(14.0)).color(TEXT_SECONDARY));
-                ui.add_space(8.0);
-                if skills.is_empty() {
-                    empty_card(ui, "No skills configured on this workspace.");
-                } else {
-                    for s in skills {
-                        egui::Frame::NONE
-                            .fill(BG_CARD)
-                            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(egui::Margin::symmetric(12, 10))
-                            .show(ui, |ui| {
-                                ui.set_max_width(720.0);
-                                ui.label(egui::RichText::new(&s.name).font(bold_font(12.5)).color(TEXT_PRIMARY));
-                                ui.label(egui::RichText::new(&s.description).font(regular_font(11.5)).color(TEXT_MUTED));
-                            });
-                        ui.add_space(6.0);
-                    }
-                }
-
-                ui.add_space(22.0);
-                ui.label(egui::RichText::new("Connected Apps").font(bold_font(14.0)).color(TEXT_SECONDARY));
-                ui.add_space(8.0);
-                if let Some(a) = apps {
-                    app_logos.remember_service_logos(&a.services);
-                    if a.accounts.is_empty() {
-                        empty_card(ui, "No external app accounts connected yet.");
-                    } else {
-                        for acc in &a.accounts {
-                            let svc = a.services.iter().find(|s| s.slug.eq_ignore_ascii_case(&acc.toolkit));
-                            let name = svc.map(|s| s.name.as_str()).unwrap_or(&acc.toolkit);
-                            let status_col = if acc.status.eq_ignore_ascii_case("active") && !acc.disabled {
-                                ACCENT_GREEN
-                            } else {
-                                ACCENT_AMBER
-                            };
-                            egui::Frame::NONE
-                                .fill(BG_CARD)
-                                .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
-                                .corner_radius(CornerRadius::same(10))
-                                .inner_margin(egui::Margin::symmetric(12, 9))
-                                .show(ui, |ui| {
-                                    ui.set_max_width(720.0);
-                                    ui.horizontal(|ui| {
-                                        let (lr, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
-                                        app_logos.paint_logo_tile(
-                                            ui.painter(),
-                                            lr,
-                                            name,
-                                            &acc.toolkit,
-                                            svc.and_then(|s| s.logo.as_deref()),
-                                            None,
-                                            &mut action.fetch_logo_urls,
-                                        );
-                                        ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing.y = 1.0;
-                                            ui.label(egui::RichText::new(name).font(medium_font(12.5)).color(TEXT_PRIMARY));
-                                            ui.label(
-                                                egui::RichText::new(acc.address.as_deref().or(acc.label.as_deref()).unwrap_or(&acc.id))
-                                                    .font(regular_font(11.0))
-                                                    .color(TEXT_MUTED),
-                                            );
-                                        });
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            paint_status_pill(ui, if acc.disabled { "Disabled" } else { &acc.status }, status_col);
-                                        });
-                                    });
-                                });
-                            ui.add_space(6.0);
-                        }
-                    }
-                } else {
-                    empty_card(ui, "Connect to a server to inspect connected apps.");
-                }
-            });
-        });
-    action
-}
-
-// ---------------------------------------------------------------------------
-// Shared Inbox / Mail (with New Room, Summarize, Notes & Tasks Drawer)
-// ---------------------------------------------------------------------------
-pub fn show_inbox_view(
-    ctx: &egui::Context,
-    state: &mut SecondaryViewState,
-    inbox: Option<&InboxStateResponse>,
-    messages: &[InboxMessage],
-    workspace: Option<&InboxWorkspaceResponse>,
-    heading: &str,
-) -> SecondaryAction {
-    let mut action = SecondaryAction::default();
-    egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP).inner_margin(egui::Margin::same(20)))
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(heading).font(bold_font(22.0)).color(TEXT_PRIMARY));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Refresh").clicked() {
-                        action.refresh_data = true;
-                    }
-                    if let Some(rid) = state.selected_inbox_room_id.clone() {
-                        if ui
-                            .add(egui::Button::new(egui::RichText::new("Notes & Tasks").color(TEXT_PRIMARY)).fill(if state.inbox_workspace_open { BG_ELEVATED } else { BG_CARD }))
-                            .clicked()
-                        {
-                            state.inbox_workspace_open = !state.inbox_workspace_open;
-                            if state.inbox_workspace_open {
-                                action.load_inbox_workspace = Some(rid.clone());
-                            }
-                        }
-                        if ui.button("Summarize Meeting").clicked() {
-                            action.summarize_inbox_room = Some(rid);
-                        }
-                    }
-                    if ui
-                        .add(egui::Button::new(egui::RichText::new("+ New Room").color(ACCENT_WHITE_BTN_TEXT)).fill(ACCENT_WHITE_BTN))
-                        .clicked()
-                    {
-                        state.inbox_new_room_open = true;
-                    }
-                });
-            });
-            ui.add_space(12.0);
-
-            let Some(st) = inbox else {
-                empty_card(ui, "Connect to a server to view shared inbox rooms and messages.");
-                return;
-            };
-
-            let ws_w = if state.inbox_workspace_open { 260.0 } else { 0.0 };
-            let center_w = (ui.available_width() - 232.0 - ws_w).max(200.0);
-
-            ui.horizontal_top(|ui| {
-                // Rooms pane.
-                ui.vertical(|ui| {
-                    ui.set_width(220.0);
-                    egui::ScrollArea::vertical().id_salt("inbox_rooms_scroll").show(ui, |ui| {
-                        for room in &st.rooms {
-                            let selected = state.selected_inbox_room_id.as_deref() == Some(room.id.as_str());
-                            let btn = egui::Button::new(
-                                egui::RichText::new(&room.title)
-                                    .font(if selected { bold_font(12.5) } else { regular_font(12.5) })
-                                    .color(if selected { TEXT_PRIMARY } else { TEXT_MUTED }),
-                            )
-                            .fill(if selected { BG_ELEVATED } else { BG_CARD })
-                            .corner_radius(CornerRadius::same(8))
-                            .min_size(vec2(210.0, 36.0));
-                            if ui.add(btn).clicked() {
-                                state.selected_inbox_room_id = Some(room.id.clone());
-                                action.select_inbox_room = Some(room.id.clone());
-                                if state.inbox_workspace_open {
-                                    action.load_inbox_workspace = Some(room.id.clone());
-                                }
-                            }
-                            ui.add_space(4.0);
-                        }
-                    });
-                });
-
-                ui.add_space(10.0);
-
-                // Messages pane.
-                ui.vertical(|ui| {
-                    ui.set_width(center_w);
-                    let msg_h = (ui.available_height() - 56.0).max(120.0);
-                    egui::ScrollArea::vertical().id_salt("inbox_msgs_scroll").max_height(msg_h).stick_to_bottom(true).show(ui, |ui| {
-                        if messages.is_empty() {
-                            empty_card(ui, "Select a room or send a message.");
-                        }
-                        for m in messages {
-                            egui::Frame::NONE
-                                .fill(BG_CARD)
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                                .corner_radius(CornerRadius::same(10))
-                                .inner_margin(egui::Margin::symmetric(12, 8))
-                                .show(ui, |ui| {
-                                    ui.label(egui::RichText::new(&m.sender_name).font(bold_font(12.0)).color(ACCENT_BLUE));
-                                    ui.label(egui::RichText::new(&m.text).font(regular_font(12.5)).color(TEXT_PRIMARY));
-                                });
-                            ui.add_space(6.0);
-                        }
-                    });
-                    if let Some(rid) = state.selected_inbox_room_id.clone() {
+                    // Section 2: Workspace Skills (Responsive full-width equal-height grid)
+                    if show_skills {
+                        ui.add_space(24.0);
                         ui.horizontal(|ui| {
-                            let w = (center_w - 78.0).max(100.0);
-                            ui.add(TextEdit::singleline(&mut state.inbox_composer).hint_text("Reply to room...").desired_width(w));
-                            if ui
-                                .add(egui::Button::new(egui::RichText::new("Send").color(ACCENT_WHITE_BTN_TEXT)).fill(ACCENT_WHITE_BTN))
-                                .clicked()
-                            {
-                                let txt = state.inbox_composer.trim().to_string();
-                                if !txt.is_empty() {
-                                    action.send_inbox_msg = Some((rid, txt));
-                                    state.inbox_composer.clear();
-                                }
-                            }
+                            ui.label(egui::RichText::new("Workspace Skills").font(bold_font(14.5)).color(TEXT_PRIMARY()));
+                            ui.label(egui::RichText::new(format!("{}", filtered_skills.len())).font(mono_font(11.0)).color(TEXT_FAINT()));
                         });
+                        ui.add_space(10.0);
+                        if filtered_skills.is_empty() {
+                            empty_card(ui, if skills.is_empty() { "No skills configured on this workspace." } else { "No skills match your search." });
+                        } else {
+                            let avail = ui.available_width();
+                            let gap = 12.0;
+                            let cols = if avail >= 980.0 { 3 } else if avail >= 600.0 { 2 } else { 1 };
+                            let card_w = ((avail - gap * (cols - 1) as f32) / cols as f32).max(240.0);
+                            let card_h = 110.0;
+                            for row in filtered_skills.chunks(cols) {
+                                let (row_rect, _) = ui.allocate_exact_size(vec2(avail, card_h), Sense::empty());
+                                for (ri, s) in row.iter().enumerate() {
+                                    let cr = Rect::from_min_size(
+                                        pos2(row_rect.min.x + ri as f32 * (card_w + gap), row_rect.min.y),
+                                        vec2(card_w, card_h),
+                                    );
+                                    let hovered = ui.rect_contains_pointer(cr);
+                                    ui.painter().rect_filled(cr, CornerRadius::same(12), if hovered { BG_ELEVATED() } else { BG_CARD() });
+                                    ui.painter().rect_stroke(
+                                        cr,
+                                        CornerRadius::same(12),
+                                        Stroke::new(1.0, if hovered { BORDER_STRONG() } else { BORDER_HAIRLINE() }),
+                                        StrokeKind::Inside,
+                                    );
+                                    let inner = cr.shrink(14.0);
+                                    let lname = s.name.to_ascii_lowercase();
+                                    let (accent, kind_idx) = if lname.contains("browser") || lname.contains("web") || lname.contains("site") {
+                                        (ACCENT_BLUE(), 0)
+                                    } else if lname.contains("strategy") || lname.contains("code") || lname.contains("frontend") || lname.contains("test") || lname.contains("bug") || lname.contains("refactor") {
+                                        (ACCENT_GREEN(), 1)
+                                    } else {
+                                        (ACCENT_AMBER(), 2)
+                                    };
+                                    let mut card_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                                    card_ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            let (ir, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                                            ui.painter().rect_filled(ir, CornerRadius::same(8), with_alpha(accent, 28));
+                                            ui.painter().rect_stroke(ir, CornerRadius::same(8), Stroke::new(1.0, with_alpha(accent, 75)), StrokeKind::Inside);
+                                            match kind_idx {
+                                                0 => paint_globe(ui.painter(), ir.center(), 13.0, accent),
+                                                1 => paint_code_brackets(ui.painter(), ir.center(), 13.0, accent),
+                                                _ => paint_sparkle(ui.painter(), ir.center(), 13.0, accent),
+                                            }
+                                            let scope_lbl = if s.scope.trim().is_empty() { "Skill" } else { s.scope.trim() };
+                                            let max_name = ((inner.width() - 108.0) / 7.2).max(10.0) as usize;
+                                            let clipped_name: String = if s.name.chars().count() > max_name {
+                                                format!("{}…", s.name.chars().take(max_name.saturating_sub(1)).collect::<String>())
+                                            } else {
+                                                s.name.clone()
+                                            };
+                                            ui.label(egui::RichText::new(clipped_name).font(bold_font(13.0)).color(TEXT_PRIMARY()))
+                                                .on_hover_text(&s.name);
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                paint_status_pill(ui, scope_lbl, accent);
+                                            });
+                                        });
+                                        ui.add_space(7.0);
+                                        let desc = if s.description.trim().is_empty() {
+                                            "No description provided."
+                                        } else {
+                                            s.description.trim()
+                                        };
+                                        let clip_desc: String = if desc.chars().count() > 142 {
+                                            format!("{}…", desc.chars().take(140).collect::<String>())
+                                        } else {
+                                            desc.to_string()
+                                        };
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(clip_desc)
+                                                    .font(regular_font(11.5))
+                                                    .color(TEXT_MUTED()),
+                                            )
+                                            .wrap(),
+                                        )
+                                        .on_hover_text(desc);
+                                    });
+                                }
+                                ui.add_space(gap);
+                            }
+                        }
                     }
-                });
 
-                // Optional Notes & Tasks drawer.
-                if state.inbox_workspace_open {
-                    ui.add_space(10.0);
-                    egui::Frame::NONE
-                        .fill(BG_SIDEBAR)
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                        .corner_radius(CornerRadius::same(12))
-                        .inner_margin(egui::Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.set_width(ws_w - 28.0);
-                            ui.label(egui::RichText::new("Room Notes & Tasks").font(bold_font(13.0)).color(TEXT_PRIMARY));
-                            ui.add_space(8.0);
-                            if let Some(ws) = workspace {
-                                ui.label(egui::RichText::new("NOTES").font(bold_font(9.5)).color(TEXT_FAINT));
-                                if ws.notes.is_empty() {
-                                    ui.label(egui::RichText::new("No notes yet.").font(regular_font(11.0)).color(TEXT_MUTED));
-                                } else {
-                                    for n in &ws.notes {
-                                        ui.label(egui::RichText::new(&n.title).font(bold_font(11.5)).color(TEXT_PRIMARY));
-                                        let clip: String = n.content.chars().take(120).collect();
-                                        ui.label(egui::RichText::new(clip).font(regular_font(11.0)).color(TEXT_MUTED));
-                                        ui.add_space(4.0);
-                                    }
-                                }
-                                ui.add_space(8.0);
-                                ui.label(egui::RichText::new("TASKS").font(bold_font(9.5)).color(TEXT_FAINT));
-                                if ws.tasks.is_empty() {
-                                    ui.label(egui::RichText::new("No tasks yet.").font(regular_font(11.0)).color(TEXT_MUTED));
-                                } else {
-                                    for t in &ws.tasks {
-                                        ui.label(egui::RichText::new(format!("[{}] {}", t.status, t.title)).font(regular_font(11.5)).color(TEXT_SECONDARY));
-                                    }
-                                }
+                    // Section 3: Connected Apps (Responsive full-width equal-height grid)
+                    if show_apps {
+                        ui.add_space(24.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Connected Apps").font(bold_font(14.5)).color(TEXT_PRIMARY()));
+                            ui.label(egui::RichText::new(format!("{}", filtered_accounts.len())).font(mono_font(11.0)).color(TEXT_FAINT()));
+                        });
+                        ui.add_space(10.0);
+                        if let Some(a) = apps {
+                            app_logos.remember_service_logos(&a.services);
+                            if filtered_accounts.is_empty() {
+                                empty_card(ui, if a.accounts.is_empty() { "No external app accounts connected yet." } else { "No connected apps match your search." });
                             } else {
-                                ui.label(egui::RichText::new("Loading workspace...").font(regular_font(11.5)).color(TEXT_MUTED));
+                                let avail = ui.available_width();
+                                let gap = 12.0;
+                                let cols = if avail >= 980.0 { 3 } else if avail >= 600.0 { 2 } else { 1 };
+                                let card_w = ((avail - gap * (cols - 1) as f32) / cols as f32).max(240.0);
+                                let card_h = 68.0;
+                                for row in filtered_accounts.chunks(cols) {
+                                    let (row_rect, _) = ui.allocate_exact_size(vec2(avail, card_h), Sense::empty());
+                                    for (ri, acc) in row.iter().enumerate() {
+                                        let cr = Rect::from_min_size(
+                                            pos2(row_rect.min.x + ri as f32 * (card_w + gap), row_rect.min.y),
+                                            vec2(card_w, card_h),
+                                        );
+                                        let hovered = ui.rect_contains_pointer(cr);
+                                        ui.painter().rect_filled(cr, CornerRadius::same(12), if hovered { BG_ELEVATED() } else { BG_CARD() });
+                                        ui.painter().rect_stroke(
+                                            cr,
+                                            CornerRadius::same(12),
+                                            Stroke::new(1.0, if hovered { BORDER_STRONG() } else { BORDER_HAIRLINE() }),
+                                            StrokeKind::Inside,
+                                        );
+                                        let svc = a.services.iter().find(|s| s.slug.eq_ignore_ascii_case(&acc.toolkit));
+                                        let name = svc.map(|s| s.name.as_str()).unwrap_or(&acc.toolkit);
+                                        let status_col = if acc.status.eq_ignore_ascii_case("active") && !acc.disabled {
+                                            ACCENT_GREEN()
+                                        } else {
+                                            ACCENT_AMBER()
+                                        };
+                                        let mut card_ui = ui.new_child(egui::UiBuilder::new().max_rect(cr.shrink2(vec2(14.0, 12.0))));
+                                        card_ui.horizontal_centered(|ui| {
+                                            let (lr, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
+                                            app_logos.paint_logo_tile(
+                                                ui.painter(),
+                                                lr,
+                                                name,
+                                                &acc.toolkit,
+                                                svc.and_then(|s| s.logo.as_deref()),
+                                                None,
+                                                &mut action.fetch_logo_urls,
+                                            );
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 1.0;
+                                                let max_n = ((card_w - 150.0) / 6.8).max(10.0) as usize;
+                                                let clip_n: String = if name.chars().count() > max_n {
+                                                    format!("{}…", name.chars().take(max_n.saturating_sub(1)).collect::<String>())
+                                                } else {
+                                                    name.to_string()
+                                                };
+                                                ui.label(egui::RichText::new(clip_n).font(medium_font(12.8)).color(TEXT_PRIMARY()));
+                                                let sub = acc.address.as_deref().or(acc.label.as_deref()).unwrap_or(&acc.id);
+                                                let clip_s: String = if sub.chars().count() > max_n + 4 {
+                                                    format!("{}…", sub.chars().take(max_n + 3).collect::<String>())
+                                                } else {
+                                                    sub.to_string()
+                                                };
+                                                ui.label(egui::RichText::new(clip_s).font(regular_font(11.0)).color(TEXT_MUTED()));
+                                            });
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                paint_status_pill(ui, if acc.disabled { "Disabled" } else { &acc.status }, status_col);
+                                            });
+                                        });
+                                    }
+                                    ui.add_space(gap);
+                                }
                             }
-                        });
-                }
-            });
-        });
+                        } else {
+                            empty_card(ui, "Connect to a server to inspect connected apps.");
+                        }
+                    }
 
-    if state.inbox_new_room_open {
-        egui::Window::new("New Inbox Room")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                ui.set_width(300.0);
-                ui.add(TextEdit::singleline(&mut state.inbox_new_room_title).hint_text("Room title...").desired_width(f32::INFINITY));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        state.inbox_new_room_open = false;
-                    }
-                    if ui.add(egui::Button::new(egui::RichText::new("Create").color(ACCENT_WHITE_BTN_TEXT)).fill(ACCENT_WHITE_BTN)).clicked() && !state.inbox_new_room_title.trim().is_empty() {
-                        action.create_inbox_room = Some((state.inbox_new_room_title.trim().to_string(), "group".to_string()));
-                        state.inbox_new_room_title.clear();
-                        state.inbox_new_room_open = false;
-                    }
+                    ui.add_space(18.0);
                 });
-            });
-    }
-
+        });
     action
 }
 
@@ -591,21 +674,21 @@ pub fn show_activity_view(
 ) -> SecondaryAction {
     let mut action = SecondaryAction::default();
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP).inner_margin(egui::Margin::same(24)))
+        .frame(egui::Frame::NONE.fill(BG_APP()).inner_margin(egui::Margin::same(24)))
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.set_max_width(980.0);
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(egui::RichText::new("Usage & Activity").font(bold_font(22.0)).color(TEXT_PRIMARY));
-                        ui.label(egui::RichText::new("Live credit balance, token spend, and recent workspace runs.").font(regular_font(12.0)).color(TEXT_MUTED));
+                        ui.label(egui::RichText::new("Usage & Activity").font(bold_font(22.0)).color(TEXT_PRIMARY()));
+                        ui.label(egui::RichText::new("Live credit balance, token spend, and recent workspace runs.").font(regular_font(12.0)).color(TEXT_MUTED()));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new("Refresh").font(medium_font(11.5)).color(TEXT_PRIMARY))
-                                    .fill(BG_CARD)
-                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                egui::Button::new(egui::RichText::new("Refresh").font(medium_font(11.5)).color(TEXT_PRIMARY()))
+                                    .fill(BG_CARD())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                     .corner_radius(CornerRadius::same(8))
                                     .min_size(vec2(76.0, 30.0)),
                             )
@@ -620,17 +703,17 @@ pub fn show_activity_view(
                 // Pikpam Credits Card (parity with Web UsageSection.tsx)
                 let credits = usage.and_then(|u| u.credits.as_ref());
                 egui::Frame::NONE
-                    .fill(BG_CARD)
-                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                    .fill(BG_CARD())
+                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(egui::Margin::same(18))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Pikpam Credits").font(bold_font(15.0)).color(TEXT_PRIMARY));
+                            ui.label(egui::RichText::new("Pikpam Credits").font(bold_font(15.0)).color(TEXT_PRIMARY()));
                             let (badge_txt, badge_col) = if credits.is_some() {
-                                ("Connected", ACCENT_GREEN)
+                                ("Connected", ACCENT_GREEN())
                             } else {
-                                ("Not connected", TEXT_MUTED)
+                                ("Not connected", TEXT_MUTED())
                             };
                             egui::Frame::NONE
                                 .fill(with_alpha(badge_col, 24))
@@ -646,9 +729,9 @@ pub fn show_activity_view(
                                         egui::Button::new(
                                             egui::RichText::new("Top up / Cloud")
                                                 .font(medium_font(11.5))
-                                                .color(ACCENT_WHITE_BTN_TEXT),
+                                                .color(ACCENT_WHITE_BTN_TEXT()),
                                         )
-                                        .fill(ACCENT_WHITE_BTN)
+                                        .fill(ACCENT_WHITE_BTN())
                                         .corner_radius(CornerRadius::same(8))
                                         .min_size(vec2(114.0, 28.0)),
                                     )
@@ -664,40 +747,40 @@ pub fn show_activity_view(
                             let usd = c.usd_value.unwrap_or(avail / 100.0);
                             ui.columns(3, |cols| {
                                 cols[0].vertical(|ui| {
-                                    ui.label(egui::RichText::new("Available credits").font(regular_font(11.5)).color(TEXT_MUTED));
-                                    ui.label(egui::RichText::new(format_credits_exact(avail)).font(bold_font(22.0)).color(TEXT_PRIMARY));
-                                    ui.label(egui::RichText::new(c.credit_rate.as_deref().unwrap_or("100 Credits = $1.00 USD")).font(regular_font(10.5)).color(TEXT_FAINT));
+                                    ui.label(egui::RichText::new("Available credits").font(regular_font(11.5)).color(TEXT_MUTED()));
+                                    ui.label(egui::RichText::new(format_credits_exact(avail)).font(bold_font(22.0)).color(TEXT_PRIMARY()));
+                                    ui.label(egui::RichText::new(c.credit_rate.as_deref().unwrap_or("100 Credits = $1.00 USD")).font(regular_font(10.5)).color(TEXT_FAINT()));
                                 });
                                 cols[1].vertical(|ui| {
-                                    ui.label(egui::RichText::new("USD value").font(regular_font(11.5)).color(TEXT_MUTED));
-                                    ui.label(egui::RichText::new(format!("${usd:.2}")).font(bold_font(22.0)).color(TEXT_PRIMARY));
-                                    ui.label(egui::RichText::new("Approximate spendable value").font(regular_font(10.5)).color(TEXT_FAINT));
+                                    ui.label(egui::RichText::new("USD value").font(regular_font(11.5)).color(TEXT_MUTED()));
+                                    ui.label(egui::RichText::new(format!("${usd:.2}")).font(bold_font(22.0)).color(TEXT_PRIMARY()));
+                                    ui.label(egui::RichText::new("Approximate spendable value").font(regular_font(10.5)).color(TEXT_FAINT()));
                                 });
                                 cols[2].vertical(|ui| {
-                                    ui.label(egui::RichText::new("Lifetime spent").font(regular_font(11.5)).color(TEXT_MUTED));
+                                    ui.label(egui::RichText::new("Lifetime spent").font(regular_font(11.5)).color(TEXT_MUTED()));
                                     let spent = c.lifetime_spent_credits.unwrap_or(0.0);
-                                    ui.label(egui::RichText::new(format_credits_exact(spent)).font(bold_font(22.0)).color(TEXT_PRIMARY));
+                                    ui.label(egui::RichText::new(format_credits_exact(spent)).font(bold_font(22.0)).color(TEXT_PRIMARY()));
                                     let calls_txt = c
                                         .total_usage_calls
                                         .map(|n| format!("{} model calls", format_commas(n)))
                                         .unwrap_or_else(|| "Across Pikpam models".to_string());
-                                    ui.label(egui::RichText::new(calls_txt).font(regular_font(10.5)).color(TEXT_FAINT));
+                                    ui.label(egui::RichText::new(calls_txt).font(regular_font(10.5)).color(TEXT_FAINT()));
                                 });
                             });
                         } else {
-                            ui.label(egui::RichText::new("Sign in to Pikpam to load your real credit balance.").font(regular_font(12.0)).color(TEXT_MUTED));
+                            ui.label(egui::RichText::new("Sign in to Pikpam to load your real credit balance.").font(regular_font(12.0)).color(TEXT_MUTED()));
                         }
                     });
 
                 ui.add_space(16.0);
-                ui.label(egui::RichText::new("Tokens").font(bold_font(14.5)).color(TEXT_PRIMARY));
+                ui.label(egui::RichText::new("Tokens").font(bold_font(14.5)).color(TEXT_PRIMARY()));
                 ui.add_space(8.0);
                 let tok = usage.map(|u| &u.tokens);
                 ui.columns(4, |cols| {
-                    metric_card(&mut cols[0], "Input tokens", &format_commas(tok.map(|t| t.input_tokens).unwrap_or(0)), ACCENT_BLUE);
-                    metric_card(&mut cols[1], "Output tokens", &format_commas(tok.map(|t| t.output_tokens).unwrap_or(0)), ACCENT_AMBER);
-                    metric_card(&mut cols[2], "Cached tokens", &format_commas(tok.map(|t| t.cached_tokens).unwrap_or(0)), TEXT_SECONDARY);
-                    metric_card(&mut cols[3], "Active agents", &busy_agent_ids.len().to_string(), ACCENT_GREEN);
+                    metric_card(&mut cols[0], "Input tokens", &format_commas(tok.map(|t| t.input_tokens).unwrap_or(0)), ACCENT_BLUE());
+                    metric_card(&mut cols[1], "Output tokens", &format_commas(tok.map(|t| t.output_tokens).unwrap_or(0)), ACCENT_AMBER());
+                    metric_card(&mut cols[2], "Cached tokens", &format_commas(tok.map(|t| t.cached_tokens).unwrap_or(0)), TEXT_SECONDARY());
+                    metric_card(&mut cols[3], "Active agents", &busy_agent_ids.len().to_string(), ACCENT_GREEN());
                 });
                 ui.add_space(6.0);
                 if let Some(t) = tok {
@@ -709,25 +792,25 @@ pub fn show_activity_view(
                             format_commas(t.messages)
                         ))
                         .font(regular_font(11.0))
-                        .color(TEXT_FAINT),
+                        .color(TEXT_FAINT()),
                     );
                 }
 
                 ui.add_space(22.0);
-                ui.label(egui::RichText::new("Recent Coding & Task Runs").font(bold_font(14.5)).color(TEXT_PRIMARY));
+                ui.label(egui::RichText::new("Recent Coding & Task Runs").font(bold_font(14.5)).color(TEXT_PRIMARY()));
                 ui.add_space(8.0);
                 if runs.is_empty() {
                     empty_card(ui, "No runs recorded yet.");
                 } else {
                     for run in runs.iter().take(25) {
                         let status_col = match run.status.as_str() {
-                            "running" | "waiting_for_model" => ACCENT_GREEN,
-                            "failed" | "error" => ACCENT_RED,
-                            _ => TEXT_MUTED,
+                            "running" | "waiting_for_model" => ACCENT_GREEN(),
+                            "failed" | "error" => ACCENT_RED(),
+                            _ => TEXT_MUTED(),
                         };
                         let resp = egui::Frame::NONE
-                            .fill(BG_CARD)
-                            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                            .fill(BG_CARD())
+                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                             .corner_radius(CornerRadius::same(10))
                             .inner_margin(egui::Margin::symmetric(14, 10))
                             .show(ui, |ui| {
@@ -735,11 +818,11 @@ pub fn show_activity_view(
                                 ui.horizontal(|ui| {
                                     let (dr, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
                                     ui.painter().circle_filled(dr.center(), 3.2, status_col);
-                                    ui.label(egui::RichText::new(&run.goal).font(medium_font(12.5)).color(TEXT_PRIMARY));
+                                    ui.label(egui::RichText::new(&run.goal).font(medium_font(12.5)).color(TEXT_PRIMARY()));
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         if let Some(u) = &run.usage {
                                             if let Some(c) = u.cost_usd {
-                                                ui.label(egui::RichText::new(format!("${c:.4}")).font(mono_font(10.5)).color(TEXT_MUTED));
+                                                ui.label(egui::RichText::new(format!("${c:.4}")).font(mono_font(10.5)).color(TEXT_MUTED()));
                                             }
                                         }
                                         ui.label(egui::RichText::new(run.status.to_uppercase()).font(bold_font(9.5)).color(status_col));
@@ -754,7 +837,7 @@ pub fn show_activity_view(
                                 .collect::<Vec<_>>()
                                 .join(" · ");
                                 if !meta.is_empty() {
-                                    ui.label(egui::RichText::new(meta).font(regular_font(11.0)).color(TEXT_MUTED));
+                                    ui.label(egui::RichText::new(meta).font(regular_font(11.0)).color(TEXT_MUTED()));
                                 }
                             })
                             .response
@@ -784,10 +867,10 @@ pub fn show_files_view(
 ) -> SecondaryAction {
     let mut action = SecondaryAction::default();
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP).inner_margin(egui::Margin::same(24)))
+        .frame(egui::Frame::NONE.fill(BG_APP()).inner_margin(egui::Margin::same(24)))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Files & Projects").font(bold_font(22.0)).color(TEXT_PRIMARY));
+                ui.label(egui::RichText::new("Files & Projects").font(bold_font(22.0)).color(TEXT_PRIMARY()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Refresh").clicked() {
                         action.refresh_data = true;
@@ -808,8 +891,8 @@ pub fn show_files_view(
                         let sel = state.selected_project.as_deref() == Some(p.path.as_str());
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new(&p.name).color(if sel { TEXT_PRIMARY } else { TEXT_MUTED }))
-                                    .fill(if sel { BG_ELEVATED } else { BG_CARD })
+                                egui::Button::new(egui::RichText::new(&p.name).color(if sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
+                                    .fill(if sel { BG_ELEVATED() } else { BG_CARD() })
                                     .corner_radius(CornerRadius::same(8))
                                     .min_size(vec2(210.0, 34.0)),
                             )
@@ -826,11 +909,11 @@ pub fn show_files_view(
                 ui.vertical(|ui| {
                     if let Some(list) = listing {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(format!("{} / {}", list.root, list.path)).font(mono_font(11.5)).color(TEXT_MUTED));
+                            ui.label(egui::RichText::new(format!("{} / {}", list.root, list.path)).font(mono_font(11.5)).color(TEXT_MUTED()));
                             if list.content.is_some() && list.writable {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if ui
-                                        .add(egui::Button::new(egui::RichText::new("Save File").color(ACCENT_WHITE_BTN_TEXT)).fill(ACCENT_WHITE_BTN).corner_radius(CornerRadius::same(7)))
+                                        .add(egui::Button::new(egui::RichText::new("Save File").color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN()).corner_radius(CornerRadius::same(7)))
                                         .clicked()
                                     {
                                         action.save_file = Some((
@@ -869,12 +952,12 @@ pub fn show_files_view(
                                     );
                                 } else {
                                     egui::Frame::NONE
-                                        .fill(BG_INPUT)
-                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                        .fill(BG_INPUT())
+                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                         .corner_radius(CornerRadius::same(8))
                                         .inner_margin(egui::Margin::same(12))
                                         .show(ui, |ui| {
-                                            ui.label(egui::RichText::new(content).font(mono_font(11.5)).color(TEXT_SECONDARY));
+                                            ui.label(egui::RichText::new(content).font(mono_font(11.5)).color(TEXT_SECONDARY()));
                                         });
                                 }
                             }
@@ -907,10 +990,10 @@ fn cloud_plan_spec_row(
 ) {
     ui.horizontal(|ui| {
         let (ir, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-        paint_icon(ui.painter(), ir.center(), 12.5, TEXT_MUTED);
-        ui.label(egui::RichText::new(label).font(regular_font(12.0)).color(TEXT_MUTED));
+        paint_icon(ui.painter(), ir.center(), 12.5, TEXT_MUTED());
+        ui.label(egui::RichText::new(label).font(regular_font(12.0)).color(TEXT_MUTED()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new(value).font(medium_font(12.0)).color(TEXT_PRIMARY));
+            ui.label(egui::RichText::new(value).font(medium_font(12.0)).color(TEXT_PRIMARY()));
         });
     });
 }
@@ -922,7 +1005,7 @@ pub fn show_cloud_view(
 ) -> SecondaryAction {
     let mut action = SecondaryAction::default();
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP))
+        .frame(egui::Frame::NONE.fill(BG_APP()))
         .show(ctx, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("cloud_plans_scroll")
@@ -943,11 +1026,11 @@ pub fn show_cloud_view(
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 2.0;
-                                    ui.label(egui::RichText::new("Pikpam Cloud & Plans").font(bold_font(21.0)).color(TEXT_PRIMARY));
+                                    ui.label(egui::RichText::new("Pikpam Cloud & Plans").font(bold_font(21.0)).color(TEXT_PRIMARY()));
                                     ui.label(
                                         egui::RichText::new("Manage credits, active cloud agents, and dedicated infrastructure.")
                                             .font(regular_font(12.0))
-                                            .color(TEXT_MUTED),
+                                            .color(TEXT_MUTED()),
                                     );
                                 });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -957,15 +1040,15 @@ pub fn show_cloud_view(
                                     ui.painter().rect_filled(
                                         tr,
                                         CornerRadius::same(8),
-                                        if tresp.hovered() { Color32::from_rgb(0xE4, 0xE4, 0xEA) } else { ACCENT_WHITE_BTN },
+                                        if tresp.hovered() { Color32::from_rgb(0xE4, 0xE4, 0xEA) } else { ACCENT_WHITE_BTN() },
                                     );
-                                    paint_external_link(ui.painter(), pos2(tr.min.x + 15.0, tr.center().y), 12.0, ACCENT_WHITE_BTN_TEXT);
+                                    paint_external_link(ui.painter(), pos2(tr.min.x + 15.0, tr.center().y), 12.0, ACCENT_WHITE_BTN_TEXT());
                                     ui.painter().text(
                                         pos2(tr.min.x + 28.0, tr.center().y),
                                         Align2::LEFT_CENTER,
                                         "Top up credits",
                                         medium_font(12.0),
-                                        ACCENT_WHITE_BTN_TEXT,
+                                        ACCENT_WHITE_BTN_TEXT(),
                                     );
                                     if tresp.hovered() {
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -979,15 +1062,15 @@ pub fn show_cloud_view(
                                     // Secondary CTA: Refresh
                                     let (rr, _) = ui.allocate_exact_size(vec2(88.0, 32.0), Sense::empty());
                                     let rresp = ui.interact(rr, Id::new("cloud_refresh_btn"), Sense::click());
-                                    ui.painter().rect_filled(rr, CornerRadius::same(8), if rresp.hovered() { BG_HOVER } else { BG_ELEVATED });
-                                    ui.painter().rect_stroke(rr, CornerRadius::same(8), Stroke::new(1.0, if rresp.hovered() { BORDER_STRONG } else { BORDER_SUBTLE }), StrokeKind::Inside);
-                                    paint_refresh(ui.painter(), pos2(rr.min.x + 15.0, rr.center().y), 12.0, TEXT_SECONDARY);
+                                    ui.painter().rect_filled(rr, CornerRadius::same(8), if rresp.hovered() { BG_HOVER() } else { BG_ELEVATED() });
+                                    ui.painter().rect_stroke(rr, CornerRadius::same(8), Stroke::new(1.0, if rresp.hovered() { BORDER_STRONG() } else { BORDER_SUBTLE() }), StrokeKind::Inside);
+                                    paint_refresh(ui.painter(), pos2(rr.min.x + 15.0, rr.center().y), 12.0, TEXT_SECONDARY());
                                     ui.painter().text(
                                         pos2(rr.min.x + 28.0, rr.center().y),
                                         Align2::LEFT_CENTER,
                                         "Refresh",
                                         medium_font(12.0),
-                                        TEXT_PRIMARY,
+                                        TEXT_PRIMARY(),
                                     );
                                     if rresp.hovered() {
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1002,21 +1085,21 @@ pub fn show_cloud_view(
 
                             let Some(acc) = account else {
                                 egui::Frame::NONE
-                                    .fill(BG_CARD)
-                                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                                    .fill(BG_CARD())
+                                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                                     .corner_radius(CornerRadius::same(12))
                                     .inner_margin(egui::Margin::same(24))
                                     .show(ui, |ui| {
                                         ui.set_width(content_w - 48.0);
                                         ui.vertical(|ui| {
-                                            ui.label(egui::RichText::new("Connect your Pikpam account").font(bold_font(15.0)).color(TEXT_PRIMARY));
+                                            ui.label(egui::RichText::new("Connect your Pikpam account").font(bold_font(15.0)).color(TEXT_PRIMARY()));
                                             ui.add_space(4.0);
-                                            ui.label(egui::RichText::new("Sign in with your Pikpam account to manage credits, view cloud agents, and deploy dedicated plans.").font(regular_font(12.5)).color(TEXT_MUTED));
+                                            ui.label(egui::RichText::new("Sign in with your Pikpam account to manage credits, view cloud agents, and deploy dedicated plans.").font(regular_font(12.5)).color(TEXT_MUTED()));
                                             ui.add_space(14.0);
                                             if ui
                                                 .add(
-                                                    egui::Button::new(egui::RichText::new("Sign in to Pikpam").font(medium_font(12.5)).color(ACCENT_WHITE_BTN_TEXT))
-                                                        .fill(ACCENT_WHITE_BTN)
+                                                    egui::Button::new(egui::RichText::new("Sign in to Pikpam").font(medium_font(12.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                                                        .fill(ACCENT_WHITE_BTN())
                                                         .corner_radius(CornerRadius::same(8))
                                                         .min_size(vec2(148.0, 34.0)),
                                                 )
@@ -1052,31 +1135,31 @@ pub fn show_cloud_view(
                             let c2 = Rect::from_min_size(pos2(metrics_row.min.x + metric_w + metric_gap, metrics_row.min.y), vec2(metric_w, metric_h));
 
                             // Pikpam Credits card
-                            ui.painter().rect_filled(c1, CornerRadius::same(12), BG_CARD);
-                            ui.painter().rect_stroke(c1, CornerRadius::same(12), Stroke::new(1.0, BORDER_HAIRLINE), StrokeKind::Inside);
+                            ui.painter().rect_filled(c1, CornerRadius::same(12), BG_CARD());
+                            ui.painter().rect_stroke(c1, CornerRadius::same(12), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
                             let mut c1_ui = ui.new_child(egui::UiBuilder::new().max_rect(c1.shrink2(vec2(18.0, 14.0))));
                             c1_ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 3.0;
-                                ui.label(egui::RichText::new("PIKPAM CREDITS").font(bold_font(10.0)).color(TEXT_MUTED));
-                                ui.label(egui::RichText::new(&bal_str).font(bold_font(24.0)).color(TEXT_PRIMARY));
-                                ui.label(egui::RichText::new(credits_sub).font(regular_font(11.0)).color(TEXT_FAINT));
+                                ui.label(egui::RichText::new("PIKPAM CREDITS").font(bold_font(10.0)).color(TEXT_MUTED()));
+                                ui.label(egui::RichText::new(&bal_str).font(bold_font(24.0)).color(TEXT_PRIMARY()));
+                                ui.label(egui::RichText::new(credits_sub).font(regular_font(11.0)).color(TEXT_FAINT()));
                             });
 
                             // Cloud Agents card
-                            ui.painter().rect_filled(c2, CornerRadius::same(12), BG_CARD);
-                            ui.painter().rect_stroke(c2, CornerRadius::same(12), Stroke::new(1.0, BORDER_HAIRLINE), StrokeKind::Inside);
+                            ui.painter().rect_filled(c2, CornerRadius::same(12), BG_CARD());
+                            ui.painter().rect_stroke(c2, CornerRadius::same(12), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
                             let mut c2_ui = ui.new_child(egui::UiBuilder::new().max_rect(c2.shrink2(vec2(18.0, 14.0))));
                             c2_ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 3.0;
-                                ui.label(egui::RichText::new("CLOUD AGENTS").font(bold_font(10.0)).color(TEXT_MUTED));
+                                ui.label(egui::RichText::new("CLOUD AGENTS").font(bold_font(10.0)).color(TEXT_MUTED()));
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(acc.instances.len().to_string()).font(bold_font(24.0)).color(TEXT_PRIMARY));
+                                    ui.label(egui::RichText::new(acc.instances.len().to_string()).font(bold_font(24.0)).color(TEXT_PRIMARY()));
                                     if active_count > 0 {
                                         ui.add_space(6.0);
-                                        paint_status_pill(ui, &format!("{active_count} active"), ACCENT_GREEN);
+                                        paint_status_pill(ui, &format!("{active_count} active"), ACCENT_GREEN());
                                     }
                                 });
-                                ui.label(egui::RichText::new("Isolated private agent workspaces").font(regular_font(11.0)).color(TEXT_FAINT));
+                                ui.label(egui::RichText::new("Isolated private agent workspaces").font(regular_font(11.0)).color(TEXT_FAINT()));
                             });
 
                             // Free Cloud Eligibility Banner
@@ -1084,24 +1167,24 @@ pub fn show_cloud_view(
                                 if fc.eligible && !fc.claimed {
                                     ui.add_space(16.0);
                                     let (br, _) = ui.allocate_exact_size(vec2(content_w, 64.0), Sense::hover());
-                                    ui.painter().rect_filled(br, CornerRadius::same(12), Color32::from_rgb(0x16, 0x18, 0x20));
-                                    ui.painter().rect_stroke(br, CornerRadius::same(12), Stroke::new(1.0, with_alpha(ACCENT_BLUE, 80)), StrokeKind::Inside);
+                                    ui.painter().rect_filled(br, CornerRadius::same(12), crate::theme::card_highlight_bg());
+                                    ui.painter().rect_stroke(br, CornerRadius::same(12), Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 80)), StrokeKind::Inside);
                                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(br.shrink2(vec2(18.0, 12.0))), |ui| {
                                         ui.horizontal_centered(|ui| {
                                             let (sr, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                                            paint_sparkle(ui.painter(), sr.center(), 14.0, ACCENT_BLUE);
+                                            paint_sparkle(ui.painter(), sr.center(), 14.0, ACCENT_BLUE());
                                             ui.add_space(6.0);
                                             ui.vertical(|ui| {
                                                 ui.spacing_mut().item_spacing.y = 2.0;
-                                                ui.label(egui::RichText::new("Free Pikpam Cloud Agent available").font(bold_font(13.0)).color(TEXT_PRIMARY));
+                                                ui.label(egui::RichText::new("Free Pikpam Cloud Agent available").font(bold_font(13.0)).color(TEXT_PRIMARY()));
                                                 let msg = fc.message.as_deref().filter(|s| !s.is_empty()).unwrap_or("Your account is eligible for a complimentary shared VPS workspace.");
-                                                ui.label(egui::RichText::new(msg).font(regular_font(11.5)).color(TEXT_MUTED));
+                                                ui.label(egui::RichText::new(msg).font(regular_font(11.5)).color(TEXT_MUTED()));
                                             });
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 if ui
                                                     .add(
-                                                        egui::Button::new(egui::RichText::new("Claim free agent").font(medium_font(12.0)).color(ACCENT_WHITE_BTN_TEXT))
-                                                            .fill(ACCENT_WHITE_BTN)
+                                                        egui::Button::new(egui::RichText::new("Claim free agent").font(medium_font(12.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                                                            .fill(ACCENT_WHITE_BTN())
                                                             .corner_radius(CornerRadius::same(8))
                                                             .min_size(vec2(132.0, 32.0)),
                                                     )
@@ -1118,27 +1201,27 @@ pub fn show_cloud_view(
                             // Your Cloud Instances
                             ui.add_space(16.0);
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("Your Cloud Instances").font(bold_font(14.0)).color(TEXT_PRIMARY));
+                                ui.label(egui::RichText::new("Your Cloud Instances").font(bold_font(14.0)).color(TEXT_PRIMARY()));
                                 ui.add_space(4.0);
                                 egui::Frame::NONE
-                                    .fill(BG_ELEVATED)
+                                    .fill(BG_ELEVATED())
                                     .corner_radius(CornerRadius::same(8))
                                     .inner_margin(egui::Margin::symmetric(7, 1))
                                     .show(ui, |ui| {
-                                        ui.label(egui::RichText::new(acc.instances.len().to_string()).font(medium_font(10.5)).color(TEXT_MUTED));
+                                        ui.label(egui::RichText::new(acc.instances.len().to_string()).font(medium_font(10.5)).color(TEXT_MUTED()));
                                     });
                             });
                             ui.add_space(8.0);
 
                             if acc.instances.is_empty() {
                                 egui::Frame::NONE
-                                    .fill(BG_CARD)
-                                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                                    .fill(BG_CARD())
+                                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                                     .corner_radius(CornerRadius::same(12))
                                     .inner_margin(egui::Margin::same(18))
                                     .show(ui, |ui| {
                                         ui.set_width(content_w - 36.0);
-                                        ui.label(egui::RichText::new("No cloud instances deployed yet. Pick a plan below to launch your first workspace.").font(regular_font(12.5)).color(TEXT_MUTED));
+                                        ui.label(egui::RichText::new("No cloud instances deployed yet. Pick a plan below to launch your first workspace.").font(regular_font(12.5)).color(TEXT_MUTED()));
                                     });
                             } else {
                                 for inst in &acc.instances {
@@ -1146,11 +1229,11 @@ pub fn show_cloud_view(
                                     let is_active = inst.is_active();
                                     let (rr, _) = ui.allocate_exact_size(vec2(content_w, 60.0), Sense::empty());
                                     let hovered = ui.rect_contains_pointer(rr);
-                                    ui.painter().rect_filled(rr, CornerRadius::same(12), BG_CARD);
+                                    ui.painter().rect_filled(rr, CornerRadius::same(12), BG_CARD());
                                     ui.painter().rect_stroke(
                                         rr,
                                         CornerRadius::same(12),
-                                        Stroke::new(1.0, if is_conn || hovered { BORDER_STRONG } else { BORDER_HAIRLINE }),
+                                        Stroke::new(1.0, if is_conn || hovered { BORDER_STRONG() } else { BORDER_HAIRLINE() }),
                                         StrokeKind::Inside,
                                     );
                                     if is_conn {
@@ -1158,7 +1241,7 @@ pub fn show_cloud_view(
                                             pos2(rr.min.x + 1.0, rr.min.y + 12.0),
                                             pos2(rr.min.x + 4.0, rr.max.y - 12.0),
                                         );
-                                        ui.painter().rect_filled(bar, CornerRadius::same(2), ACCENT_GREEN);
+                                        ui.painter().rect_filled(bar, CornerRadius::same(2), ACCENT_GREEN());
                                     }
 
                                     let mut row_ui = ui.new_child(egui::UiBuilder::new().max_rect(rr.shrink2(vec2(18.0, 10.0))));
@@ -1166,13 +1249,13 @@ pub fn show_cloud_view(
                                         ui.vertical(|ui| {
                                             ui.spacing_mut().item_spacing.y = 2.0;
                                             ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new(&inst.name).font(bold_font(13.5)).color(TEXT_PRIMARY));
+                                                ui.label(egui::RichText::new(&inst.name).font(bold_font(13.5)).color(TEXT_PRIMARY()));
                                                 let (dot_col, lbl) = if is_conn {
-                                                    (ACCENT_GREEN, "Connected")
+                                                    (ACCENT_GREEN(), "Connected")
                                                 } else if is_active {
-                                                    (ACCENT_GREEN, "Active")
+                                                    (ACCENT_GREEN(), "Active")
                                                 } else {
-                                                    (ACCENT_AMBER, inst.status.as_str())
+                                                    (ACCENT_AMBER(), inst.status.as_str())
                                                 };
                                                 paint_status_pill(ui, lbl, dot_col);
                                             });
@@ -1180,7 +1263,7 @@ pub fn show_cloud_view(
                                             if let Some(d) = inst.custom_domain.as_deref().or(inst.domain.as_deref()).filter(|s| !s.is_empty()) {
                                                 meta.push(d.to_string());
                                             }
-                                            ui.label(egui::RichText::new(meta.join("  ·  ")).font(regular_font(11.5)).color(TEXT_MUTED));
+                                            ui.label(egui::RichText::new(meta.join("  ·  ")).font(regular_font(11.5)).color(TEXT_MUTED()));
                                         });
 
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1188,10 +1271,10 @@ pub fn show_cloud_view(
                                                 if is_conn {
                                                     let (br, _) = ui.allocate_exact_size(vec2(108.0, 30.0), Sense::empty());
                                                     let bresp = ui.interact(br, Id::new(("vps_conn", &inst.id)), Sense::click());
-                                                    ui.painter().rect_filled(br, CornerRadius::same(8), with_alpha(ACCENT_GREEN, 20));
-                                                    ui.painter().rect_stroke(br, CornerRadius::same(8), Stroke::new(1.0, with_alpha(ACCENT_GREEN, 65)), StrokeKind::Inside);
-                                                    paint_check(ui.painter(), pos2(br.min.x + 18.0, br.center().y), 11.0, ACCENT_GREEN);
-                                                    ui.painter().text(pos2(br.min.x + 30.0, br.center().y), Align2::LEFT_CENTER, "Connected", medium_font(11.5), ACCENT_GREEN);
+                                                    ui.painter().rect_filled(br, CornerRadius::same(8), with_alpha(ACCENT_GREEN(), 20));
+                                                    ui.painter().rect_stroke(br, CornerRadius::same(8), Stroke::new(1.0, with_alpha(ACCENT_GREEN(), 65)), StrokeKind::Inside);
+                                                    paint_check(ui.painter(), pos2(br.min.x + 18.0, br.center().y), 11.0, ACCENT_GREEN());
+                                                    ui.painter().text(pos2(br.min.x + 30.0, br.center().y), Align2::LEFT_CENTER, "Connected", medium_font(11.5), ACCENT_GREEN());
                                                     if bresp.hovered() {
                                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                                     }
@@ -1200,8 +1283,8 @@ pub fn show_cloud_view(
                                                     }
                                                 } else if ui
                                                     .add(
-                                                        egui::Button::new(egui::RichText::new("Connect").font(medium_font(11.5)).color(ACCENT_WHITE_BTN_TEXT))
-                                                            .fill(ACCENT_WHITE_BTN)
+                                                        egui::Button::new(egui::RichText::new("Connect").font(medium_font(11.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                                                            .fill(ACCENT_WHITE_BTN())
                                                             .corner_radius(CornerRadius::same(8))
                                                             .min_size(vec2(108.0, 30.0)),
                                                     )
@@ -1220,9 +1303,9 @@ pub fn show_cloud_view(
                             if !acc.plans.is_empty() {
                                 ui.add_space(16.0);
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("Available Cloud Plans").font(bold_font(14.0)).color(TEXT_PRIMARY));
+                                    ui.label(egui::RichText::new("Available Cloud Plans").font(bold_font(14.0)).color(TEXT_PRIMARY()));
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(egui::RichText::new("Dedicated resources · Instant provisioning").font(regular_font(11.0)).color(TEXT_FAINT));
+                                        ui.label(egui::RichText::new("Dedicated resources · Instant provisioning").font(regular_font(11.0)).color(TEXT_FAINT()));
                                     });
                                 });
                                 ui.add_space(10.0);
@@ -1259,18 +1342,18 @@ pub fn show_cloud_view(
                                         let hovered = ui.rect_contains_pointer(cr);
 
                                         let bg = if is_highlighted {
-                                            Color32::from_rgb(0x19, 0x19, 0x1F)
+                                            crate::theme::card_highlight_bg()
                                         } else {
-                                            BG_CARD
+                                            BG_CARD()
                                         };
                                         let border_col = if is_recommended {
-                                            with_alpha(ACCENT_BLUE, if hovered { 145 } else { 105 })
+                                            with_alpha(ACCENT_BLUE(), if hovered { 145 } else { 105 })
                                         } else if is_current {
-                                            with_alpha(ACCENT_GREEN, if hovered { 130 } else { 90 })
+                                            with_alpha(ACCENT_GREEN(), if hovered { 130 } else { 90 })
                                         } else if hovered {
-                                            BORDER_STRONG
+                                            BORDER_STRONG()
                                         } else {
-                                            BORDER_HAIRLINE
+                                            BORDER_HAIRLINE()
                                         };
 
                                         ui.painter().rect_filled(cr, CornerRadius::same(12), bg);
@@ -1279,7 +1362,7 @@ pub fn show_cloud_view(
                                         if is_recommended {
                                             ui.painter().line_segment(
                                                 [pos2(cr.min.x + 14.0, cr.min.y + 1.0), pos2(cr.max.x - 14.0, cr.min.y + 1.0)],
-                                                Stroke::new(1.5, with_alpha(ACCENT_BLUE, 130)),
+                                                Stroke::new(1.5, with_alpha(ACCENT_BLUE(), 130)),
                                             );
                                         }
 
@@ -1300,12 +1383,12 @@ pub fn show_cloud_view(
                                                 } else {
                                                     plan.name.clone()
                                                 };
-                                                ui.label(egui::RichText::new(name_disp).font(bold_font(14.0)).color(TEXT_PRIMARY));
+                                                ui.label(egui::RichText::new(name_disp).font(bold_font(14.0)).color(TEXT_PRIMARY()));
                                                 if is_recommended {
                                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                         egui::Frame::NONE
-                                                            .fill(with_alpha(ACCENT_BLUE, 28))
-                                                            .stroke(Stroke::new(1.0, with_alpha(ACCENT_BLUE, 75)))
+                                                            .fill(with_alpha(ACCENT_BLUE(), 28))
+                                                            .stroke(Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 75)))
                                                             .corner_radius(CornerRadius::same(8))
                                                             .inner_margin(egui::Margin::symmetric(7, 2))
                                                             .show(ui, |ui| {
@@ -1315,12 +1398,12 @@ pub fn show_cloud_view(
                                                 } else if is_current {
                                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                         egui::Frame::NONE
-                                                            .fill(with_alpha(ACCENT_GREEN, 24))
-                                                            .stroke(Stroke::new(1.0, with_alpha(ACCENT_GREEN, 70)))
+                                                            .fill(with_alpha(ACCENT_GREEN(), 24))
+                                                            .stroke(Stroke::new(1.0, with_alpha(ACCENT_GREEN(), 70)))
                                                             .corner_radius(CornerRadius::same(8))
                                                             .inner_margin(egui::Margin::symmetric(7, 2))
                                                             .show(ui, |ui| {
-                                                                ui.label(egui::RichText::new("Current").font(medium_font(9.5)).color(ACCENT_GREEN));
+                                                                ui.label(egui::RichText::new("Current").font(medium_font(9.5)).color(ACCENT_GREEN()));
                                                             });
                                                     });
                                                 }
@@ -1337,10 +1420,10 @@ pub fn show_cloud_view(
                                                     format!("${:.2}", plan.price_usd)
                                                 };
                                                 let suffix = if plan.price_usd <= 0.0 { " /shared" } else { " /mo" };
-                                                ui.label(egui::RichText::new(price_str).font(bold_font(24.0)).color(TEXT_PRIMARY));
+                                                ui.label(egui::RichText::new(price_str).font(bold_font(24.0)).color(TEXT_PRIMARY()));
                                                 ui.vertical(|ui| {
                                                     ui.add_space(8.0);
-                                                    ui.label(egui::RichText::new(suffix).font(regular_font(11.5)).color(TEXT_MUTED));
+                                                    ui.label(egui::RichText::new(suffix).font(regular_font(11.5)).color(TEXT_MUTED()));
                                                 });
                                             });
 
@@ -1355,13 +1438,13 @@ pub fn show_cloud_view(
                                             } else {
                                                 "Dedicated cloud workspace".to_string()
                                             };
-                                            ui.label(egui::RichText::new(sub_line).font(regular_font(11.0)).color(TEXT_MUTED));
+                                            ui.label(egui::RichText::new(sub_line).font(regular_font(11.0)).color(TEXT_MUTED()));
 
                                             ui.add_space(10.0);
 
                                             // 3. Hairline divider
                                             let (div_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                                            ui.painter().rect_filled(div_r, CornerRadius::ZERO, BORDER_HAIRLINE);
+                                            ui.painter().rect_filled(div_r, CornerRadius::ZERO, BORDER_HAIRLINE());
 
                                             ui.add_space(10.0);
 
@@ -1385,15 +1468,15 @@ pub fn show_cloud_view(
                                         // 5. Full-width CTA pinned cleanly to bottom baseline (mt-auto)
                                         let cta_resp = ui.interact(cta_rect, Id::new(("deploy_plan", &plan.id)), Sense::click());
                                         let (cta_bg, cta_stroke, cta_fg, cta_label) = if is_recommended {
-                                            let fill = if cta_resp.hovered() { Color32::from_rgb(0xE4, 0xE4, 0xEA) } else { ACCENT_WHITE_BTN };
-                                            (fill, Stroke::NONE, ACCENT_WHITE_BTN_TEXT, "Deploy plan")
+                                            let fill = if cta_resp.hovered() { Color32::from_rgb(0xE4, 0xE4, 0xEA) } else { ACCENT_WHITE_BTN() };
+                                            (fill, Stroke::NONE, ACCENT_WHITE_BTN_TEXT(), "Deploy plan")
                                         } else if is_current {
-                                            let fill = if cta_resp.hovered() { BG_HOVER } else { BG_ELEVATED };
-                                            (fill, Stroke::new(1.0, BORDER_SUBTLE), TEXT_SECONDARY, "Current plan")
+                                            let fill = if cta_resp.hovered() { BG_HOVER() } else { BG_ELEVATED() };
+                                            (fill, Stroke::new(1.0, BORDER_SUBTLE()), TEXT_SECONDARY(), "Current plan")
                                         } else {
-                                            let fill = if cta_resp.hovered() { BG_HOVER } else { BG_ELEVATED };
-                                            let stroke_c = if cta_resp.hovered() { BORDER_STRONG } else { BORDER_SUBTLE };
-                                            (fill, Stroke::new(1.0, stroke_c), TEXT_PRIMARY, "Deploy plan")
+                                            let fill = if cta_resp.hovered() { BG_HOVER() } else { BG_ELEVATED() };
+                                            let stroke_c = if cta_resp.hovered() { BORDER_STRONG() } else { BORDER_SUBTLE() };
+                                            (fill, Stroke::new(1.0, stroke_c), TEXT_PRIMARY(), "Deploy plan")
                                         };
                                         ui.painter().rect_filled(cta_rect, CornerRadius::same(8), cta_bg);
                                         if cta_stroke != Stroke::NONE {
@@ -1430,6 +1513,7 @@ pub fn show_settings_view(
     server_mode: &str,
     connected: bool,
     language: &str,
+    theme_mode: &str,
     models: Option<&ModelsCatalogResponse>,
     coding_perms: Option<&CodingPermissions>,
     team_profile: Option<&TeamProfileData>,
@@ -1460,21 +1544,21 @@ pub fn show_settings_view(
     }
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP))
+        .frame(egui::Frame::NONE.fill(BG_APP()))
         .show(ctx, |ui| {
             let full = ui.max_rect();
             let nav_w = 216.0_f32;
             let nav_rect = Rect::from_min_max(full.min, pos2(full.min.x + nav_w, full.max.y));
             let body_rect = Rect::from_min_max(pos2(nav_rect.max.x, full.min.y), full.max);
 
-            ui.painter().rect_filled(nav_rect, CornerRadius::ZERO, BG_SIDEBAR);
+            ui.painter().rect_filled(nav_rect, CornerRadius::ZERO, BG_SIDEBAR());
             ui.painter().line_segment(
                 [pos2(nav_rect.max.x - 0.5, nav_rect.min.y), pos2(nav_rect.max.x - 0.5, nav_rect.max.y)],
-                Stroke::new(1.0, BORDER_HAIRLINE),
+                Stroke::new(1.0, BORDER_HAIRLINE()),
             );
 
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(nav_rect.shrink(14.0)), |ui| {
-                ui.label(egui::RichText::new("Settings Console").font(bold_font(15.0)).color(TEXT_PRIMARY));
+                ui.label(egui::RichText::new("Settings Console").font(bold_font(15.0)).color(TEXT_PRIMARY()));
                 ui.add_space(12.0);
                 let nav_items: &[(SettingsSection, &str)] = &[
                     (SettingsSection::General, "General & Workspace"),
@@ -1491,10 +1575,10 @@ pub fn show_settings_view(
                             egui::Button::new(
                                 egui::RichText::new(*label)
                                     .font(if sel { medium_font(12.0) } else { regular_font(12.0) })
-                                    .color(if sel { TEXT_PRIMARY } else { TEXT_MUTED }),
+                                    .color(if sel { TEXT_PRIMARY() } else { TEXT_MUTED() }),
                             )
-                            .fill(if sel { BG_ELEVATED } else { Color32::TRANSPARENT })
-                            .stroke(if sel { Stroke::new(1.0, BORDER_HAIRLINE) } else { Stroke::NONE })
+                            .fill(if sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
+                            .stroke(if sel { Stroke::new(1.0, BORDER_HAIRLINE()) } else { Stroke::NONE })
                             .corner_radius(CornerRadius::same(8))
                             .min_size(vec2(ui.available_width(), 34.0)),
                         )
@@ -1521,29 +1605,59 @@ pub fn show_settings_view(
                                 ui.add_space(22.0);
                                 match state.settings_tab {
                                     SettingsSection::General => {
-                                        ui.label(egui::RichText::new("General & Workspace").font(bold_font(20.0)).color(TEXT_PRIMARY));
+                                        ui.label(egui::RichText::new("General & Workspace").font(bold_font(20.0)).color(TEXT_PRIMARY()));
+                                        ui.add_space(12.0);
+
+                                        settings_section(ui, "Appearance", |ui| {
+                                            ui.label(egui::RichText::new("Choose light, dark, or match your Windows system theme.").font(regular_font(12.0)).color(TEXT_MUTED()));
+                                            ui.add_space(8.0);
+                                            if let Some(picked) = crate::theme::paint_appearance_picker(ui, theme_mode, "settings_appearance") {
+                                                action.set_theme = Some(picked);
+                                            }
+                                        });
                                         ui.add_space(12.0);
 
                                         settings_section(ui, "Workspace Connection", |ui| {
-                                            let dot_c = if connected { ACCENT_GREEN } else { ACCENT_RED };
+                                            let dot_c = if connected { ACCENT_GREEN() } else { ACCENT_RED() };
                                             ui.horizontal(|ui| {
                                                 ui.label(egui::RichText::new(if connected { "Connected" } else { "Offline" }).font(bold_font(12.5)).color(dot_c));
-                                                ui.label(egui::RichText::new(format!("Mode: {server_mode} · {server_url}")).font(regular_font(12.0)).color(TEXT_MUTED));
+                                                ui.label(egui::RichText::new(format!("Mode: {server_mode} · {server_url}")).font(regular_font(12.0)).color(TEXT_MUTED()));
                                             });
                                             ui.add_space(8.0);
                                             ui.horizontal(|ui| {
                                                 ui.add(TextEdit::singleline(&mut state.settings_local_url).hint_text("http://127.0.0.1:8321").desired_width(250.0));
                                                 ui.add(TextEdit::singleline(&mut state.settings_access_key).password(true).hint_text("Access key (optional)").desired_width(170.0));
-                                                if ui.add(egui::Button::new(egui::RichText::new("Connect").color(ACCENT_WHITE_BTN_TEXT)).fill(ACCENT_WHITE_BTN)).clicked() {
+                                                if ui.add(egui::Button::new(egui::RichText::new("Connect").color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN())).clicked() {
                                                     action.connect_local = Some((state.settings_local_url.trim().to_string(), state.settings_access_key.trim().to_string()));
                                                 }
                                             });
                                             ui.add_space(8.0);
                                             ui.horizontal(|ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(egui::RichText::new("Run Setup Wizard").font(medium_font(12.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                                                            .fill(ACCENT_WHITE_BTN())
+                                                            .corner_radius(CornerRadius::same(8)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action.open_setup_wizard = true;
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(egui::RichText::new("Download local server").font(medium_font(12.0)).color(TEXT_PRIMARY()))
+                                                            .fill(BG_ELEVATED())
+                                                            .corner_radius(CornerRadius::same(8)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action.download_local_server = true;
+                                                }
+                                                ui.label(egui::RichText::new("No server yet? Downloads the Windows local server archive.").font(regular_font(11.5)).color(TEXT_MUTED()));
                                                 if ui.button("Switch workspace / Onboarding").clicked() {
                                                     action.open_onboarding = true;
                                                 }
-                                                if ui.add(egui::Button::new(egui::RichText::new("Sign out").color(ACCENT_RED))).clicked() {
+                                                if ui.add(egui::Button::new(egui::RichText::new("Sign out").color(ACCENT_RED()))).clicked() {
                                                     action.sign_out = true;
                                                 }
                                             });
@@ -1556,7 +1670,7 @@ pub fn show_settings_view(
                                                 for (val, lbl) in [("ask", "Ask before edits"), ("auto", "Auto-approve edits"), ("full", "Full access")] {
                                                     let sel = cur == val;
                                                     if ui
-                                                        .add(egui::Button::new(egui::RichText::new(lbl).color(if sel { ACCENT_WHITE_BTN_TEXT } else { TEXT_PRIMARY })).fill(if sel { ACCENT_WHITE_BTN } else { BG_ELEVATED }))
+                                                        .add(egui::Button::new(egui::RichText::new(lbl).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() })).fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() }))
                                                         .clicked()
                                                     {
                                                         action.save_coding_perms = Some(val.to_string());
@@ -1573,7 +1687,7 @@ pub fn show_settings_view(
                                             ui.add_space(4.0);
                                             ui.add(TextEdit::multiline(&mut state.profile_prefs).hint_text("Global preferences for all agents...").desired_rows(2).desired_width(f32::INFINITY));
                                             ui.add_space(6.0);
-                                            if ui.add(egui::Button::new(egui::RichText::new("Save Profile").color(ACCENT_WHITE_BTN_TEXT)).fill(ACCENT_WHITE_BTN)).clicked() {
+                                            if ui.add(egui::Button::new(egui::RichText::new("Save Profile").color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN())).clicked() {
                                                 action.save_team_profile = Some(TeamProfileData {
                                                     name: state.profile_name.clone(),
                                                     about: state.profile_about.clone(),
@@ -1588,7 +1702,7 @@ pub fn show_settings_view(
                                                 for (code, flag, label) in LANGUAGES {
                                                     let active = language == *code;
                                                     if ui
-                                                        .add(egui::Button::new(egui::RichText::new(format!("{flag} {label}")).color(if active { ACCENT_WHITE_BTN_TEXT } else { TEXT_PRIMARY })).fill(if active { ACCENT_WHITE_BTN } else { BG_ELEVATED }))
+                                                        .add(egui::Button::new(egui::RichText::new(format!("{flag} {label}")).color(if active { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() })).fill(if active { ACCENT_WHITE_BTN() } else { BG_ELEVATED() }))
                                                         .clicked()
                                                     {
                                                         action.set_language = Some((*code).to_string());
@@ -1598,7 +1712,7 @@ pub fn show_settings_view(
                                             ui.add_space(10.0);
                                             if let Some(cat) = models {
                                                 let cur = cat.effective_model().unwrap_or_else(|| "Unset".into());
-                                                ui.label(egui::RichText::new(format!("Default model: {cur}")).font(regular_font(12.0)).color(TEXT_SECONDARY));
+                                                ui.label(egui::RichText::new(format!("Default model: {cur}")).font(regular_font(12.0)).color(TEXT_SECONDARY()));
                                                 ui.horizontal_wrapped(|ui| {
                                                     for p in &cat.providers {
                                                         for m in p.models.iter().take(6) {
@@ -1612,7 +1726,7 @@ pub fn show_settings_view(
                                         });
                                     }
                                     SettingsSection::ChiefSafety => {
-                                        ui.label(egui::RichText::new("Chief & Safety").font(bold_font(20.0)).color(TEXT_PRIMARY));
+                                        ui.label(egui::RichText::new("Chief & Safety").font(bold_font(20.0)).color(TEXT_PRIMARY()));
                                         ui.add_space(12.0);
                                         if let Some(ch) = chief {
                                             settings_section(ui, "Safety Preset", |ui| {
@@ -1621,7 +1735,7 @@ pub fn show_settings_view(
                                                     for preset in ["careful", "balanced", "autonomous"] {
                                                         let sel = ch.settings.preset == preset;
                                                         if ui
-                                                            .add(egui::Button::new(egui::RichText::new(preset).color(if sel { ACCENT_WHITE_BTN_TEXT } else { TEXT_PRIMARY })).fill(if sel { ACCENT_WHITE_BTN } else { BG_ELEVATED }))
+                                                            .add(egui::Button::new(egui::RichText::new(preset).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() })).fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() }))
                                                             .clicked()
                                                         {
                                                             action.save_chief_settings = Some((preset.to_string(), adv));
@@ -1646,7 +1760,7 @@ pub fn show_settings_view(
                                                 });
                                                 for r in &ch.settings.answer_rules {
                                                     ui.horizontal(|ui| {
-                                                        ui.label(egui::RichText::new(format!("{} -> {}", r.pattern, r.answer)).font(mono_font(11.5)).color(TEXT_SECONDARY));
+                                                        ui.label(egui::RichText::new(format!("{} -> {}", r.pattern, r.answer)).font(mono_font(11.5)).color(TEXT_SECONDARY()));
                                                         if ui.button("Delete").clicked() {
                                                             action.delete_chief_answer_rule = Some(r.id.clone());
                                                         }
@@ -1665,7 +1779,7 @@ pub fn show_settings_view(
                                                 });
                                                 for r in &ch.settings.command_rules {
                                                     ui.horizontal(|ui| {
-                                                        ui.label(egui::RichText::new(&r.prefix).font(mono_font(11.5)).color(TEXT_SECONDARY));
+                                                        ui.label(egui::RichText::new(&r.prefix).font(mono_font(11.5)).color(TEXT_SECONDARY()));
                                                         if ui.button("Delete").clicked() {
                                                             action.delete_chief_cmd_rule = Some(r.id.clone());
                                                         }
@@ -1676,11 +1790,11 @@ pub fn show_settings_view(
 
                                             settings_section(ui, "Recent Chief Decisions", |ui| {
                                                 if chief_decisions.is_empty() {
-                                                    ui.label(egui::RichText::new("No automated decisions logged.").font(regular_font(12.0)).color(TEXT_MUTED));
+                                                    ui.label(egui::RichText::new("No automated decisions logged.").font(regular_font(12.0)).color(TEXT_MUTED()));
                                                 } else {
                                                     for d in chief_decisions.iter().take(20) {
                                                         ui.horizontal(|ui| {
-                                                            ui.label(egui::RichText::new(format!("[{}] {}", d.decision.action, d.summary)).font(regular_font(11.5)).color(TEXT_SECONDARY));
+                                                            ui.label(egui::RichText::new(format!("[{}] {}", d.decision.action, d.summary)).font(regular_font(11.5)).color(TEXT_SECONDARY()));
                                                             if d.revoked_at.is_none() && ui.button("Revoke").clicked() {
                                                                 action.revoke_chief_decision = Some(d.id.clone());
                                                             }
@@ -1720,19 +1834,19 @@ pub fn show_settings_view(
                                         action.connections_action = ca;
                                     }
                                     SettingsSection::SkillsMcp => {
-                                        ui.label(egui::RichText::new("Skills, Learning & MCP").font(bold_font(20.0)).color(TEXT_PRIMARY));
+                                        ui.label(egui::RichText::new("Skills, Learning & MCP").font(bold_font(20.0)).color(TEXT_PRIMARY()));
                                         ui.add_space(12.0);
 
                                         settings_section(ui, "Pending Learned Skills", |ui| {
                                             if let Some(l) = learning {
-                                                ui.label(egui::RichText::new(format!("Learning mode: {}", l.mode)).font(mono_font(11.0)).color(TEXT_MUTED));
+                                                ui.label(egui::RichText::new(format!("Learning mode: {}", l.mode)).font(mono_font(11.0)).color(TEXT_MUTED()));
                                             }
                                             if pending_skills.is_empty() {
-                                                ui.label(egui::RichText::new("No pending skill proposals.").font(regular_font(12.0)).color(TEXT_MUTED));
+                                                ui.label(egui::RichText::new("No pending skill proposals.").font(regular_font(12.0)).color(TEXT_MUTED()));
                                             } else {
                                                 for ps in pending_skills {
                                                     ui.horizontal(|ui| {
-                                                        ui.label(egui::RichText::new(format!("{} (from {}): {}", ps.name, ps.agent_name, ps.description)).font(regular_font(12.0)).color(TEXT_PRIMARY));
+                                                        ui.label(egui::RichText::new(format!("{} (from {}): {}", ps.name, ps.agent_name, ps.description)).font(regular_font(12.0)).color(TEXT_PRIMARY()));
                                                         if ui.button("Approve").clicked() {
                                                             action.resolve_pending_skill = Some((ps.id.clone(), true));
                                                         }
@@ -1762,7 +1876,7 @@ pub fn show_settings_view(
                                             ui.add_space(6.0);
                                             for s in skills {
                                                 ui.horizontal(|ui| {
-                                                    ui.label(egui::RichText::new(format!("{} — {}", s.name, s.description)).font(regular_font(11.5)).color(TEXT_SECONDARY));
+                                                    ui.label(egui::RichText::new(format!("{} — {}", s.name, s.description)).font(regular_font(11.5)).color(TEXT_SECONDARY()));
                                                     if ui.button("Delete").clicked() {
                                                         action.delete_skill = Some(s.name.clone());
                                                     }
@@ -1787,7 +1901,7 @@ pub fn show_settings_view(
                                             if let Some(m) = mcp {
                                                 for srv in &m.servers {
                                                     ui.horizontal(|ui| {
-                                                        ui.label(egui::RichText::new(format!("{} ({} {})", srv.name, srv.command, srv.args.join(" "))).font(mono_font(11.0)).color(TEXT_SECONDARY));
+                                                        ui.label(egui::RichText::new(format!("{} ({} {})", srv.name, srv.command, srv.args.join(" "))).font(mono_font(11.0)).color(TEXT_SECONDARY()));
                                                         if ui.button("Remove").clicked() {
                                                             action.delete_mcp_server = Some(srv.name.clone());
                                                         }
@@ -1797,24 +1911,24 @@ pub fn show_settings_view(
                                         });
                                     }
                                     SettingsSection::LocalLinkHost => {
-                                        ui.label(egui::RichText::new("Local Link & Host Desktop").font(bold_font(20.0)).color(TEXT_PRIMARY));
+                                        ui.label(egui::RichText::new("Local Link & Host Desktop").font(bold_font(20.0)).color(TEXT_PRIMARY()));
                                         ui.add_space(12.0);
 
                                         settings_section(ui, "Local Link Peers", |ui| {
                                             if let Some(ll) = local_link {
-                                                ui.label(egui::RichText::new(format!("Client: {} (connected: {})", ll.client.device_name, ll.client.connected)).font(regular_font(12.0)).color(TEXT_SECONDARY));
+                                                ui.label(egui::RichText::new(format!("Client: {} (connected: {})", ll.client.device_name, ll.client.connected)).font(regular_font(12.0)).color(TEXT_SECONDARY()));
                                                 for p in &ll.hub.peers {
-                                                    ui.label(egui::RichText::new(format!("• {} — {}", p.device_name, if p.online { "Online" } else { "Offline" })).font(regular_font(12.0)).color(if p.online { ACCENT_GREEN } else { TEXT_MUTED }));
+                                                    ui.label(egui::RichText::new(format!("• {} — {}", p.device_name, if p.online { "Online" } else { "Offline" })).font(regular_font(12.0)).color(if p.online { ACCENT_GREEN() } else { TEXT_MUTED() }));
                                                 }
                                             } else {
-                                                ui.label(egui::RichText::new("Connect to a server to inspect Local Link peers.").font(regular_font(12.0)).color(TEXT_MUTED));
+                                                ui.label(egui::RichText::new("Connect to a server to inspect Local Link peers.").font(regular_font(12.0)).color(TEXT_MUTED()));
                                             }
                                             ui.add_space(6.0);
-                                            if ui.add(egui::Button::new(egui::RichText::new("Generate Pair Code").color(ACCENT_WHITE_BTN_TEXT)).fill(ACCENT_WHITE_BTN)).clicked() {
+                                            if ui.add(egui::Button::new(egui::RichText::new("Generate Pair Code").color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN())).clicked() {
                                                 action.generate_pair_code = true;
                                             }
                                             if let Some(pc) = pair_code {
-                                                ui.label(egui::RichText::new(format!("Pair code: {}", pc.code)).font(mono_font(13.0)).color(ACCENT_GREEN));
+                                                ui.label(egui::RichText::new(format!("Pair code: {}", pc.code)).font(mono_font(13.0)).color(ACCENT_GREEN()));
                                             }
                                         });
                                         ui.add_space(12.0);
@@ -1831,14 +1945,14 @@ pub fn show_settings_view(
                                                     action.save_host_desktop = Some((en, live, yield_m));
                                                 }
                                             } else {
-                                                ui.label(egui::RichText::new("Host desktop settings load when connected.").font(regular_font(12.0)).color(TEXT_MUTED));
+                                                ui.label(egui::RichText::new("Host desktop settings load when connected.").font(regular_font(12.0)).color(TEXT_MUTED()));
                                             }
                                         });
                                         ui.add_space(12.0);
 
                                         settings_section(ui, "About Pikpam for Windows", |ui| {
-                                            ui.label(egui::RichText::new("Pikpam Native Windows App v0.1.0 (Pure Rust · egui/eframe wgpu)").font(regular_font(12.5)).color(TEXT_SECONDARY));
-                                            ui.label(egui::RichText::new("Zero WebView overhead · Real Agent Gitu characters · DPAPI session vault · System tray").font(regular_font(11.5)).color(TEXT_FAINT));
+                                            ui.label(egui::RichText::new("Pikpam Native Windows App v0.1.0 (Pure Rust · egui/eframe wgpu)").font(regular_font(12.5)).color(TEXT_SECONDARY()));
+                                            ui.label(egui::RichText::new("Zero WebView overhead · Real Agent Gitu characters · DPAPI session vault · System tray").font(regular_font(11.5)).color(TEXT_FAINT()));
                                         });
                                     }
                                 }
@@ -1854,13 +1968,13 @@ pub fn show_settings_view(
 
 fn settings_section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(title).font(bold_font(14.0)).color(TEXT_PRIMARY));
+            ui.label(egui::RichText::new(title).font(bold_font(14.0)).color(TEXT_PRIMARY()));
             ui.add_space(8.0);
             body(ui);
         });
@@ -1868,13 +1982,13 @@ fn settings_section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui:
 
 fn metric_card(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
             ui.set_min_width(156.0);
-            ui.label(egui::RichText::new(label.to_uppercase()).font(bold_font(9.5)).color(TEXT_MUTED));
+            ui.label(egui::RichText::new(label.to_uppercase()).font(bold_font(9.5)).color(TEXT_MUTED()));
             ui.add_space(4.0);
             ui.label(egui::RichText::new(value).font(bold_font(22.0)).color(color));
         });
@@ -1882,11 +1996,11 @@ fn metric_card(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
 
 fn empty_card(ui: &mut egui::Ui, text: &str) {
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(18))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(text).font(regular_font(12.5)).color(TEXT_MUTED));
+            ui.label(egui::RichText::new(text).font(regular_font(12.5)).color(TEXT_MUTED()));
         });
 }

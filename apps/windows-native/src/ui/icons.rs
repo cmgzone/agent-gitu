@@ -637,3 +637,130 @@ pub fn paint_globe(p: &Painter, c: Pos2, s: f32, col: Color32) {
         p.line_segment([w[0], w[1]], st);
     }
 }
+
+pub fn paint_sun(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let st = Stroke::new(1.4, col);
+    let r = s * 0.22;
+    p.circle_stroke(c, r, st);
+    let r_in = s * 0.34;
+    let r_out = s * 0.46;
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::FRAC_PI_4;
+        p.line_segment(
+            [
+                pos2(c.x + a.cos() * r_in, c.y + a.sin() * r_in),
+                pos2(c.x + a.cos() * r_out, c.y + a.sin() * r_out),
+            ],
+            st,
+        );
+    }
+}
+
+pub fn paint_moon(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let st = Stroke::new(1.4, col);
+    let r = s * 0.36;
+    let mut pts = Vec::with_capacity(18);
+    // Outer crescent arc
+    for i in 0..=14 {
+        let t = i as f32 / 14.0;
+        let a = -0.35 + t * (std::f32::consts::TAU * 0.68);
+        pts.push(pos2(c.x + a.cos() * r, c.y + a.sin() * r));
+    }
+    // Inner cutout arc (backwards)
+    let ic = pos2(c.x + s * 0.14, c.y - s * 0.11);
+    let ir = r * 0.78;
+    let start = pts[0];
+    let end = *pts.last().unwrap();
+    let a0 = (end.y - ic.y).atan2(end.x - ic.x);
+    let a1 = (start.y - ic.y).atan2(start.x - ic.x);
+    let mut delta = a1 - a0;
+    while delta > std::f32::consts::PI {
+        delta -= std::f32::consts::TAU;
+    }
+    while delta < -std::f32::consts::PI {
+        delta += std::f32::consts::TAU;
+    }
+    for i in 1..10 {
+        let t = i as f32 / 10.0;
+        let a = a0 + delta * t;
+        pts.push(pos2(ic.x + a.cos() * ir, ic.y + a.sin() * ir));
+    }
+    pts.push(start);
+    for w in pts.windows(2) {
+        p.line_segment([w[0], w[1]], st);
+    }
+}
+
+pub fn paint_mic_off(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    paint_mic(p, c, s, col);
+    let d = s * 0.40;
+    p.line_segment([pos2(c.x - d, c.y + d), pos2(c.x + d, c.y - d)], Stroke::new(1.5, col));
+}
+
+pub fn paint_phone_off(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let st = Stroke::new(1.7, col);
+    let w = s * 0.44;
+    let y = c.y - s * 0.04;
+    p.line_segment([pos2(c.x - w, y + s * 0.12), pos2(c.x - w * 0.45, y - s * 0.06)], st);
+    p.line_segment([pos2(c.x - w * 0.45, y - s * 0.06), pos2(c.x + w * 0.45, y - s * 0.06)], st);
+    p.line_segment([pos2(c.x + w * 0.45, y - s * 0.06), pos2(c.x + w, y + s * 0.12)], st);
+    p.line_segment([pos2(c.x - w * 0.85, y + s * 0.12), pos2(c.x - w * 0.55, y + s * 0.22)], st);
+    p.line_segment([pos2(c.x + w * 0.85, y + s * 0.12), pos2(c.x + w * 0.55, y + s * 0.22)], st);
+}
+
+pub fn paint_volume(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let st = Stroke::new(1.35, col);
+    let pts = vec![
+        pos2(c.x - s * 0.36, c.y - s * 0.16),
+        pos2(c.x - s * 0.18, c.y - s * 0.16),
+        pos2(c.x + s * 0.04, c.y - s * 0.34),
+        pos2(c.x + s * 0.04, c.y + s * 0.34),
+        pos2(c.x - s * 0.18, c.y + s * 0.16),
+        pos2(c.x - s * 0.36, c.y + s * 0.16),
+    ];
+    p.add(Shape::closed_line(pts, st));
+    let w1: Vec<Pos2> = (0..=6)
+        .map(|i| {
+            let a = -0.75 + (i as f32 / 6.0) * 1.5;
+            pos2(c.x + s * 0.08 + a.cos() * s * 0.18, c.y + a.sin() * s * 0.18)
+        })
+        .collect();
+    let w2: Vec<Pos2> = (0..=6)
+        .map(|i| {
+            let a = -0.78 + (i as f32 / 6.0) * 1.56;
+            pos2(c.x + s * 0.10 + a.cos() * s * 0.32, c.y + a.sin() * s * 0.32)
+        })
+        .collect();
+    for w in w1.windows(2) {
+        p.line_segment([w[0], w[1]], st);
+    }
+    for w in w2.windows(2) {
+        p.line_segment([w[0], w[1]], st);
+    }
+}
+
+pub fn paint_volume_off(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let st = Stroke::new(1.35, col);
+    let pts = vec![
+        pos2(c.x - s * 0.36, c.y - s * 0.16),
+        pos2(c.x - s * 0.18, c.y - s * 0.16),
+        pos2(c.x + s * 0.04, c.y - s * 0.34),
+        pos2(c.x + s * 0.04, c.y + s * 0.34),
+        pos2(c.x - s * 0.18, c.y + s * 0.16),
+        pos2(c.x - s * 0.36, c.y + s * 0.16),
+    ];
+    p.add(Shape::closed_line(pts, st));
+    let cx = c.x + s * 0.24;
+    let d = s * 0.15;
+    p.line_segment([pos2(cx - d, c.y - d), pos2(cx + d, c.y + d)], st);
+    p.line_segment([pos2(cx + d, c.y - d), pos2(cx - d, c.y + d)], st);
+}
+
+#[allow(dead_code)]
+pub fn paint_wand(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let st = Stroke::new(1.4, col);
+    let d = s * 0.34;
+    p.line_segment([pos2(c.x - d, c.y + d), pos2(c.x + d, c.y - d)], st);
+    paint_sparkle(p, pos2(c.x - s * 0.20, c.y - s * 0.22), s * 0.30, col);
+    paint_sparkle(p, pos2(c.x + s * 0.28, c.y + s * 0.16), s * 0.22, col);
+}

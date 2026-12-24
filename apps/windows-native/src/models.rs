@@ -839,7 +839,27 @@ pub struct InboxRoom {
     pub active_agent_ids: Vec<String>,
     pub open_task_count: i32,
     pub pending_approval_count: i32,
+    pub note_count: i32,
+    pub notes_visibility: String,
+    pub watching: bool,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InboxAgentBrief {
+    pub id: String,
+    pub name: String,
+    pub tagline: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InboxMemberBrief {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub role: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -862,6 +882,8 @@ pub struct InboxStateResponse {
     pub workspace_name: String,
     pub workspace_url: Option<String>,
     pub rooms: Vec<InboxRoom>,
+    pub agents: Vec<InboxAgentBrief>,
+    pub members: Vec<InboxMemberBrief>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2106,10 +2128,16 @@ pub struct StoredSession {
     pub access_key: Option<String>,
 }
 
+fn default_theme_mode() -> String {
+    "dark".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppPrefs {
     pub language: String,
+    #[serde(default = "default_theme_mode")]
+    pub theme: String, // "dark" | "light" | "system"
     pub ai_mode: String, // "free" | "subscription"
     pub telemetry_opt_in: bool,
     pub dismissed_storage_card: bool,
@@ -2125,6 +2153,7 @@ impl Default for AppPrefs {
     fn default() -> Self {
         Self {
             language: "en".to_string(),
+            theme: default_theme_mode(),
             ai_mode: "free".to_string(),
             telemetry_opt_in: false,
             dismissed_storage_card: false,
@@ -2138,9 +2167,85 @@ impl Default for AppPrefs {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Voice Mode & Onboarding API Models
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VoiceWorkerStatus {
+    pub phase: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VoiceConfigResponse {
+    pub configured: bool,
+    pub mode: String,
+    pub url: String,
+    pub worker: Option<VoiceWorkerStatus>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VoiceCallStartResponse {
+    #[serde(alias = "id", alias = "callId")]
+    pub call_id: String,
+    #[serde(alias = "name")]
+    pub agent_name: String,
+    pub url: String,
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VoiceTurnReply {
+    pub text: String,
+    pub run_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VoiceAnnouncement {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VoiceUpdatesResponse {
+    pub announcements: Vec<VoiceAnnouncement>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceTranscriptLine {
+    pub role: String, // "user" | "agent"
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OnboardingPrefsResponse {
+    pub completed: bool,
+    pub theme: String,
+    pub mode: String,
+    pub model: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deserializes_voice_call_start_from_server_payload() {
+        let raw = r#"{ "callId": "call-1", "url": "wss://voice.example", "token": "tok", "name": "Assistant", "mode": "byok" }"#;
+        let parsed: VoiceCallStartResponse = serde_json::from_str(raw).expect("voice call start");
+        assert_eq!(parsed.call_id, "call-1");
+        assert_eq!(parsed.agent_name, "Assistant");
+        assert_eq!(parsed.url, "wss://voice.example");
+        assert_eq!(parsed.token, "tok");
+    }
 
     #[test]
     fn deserializes_pikpam_credits_and_instances() {

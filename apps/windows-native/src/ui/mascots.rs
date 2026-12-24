@@ -721,7 +721,7 @@ pub fn paint_character_png(
 /// Draws the lavender rounded square Pikpam brand mark with two fuzzy dark eye blobs.
 pub fn paint_pikpam_logo(painter: &Painter, rect: Rect) {
     let r = (rect.width() * 0.24).clamp(2.0, 24.0) as u8;
-    painter.rect_filled(rect, CornerRadius::same(r), BRAND_LAVENDER);
+    painter.rect_filled(rect, CornerRadius::same(r), BRAND_LAVENDER());
     painter.rect_stroke(
         rect.shrink(0.5),
         CornerRadius::same(r),

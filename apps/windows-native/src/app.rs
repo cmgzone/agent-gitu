@@ -17,7 +17,7 @@ use crate::models::{
 };
 use crate::storage::{clear_session, load_prefs, load_session, save_prefs, save_session};
 use crate::system::{open_url, query_system_disk_usage, DiskUsage, TrayHandle};
-use crate::theme::configure_style_and_fonts;
+use crate::theme::{apply_theme_mode, configure_style_and_fonts, is_light_mode, ThemeMode};
 use crate::ui::agent_editor::{show_agent_editor, template_payload, AgentEditorState, PIKPAM_TEMPLATES};
 use crate::ui::app_logos::{decode_image_or_svg, AppLogoCache};
 use crate::ui::calendar::{show_calendar_view, CalendarState};
@@ -30,9 +30,11 @@ use crate::ui::onboarding::{show_onboarding, OnboardingState, LANGUAGES};
 use crate::ui::rail::show_rail;
 use crate::ui::sidebar::{show_sidebar, SidebarState};
 use crate::ui::views::{
-    show_activity_view, show_agents_view, show_cloud_view, show_files_view, show_inbox_view,
+    show_activity_view, show_agents_view, show_cloud_view, show_files_view,
     show_settings_view, SecondaryViewState,
 };
+use crate::ui::voice::{show_voice_config_modal, VoiceAction, VoicePhase, VoiceState};
+use crate::ui::wizard::{build_wizard_agent_specs, show_setup_wizard, SetupWizardState};
 use crate::ui::workflows::{show_workflows, WorkflowEditorState};
 use crate::ui::{AppScreen, OnboardingStep, RailTab};
 use eframe::egui::{self, Align2, Id, TextEdit};
@@ -154,6 +156,9 @@ pub struct PikpamApp {
     computers_cancel: Option<watch::Sender<bool>>,
 
     // UI overlays & system metrics
+    voice_state: VoiceState,
+    tts_child: Option<std::process::Child>,
+    setup_wizard: SetupWizardState,
     disk_usage: Option<DiskUsage>,
     toast: Option<ToastNotice>,
     new_chat_modal_open: bool,
@@ -161,6 +166,7 @@ pub struct PikpamApp {
     mobile_modal_platform: Option<&'static str>,
     help_modal_open: bool,
     splash_started_at: Option<f64>,
+    smooth_key_scroll_y: f32,
 }
 
 impl PikpamApp {
@@ -178,6 +184,7 @@ impl PikpamApp {
         let tray = TrayHandle::init(tx.clone(), cc.egui_ctx.clone());
 
         let prefs = load_prefs();
+        apply_theme_mode(&cc.egui_ctx, ThemeMode::parse(&prefs.theme));
         let session = load_session().unwrap_or_default();
         let onboarding = OnboardingState::new(&prefs.language, &prefs.last_local_url);
         let disk_usage = query_system_disk_usage();
@@ -321,6 +328,9 @@ impl PikpamApp {
             inbox_cancel: None,
             run_cancel: None,
             computers_cancel: None,
+            voice_state: VoiceState::default(),
+            tts_child: None,
+            setup_wizard: SetupWizardState::default(),
             disk_usage,
             toast: None,
             new_chat_modal_open: false,
@@ -328,6 +338,7 @@ impl PikpamApp {
             mobile_modal_platform: None,
             help_modal_open: false,
             splash_started_at: None,
+            smooth_key_scroll_y: 0.0,
         };
 
         if preview_env.is_none() && matches!(app.screen, AppScreen::Onboarding(OnboardingStep::Splash)) {
@@ -2114,6 +2125,10 @@ impl PikpamApp {
                     }
                 }
                 AppEvent::AppConnectUrl(Ok(Some(url))) => open_url(&url),
+                AppEvent::OpenExternalUrl(url) => {
+                    open_url(&url);
+                    self.show_toast("Local server", "Opened the local server download in your browser.", false);
+                }
                 AppEvent::AppConnectUrl(Err(e)) => self.show_toast("Connection failed", e, true),
                 AppEvent::CustomConnectionsLoaded(Ok(list)) => self.custom_connections = list,
                 AppEvent::CustomConnectionSaved { result, run_test } => {
@@ -2366,6 +2381,171 @@ impl PikpamApp {
                     self.active_tab = RailTab::Settings;
                     self.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
+                AppEvent::VoiceConfigLoaded(res) => {
+                    match res {
+                        Ok(cfg) => {
+                            if self.voice_state.cfg_url.is_empty() && !cfg.url.is_empty() {
+                                self.voice_state.cfg_url = cfg.url.clone();
+                            }
+                            self.voice_state.config = Some(cfg);
+                        }
+                        Err(e) => self.voice_state.error = Some(e),
+                    }
+                }
+                AppEvent::VoiceConfigSaved(res) => {
+                    self.voice_state.cfg_saving = false;
+                    match res {
+                        Ok(cfg) => {
+                            self.voice_state.error = None;
+                            self.voice_state.cfg_api_key.clear();
+                            self.voice_state.cfg_api_secret.clear();
+                            self.voice_state.config = Some(cfg);
+                            self.show_toast("Voice Settings", "LiveKit configuration saved.", false);
+                        }
+                        Err(e) => {
+                            self.voice_state.error = Some(e.clone());
+                            self.show_toast("Voice Settings", e, true);
+                        }
+                    }
+                }
+                AppEvent::VoiceCallStarted(res) => {
+                    match res {
+                        Ok(started) => {
+                            let now = self.egui_ctx.input(|i| i.time);
+                            self.voice_state.active = true;
+                            self.voice_state.call_id = Some(started.call_id.clone());
+                            if !started.agent_name.is_empty() {
+                                self.voice_state.agent_name = started.agent_name;
+                            }
+                            self.voice_state.phase = VoicePhase::Listening;
+                            self.voice_state.started_at = now;
+                            self.voice_state.last_poll_at = now;
+                            self.voice_state.error = None;
+                            self.voice_state.status_note = Some("Connected. Listening on your microphone...".into());
+                            if !self.voice_state.muted {
+                                self.spawn_voice_listen_once();
+                            }
+                        }
+                        Err(err) => {
+                            self.voice_state.active = false;
+                            self.voice_state.phase = VoicePhase::Error;
+                            self.voice_state.error = Some(err.clone());
+                            self.voice_state.config_modal_open = true;
+                            self.fetch_voice_config();
+                            self.show_toast("Voice Mode", err, true);
+                        }
+                    }
+                }
+                AppEvent::VoiceTurnReplied { call_id, result } => {
+                    if self.voice_state.call_id.as_deref() != Some(call_id.as_str()) {
+                        continue;
+                    }
+                    match result {
+                        Ok(reply) => {
+                            self.voice_state.error = None;
+                            self.voice_state.live_caption = reply.text.clone();
+                            self.voice_state.push_transcript("agent", &reply.text);
+                            if self.voice_state.tts_enabled {
+                                self.voice_state.phase = VoicePhase::Speaking;
+                                self.speak_voice_text(&reply.text);
+                            } else {
+                                self.voice_state.phase = VoicePhase::Listening;
+                            }
+                        }
+                        Err(err) => {
+                            self.voice_state.phase = VoicePhase::Error;
+                            self.voice_state.error = Some(err.clone());
+                            self.show_toast("Voice reply failed", err, true);
+                        }
+                    }
+                }
+                AppEvent::VoiceUpdatesLoaded { call_id, result } => {
+                    if self.voice_state.call_id.as_deref() != Some(call_id.as_str()) {
+                        continue;
+                    }
+                    if let Ok(resp) = result {
+                        for item in resp.announcements {
+                            if !item.text.trim().is_empty() {
+                                self.voice_state.live_caption = item.text.clone();
+                                self.voice_state.push_transcript("agent", &item.text);
+                                if self.voice_state.tts_enabled {
+                                    self.voice_state.phase = VoicePhase::Speaking;
+                                    self.speak_voice_text(&item.text);
+                                }
+                            }
+                        }
+                    }
+                }
+                AppEvent::VoiceDictationResult(res) => {
+                    self.voice_state.dictation_active = false;
+                    match res {
+                        Ok(Some(text)) => {
+                            if !self.chat_state.composer_text.is_empty()
+                                && !self.chat_state.composer_text.ends_with(' ')
+                            {
+                                self.chat_state.composer_text.push(' ');
+                            }
+                            self.chat_state.composer_text.push_str(&text);
+                        }
+                        Ok(None) => {
+                            self.show_toast("Dictation", "No speech detected.", false);
+                        }
+                        Err(err) => {
+                            self.show_toast("Dictation unavailable", err, true);
+                        }
+                    }
+                }
+                AppEvent::VoiceListenResult { call_id, result } => {
+                    self.voice_state.listen_in_flight = false;
+                    if self.voice_state.call_id.as_deref() != Some(call_id.as_str())
+                        || !self.voice_state.active
+                    {
+                        continue;
+                    }
+                    match result {
+                        Ok(Some(text)) => {
+                            self.voice_state.error = None;
+                            self.voice_state.live_caption = text.clone();
+                            self.send_voice_utterance(text);
+                        }
+                        Ok(None) => {
+                            if !self.voice_state.muted && self.voice_state.phase == VoicePhase::Listening {
+                                self.voice_state.status_note = Some("Ready — click Speak Now or type a turn.".into());
+                            }
+                        }
+                        Err(err) => {
+                            self.voice_state.status_note = Some(format!("Mic unavailable: {err}"));
+                        }
+                    }
+                }
+                AppEvent::VoiceCallEnded { call_id } => {
+                    if self.voice_state.call_id.as_deref() == Some(call_id.as_str()) {
+                        self.stop_tts();
+                        self.voice_state.reset_call();
+                    }
+                }
+                AppEvent::SetupWizardCompleted { mode, created_count, error } => {
+                    self.setup_wizard.busy = false;
+                    self.setup_wizard.status_message = None;
+                    if let Some(err) = error {
+                        self.setup_wizard.error_message = Some(err.clone());
+                        self.show_toast("Setup Wizard", err, true);
+                    } else {
+                        self.prefs.onboarding_completed = true;
+                        let _ = save_prefs(&self.prefs);
+                        self.setup_wizard.open = false;
+                        self.active_tab = if mode == "coding" { RailTab::Code } else { RailTab::Chat };
+                        if let Some(c) = self.gitu_client.clone() {
+                            self.start_workspace_sync(c);
+                        }
+                        let msg = if created_count > 0 {
+                            format!("Workspace ready with {created_count} agent{}.", if created_count == 1 { "" } else { "s" })
+                        } else {
+                            "Workspace updated.".to_string()
+                        };
+                        self.show_toast("Setup complete", msg, false);
+                    }
+                }
                 AppEvent::TrayQuit => {
                     self.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -2480,6 +2660,45 @@ impl eframe::App for PikpamApp {
         self.drain_events();
         let time = ctx.input(|i| i.time);
 
+        // Smooth keyboard scrolling when no text input has focus.
+        let wants_kb = ctx.wants_keyboard_input();
+        let (dt, screen_h, mods_clear, active_wheel) = ctx.input(|i| {
+            let no_mods = !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command;
+            let scrolling = i.raw_scroll_delta != egui::Vec2::ZERO || i.smooth_scroll_delta != egui::Vec2::ZERO;
+            (i.stable_dt, i.screen_rect().height(), no_mods, scrolling)
+        });
+        if !wants_kb && mods_clear {
+            let page_step = (screen_h * 0.72).clamp(280.0, 680.0);
+            ctx.input(|i| {
+                if i.key_pressed(egui::Key::ArrowDown) {
+                    self.smooth_key_scroll_y -= 110.0;
+                }
+                if i.key_pressed(egui::Key::ArrowUp) {
+                    self.smooth_key_scroll_y += 110.0;
+                }
+                if i.key_pressed(egui::Key::PageDown) {
+                    self.smooth_key_scroll_y -= page_step;
+                }
+                if i.key_pressed(egui::Key::PageUp) {
+                    self.smooth_key_scroll_y += page_step;
+                }
+                if i.key_pressed(egui::Key::Home) {
+                    self.smooth_key_scroll_y += 1800.0;
+                }
+                if i.key_pressed(egui::Key::End) {
+                    self.smooth_key_scroll_y -= 1800.0;
+                }
+            });
+            self.smooth_key_scroll_y = self.smooth_key_scroll_y.clamp(-3600.0, 3600.0);
+        }
+        if self.smooth_key_scroll_y.abs() > 0.01 {
+            let applied = step_smooth_keyboard_scroll(&mut self.smooth_key_scroll_y, dt);
+            ctx.input_mut(|i| {
+                i.smooth_scroll_delta.y += applied;
+                i.raw_scroll_delta.y += applied;
+            });
+        }
+
         if let Some(t) = &self.toast {
             if !t.is_error && time - t.created_at > 6.0 {
                 self.toast = None;
@@ -2497,7 +2716,11 @@ impl eframe::App for PikpamApp {
             }
         }
 
-        ctx.request_repaint_after(Duration::from_millis(33));
+        if active_wheel || self.smooth_key_scroll_y.abs() > 0.01 {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
 
         handle_frameless_resize(ctx);
         let island = self.build_island_state();
@@ -2539,6 +2762,9 @@ impl eframe::App for PikpamApp {
                         let _ = tx.send(AppEvent::PikpamFreeClaimResult(pik.claim_free_cloud(&tok, None).await));
                         ctx_c.request_repaint();
                     });
+                }
+                if oa.download_local_server {
+                    self.download_local_server();
                 }
                 if let Some((url, email, pass, key)) = oa.connect_local_server {
                     self.connect_local_server(url, email, pass, key);
@@ -2647,6 +2873,13 @@ impl eframe::App for PikpamApp {
                 }
                 if rail_act.open_workspace_switcher {
                     self.screen = AppScreen::Onboarding(OnboardingStep::SetupTeam);
+                }
+                if rail_act.open_setup_wizard {
+                    self.open_setup_wizard(true);
+                }
+                if rail_act.toggle_theme {
+                    let next = if is_light_mode() { "dark" } else { "light" };
+                    self.set_theme_mode(next);
                 }
                 if rail_act.open_help {
                     self.help_modal_open = true;
@@ -2865,6 +3098,58 @@ impl eframe::App for PikpamApp {
                             });
                         }
                     }
+                    if let Some(aid) = ea.open_chat_with_agent {
+                        self.agent_editor.open = false;
+                        self.active_tab = RailTab::Chat;
+                        self.open_or_create_dm(&aid);
+                    }
+                } else if self.setup_wizard.open {
+                    let wa = show_setup_wizard(
+                        ctx,
+                        &mut self.setup_wizard,
+                        self.models_catalog.as_ref(),
+                        &self.prefs.theme,
+                        &self.session.server_url,
+                        time,
+                    );
+                    if wa.close {
+                        self.setup_wizard.open = false;
+                    }
+                    if let Some(theme) = wa.set_theme {
+                        self.set_theme_mode(&theme);
+                    }
+                    if wa.copy_server_url && !self.session.server_url.is_empty() {
+                        ctx.copy_text(self.session.server_url.clone());
+                        self.show_toast("Copied", "Server URL copied to clipboard.", false);
+                    }
+                    if wa.start_pik_oauth {
+                        open_url(&format!("{}/auth", self.session.server_url.trim_end_matches('/')));
+                    }
+                    if wa.refresh_models {
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx_c = ctx.clone();
+                            self.rt.spawn(async move {
+                                let _ = tx.send(AppEvent::ModelsLoaded(c.models_catalog(true).await));
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    }
+                    if let Some((prov, key)) = wa.save_api_key {
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx_c = ctx.clone();
+                            self.rt.spawn(async move {
+                                let env_var = format!("{}_API_KEY", prov.to_ascii_uppercase());
+                                let _ = c.save_api_key(&env_var, &key).await;
+                                let _ = tx.send(AppEvent::ModelsLoaded(c.models_catalog(true).await));
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    }
+                    if wa.finish {
+                        self.finish_setup_wizard();
+                    }
                 } else {
                     match self.active_tab {
                         RailTab::Chat => {
@@ -2882,6 +3167,7 @@ impl eframe::App for PikpamApp {
                                 ctx,
                                 &mut self.chat_state,
                                 &mut self.computer_state,
+                                &mut self.voice_state,
                                 &self.agent_computers,
                                 &self.session.server_url,
                                 self.prefs.sidebar_open,
@@ -3027,6 +3313,19 @@ impl eframe::App for PikpamApp {
                                 if std::fs::write(&file, html.as_bytes()).is_ok() {
                                     open_url(&format!("file:///{}", file.to_string_lossy().replace('\\', "/")));
                                 }
+                            }
+                            if ca.toggle_dictation {
+                                self.start_voice_dictation();
+                            }
+                            if ca.toggle_voice_mode {
+                                if self.voice_state.active {
+                                    self.end_voice_call();
+                                } else {
+                                    self.start_voice_call();
+                                }
+                            }
+                            if let Some(va) = ca.voice_action {
+                                self.handle_voice_action(va);
                             }
                             for url in ca.fetch_image_urls {
                                 if let Some(b64_part) = url.strip_prefix("data:image/").and_then(|s| s.split_once(";base64,")).map(|(_, b)| b) {
@@ -3827,7 +4126,7 @@ impl eframe::App for PikpamApp {
                         RailTab::Channels => {
                             let msgs = self.secondary_state.selected_inbox_room_id.as_ref().and_then(|rid| self.inbox_messages.get(rid)).map(Vec::as_slice).unwrap_or(&[]);
                             let ws = self.secondary_state.selected_inbox_room_id.as_ref().and_then(|rid| self.inbox_workspaces.get(rid));
-                            let sa = show_inbox_view(ctx, &mut self.secondary_state, self.inbox_state.as_ref(), msgs, ws, "Shared Inbox");
+                            let sa = crate::ui::inbox::show_inbox_view(ctx, &mut self.secondary_state, self.inbox_state.as_ref(), msgs, ws, time);
                             self.handle_secondary_action(sa);
                         }
                         RailTab::Calendar => {
@@ -4023,6 +4322,7 @@ impl eframe::App for PikpamApp {
                                 &self.session.server_mode,
                                 self.connected,
                                 &self.prefs.language,
+                                &self.prefs.theme,
                                 self.models_catalog.as_ref(),
                                 self.coding_perms.as_ref(),
                                 self.team_profile.as_ref(),
@@ -4130,11 +4430,371 @@ impl eframe::App for PikpamApp {
                 self.toast = None;
             }
         }
+
+        // Poll TTS completion & periodic voice updates during active calls.
+        if let Some(child) = self.tts_child.as_mut() {
+            if let Ok(Some(_)) = child.try_wait() {
+                self.tts_child = None;
+                if self.voice_state.active && self.voice_state.phase == VoicePhase::Speaking {
+                    self.voice_state.phase = VoicePhase::Listening;
+                }
+            }
+        }
+        if self.voice_state.active && time - self.voice_state.last_poll_at >= 2.5 {
+            self.voice_state.last_poll_at = time;
+            if let (Some(c), Some(cid)) = (self.gitu_client.clone(), self.voice_state.call_id.clone()) {
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                self.rt.spawn(async move {
+                    let r = c.poll_voice_updates(&cid).await;
+                    let _ = tx.send(AppEvent::VoiceUpdatesLoaded { call_id: cid, result: r });
+                    ctx_c.request_repaint();
+                });
+            }
+        }
+
+        if self.voice_state.config_modal_open {
+            let vma = show_voice_config_modal(ctx, &mut self.voice_state);
+            self.handle_voice_action(vma);
+        }
         let _ = Id::new("pikpam_app");
     }
 }
 
 impl PikpamApp {
+    fn set_theme_mode(&mut self, mode: &str) {
+        let parsed = ThemeMode::parse(mode);
+        self.prefs.theme = parsed.as_str().to_string();
+        let _ = save_prefs(&self.prefs);
+        apply_theme_mode(&self.egui_ctx, parsed);
+        if let Some(c) = self.gitu_client.clone() {
+            let t = parsed.as_str().to_string();
+            self.rt.spawn(async move {
+                let _ = c.patch_onboarding_theme(&t).await;
+            });
+        }
+        self.egui_ctx.request_repaint();
+    }
+
+    fn open_setup_wizard(&mut self, can_dismiss: bool) {
+        let cur_model = self
+            .models_catalog
+            .as_ref()
+            .and_then(|m| m.effective_model());
+        self.setup_wizard.open_fresh(can_dismiss, cur_model.as_deref());
+        self.agent_editor.open = false;
+        if self.models_catalog.is_none() {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = tx.send(AppEvent::ModelsLoaded(c.models_catalog(false).await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+    }
+
+    fn finish_setup_wizard(&mut self) {
+        let Some(client) = self.gitu_client.clone() else {
+            self.setup_wizard.busy = false;
+            self.setup_wizard.error_message = Some("Connect to a server before finishing setup.".into());
+            return;
+        };
+        let (specs, create_team_chat) = build_wizard_agent_specs(&self.setup_wizard);
+        let theme = self.prefs.theme.clone();
+        let mode = self.setup_wizard.start_mode.clone();
+        let provider = self.setup_wizard.provider.clone();
+        let model = self.setup_wizard.model.clone();
+        let model_key = if !provider.is_empty() && !model.is_empty() {
+            format!("{provider}::{model}")
+        } else {
+            model.clone()
+        };
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            if !provider.is_empty() && !model.is_empty() {
+                let _ = client.save_model_selection(&provider, &model).await;
+            }
+            let _ = client.complete_onboarding(&theme, &mode, &model_key, "UTC").await;
+            let existing = client.list_agents().await.unwrap_or_default();
+            let mut by_name: HashMap<String, String> = existing
+                .into_iter()
+                .map(|a| (a.name.to_ascii_lowercase(), a.id))
+                .collect();
+            let mut member_ids = Vec::new();
+            let mut created_count = 0usize;
+            for mut spec in specs {
+                let name = spec["name"].as_str().unwrap_or("").to_string();
+                let key = name.to_ascii_lowercase();
+                if let Some(eid) = by_name.get(&key) {
+                    member_ids.push(eid.clone());
+                    continue;
+                }
+                if let Some(obj) = spec.as_object_mut() {
+                    if !provider.is_empty() {
+                        obj.insert("provider".into(), json!(provider));
+                    }
+                    if !model.is_empty() {
+                        obj.insert("model".into(), json!(model));
+                    }
+                }
+                match client.save_teammate_full(&spec).await {
+                    Ok(ag) => {
+                        by_name.insert(key, ag.id.clone());
+                        member_ids.push(ag.id);
+                        created_count += 1;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AppEvent::SetupWizardCompleted {
+                            mode,
+                            created_count,
+                            error: Some(format!("Failed creating {name}: {e}")),
+                        });
+                        ctx.request_repaint();
+                        return;
+                    }
+                }
+            }
+            if create_team_chat && member_ids.len() >= 2 {
+                let _ = client
+                    .create_conversation("Pikpam Team", member_ids, "group")
+                    .await;
+            }
+            let _ = tx.send(AppEvent::SetupWizardCompleted {
+                mode,
+                created_count,
+                error: None,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn download_local_server(&mut self) {
+        let client = self
+            .gitu_client
+            .clone()
+            .unwrap_or_else(|| GituApiClient::new("http://127.0.0.1:8321"));
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.show_toast("Local server", "Finding the latest local server download...", false);
+        self.rt.spawn(async move {
+            let url = client.latest_local_server_download_url().await;
+            let _ = tx.send(AppEvent::OpenExternalUrl(url));
+            ctx.request_repaint();
+        });
+    }
+
+    fn fetch_voice_config(&self) {
+        let Some(c) = self.gitu_client.clone() else { return };
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let _ = tx.send(AppEvent::VoiceConfigLoaded(c.voice_config().await));
+            ctx.request_repaint();
+        });
+    }
+
+    fn stop_tts(&mut self) {
+        if let Some(mut child) = self.tts_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn speak_voice_text(&mut self, text: &str) {
+        self.stop_tts();
+        match crate::voice_audio::spawn_speak_windows(text) {
+            Ok(child) => {
+                self.tts_child = Some(child);
+            }
+            Err(e) => {
+                self.voice_state.status_note = Some(format!("TTS unavailable: {e}"));
+                if self.voice_state.active {
+                    self.voice_state.phase = VoicePhase::Listening;
+                }
+            }
+        }
+    }
+
+    fn start_voice_dictation(&mut self) {
+        if self.voice_state.dictation_active {
+            self.voice_state.dictation_active = false;
+            return;
+        }
+        self.voice_state.dictation_active = true;
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let res = tokio::task::spawn_blocking(|| crate::voice_audio::listen_once_windows(12))
+                .await
+                .unwrap_or_else(|e| Err(format!("Dictation task failed: {e}")));
+            let _ = tx.send(AppEvent::VoiceDictationResult(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_voice_call(&mut self) {
+        let Some(c) = self.gitu_client.clone() else {
+            self.voice_state.error = Some("Connect to a server before starting Voice Mode.".into());
+            self.voice_state.config_modal_open = true;
+            return;
+        };
+        let active_conv = self
+            .active_conv_id
+            .as_deref()
+            .and_then(|id| self.conversations.iter().find(|cv| cv.id == id));
+        let active_agent = active_conv
+            .and_then(|cv| cv.member_ids.first())
+            .and_then(|aid| self.agents.iter().find(|a| &a.id == aid))
+            .or_else(|| self.agents.first());
+
+        let conv_id = active_conv.map(|cv| cv.id.clone());
+        let agent_id = active_agent.map(|a| a.id.clone());
+        let agent_name = active_agent
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| "Assistant".into());
+        let (provider, model) = self
+            .models_catalog
+            .as_ref()
+            .and_then(|m| m.effective_model())
+            .and_then(|s| s.split_once("::").map(|(p, m)| (Some(p.to_string()), Some(m.to_string()))))
+            .unwrap_or((None, None));
+
+        self.voice_state.reset_call();
+        self.voice_state.active = true;
+        self.voice_state.phase = VoicePhase::Connecting;
+        self.voice_state.agent_name = agent_name;
+        self.voice_state.agent_id = agent_id.clone();
+        self.voice_state.conversation_id = conv_id.clone();
+        self.voice_state.status_note = Some("Connecting voice session...".into());
+
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let res = c
+                .start_voice_call(
+                    "cowork",
+                    conv_id.as_deref(),
+                    agent_id.as_deref(),
+                    None,
+                    provider.as_deref(),
+                    model.as_deref(),
+                )
+                .await;
+            let _ = tx.send(AppEvent::VoiceCallStarted(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_voice_listen_once(&mut self) {
+        let Some(call_id) = self.voice_state.call_id.clone() else { return };
+        if self.voice_state.listen_in_flight || self.voice_state.muted || !self.voice_state.active {
+            return;
+        }
+        self.voice_state.listen_in_flight = true;
+        self.voice_state.phase = VoicePhase::Listening;
+        self.voice_state.status_note = Some("Listening on your Windows microphone...".into());
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let res = tokio::task::spawn_blocking(|| crate::voice_audio::listen_once_windows(15))
+                .await
+                .unwrap_or_else(|e| Err(format!("Listen task failed: {e}")));
+            let _ = tx.send(AppEvent::VoiceListenResult { call_id, result: res });
+            ctx.request_repaint();
+        });
+    }
+
+    fn send_voice_utterance(&mut self, text: String) {
+        let clean = text.trim().to_string();
+        if clean.is_empty() {
+            return;
+        }
+        self.stop_tts();
+        let Some(call_id) = self.voice_state.call_id.clone() else { return };
+        let Some(c) = self.gitu_client.clone() else { return };
+        let turn_id = self.voice_state.next_turn_id();
+        self.voice_state.phase = VoicePhase::Thinking;
+        self.voice_state.live_caption = clean.clone();
+        self.voice_state.push_transcript("user", &clean);
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let res = c.send_voice_turn(&call_id, &turn_id, &clean).await;
+            let _ = tx.send(AppEvent::VoiceTurnReplied { call_id, result: res });
+            ctx.request_repaint();
+        });
+    }
+
+    fn end_voice_call(&mut self) {
+        self.stop_tts();
+        let call_id = self.voice_state.call_id.clone();
+        let transcript = self.voice_state.transcript.clone();
+        self.voice_state.reset_call();
+        if let (Some(c), Some(cid)) = (self.gitu_client.clone(), call_id) {
+            let tx = self.tx.clone();
+            let ctx = self.egui_ctx.clone();
+            self.rt.spawn(async move {
+                if !transcript.is_empty() {
+                    let _ = c.save_voice_transcript(&cid, &transcript).await;
+                }
+                let _ = c.end_voice_call(&cid).await;
+                let _ = tx.send(AppEvent::VoiceCallEnded { call_id: cid });
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    fn handle_voice_action(&mut self, va: VoiceAction) {
+        if va.toggle_mute {
+            self.voice_state.muted = !self.voice_state.muted;
+            if self.voice_state.muted {
+                self.stop_tts();
+            } else if self.voice_state.active && self.voice_state.phase == VoicePhase::Listening {
+                self.spawn_voice_listen_once();
+            }
+        }
+        if va.toggle_tts {
+            self.voice_state.tts_enabled = !self.voice_state.tts_enabled;
+            if !self.voice_state.tts_enabled {
+                self.stop_tts();
+            }
+        }
+        if va.toggle_minimize {
+            self.voice_state.minimized = !self.voice_state.minimized;
+        }
+        if va.end_call {
+            self.end_voice_call();
+        }
+        if va.listen_now {
+            self.stop_tts();
+            self.spawn_voice_listen_once();
+        }
+        if let Some(text) = va.send_spoken_text {
+            self.send_voice_utterance(text);
+        }
+        if va.open_config {
+            self.voice_state.config_modal_open = true;
+            self.fetch_voice_config();
+        }
+        if let Some((url, key, secret)) = va.save_config {
+            if let Some(c) = self.gitu_client.clone() {
+                self.voice_state.cfg_saving = true;
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = tx.send(AppEvent::VoiceConfigSaved(c.save_voice_config(&url, &key, &secret).await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if va.open_web_voice && !self.session.server_url.is_empty() {
+            open_url(self.session.server_url.trim_end_matches('/'));
+        }
+    }
+
     fn open_or_create_dm(&mut self, agent_id: &str) {
         if let Some(conv) = self.conversations.iter().find(|c| c.member_ids.contains(&agent_id.to_string())) {
             let cid = conv.id.clone();
@@ -4223,12 +4883,12 @@ impl PikpamApp {
                 });
             }
         }
-        if let Some((title, kind)) = sa.create_inbox_room {
+        if let Some((title, kind, agent_ids)) = sa.create_inbox_room {
             if let Some(c) = self.gitu_client.clone() {
                 let tx = self.tx.clone();
                 let ctx = self.egui_ctx.clone();
                 self.rt.spawn(async move {
-                    let _ = tx.send(AppEvent::InboxRoomCreated(c.create_inbox_room(&title, &kind, Vec::new()).await));
+                    let _ = tx.send(AppEvent::InboxRoomCreated(c.create_inbox_room(&title, &kind, agent_ids).await));
                     ctx.request_repaint();
                 });
             }
@@ -4305,6 +4965,9 @@ impl PikpamApp {
                 ctx.request_repaint();
             });
         }
+        if sa.download_local_server {
+            self.download_local_server();
+        }
         if let Some((url, key)) = sa.connect_local {
             self.connect_local_server(url, String::new(), String::new(), key);
         }
@@ -4322,6 +4985,12 @@ impl PikpamApp {
         if let Some(lang) = sa.set_language {
             self.prefs.language = lang;
             let _ = save_prefs(&self.prefs);
+        }
+        if let Some(theme) = sa.set_theme {
+            self.set_theme_mode(&theme);
+        }
+        if sa.open_setup_wizard {
+            self.open_setup_wizard(true);
         }
         if sa.open_onboarding {
             self.screen = AppScreen::Onboarding(OnboardingStep::SetupTeam);
@@ -4827,5 +5496,42 @@ impl PikpamApp {
                 });
             }
         }
+    }
+}
+
+pub(crate) fn step_smooth_keyboard_scroll(remaining: &mut f32, dt: f32) -> f32 {
+    if remaining.abs() < 0.5 {
+        let out = *remaining;
+        *remaining = 0.0;
+        return out;
+    }
+    let factor = egui::emath::exponential_smooth_factor(0.92, 0.12, dt.clamp(0.001, 0.05));
+    let applied = *remaining * factor;
+    *remaining -= applied;
+    if remaining.abs() < 0.5 {
+        let tail = *remaining;
+        *remaining = 0.0;
+        applied + tail
+    } else {
+        applied
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::*;
+
+    #[test]
+    fn smooth_keyboard_scroll_converges_cleanly_to_impulse() {
+        let mut rem = -300.0_f32;
+        let mut total = 0.0_f32;
+        let mut steps = 0;
+        while rem != 0.0 && steps < 120 {
+            total += step_smooth_keyboard_scroll(&mut rem, 1.0 / 60.0);
+            steps += 1;
+        }
+        assert_eq!(rem, 0.0);
+        assert!(steps > 2 && steps < 60);
+        assert!((total - (-300.0)).abs() < 0.01);
     }
 }

@@ -628,14 +628,14 @@ fn is_credential_auth(scheme: &str) -> bool {
 
 fn account_status_visual(acc: &ConnectedAppAccount) -> (&'static str, Color32) {
     if acc.disabled {
-        return ("DISABLED", TEXT_MUTED);
+        return ("DISABLED", TEXT_MUTED());
     }
     match acc.status.to_ascii_uppercase().as_str() {
-        "ACTIVE" | "CONNECTED" => ("ACTIVE", ACCENT_GREEN),
-        "EXPIRED" | "PENDING" | "INITIATED" | "INITIALIZING" => ("EXPIRED", ACCENT_AMBER),
-        "FAILED" | "REVOKED" => ("FAILED", ACCENT_RED),
-        "UNKNOWN" | "UNAVAILABLE" => ("UNKNOWN", TEXT_MUTED),
-        _ => ("INACTIVE", TEXT_MUTED),
+        "ACTIVE" | "CONNECTED" => ("ACTIVE", ACCENT_GREEN()),
+        "EXPIRED" | "PENDING" | "INITIATED" | "INITIALIZING" => ("EXPIRED", ACCENT_AMBER()),
+        "FAILED" | "REVOKED" => ("FAILED", ACCENT_RED()),
+        "UNKNOWN" | "UNAVAILABLE" => ("UNKNOWN", TEXT_MUTED()),
+        _ => ("INACTIVE", TEXT_MUTED()),
     }
 }
 
@@ -664,18 +664,18 @@ pub fn show_connections_section(
     // 1. Page header
     ui.horizontal(|ui| {
         let (badge_r, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());
-        ui.painter().rect_filled(badge_r, CornerRadius::same(10), with_alpha(ACCENT_BLUE, 30));
-        ui.painter().rect_stroke(badge_r, CornerRadius::same(10), Stroke::new(1.0, with_alpha(ACCENT_BLUE, 75)), StrokeKind::Inside);
+        ui.painter().rect_filled(badge_r, CornerRadius::same(10), with_alpha(ACCENT_BLUE(), 30));
+        ui.painter().rect_stroke(badge_r, CornerRadius::same(10), Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 75)), StrokeKind::Inside);
         paint_link(ui.painter(), badge_r.center(), 18.0, Color32::from_rgb(0x93, 0xB4, 0xFF));
 
         ui.add_space(6.0);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(egui::RichText::new("Connections").font(bold_font(21.0)).color(TEXT_PRIMARY));
+            ui.label(egui::RichText::new("Connections").font(bold_font(21.0)).color(TEXT_PRIMARY()));
             ui.label(
                 egui::RichText::new("Connect apps, accounts, and custom APIs for your workspace.")
                     .font(regular_font(12.0))
-                    .color(TEXT_MUTED),
+                    .color(TEXT_MUTED()),
             );
         });
 
@@ -686,15 +686,15 @@ pub fn show_connections_section(
                 ui.painter().rect_filled(
                     ar,
                     CornerRadius::same(8),
-                    if resp.hovered() { Color32::from_rgb(0xE4, 0xE4, 0xEA) } else { ACCENT_WHITE_BTN },
+                    if resp.hovered() { Color32::from_rgb(0xE4, 0xE4, 0xEA) } else { ACCENT_WHITE_BTN() },
                 );
-                paint_plus(ui.painter(), pos2(ar.min.x + 16.0, ar.center().y), 11.0, ACCENT_WHITE_BTN_TEXT);
+                paint_plus(ui.painter(), pos2(ar.min.x + 16.0, ar.center().y), 11.0, ACCENT_WHITE_BTN_TEXT());
                 ui.painter().text(
                     pos2(ar.min.x + 28.0, ar.center().y),
                     Align2::LEFT_CENTER,
                     "Add connection",
                     medium_font(12.0),
-                    ACCENT_WHITE_BTN_TEXT,
+                    ACCENT_WHITE_BTN_TEXT(),
                 );
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -707,10 +707,10 @@ pub fn show_connections_section(
 
             let (rr, _) = ui.allocate_exact_size(vec2(88.0, 32.0), Sense::empty());
             let rresp = ui.interact(rr, Id::new("conn_refresh_btn"), Sense::click());
-            ui.painter().rect_filled(rr, CornerRadius::same(8), if rresp.hovered() { BG_HOVER } else { BG_CARD });
-            ui.painter().rect_stroke(rr, CornerRadius::same(8), Stroke::new(1.0, if rresp.hovered() { BORDER_STRONG } else { BORDER_SUBTLE }), StrokeKind::Inside);
-            paint_refresh(ui.painter(), pos2(rr.min.x + 15.0, rr.center().y), 12.0, TEXT_SECONDARY);
-            ui.painter().text(pos2(rr.min.x + 28.0, rr.center().y), Align2::LEFT_CENTER, "Refresh", medium_font(12.0), TEXT_PRIMARY);
+            ui.painter().rect_filled(rr, CornerRadius::same(8), if rresp.hovered() { BG_HOVER() } else { BG_CARD() });
+            ui.painter().rect_stroke(rr, CornerRadius::same(8), Stroke::new(1.0, if rresp.hovered() { BORDER_STRONG() } else { BORDER_SUBTLE() }), StrokeKind::Inside);
+            paint_refresh(ui.painter(), pos2(rr.min.x + 15.0, rr.center().y), 12.0, TEXT_SECONDARY());
+            ui.painter().text(pos2(rr.min.x + 28.0, rr.center().y), Align2::LEFT_CENTER, "Refresh", medium_font(12.0), TEXT_PRIMARY());
             if rresp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
@@ -724,8 +724,8 @@ pub fn show_connections_section(
 
     // 2. Category segmented tabs
     egui::Frame::NONE
-        .fill(BG_INPUT)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_INPUT())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(3))
         .show(ui, |ui| {
@@ -737,14 +737,14 @@ pub fn show_connections_section(
                 ];
                 for (cat, label) in tabs {
                     let active = state.category == cat;
-                    let fill = if active { BG_ELEVATED } else { Color32::TRANSPARENT };
-                    let stroke = if active { Stroke::new(1.0, BORDER_SUBTLE) } else { Stroke::NONE };
+                    let fill = if active { BG_ELEVATED() } else { Color32::TRANSPARENT };
+                    let stroke = if active { Stroke::new(1.0, BORDER_SUBTLE()) } else { Stroke::NONE };
                     if ui
                         .add(
                             egui::Button::new(
                                 egui::RichText::new(label)
                                     .font(if active { medium_font(12.0) } else { regular_font(12.0) })
-                                    .color(if active { TEXT_PRIMARY } else { TEXT_MUTED }),
+                                    .color(if active { TEXT_PRIMARY() } else { TEXT_MUTED() }),
                             )
                             .fill(fill)
                             .stroke(stroke)
@@ -817,10 +817,10 @@ fn show_apps_accounts_tab(
                     egui::Button::new(
                         egui::RichText::new(label)
                             .font(if active { medium_font(12.0) } else { regular_font(12.0) })
-                            .color(if active { ACCENT_WHITE_BTN_TEXT } else { TEXT_SECONDARY }),
+                            .color(if active { ACCENT_WHITE_BTN_TEXT() } else { TEXT_SECONDARY() }),
                     )
-                    .fill(if active { ACCENT_WHITE_BTN } else { BG_CARD })
-                    .stroke(Stroke::new(1.0, if active { Color32::TRANSPARENT } else { BORDER_SUBTLE }))
+                    .fill(if active { ACCENT_WHITE_BTN() } else { BG_CARD() })
+                    .stroke(Stroke::new(1.0, if active { Color32::TRANSPARENT } else { BORDER_SUBTLE() }))
                     .corner_radius(CornerRadius::same(8))
                     .min_size(vec2(96.0, 32.0)),
                 )
@@ -833,20 +833,20 @@ fn show_apps_accounts_tab(
         // Search input box
         let search_w = 240.0_f32;
         egui::Frame::NONE
-            .fill(BG_INPUT)
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+            .fill(BG_INPUT())
+            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
             .corner_radius(CornerRadius::same(8))
             .inner_margin(Margin::symmetric(9, 6))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let (sr, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                    paint_search(ui.painter(), sr.center(), 12.0, TEXT_MUTED);
+                    paint_search(ui.painter(), sr.center(), 12.0, TEXT_MUTED());
                     let te = egui::TextEdit::singleline(&mut state.search_query)
                         .frame(false)
                         .font(regular_font(12.0))
-                        .text_color(TEXT_PRIMARY)
-                        .hint_text(egui::RichText::new("Search GitHub, Calendar, Slack…").color(TEXT_FAINT))
+                        .text_color(TEXT_PRIMARY())
+                        .hint_text(egui::RichText::new("Search GitHub, Calendar, Slack…").color(TEXT_FAINT()))
                         .desired_width(search_w - 50.0);
                     let resp = ui.add(te);
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -860,7 +860,7 @@ fn show_apps_accounts_tab(
                     }
                     if !state.search_query.is_empty() {
                         let (cr, cresp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::click());
-                        paint_close(ui.painter(), cr.center(), 10.0, if cresp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED });
+                        paint_close(ui.painter(), cr.center(), 10.0, if cresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
                         if cresp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
@@ -882,9 +882,9 @@ fn show_apps_accounts_tab(
 
         if ui
             .add(
-                egui::Button::new(egui::RichText::new("Search").font(medium_font(11.5)).color(TEXT_PRIMARY))
-                    .fill(BG_CARD)
-                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                egui::Button::new(egui::RichText::new("Search").font(medium_font(11.5)).color(TEXT_PRIMARY()))
+                    .fill(BG_CARD())
+                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                     .corner_radius(CornerRadius::same(8))
                     .min_size(vec2(64.0, 32.0)),
             )
@@ -935,7 +935,7 @@ fn show_apps_accounts_tab(
                         }
                     }
                 });
-            ui.label(egui::RichText::new("For teammate").font(regular_font(11.5)).color(TEXT_MUTED));
+            ui.label(egui::RichText::new("For teammate").font(regular_font(11.5)).color(TEXT_MUTED()));
         });
     });
 
@@ -943,19 +943,19 @@ fn show_apps_accounts_tab(
 
     let Some(data) = apps else {
         egui::Frame::NONE
-            .fill(BG_CARD)
-            .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+            .fill(BG_CARD())
+            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(22))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                    paint_plug(ui.painter(), ir.center(), 16.0, TEXT_MUTED);
+                    paint_plug(ui.painter(), ir.center(), 16.0, TEXT_MUTED());
                     ui.label(
                         egui::RichText::new("Connect to a workspace server to load apps and accounts.")
                             .font(regular_font(12.5))
-                            .color(TEXT_MUTED),
+                            .color(TEXT_MUTED()),
                     );
                 });
             });
@@ -977,13 +977,13 @@ fn show_apps_accounts_tab(
             }
         );
         egui::Frame::NONE
-            .fill(with_alpha(ACCENT_AMBER, 20))
-            .stroke(Stroke::new(1.0, with_alpha(ACCENT_AMBER, 70)))
+            .fill(with_alpha(ACCENT_AMBER(), 20))
+            .stroke(Stroke::new(1.0, with_alpha(ACCENT_AMBER(), 70)))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(egui::RichText::new(msg.trim()).font(regular_font(11.5)).color(ACCENT_AMBER));
+                ui.label(egui::RichText::new(msg.trim()).font(regular_font(11.5)).color(ACCENT_AMBER()));
             });
         ui.add_space(12.0);
     }
@@ -1025,11 +1025,11 @@ fn show_apps_accounts_tab(
                 }
             }
             if !combined.is_empty() {
-                ui.label(egui::RichText::new("Connected accounts").font(bold_font(14.5)).color(TEXT_PRIMARY));
+                ui.label(egui::RichText::new("Connected accounts").font(bold_font(14.5)).color(TEXT_PRIMARY()));
                 ui.label(
                     egui::RichText::new("Accessible via scoped OAuth tokens and teammate assignments.")
                         .font(regular_font(11.5))
-                        .color(TEXT_MUTED),
+                        .color(TEXT_MUTED()),
                 );
                 ui.add_space(8.0);
                 render_accounts_table(
@@ -1051,7 +1051,7 @@ fn show_apps_accounts_tab(
                 .collect();
 
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Browse apps").font(bold_font(14.5)).color(TEXT_PRIMARY));
+                ui.label(egui::RichText::new("Browse apps").font(bold_font(14.5)).color(TEXT_PRIMARY()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         egui::RichText::new(format!(
@@ -1060,7 +1060,7 @@ fn show_apps_accounts_tab(
                             if filtered.len() == 1 { "" } else { "s" }
                         ))
                         .font(regular_font(11.5))
-                        .color(TEXT_FAINT),
+                        .color(TEXT_FAINT()),
                     );
                 });
             });
@@ -1068,8 +1068,8 @@ fn show_apps_accounts_tab(
 
             if filtered.is_empty() {
                 egui::Frame::NONE
-                    .fill(BG_CARD)
-                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                    .fill(BG_CARD())
+                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(Margin::same(22))
                     .show(ui, |ui| {
@@ -1081,7 +1081,7 @@ fn show_apps_accounts_tab(
                                 "No apps match your search."
                             })
                             .font(regular_font(12.5))
-                            .color(TEXT_MUTED),
+                            .color(TEXT_MUTED()),
                         );
                     });
             } else {
@@ -1120,9 +1120,9 @@ fn show_apps_accounts_tab(
                 if ui
                     .add_enabled(
                         !state.loading_more,
-                        egui::Button::new(egui::RichText::new(btn_label).font(medium_font(12.0)).color(TEXT_PRIMARY))
-                            .fill(BG_CARD)
-                            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        egui::Button::new(egui::RichText::new(btn_label).font(medium_font(12.0)).color(TEXT_PRIMARY()))
+                            .fill(BG_CARD())
+                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                             .corner_radius(CornerRadius::same(8))
                             .min_size(vec2(140.0, 32.0)),
                     )
@@ -1143,11 +1143,11 @@ fn show_apps_accounts_tab(
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
                         let (dr, _) = ui.allocate_exact_size(vec2(8.0, 12.0), Sense::hover());
-                        ui.painter().circle_filled(dr.center(), 3.0, ACCENT_GREEN);
+                        ui.painter().circle_filled(dr.center(), 3.0, ACCENT_GREEN());
                         ui.label(
                             egui::RichText::new("Using your Pikpam connected apps. Accounts and provider credentials stay in your Pikpam account.")
                                 .font(regular_font(11.0))
-                                .color(TEXT_MUTED),
+                                .color(TEXT_MUTED()),
                         );
                     });
                 }
@@ -1168,12 +1168,12 @@ fn show_apps_accounts_tab(
                 .collect();
 
             if !state.selected_agent_id.is_empty() {
-                ui.label(egui::RichText::new("Accounts for this teammate").font(bold_font(14.5)).color(TEXT_PRIMARY));
+                ui.label(egui::RichText::new("Accounts for this teammate").font(bold_font(14.5)).color(TEXT_PRIMARY()));
                 ui.add_space(8.0);
                 if own.is_empty() {
                     egui::Frame::NONE
-                        .fill(BG_CARD)
-                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                        .fill(BG_CARD())
+                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                         .corner_radius(CornerRadius::same(12))
                         .inner_margin(Margin::same(18))
                         .show(ui, |ui| {
@@ -1181,7 +1181,7 @@ fn show_apps_accounts_tab(
                             ui.label(
                                 egui::RichText::new("No apps connected for this teammate yet. Browse Available to connect your first app.")
                                     .font(regular_font(12.5))
-                                    .color(TEXT_MUTED),
+                                    .color(TEXT_MUTED()),
                             );
                         });
                 } else {
@@ -1205,7 +1205,7 @@ fn show_apps_accounts_tab(
                         "Existing accounts available to assign"
                     })
                     .font(bold_font(14.5))
-                    .color(TEXT_PRIMARY),
+                    .color(TEXT_PRIMARY()),
                 );
                 ui.add_space(8.0);
                 render_accounts_table(
@@ -1218,8 +1218,8 @@ fn show_apps_accounts_tab(
                 );
             } else if state.selected_agent_id.is_empty() {
                 egui::Frame::NONE
-                    .fill(BG_CARD)
-                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                    .fill(BG_CARD())
+                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(Margin::same(18))
                     .show(ui, |ui| {
@@ -1227,7 +1227,7 @@ fn show_apps_accounts_tab(
                         ui.label(
                             egui::RichText::new("No connected Pikpam accounts yet. Browse Available to connect an app.")
                                 .font(regular_font(12.5))
-                                .color(TEXT_MUTED),
+                                .color(TEXT_MUTED()),
                         );
                     });
             }
@@ -1247,26 +1247,26 @@ fn show_composio_setup_card(
     action: &mut ConnectionsAction,
 ) {
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(22))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new("Connect your apps").font(bold_font(16.0)).color(TEXT_PRIMARY));
+            ui.label(egui::RichText::new("Connect your apps").font(bold_font(16.0)).color(TEXT_PRIMARY()));
             ui.add_space(6.0);
             if data.can_configure == Some(false) {
                 ui.label(
                     egui::RichText::new("Enable encrypted integration storage in your server settings, or sign in to Pikpam to load connected apps.")
                         .font(regular_font(12.5))
-                        .color(TEXT_MUTED),
+                        .color(TEXT_MUTED()),
                 );
                 return;
             }
             ui.label(
                 egui::RichText::new("Set up Composio once, then choose services and sign in to each account securely.")
                     .font(regular_font(12.5))
-                    .color(TEXT_MUTED),
+                    .color(TEXT_MUTED()),
             );
             ui.add_space(12.0);
             field_label(ui, "Composio API key", true, None);
@@ -1279,9 +1279,9 @@ fn show_composio_setup_card(
                         egui::Button::new(
                             egui::RichText::new("Set up connections")
                                 .font(medium_font(12.0))
-                                .color(ACCENT_WHITE_BTN_TEXT),
+                                .color(ACCENT_WHITE_BTN_TEXT()),
                         )
-                        .fill(ACCENT_WHITE_BTN)
+                        .fill(ACCENT_WHITE_BTN())
                         .corner_radius(CornerRadius::same(8))
                         .min_size(vec2(142.0, 32.0)),
                     )
@@ -1304,8 +1304,8 @@ fn render_accounts_table(
     action: &mut ConnectionsAction,
 ) {
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(0))
         .show(ui, |ui| {
@@ -1314,14 +1314,14 @@ fn render_accounts_table(
             let (hr, _) = ui.allocate_exact_size(vec2(full_w, 34.0), Sense::hover());
             ui.painter().line_segment(
                 [pos2(hr.min.x, hr.max.y), pos2(hr.max.x, hr.max.y)],
-                Stroke::new(1.0, BORDER_HAIRLINE),
+                Stroke::new(1.0, BORDER_HAIRLINE()),
             );
             let col_id_x = hr.min.x + (full_w * 0.42).max(200.0);
             let col_st_x = hr.min.x + (full_w * 0.66).max(330.0);
-            ui.painter().text(pos2(hr.min.x + 16.0, hr.center().y), Align2::LEFT_CENTER, "APP", bold_font(9.5), TEXT_FAINT);
-            ui.painter().text(pos2(col_id_x, hr.center().y), Align2::LEFT_CENTER, "CONNECTION ID", bold_font(9.5), TEXT_FAINT);
-            ui.painter().text(pos2(col_st_x, hr.center().y), Align2::LEFT_CENTER, "STATUS", bold_font(9.5), TEXT_FAINT);
-            ui.painter().text(pos2(hr.max.x - 16.0, hr.center().y), Align2::RIGHT_CENTER, "ACTION", bold_font(9.5), TEXT_FAINT);
+            ui.painter().text(pos2(hr.min.x + 16.0, hr.center().y), Align2::LEFT_CENTER, "APP", bold_font(9.5), TEXT_FAINT());
+            ui.painter().text(pos2(col_id_x, hr.center().y), Align2::LEFT_CENTER, "CONNECTION ID", bold_font(9.5), TEXT_FAINT());
+            ui.painter().text(pos2(col_st_x, hr.center().y), Align2::LEFT_CENTER, "STATUS", bold_font(9.5), TEXT_FAINT());
+            ui.painter().text(pos2(hr.max.x - 16.0, hr.center().y), Align2::RIGHT_CENTER, "ACTION", bold_font(9.5), TEXT_FAINT());
 
             for (idx, (acc, assigned)) in rows.iter().enumerate() {
                 let svc = lookup_service(&acc.toolkit);
@@ -1329,11 +1329,11 @@ fn render_accounts_table(
                 if idx > 0 {
                     ui.painter().line_segment(
                         [pos2(rr.min.x + 14.0, rr.min.y), pos2(rr.max.x - 14.0, rr.min.y)],
-                        Stroke::new(1.0, BORDER_HAIRLINE),
+                        Stroke::new(1.0, BORDER_HAIRLINE()),
                     );
                 }
                 if ui.rect_contains_pointer(rr) {
-                    ui.painter().rect_filled(rr, CornerRadius::ZERO, with_alpha(Color32::WHITE, 5));
+                    ui.painter().rect_filled(rr, CornerRadius::ZERO, crate::theme::hover_tint());
                 }
 
                 let logo_r = Rect::from_center_size(pos2(rr.min.x + 33.0, rr.center().y), vec2(34.0, 34.0));
@@ -1355,11 +1355,11 @@ fn render_accounts_table(
                     .or(acc.label.as_deref())
                     .unwrap_or("");
                 if sub.is_empty() {
-                    ui.painter().text(pos2(name_x, rr.center().y), Align2::LEFT_CENTER, &svc.name, medium_font(12.5), TEXT_PRIMARY);
+                    ui.painter().text(pos2(name_x, rr.center().y), Align2::LEFT_CENTER, &svc.name, medium_font(12.5), TEXT_PRIMARY());
                 } else {
-                    ui.painter().text(pos2(name_x, rr.center().y - 8.0), Align2::LEFT_CENTER, &svc.name, medium_font(12.5), TEXT_PRIMARY);
+                    ui.painter().text(pos2(name_x, rr.center().y - 8.0), Align2::LEFT_CENTER, &svc.name, medium_font(12.5), TEXT_PRIMARY());
                     let sub_clip: String = sub.chars().take(28).collect();
-                    ui.painter().text(pos2(name_x, rr.center().y + 9.0), Align2::LEFT_CENTER, sub_clip, regular_font(11.0), TEXT_MUTED);
+                    ui.painter().text(pos2(name_x, rr.center().y + 9.0), Align2::LEFT_CENTER, sub_clip, regular_font(11.0), TEXT_MUTED());
                 }
 
                 // Monospace connection ID pill
@@ -1368,7 +1368,7 @@ fn render_accounts_table(
                 } else {
                     acc.id.clone()
                 };
-                ui.painter().text(pos2(col_id_x, rr.center().y), Align2::LEFT_CENTER, id_short, mono_font(10.5), TEXT_SECONDARY);
+                ui.painter().text(pos2(col_id_x, rr.center().y), Align2::LEFT_CENTER, id_short, mono_font(10.5), TEXT_SECONDARY());
 
                 // Status pill
                 let (st_label, st_col) = account_status_visual(acc);
@@ -1389,27 +1389,27 @@ fn render_accounts_table(
                     "EXPIRED" | "REVOKED" | "INACTIVE" | "FAILED"
                 );
                 if *assigned && reconnect {
-                    ui.painter().rect_filled(btn_r, CornerRadius::same(7), if btn_resp.hovered() { BG_HOVER } else { BG_ELEVATED });
-                    ui.painter().rect_stroke(btn_r, CornerRadius::same(7), Stroke::new(1.0, with_alpha(ACCENT_AMBER, 95)), StrokeKind::Inside);
-                    ui.painter().text(btn_r.center(), Align2::CENTER_CENTER, "Reconnect", medium_font(11.0), ACCENT_AMBER);
+                    ui.painter().rect_filled(btn_r, CornerRadius::same(7), if btn_resp.hovered() { BG_HOVER() } else { BG_ELEVATED() });
+                    ui.painter().rect_stroke(btn_r, CornerRadius::same(7), Stroke::new(1.0, with_alpha(ACCENT_AMBER(), 95)), StrokeKind::Inside);
+                    ui.painter().text(btn_r.center(), Align2::CENTER_CENTER, "Reconnect", medium_font(11.0), ACCENT_AMBER());
                     if btn_resp.clicked() {
                         action.connect_app_oauth = Some((acc.toolkit.clone(), selected_agent_id.to_string()));
                     }
                 } else if *assigned {
-                    ui.painter().rect_filled(btn_r, CornerRadius::same(7), if btn_resp.hovered() { with_alpha(ACCENT_RED, 34) } else { BG_ELEVATED });
-                    ui.painter().rect_stroke(btn_r, CornerRadius::same(7), Stroke::new(1.0, if btn_resp.hovered() { with_alpha(ACCENT_RED, 110) } else { BORDER_SUBTLE }), StrokeKind::Inside);
-                    ui.painter().text(btn_r.center(), Align2::CENTER_CENTER, "Disconnect", medium_font(11.0), if btn_resp.hovered() { ACCENT_RED } else { TEXT_SECONDARY });
+                    ui.painter().rect_filled(btn_r, CornerRadius::same(7), if btn_resp.hovered() { with_alpha(ACCENT_RED(), 34) } else { BG_ELEVATED() });
+                    ui.painter().rect_stroke(btn_r, CornerRadius::same(7), Stroke::new(1.0, if btn_resp.hovered() { with_alpha(ACCENT_RED(), 110) } else { BORDER_SUBTLE() }), StrokeKind::Inside);
+                    ui.painter().text(btn_r.center(), Align2::CENTER_CENTER, "Disconnect", medium_font(11.0), if btn_resp.hovered() { ACCENT_RED() } else { TEXT_SECONDARY() });
                     if btn_resp.clicked() {
                         action.disconnect_app = Some((selected_agent_id.to_string(), acc.id.clone()));
                     }
                 } else if !selected_agent_id.is_empty() {
-                    ui.painter().rect_filled(btn_r, CornerRadius::same(7), if btn_resp.hovered() { Color32::from_rgb(0xE4, 0xE4, 0xEA) } else { ACCENT_WHITE_BTN });
-                    ui.painter().text(btn_r.center(), Align2::CENTER_CENTER, "Assign", medium_font(11.0), ACCENT_WHITE_BTN_TEXT);
+                    ui.painter().rect_filled(btn_r, CornerRadius::same(7), if btn_resp.hovered() { Color32::from_rgb(0xE4, 0xE4, 0xEA) } else { ACCENT_WHITE_BTN() });
+                    ui.painter().text(btn_r.center(), Align2::CENTER_CENTER, "Assign", medium_font(11.0), ACCENT_WHITE_BTN_TEXT());
                     if btn_resp.clicked() {
                         action.assign_app = Some((selected_agent_id.to_string(), acc.id.clone()));
                     }
                 } else {
-                    ui.painter().text(btn_r.center(), Align2::CENTER_CENTER, "Pick agent", regular_font(10.5), TEXT_FAINT);
+                    ui.painter().text(btn_r.center(), Align2::CENTER_CENTER, "Pick agent", regular_font(10.5), TEXT_FAINT());
                 }
             }
         });
@@ -1427,11 +1427,11 @@ fn render_service_card(
     action: &mut ConnectionsAction,
 ) {
     let hovered = ui.rect_contains_pointer(cr);
-    ui.painter().rect_filled(cr, CornerRadius::same(12), BG_CARD);
+    ui.painter().rect_filled(cr, CornerRadius::same(12), BG_CARD());
     ui.painter().rect_stroke(
         cr,
         CornerRadius::same(12),
-        Stroke::new(1.0, if hovered { BORDER_STRONG } else { BORDER_HAIRLINE }),
+        Stroke::new(1.0, if hovered { BORDER_STRONG() } else { BORDER_HAIRLINE() }),
         StrokeKind::Inside,
     );
 
@@ -1472,16 +1472,16 @@ fn render_service_card(
     } else {
         svc.name.clone()
     };
-    ui.painter().text(pos2(tx, logo_r.min.y + 11.0), Align2::LEFT_CENTER, title_disp, bold_font(13.5), TEXT_PRIMARY);
+    ui.painter().text(pos2(tx, logo_r.min.y + 11.0), Align2::LEFT_CENTER, title_disp, bold_font(13.5), TEXT_PRIMARY());
 
     let (st_txt, st_col) = if active_acc.is_some() {
-        ("Connected", ACCENT_GREEN)
+        ("Connected", ACCENT_GREEN())
     } else if expired_acc.is_some() {
-        ("Reconnect needed", ACCENT_AMBER)
+        ("Reconnect needed", ACCENT_AMBER())
     } else if ready_acc.is_some() {
-        ("Ready in Pikpam", ACCENT_BLUE)
+        ("Ready in Pikpam", ACCENT_BLUE())
     } else {
-        ("", TEXT_FAINT)
+        ("", TEXT_FAINT())
     };
     if !st_txt.is_empty() {
         ui.painter().circle_filled(pos2(tx + 3.5, logo_r.min.y + 28.0), 2.8, st_col);
@@ -1499,7 +1499,7 @@ fn render_service_card(
         } else {
             desc
         };
-        d_ui.label(egui::RichText::new(clipped).font(regular_font(11.5)).color(TEXT_MUTED));
+        d_ui.label(egui::RichText::new(clipped).font(regular_font(11.5)).color(TEXT_MUTED()));
     }
 
     // Auth scheme analysis
@@ -1518,9 +1518,9 @@ fn render_service_card(
     if let Some(acc) = active_acc.or(expired_acc) {
         let del_r = Rect::from_min_size(pos2(right_cursor - 28.0, btn_y), vec2(28.0, btn_h));
         let dresp = ui.interact(del_r, Id::new(("svc_del", &svc.slug, &acc.id)), Sense::click()).on_hover_text("Disconnect account");
-        ui.painter().rect_filled(del_r, CornerRadius::same(7), if dresp.hovered() { with_alpha(ACCENT_RED, 34) } else { BG_ELEVATED });
-        ui.painter().rect_stroke(del_r, CornerRadius::same(7), Stroke::new(1.0, if dresp.hovered() { with_alpha(ACCENT_RED, 110) } else { BORDER_SUBTLE }), StrokeKind::Inside);
-        paint_close(ui.painter(), del_r.center(), 10.5, if dresp.hovered() { ACCENT_RED } else { TEXT_MUTED });
+        ui.painter().rect_filled(del_r, CornerRadius::same(7), if dresp.hovered() { with_alpha(ACCENT_RED(), 34) } else { BG_ELEVATED() });
+        ui.painter().rect_stroke(del_r, CornerRadius::same(7), Stroke::new(1.0, if dresp.hovered() { with_alpha(ACCENT_RED(), 110) } else { BORDER_SUBTLE() }), StrokeKind::Inside);
+        paint_close(ui.painter(), del_r.center(), 10.5, if dresp.hovered() { ACCENT_RED() } else { TEXT_MUTED() });
         if dresp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -1535,9 +1535,9 @@ fn render_service_card(
         if let Some(cfg) = key_cfg {
             let kr = Rect::from_min_size(pos2(right_cursor - 28.0, btn_y), vec2(28.0, btn_h));
             let kresp = ui.interact(kr, Id::new(("svc_key", &svc.slug)), Sense::click()).on_hover_text("Connect with API key");
-            ui.painter().rect_filled(kr, CornerRadius::same(7), if kresp.hovered() { BG_HOVER } else { BG_ELEVATED });
-            ui.painter().rect_stroke(kr, CornerRadius::same(7), Stroke::new(1.0, BORDER_SUBTLE), StrokeKind::Inside);
-            paint_key(ui.painter(), kr.center(), 12.0, TEXT_SECONDARY);
+            ui.painter().rect_filled(kr, CornerRadius::same(7), if kresp.hovered() { BG_HOVER() } else { BG_ELEVATED() });
+            ui.painter().rect_stroke(kr, CornerRadius::same(7), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+            paint_key(ui.painter(), kr.center(), 12.0, TEXT_SECONDARY());
             if kresp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
@@ -1573,16 +1573,16 @@ fn render_service_card(
     };
 
     let bg = if primary {
-        if mresp.hovered() { Color32::from_rgb(0xE4, 0xE4, 0xEA) } else { ACCENT_WHITE_BTN }
+        if mresp.hovered() { Color32::from_rgb(0xE4, 0xE4, 0xEA) } else { ACCENT_WHITE_BTN() }
     } else if mresp.hovered() {
-        BG_HOVER
+        BG_HOVER()
     } else {
-        BG_ELEVATED
+        BG_ELEVATED()
     };
-    let fg = if primary { ACCENT_WHITE_BTN_TEXT } else { TEXT_PRIMARY };
+    let fg = if primary { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() };
     ui.painter().rect_filled(main_r, CornerRadius::same(7), bg);
     if !primary {
-        ui.painter().rect_stroke(main_r, CornerRadius::same(7), Stroke::new(1.0, BORDER_SUBTLE), StrokeKind::Inside);
+        ui.painter().rect_stroke(main_r, CornerRadius::same(7), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
     }
     ui.painter().text(main_r.center(), Align2::CENTER_CENTER, btn_label, medium_font(11.5), fg);
 
@@ -1607,23 +1607,23 @@ fn show_permissions_section(
     app_logos: &mut AppLogoCache,
     action: &mut ConnectionsAction,
 ) {
-    ui.label(egui::RichText::new("Always allowed actions").font(bold_font(14.5)).color(TEXT_PRIMARY));
+    ui.label(egui::RichText::new("Always allowed actions").font(bold_font(14.5)).color(TEXT_PRIMARY()));
     ui.label(
         egui::RichText::new("These tools can run without asking again for the teammate and account shown.")
             .font(regular_font(11.5))
-            .color(TEXT_MUTED),
+            .color(TEXT_MUTED()),
     );
     ui.add_space(8.0);
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             for (idx, p) in perms.iter().enumerate() {
                 if idx > 0 {
                     let (dr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                    ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE);
+                    ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE());
                 }
                 ui.horizontal(|ui| {
                     let (lr, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
@@ -1638,20 +1638,20 @@ fn show_permissions_section(
                     );
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(egui::RichText::new(&p.tool).font(medium_font(12.0)).color(TEXT_PRIMARY));
+                        ui.label(egui::RichText::new(&p.tool).font(medium_font(12.0)).color(TEXT_PRIMARY()));
                         let tail: String = p.account_id.chars().rev().take(8).collect::<String>().chars().rev().collect();
                         ui.label(
                             egui::RichText::new(format!("@{} · {} · Account {tail}", p.agent_name, format_toolkit_name(&p.service)))
                                 .font(regular_font(10.5))
-                                .color(TEXT_MUTED),
+                                .color(TEXT_MUTED()),
                         );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new("Revoke").font(medium_font(11.0)).color(TEXT_SECONDARY))
-                                    .fill(BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                egui::Button::new(egui::RichText::new("Revoke").font(medium_font(11.0)).color(TEXT_SECONDARY()))
+                                    .fill(BG_ELEVATED())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                     .corner_radius(CornerRadius::same(7)),
                             )
                             .clicked()
@@ -1674,11 +1674,11 @@ fn show_custom_apis_tab(
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(egui::RichText::new("Saved custom APIs").font(bold_font(15.5)).color(TEXT_PRIMARY));
+            ui.label(egui::RichText::new("Saved custom APIs").font(bold_font(15.5)).color(TEXT_PRIMARY()));
             ui.label(
                 egui::RichText::new("Connect a service with its own API key or access token.")
                     .font(regular_font(12.0))
-                    .color(TEXT_MUTED),
+                    .color(TEXT_MUTED()),
             );
         });
     });
@@ -1686,24 +1686,24 @@ fn show_custom_apis_tab(
 
     if custom_conns.is_empty() {
         egui::Frame::NONE
-            .fill(BG_CARD)
-            .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+            .fill(BG_CARD())
+            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
             .corner_radius(CornerRadius::same(14))
             .inner_margin(Margin::same(32))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.vertical_centered(|ui| {
                     let (ir, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
-                    ui.painter().rect_filled(ir, CornerRadius::same(12), BG_ELEVATED);
-                    ui.painter().rect_stroke(ir, CornerRadius::same(12), Stroke::new(1.0, BORDER_SUBTLE), StrokeKind::Inside);
-                    paint_link(ui.painter(), ir.center(), 20.0, TEXT_MUTED);
+                    ui.painter().rect_filled(ir, CornerRadius::same(12), BG_ELEVATED());
+                    ui.painter().rect_stroke(ir, CornerRadius::same(12), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+                    paint_link(ui.painter(), ir.center(), 20.0, TEXT_MUTED());
                     ui.add_space(10.0);
-                    ui.label(egui::RichText::new("No custom APIs saved").font(bold_font(15.0)).color(TEXT_PRIMARY));
+                    ui.label(egui::RichText::new("No custom APIs saved").font(bold_font(15.0)).color(TEXT_PRIMARY()));
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new("Add an API key or bearer token to connect private endpoints and internal tools.")
                             .font(regular_font(12.5))
-                            .color(TEXT_MUTED),
+                            .color(TEXT_MUTED()),
                     );
                     ui.add_space(14.0);
                     if ui
@@ -1711,9 +1711,9 @@ fn show_custom_apis_tab(
                             egui::Button::new(
                                 egui::RichText::new("+ Add connection")
                                     .font(medium_font(12.0))
-                                    .color(ACCENT_WHITE_BTN_TEXT),
+                                    .color(ACCENT_WHITE_BTN_TEXT()),
                             )
-                            .fill(ACCENT_WHITE_BTN)
+                            .fill(ACCENT_WHITE_BTN())
                             .corner_radius(CornerRadius::same(8))
                             .min_size(vec2(142.0, 34.0)),
                         )
@@ -1729,8 +1729,8 @@ fn show_custom_apis_tab(
     for conn in custom_conns {
         let is_testing = state.testing_conn_ids.contains(&conn.id);
         egui::Frame::NONE
-            .fill(BG_CARD)
-            .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+            .fill(BG_CARD())
+            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::symmetric(16, 14))
             .show(ui, |ui| {
@@ -1751,38 +1751,38 @@ fn show_custom_apis_tab(
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 3.0;
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new(&conn.label).font(bold_font(13.5)).color(TEXT_PRIMARY));
+                            ui.label(egui::RichText::new(&conn.label).font(bold_font(13.5)).color(TEXT_PRIMARY()));
                             let (st_lbl, st_col) = match conn.last_validation_status.as_deref() {
-                                Some("ok") => ("Validated", ACCENT_GREEN),
-                                Some("failed") => ("Validation failed", ACCENT_RED),
-                                _ => ("Not tested", TEXT_MUTED),
+                                Some("ok") => ("Validated", ACCENT_GREEN()),
+                                Some("failed") => ("Validation failed", ACCENT_RED()),
+                                _ => ("Not tested", TEXT_MUTED()),
                             };
                             paint_status_pill(ui, st_lbl, st_col);
                             if conn.has_credential {
-                                paint_status_pill(ui, "Key saved", ACCENT_BLUE);
+                                paint_status_pill(ui, "Key saved", ACCENT_BLUE());
                             } else {
-                                paint_status_pill(ui, "Missing key", ACCENT_AMBER);
+                                paint_status_pill(ui, "Missing key", ACCENT_AMBER());
                             }
                         });
 
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.label(egui::RichText::new(&conn.provider).font(mono_font(10.5)).color(TEXT_SECONDARY));
+                            ui.label(egui::RichText::new(&conn.provider).font(mono_font(10.5)).color(TEXT_SECONDARY()));
                             if !conn.capabilities.is_empty() {
-                                ui.label(egui::RichText::new("·").color(TEXT_FAINT));
+                                ui.label(egui::RichText::new("·").color(TEXT_FAINT()));
                                 ui.label(
                                     egui::RichText::new(conn.capabilities.join(", "))
                                         .font(regular_font(11.0))
-                                        .color(TEXT_MUTED),
+                                        .color(TEXT_MUTED()),
                                 );
                             }
                         });
 
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.label(egui::RichText::new(&conn.base_url).font(mono_font(10.5)).color(TEXT_FAINT));
+                            ui.label(egui::RichText::new(&conn.base_url).font(mono_font(10.5)).color(TEXT_FAINT()));
                             if conn.documentation_url.as_deref().is_some_and(|s| !s.is_empty()) {
-                                ui.label(egui::RichText::new("· Docs configured").font(regular_font(10.5)).color(TEXT_FAINT));
+                                ui.label(egui::RichText::new("· Docs configured").font(regular_font(10.5)).color(TEXT_FAINT()));
                             }
                         });
                     });
@@ -1790,9 +1790,9 @@ fn show_custom_apis_tab(
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (tr, tresp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
                         let tresp = tresp.on_hover_text("Remove connection");
-                        ui.painter().rect_filled(tr, CornerRadius::same(7), if tresp.hovered() { with_alpha(ACCENT_RED, 34) } else { BG_ELEVATED });
-                        ui.painter().rect_stroke(tr, CornerRadius::same(7), Stroke::new(1.0, if tresp.hovered() { with_alpha(ACCENT_RED, 110) } else { BORDER_SUBTLE }), StrokeKind::Inside);
-                        paint_trash(ui.painter(), tr.center(), 13.0, if tresp.hovered() { ACCENT_RED } else { TEXT_MUTED });
+                        ui.painter().rect_filled(tr, CornerRadius::same(7), if tresp.hovered() { with_alpha(ACCENT_RED(), 34) } else { BG_ELEVATED() });
+                        ui.painter().rect_stroke(tr, CornerRadius::same(7), Stroke::new(1.0, if tresp.hovered() { with_alpha(ACCENT_RED(), 110) } else { BORDER_SUBTLE() }), StrokeKind::Inside);
+                        paint_trash(ui.painter(), tr.center(), 13.0, if tresp.hovered() { ACCENT_RED() } else { TEXT_MUTED() });
                         if tresp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
@@ -1806,10 +1806,10 @@ fn show_custom_apis_tab(
                                 egui::Button::new(
                                     egui::RichText::new(if is_testing { "Testing…" } else { "Test" })
                                         .font(medium_font(11.5))
-                                        .color(TEXT_PRIMARY),
+                                        .color(TEXT_PRIMARY()),
                                 )
-                                .fill(BG_ELEVATED)
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                .fill(BG_ELEVATED())
+                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                 .corner_radius(CornerRadius::same(7))
                                 .min_size(vec2(66.0, 30.0)),
                             )
@@ -1824,10 +1824,10 @@ fn show_custom_apis_tab(
                                 egui::Button::new(
                                     egui::RichText::new("Edit")
                                         .font(medium_font(11.5))
-                                        .color(TEXT_PRIMARY),
+                                        .color(TEXT_PRIMARY()),
                                 )
-                                .fill(BG_ELEVATED)
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                .fill(BG_ELEVATED())
+                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                 .corner_radius(CornerRadius::same(7))
                                 .min_size(vec2(54.0, 30.0)),
                             )
@@ -1869,15 +1869,15 @@ fn show_custom_connection_modal(
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .frame(
             egui::Frame::NONE
-                .fill(BG_CARD)
-                .stroke(Stroke::new(1.0, BORDER_STRONG))
+                .fill(BG_CARD())
+                .stroke(Stroke::new(1.0, BORDER_STRONG()))
                 .corner_radius(CornerRadius::same(14))
                 .inner_margin(Margin::same(0))
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 18],
                     blur: 42,
                     spread: 0,
-                    color: Color32::from_black_alpha(210),
+                    color: crate::theme::popover_shadow().color,
                 }),
         )
         .show(ctx, |ui| {
@@ -1887,15 +1887,15 @@ fn show_custom_connection_modal(
             let (hr, _) = ui.allocate_exact_size(vec2(580.0, 68.0), Sense::hover());
             ui.painter().line_segment(
                 [pos2(hr.min.x, hr.max.y), pos2(hr.max.x, hr.max.y)],
-                Stroke::new(1.0, BORDER_HAIRLINE),
+                Stroke::new(1.0, BORDER_HAIRLINE()),
             );
             let mut h_ui = ui.new_child(egui::UiBuilder::new().max_rect(hr.shrink2(vec2(22.0, 14.0))));
             h_ui.horizontal_centered(|ui| {
                 let (lr, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());
                 let preset = find_preset(&state.custom_modal.preset_id);
                 if preset.id == "custom" && state.custom_modal.base_url.trim().is_empty() {
-                    ui.painter().rect_filled(lr, CornerRadius::same(10), with_alpha(ACCENT_BLUE, 30));
-                    ui.painter().rect_stroke(lr, CornerRadius::same(10), Stroke::new(1.0, with_alpha(ACCENT_BLUE, 75)), StrokeKind::Inside);
+                    ui.painter().rect_filled(lr, CornerRadius::same(10), with_alpha(ACCENT_BLUE(), 30));
+                    ui.painter().rect_stroke(lr, CornerRadius::same(10), Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 75)), StrokeKind::Inside);
                     paint_link(ui.painter(), lr.center(), 18.0, Color32::from_rgb(0x93, 0xB4, 0xFF));
                 } else {
                     app_logos.paint_logo_tile(
@@ -1918,21 +1918,21 @@ fn show_custom_connection_modal(
                             "Add a custom connection"
                         })
                         .font(bold_font(16.0))
-                        .color(TEXT_PRIMARY),
+                        .color(TEXT_PRIMARY()),
                     );
                     ui.label(
                         egui::RichText::new("A saved connection gives Gitu access to the service you choose.")
                             .font(regular_font(11.5))
-                            .color(TEXT_MUTED),
+                            .color(TEXT_MUTED()),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (cr, cresp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
                     if cresp.hovered() {
-                        ui.painter().rect_filled(cr, CornerRadius::same(7), BG_HOVER);
+                        ui.painter().rect_filled(cr, CornerRadius::same(7), BG_HOVER());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    paint_close(ui.painter(), cr.center(), 12.0, TEXT_MUTED);
+                    paint_close(ui.painter(), cr.center(), 12.0, TEXT_MUTED());
                     if cresp.clicked() && !busy {
                         state.custom_modal.open = false;
                     }
@@ -2024,12 +2024,12 @@ fn show_custom_connection_modal(
                                     !inputs_locked,
                                 );
                                 let (er, eresp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-                                ui.painter().rect_filled(er, CornerRadius::same(8), if eresp.hovered() { BG_HOVER } else { BG_ELEVATED });
-                                ui.painter().rect_stroke(er, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE), StrokeKind::Inside);
+                                ui.painter().rect_filled(er, CornerRadius::same(8), if eresp.hovered() { BG_HOVER() } else { BG_ELEVATED() });
+                                ui.painter().rect_stroke(er, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
                                 if state.custom_modal.show_token {
-                                    paint_eye_off(ui.painter(), er.center(), 15.0, TEXT_SECONDARY);
+                                    paint_eye_off(ui.painter(), er.center(), 15.0, TEXT_SECONDARY());
                                 } else {
-                                    paint_eye(ui.painter(), er.center(), 15.0, TEXT_SECONDARY);
+                                    paint_eye(ui.painter(), er.center(), 15.0, TEXT_SECONDARY());
                                 }
                                 if eresp.hovered() {
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -2041,7 +2041,7 @@ fn show_custom_connection_modal(
 
                             ui.add_space(16.0);
                             let (div_r, _) = ui.allocate_exact_size(vec2(536.0, 1.0), Sense::hover());
-                            ui.painter().rect_filled(div_r, CornerRadius::ZERO, BORDER_HAIRLINE);
+                            ui.painter().rect_filled(div_r, CornerRadius::ZERO, BORDER_HAIRLINE());
                             ui.add_space(10.0);
 
                             // Collapsible Advanced settings
@@ -2054,7 +2054,7 @@ fn show_custom_connection_modal(
                                             "▸ Advanced connection settings"
                                         })
                                         .font(medium_font(12.0))
-                                        .color(TEXT_SECONDARY),
+                                        .color(TEXT_SECONDARY()),
                                     )
                                     .fill(Color32::TRANSPARENT),
                                 );
@@ -2110,15 +2110,15 @@ fn show_custom_connection_modal(
                                         ui.add_space(4.0);
                                         if state.custom_modal.auth_mode == CustomAuthMode::Structured {
                                             egui::Frame::NONE
-                                                .fill(with_alpha(ACCENT_BLUE, 18))
-                                                .stroke(Stroke::new(1.0, with_alpha(ACCENT_BLUE, 60)))
+                                                .fill(with_alpha(ACCENT_BLUE(), 18))
+                                                .stroke(Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 60)))
                                                 .corner_radius(CornerRadius::same(8))
                                                 .inner_margin(Margin::symmetric(10, 8))
                                                 .show(ui, |ui| {
                                                     ui.label(
                                                         egui::RichText::new("Structured credentials preserved. Update via a secure connection card.")
                                                             .font(regular_font(11.0))
-                                                            .color(TEXT_SECONDARY),
+                                                            .color(TEXT_SECONDARY()),
                                                     );
                                                 });
                                         } else {
@@ -2191,7 +2191,7 @@ fn show_custom_connection_modal(
                             // Status / error callout
                             if let Some(msg) = state.custom_modal.status_text.clone() {
                                 ui.add_space(14.0);
-                                let col = if state.custom_modal.status_is_error { ACCENT_RED } else { ACCENT_BLUE };
+                                let col = if state.custom_modal.status_is_error { ACCENT_RED() } else { ACCENT_BLUE() };
                                 egui::Frame::NONE
                                     .fill(with_alpha(col, 22))
                                     .stroke(Stroke::new(1.0, with_alpha(col, 78)))
@@ -2210,18 +2210,18 @@ fn show_custom_connection_modal(
             ui.painter().rect_filled(
                 fr,
                 CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 },
-                BG_INPUT,
+                BG_INPUT(),
             );
             ui.painter().line_segment(
                 [pos2(fr.min.x, fr.min.y), pos2(fr.max.x, fr.min.y)],
-                Stroke::new(1.0, BORDER_HAIRLINE),
+                Stroke::new(1.0, BORDER_HAIRLINE()),
             );
             let mut f_ui = ui.new_child(egui::UiBuilder::new().max_rect(fr.shrink2(vec2(22.0, 12.0))));
             f_ui.horizontal_centered(|ui| {
                 if ui
                     .add_enabled(
                         !busy,
-                        egui::Button::new(egui::RichText::new("Cancel").font(medium_font(12.0)).color(TEXT_SECONDARY))
+                        egui::Button::new(egui::RichText::new("Cancel").font(medium_font(12.0)).color(TEXT_SECONDARY()))
                             .fill(Color32::TRANSPARENT)
                             .min_size(vec2(72.0, 32.0)),
                     )
@@ -2233,9 +2233,9 @@ fn show_custom_connection_modal(
                 if state.custom_modal.saved_awaiting_retry {
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("Edit saved connection").font(medium_font(12.0)).color(TEXT_PRIMARY))
-                                .fill(BG_ELEVATED)
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                            egui::Button::new(egui::RichText::new("Edit saved connection").font(medium_font(12.0)).color(TEXT_PRIMARY()))
+                                .fill(BG_ELEVATED())
+                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                 .corner_radius(CornerRadius::same(8))
                                 .min_size(vec2(150.0, 32.0)),
                         )
@@ -2268,9 +2268,9 @@ fn show_custom_connection_modal(
                             egui::Button::new(
                                 egui::RichText::new(submit_label)
                                     .font(medium_font(12.0))
-                                    .color(ACCENT_WHITE_BTN_TEXT),
+                                    .color(ACCENT_WHITE_BTN_TEXT()),
                             )
-                            .fill(ACCENT_WHITE_BTN)
+                            .fill(ACCENT_WHITE_BTN())
                             .corner_radius(CornerRadius::same(8))
                             .min_size(vec2(174.0, 34.0)),
                         )
@@ -2322,20 +2322,20 @@ fn show_delete_custom_modal(
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .frame(
             egui::Frame::NONE
-                .fill(BG_CARD)
-                .stroke(Stroke::new(1.0, BORDER_STRONG))
+                .fill(BG_CARD())
+                .stroke(Stroke::new(1.0, BORDER_STRONG()))
                 .corner_radius(CornerRadius::same(14))
                 .inner_margin(Margin::same(22))
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 14],
                     blur: 36,
                     spread: 0,
-                    color: Color32::from_black_alpha(200),
+                    color: crate::theme::popover_shadow().color,
                 }),
         )
         .show(ctx, |ui| {
             ui.set_width(390.0);
-            ui.label(egui::RichText::new("Remove custom connection").font(bold_font(15.5)).color(TEXT_PRIMARY));
+            ui.label(egui::RichText::new("Remove custom connection").font(bold_font(15.5)).color(TEXT_PRIMARY()));
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new(format!(
@@ -2343,14 +2343,14 @@ fn show_delete_custom_modal(
                     target.label, target.base_url
                 ))
                 .font(regular_font(12.5))
-                .color(TEXT_SECONDARY),
+                .color(TEXT_SECONDARY()),
             );
             ui.add_space(18.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(
                         egui::Button::new(egui::RichText::new("Remove").font(medium_font(12.0)).color(Color32::WHITE))
-                            .fill(ACCENT_RED)
+                            .fill(ACCENT_RED())
                             .corner_radius(CornerRadius::same(8))
                             .min_size(vec2(88.0, 32.0)),
                     )
@@ -2361,8 +2361,8 @@ fn show_delete_custom_modal(
                 }
                 if ui
                     .add(
-                        egui::Button::new(egui::RichText::new("Cancel").font(medium_font(12.0)).color(TEXT_SECONDARY))
-                            .fill(BG_ELEVATED)
+                        egui::Button::new(egui::RichText::new("Cancel").font(medium_font(12.0)).color(TEXT_SECONDARY()))
+                            .fill(BG_ELEVATED())
                             .corner_radius(CornerRadius::same(8))
                             .min_size(vec2(76.0, 32.0)),
                     )
@@ -2397,15 +2397,15 @@ fn show_app_credential_modal(
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .frame(
             egui::Frame::NONE
-                .fill(BG_CARD)
-                .stroke(Stroke::new(1.0, BORDER_STRONG))
+                .fill(BG_CARD())
+                .stroke(Stroke::new(1.0, BORDER_STRONG()))
                 .corner_radius(CornerRadius::same(14))
                 .inner_margin(Margin::same(22))
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 14],
                     blur: 36,
                     spread: 0,
-                    color: Color32::from_black_alpha(200),
+                    color: crate::theme::popover_shadow().color,
                 }),
         )
         .show(ctx, |ui| {
@@ -2427,12 +2427,12 @@ fn show_app_credential_modal(
                     ui.label(
                         egui::RichText::new(format!("Connect {}", state.cred_modal.service_name))
                             .font(bold_font(15.5))
-                            .color(TEXT_PRIMARY),
+                            .color(TEXT_PRIMARY()),
                     );
                     ui.label(
                         egui::RichText::new("Credentials are sent to Pikpam over this secure session.")
                             .font(regular_font(11.0))
-                            .color(TEXT_MUTED),
+                            .color(TEXT_MUTED()),
                     );
                 });
             });
@@ -2469,7 +2469,7 @@ fn show_app_credential_modal(
 
             if let Some(err) = state.cred_modal.error.clone() {
                 ui.add_space(10.0);
-                ui.label(egui::RichText::new(err).font(regular_font(11.5)).color(ACCENT_RED));
+                ui.label(egui::RichText::new(err).font(regular_font(11.5)).color(ACCENT_RED()));
             }
 
             ui.add_space(16.0);
@@ -2485,9 +2485,9 @@ fn show_app_credential_modal(
                             egui::Button::new(
                                 egui::RichText::new(if state.cred_modal.submitting { "Connecting…" } else { "Connect app" })
                                     .font(medium_font(12.0))
-                                    .color(ACCENT_WHITE_BTN_TEXT),
+                                    .color(ACCENT_WHITE_BTN_TEXT()),
                             )
-                            .fill(ACCENT_WHITE_BTN)
+                            .fill(ACCENT_WHITE_BTN())
                             .corner_radius(CornerRadius::same(8))
                             .min_size(vec2(114.0, 32.0)),
                         )
@@ -2523,7 +2523,7 @@ fn show_app_credential_modal(
                     if ui
                         .add_enabled(
                             !state.cred_modal.submitting,
-                            egui::Button::new(egui::RichText::new("Cancel").font(medium_font(12.0)).color(TEXT_SECONDARY))
+                            egui::Button::new(egui::RichText::new("Cancel").font(medium_font(12.0)).color(TEXT_SECONDARY()))
                                 .fill(Color32::TRANSPARENT)
                                 .min_size(vec2(72.0, 32.0)),
                         )

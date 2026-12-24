@@ -337,15 +337,15 @@ fn source_label(source: &str) -> &'static str {
 
 fn status_color(item: &ScheduleItem) -> Color32 {
     if !item.enabled || item.status == "paused" {
-        return TEXT_FAINT;
+        return TEXT_FAINT();
     }
     match item.status.as_str() {
-        "failed" => ACCENT_RED,
-        "running" => ACCENT_AMBER,
+        "failed" => ACCENT_RED(),
+        "running" => ACCENT_AMBER(),
         _ => match item.source.as_str() {
-            "cron" => ACCENT_BLUE,
-            "followup" => ACCENT_AMBER,
-            _ => ACCENT_GREEN,
+            "cron" => ACCENT_BLUE(),
+            "followup" => ACCENT_AMBER(),
+            _ => ACCENT_GREEN(),
         },
     }
 }
@@ -395,22 +395,22 @@ pub fn show_calendar_view(
     let next_upcoming = items.iter().find(|i| i.enabled && i.next_run_at.is_some());
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP).inner_margin(egui::Margin::same(18)))
+        .frame(egui::Frame::NONE.fill(BG_APP()).inner_margin(egui::Margin::same(18)))
         .show(ctx, |ui| {
             // 1. Next Up Hero Strip
             egui::Frame::NONE
-                .fill(BG_CARD)
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                .fill(BG_CARD())
+                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(egui::Margin::symmetric(16, 12))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let dot_col = if next_upcoming.is_some() { ACCENT_GREEN } else { TEXT_FAINT };
+                        let dot_col = if next_upcoming.is_some() { ACCENT_GREEN() } else { TEXT_FAINT() };
                         let (dr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                         ui.painter().circle_filled(dr.center(), 4.0, dot_col);
                         if next_upcoming.is_some() {
                             let pulse = ((time * 3.0).sin() as f32 * 0.5 + 0.5) * 3.0;
-                            ui.painter().circle_stroke(dr.center(), 5.0 + pulse, Stroke::new(1.1, with_alpha(ACCENT_GREEN, 95)));
+                            ui.painter().circle_stroke(dr.center(), 5.0 + pulse, Stroke::new(1.1, with_alpha(ACCENT_GREEN(), 95)));
                         }
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
@@ -422,7 +422,7 @@ pub fn show_calendar_view(
                                 ),
                                 None => "Calendar & Schedules".to_string(),
                             };
-                            ui.label(egui::RichText::new(title).font(bold_font(15.0)).color(TEXT_PRIMARY));
+                            ui.label(egui::RichText::new(title).font(bold_font(15.0)).color(TEXT_PRIMARY()));
                             let sub = match next_upcoming {
                                 Some(it) => format!("{}  ·  {}", it.title, format_cadence_summary(it)),
                                 None => format!(
@@ -430,7 +430,7 @@ pub fn show_calendar_view(
                                     if timezone.is_empty() { String::new() } else { format!(" ({timezone})") }
                                 ),
                             };
-                            ui.label(egui::RichText::new(sub).font(regular_font(11.5)).color(TEXT_MUTED));
+                            ui.label(egui::RichText::new(sub).font(regular_font(11.5)).color(TEXT_MUTED()));
                         });
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -440,9 +440,9 @@ pub fn show_calendar_view(
                                     egui::Button::new(
                                         egui::RichText::new("+ New Schedule")
                                             .font(medium_font(11.8))
-                                            .color(ACCENT_WHITE_BTN_TEXT),
+                                            .color(ACCENT_WHITE_BTN_TEXT()),
                                     )
-                                    .fill(ACCENT_WHITE_BTN)
+                                    .fill(ACCENT_WHITE_BTN())
                                     .corner_radius(CornerRadius::same(8))
                                     .min_size(vec2(114.0, 30.0)),
                                 )
@@ -462,10 +462,10 @@ pub fn show_calendar_view(
                                     egui::Button::new(
                                         egui::RichText::new("Refresh")
                                             .font(regular_font(11.5))
-                                            .color(TEXT_SECONDARY),
+                                            .color(TEXT_SECONDARY()),
                                     )
-                                    .fill(BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                    .fill(BG_ELEVATED())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                     .corner_radius(CornerRadius::same(8))
                                     .min_size(vec2(68.0, 30.0)),
                                 )
@@ -474,15 +474,15 @@ pub fn show_calendar_view(
                                 action.refresh = true;
                             }
                             egui::Frame::NONE
-                                .fill(BG_INPUT)
-                                .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                                .fill(BG_INPUT())
+                                .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                                 .corner_radius(CornerRadius::same(8))
                                 .inner_margin(egui::Margin::symmetric(8, 4))
                                 .show(ui, |ui| {
                                     ui.label(
                                         egui::RichText::new(format!("{active_count} active"))
                                             .font(mono_font(10.5))
-                                            .color(TEXT_SECONDARY),
+                                            .color(TEXT_SECONDARY()),
                                     );
                                 });
                         });
@@ -496,8 +496,8 @@ pub fn show_calendar_view(
                 ui.spacing_mut().item_spacing.x = 8.0;
                 // Month | Week | List segmented control
                 egui::Frame::NONE
-                    .fill(BG_INPUT)
-                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                    .fill(BG_INPUT())
+                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(egui::Margin::same(3))
                     .show(ui, |ui| {
@@ -514,9 +514,9 @@ pub fn show_calendar_view(
                                         egui::Button::new(
                                             egui::RichText::new(lbl)
                                                 .font(if sel { medium_font(11.2) } else { regular_font(11.2) })
-                                                .color(if sel { TEXT_PRIMARY } else { TEXT_MUTED }),
+                                                .color(if sel { TEXT_PRIMARY() } else { TEXT_MUTED() }),
                                         )
-                                        .fill(if sel { BG_ELEVATED } else { Color32::TRANSPARENT })
+                                        .fill(if sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
                                         .corner_radius(CornerRadius::same(6))
                                         .min_size(vec2(54.0, 24.0)),
                                     )
@@ -541,10 +541,10 @@ pub fn show_calendar_view(
                             egui::Button::new(
                                 egui::RichText::new(lbl)
                                     .font(if sel { medium_font(11.0) } else { regular_font(11.0) })
-                                    .color(if sel { TEXT_PRIMARY } else { TEXT_MUTED }),
+                                    .color(if sel { TEXT_PRIMARY() } else { TEXT_MUTED() }),
                             )
-                            .fill(if sel { BG_ELEVATED } else { BG_CARD })
-                            .stroke(Stroke::new(1.0, if sel { BORDER_STRONG } else { BORDER_HAIRLINE }))
+                            .fill(if sel { BG_ELEVATED() } else { BG_CARD() })
+                            .stroke(Stroke::new(1.0, if sel { BORDER_STRONG() } else { BORDER_HAIRLINE() }))
                             .corner_radius(CornerRadius::same(7))
                             .min_size(vec2(52.0, 26.0)),
                         )
@@ -566,7 +566,7 @@ pub fn show_calendar_view(
                     };
                     egui::ComboBox::from_id_salt("cal_agent_filter")
                         .width(126.0)
-                        .selected_text(egui::RichText::new(active_ag_label).font(regular_font(11.0)).color(TEXT_SECONDARY))
+                        .selected_text(egui::RichText::new(active_ag_label).font(regular_font(11.0)).color(TEXT_SECONDARY()))
                         .show_ui(ui, |ui| {
                             if ui.selectable_label(state.agent_filter == "all", "All teammates").clicked() {
                                 state.agent_filter = "all".to_string();
@@ -585,10 +585,10 @@ pub fn show_calendar_view(
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let (nr, nresp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
                     if nresp.hovered() {
-                        ui.painter().rect_filled(nr, CornerRadius::same(6), BG_ELEVATED);
+                        ui.painter().rect_filled(nr, CornerRadius::same(6), BG_ELEVATED());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    paint_arrow_right(ui.painter(), nr.center(), 11.0, TEXT_SECONDARY);
+                    paint_arrow_right(ui.painter(), nr.center(), 11.0, TEXT_SECONDARY());
                     if nresp.clicked() {
                         if state.view_mode == CalendarViewMode::Week {
                             state.selected_date = add_days(state.selected_date, 7);
@@ -604,9 +604,9 @@ pub fn show_calendar_view(
 
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("Today").font(regular_font(11.0)).color(TEXT_SECONDARY))
-                                .fill(BG_CARD)
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                            egui::Button::new(egui::RichText::new("Today").font(regular_font(11.0)).color(TEXT_SECONDARY()))
+                                .fill(BG_CARD())
+                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                 .corner_radius(CornerRadius::same(6))
                                 .min_size(vec2(52.0, 26.0)),
                         )
@@ -619,10 +619,10 @@ pub fn show_calendar_view(
 
                     let (pr, presp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
                     if presp.hovered() {
-                        ui.painter().rect_filled(pr, CornerRadius::same(6), BG_ELEVATED);
+                        ui.painter().rect_filled(pr, CornerRadius::same(6), BG_ELEVATED());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    paint_arrow_left(ui.painter(), pr.center(), 11.0, TEXT_SECONDARY);
+                    paint_arrow_left(ui.painter(), pr.center(), 11.0, TEXT_SECONDARY());
                     if presp.clicked() {
                         if state.view_mode == CalendarViewMode::Week {
                             state.selected_date = add_days(state.selected_date, -7);
@@ -640,7 +640,7 @@ pub fn show_calendar_view(
                     ui.label(
                         egui::RichText::new(format!("{m_name} {}", state.visible_year))
                             .font(bold_font(14.0))
-                            .color(TEXT_PRIMARY),
+                            .color(TEXT_PRIMARY()),
                     );
                 });
             });
@@ -659,8 +659,8 @@ pub fn show_calendar_view(
                     // Month 7-column Grid
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
                         egui::Frame::NONE
-                            .fill(BG_SIDEBAR)
-                            .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                            .fill(BG_SIDEBAR())
+                            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                             .corner_radius(CornerRadius::same(12))
                             .inner_margin(egui::Margin::same(10))
                             .show(ui, |ui| {
@@ -671,7 +671,7 @@ pub fn show_calendar_view(
                                     ui.spacing_mut().item_spacing.x = 0.0;
                                     for wd in WEEKDAYS {
                                         let (hr, _) = ui.allocate_exact_size(vec2(col_w, 22.0), Sense::hover());
-                                        ui.painter().text(hr.center(), Align2::CENTER_CENTER, wd, bold_font(10.0), TEXT_FAINT);
+                                        ui.painter().text(hr.center(), Align2::CENTER_CENTER, wd, bold_font(10.0), TEXT_FAINT());
                                     }
                                 });
                                 ui.add_space(4.0);
@@ -694,20 +694,20 @@ pub fn show_calendar_view(
                                             let (cr, cresp) = ui.allocate_exact_size(vec2(col_w, row_h), Sense::click());
                                             let cell = cr.shrink(2.0);
                                             let bg = if is_sel {
-                                                BG_ELEVATED
+                                                BG_ELEVATED()
                                             } else if cresp.hovered() {
-                                                BG_HOVER
+                                                BG_HOVER()
                                             } else if in_month {
-                                                BG_CARD
+                                                BG_CARD()
                                             } else {
                                                 Color32::TRANSPARENT
                                             };
                                             let border = if is_sel {
-                                                Stroke::new(1.2, BORDER_STRONG)
+                                                Stroke::new(1.2, BORDER_STRONG())
                                             } else if is_today {
-                                                Stroke::new(1.0, with_alpha(ACCENT_BLUE, 150))
+                                                Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 150))
                                             } else {
-                                                Stroke::new(1.0, BORDER_HAIRLINE)
+                                                Stroke::new(1.0, BORDER_HAIRLINE())
                                             };
                                             ui.painter().rect_filled(cell, CornerRadius::same(7), bg);
                                             ui.painter().rect_stroke(cell, CornerRadius::same(7), border, StrokeKind::Inside);
@@ -718,7 +718,7 @@ pub fn show_calendar_view(
                                             // Day number
                                             let num_pos = pos2(cell.min.x + 12.0, cell.min.y + 12.0);
                                             if is_today {
-                                                ui.painter().circle_filled(num_pos, 9.0, ACCENT_BLUE);
+                                                ui.painter().circle_filled(num_pos, 9.0, ACCENT_BLUE());
                                                 ui.painter().text(num_pos, Align2::CENTER_CENTER, format!("{}", ymd.2), bold_font(10.0), Color32::WHITE);
                                             } else {
                                                 ui.painter().text(
@@ -726,7 +726,7 @@ pub fn show_calendar_view(
                                                     Align2::CENTER_CENTER,
                                                     format!("{}", ymd.2),
                                                     if is_sel { bold_font(10.5) } else { regular_font(10.5) },
-                                                    if in_month { TEXT_PRIMARY } else { TEXT_FAINT },
+                                                    if in_month { TEXT_PRIMARY() } else { TEXT_FAINT() },
                                                 );
                                             }
 
@@ -752,7 +752,7 @@ pub fn show_calendar_view(
                                                 };
                                                 ui.painter()
                                                     .with_clip_rect(chip)
-                                                    .text(pos2(chip.min.x + 12.0, chip.center().y), Align2::LEFT_CENTER, lbl, regular_font(9.6), TEXT_PRIMARY);
+                                                    .text(pos2(chip.min.x + 12.0, chip.center().y), Align2::LEFT_CENTER, lbl, regular_font(9.6), TEXT_PRIMARY());
                                                 cy += 17.0;
                                             }
                                             if matches.len() > show_n && cy + 12.0 <= cell.max.y {
@@ -761,7 +761,7 @@ pub fn show_calendar_view(
                                                     Align2::LEFT_CENTER,
                                                     format!("+{} more", matches.len() - show_n),
                                                     regular_font(9.2),
-                                                    TEXT_MUTED,
+                                                    TEXT_MUTED(),
                                                 );
                                             }
 
@@ -782,8 +782,8 @@ pub fn show_calendar_view(
                     // Right Day Agenda Panel
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(agenda_rect), |ui| {
                         egui::Frame::NONE
-                            .fill(BG_SIDEBAR)
-                            .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                            .fill(BG_SIDEBAR())
+                            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                             .corner_radius(CornerRadius::same(12))
                             .inner_margin(egui::Margin::same(14))
                             .show(ui, |ui| {
@@ -794,22 +794,22 @@ pub fn show_calendar_view(
                                         ui.label(
                                             egui::RichText::new(format!("{dow}, {} {}", &mon[..3], state.selected_date.2))
                                                 .font(bold_font(14.0))
-                                                .color(TEXT_PRIMARY),
+                                                .color(TEXT_PRIMARY()),
                                         );
                                         let day_count = filtered.iter().filter(|it| matches_calendar_date(it, state.selected_date, today)).count();
                                         ui.label(
                                             egui::RichText::new(format!("{day_count} scheduled item{}", if day_count == 1 { "" } else { "s" }))
                                                 .font(regular_font(11.0))
-                                                .color(TEXT_MUTED),
+                                                .color(TEXT_MUTED()),
                                         );
                                     });
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         let (pr, presp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
                                         if presp.hovered() {
-                                            ui.painter().rect_filled(pr, CornerRadius::same(6), BG_ELEVATED);
+                                            ui.painter().rect_filled(pr, CornerRadius::same(6), BG_ELEVATED());
                                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                         }
-                                        paint_plus(ui.painter(), pr.center(), 11.0, TEXT_PRIMARY);
+                                        paint_plus(ui.painter(), pr.center(), 11.0, TEXT_PRIMARY());
                                         if presp.on_hover_text("Add on this day").clicked() {
                                             state.new_date = format_iso_date(state.selected_date.0, state.selected_date.1, state.selected_date.2);
                                             state.create_open = true;
@@ -829,9 +829,9 @@ pub fn show_calendar_view(
                                     if day_items.is_empty() {
                                         ui.add_space(18.0);
                                         ui.vertical_centered(|ui| {
-                                            ui.label(egui::RichText::new("Nothing scheduled for this day.").font(regular_font(12.0)).color(TEXT_MUTED));
+                                            ui.label(egui::RichText::new("Nothing scheduled for this day.").font(regular_font(12.0)).color(TEXT_MUTED()));
                                             ui.add_space(6.0);
-                                            if ui.add(egui::Button::new("Add schedule").fill(BG_ELEVATED).corner_radius(CornerRadius::same(7))).clicked() {
+                                            if ui.add(egui::Button::new("Add schedule").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(7))).clicked() {
                                                 state.new_date = format_iso_date(state.selected_date.0, state.selected_date.1, state.selected_date.2);
                                                 state.create_open = true;
                                             }
@@ -849,7 +849,7 @@ pub fn show_calendar_view(
                                             if bucket.is_empty() {
                                                 continue;
                                             }
-                                            ui.label(egui::RichText::new(label).font(bold_font(9.5)).color(TEXT_FAINT));
+                                            ui.label(egui::RichText::new(label).font(bold_font(9.5)).color(TEXT_FAINT()));
                                             ui.add_space(4.0);
                                             for it in bucket {
                                                 render_schedule_card(ui, it, agents, now_secs, time, &mut action);
@@ -875,16 +875,16 @@ pub fn show_calendar_view(
                                 let is_today = ymd == today;
                                 let is_sel = ymd == state.selected_date;
                                 egui::Frame::NONE
-                                    .fill(BG_SIDEBAR)
-                                    .stroke(Stroke::new(1.0, if is_sel { BORDER_STRONG } else if is_today { with_alpha(ACCENT_BLUE, 140) } else { BORDER_HAIRLINE }))
+                                    .fill(BG_SIDEBAR())
+                                    .stroke(Stroke::new(1.0, if is_sel { BORDER_STRONG() } else if is_today { with_alpha(ACCENT_BLUE(), 140) } else { BORDER_HAIRLINE() }))
                                     .corner_radius(CornerRadius::same(10))
                                     .inner_margin(egui::Margin::same(8))
                                     .show(ui, |ui| {
                                         ui.set_width(col_w);
                                         ui.set_min_height((avail.height() - 24.0).max(320.0));
                                         let h_resp = ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(WEEKDAYS[i as usize]).font(bold_font(10.5)).color(if is_today { ACCENT_BLUE } else { TEXT_MUTED }));
-                                            ui.label(egui::RichText::new(format!("{}", ymd.2)).font(bold_font(12.0)).color(TEXT_PRIMARY));
+                                            ui.label(egui::RichText::new(WEEKDAYS[i as usize]).font(bold_font(10.5)).color(if is_today { ACCENT_BLUE() } else { TEXT_MUTED() }));
+                                            ui.label(egui::RichText::new(format!("{}", ymd.2)).font(bold_font(12.0)).color(TEXT_PRIMARY()));
                                         }).response;
                                         if h_resp.interact(Sense::click()).clicked() {
                                             state.selected_date = ymd;
@@ -910,7 +910,7 @@ pub fn show_calendar_view(
                         if filtered.is_empty() {
                             ui.add_space(24.0);
                             ui.vertical_centered(|ui| {
-                                ui.label(egui::RichText::new("No schedules match your current filter.").font(regular_font(13.0)).color(TEXT_MUTED));
+                                ui.label(egui::RichText::new("No schedules match your current filter.").font(regular_font(13.0)).color(TEXT_MUTED()));
                             });
                         } else {
                             for it in &filtered {
@@ -935,23 +935,23 @@ pub fn show_calendar_view(
             .fixed_size(vec2(440.0, 0.0))
             .frame(
                 egui::Frame::NONE
-                    .fill(BG_CARD)
-                    .stroke(Stroke::new(1.0, BORDER_STRONG))
+                    .fill(BG_CARD())
+                    .stroke(Stroke::new(1.0, BORDER_STRONG()))
                     .corner_radius(CornerRadius::same(14))
                     .inner_margin(egui::Margin::same(18))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 14],
                         blur: 36,
                         spread: 0,
-                        color: Color32::from_black_alpha(195),
+                        color: crate::theme::popover_shadow().color,
                     }),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("New Schedule").font(bold_font(15.0)).color(TEXT_PRIMARY));
+                    ui.label(egui::RichText::new("New Schedule").font(bold_font(15.0)).color(TEXT_PRIMARY()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (xr, xresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                        paint_close(ui.painter(), xr.center(), 10.0, if xresp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED });
+                        paint_close(ui.painter(), xr.center(), 10.0, if xresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
                         if xresp.clicked() {
                             close_modal = true;
                         }
@@ -959,15 +959,15 @@ pub fn show_calendar_view(
                 });
                 ui.add_space(10.0);
 
-                ui.label(egui::RichText::new("TYPE").font(bold_font(9.5)).color(TEXT_FAINT));
+                ui.label(egui::RichText::new("TYPE").font(bold_font(9.5)).color(TEXT_FAINT()));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     for (id, lbl) in [("cowork", "Routine"), ("cron", "Coding task"), ("followup", "Reminder")] {
                         let sel = state.new_source == id;
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new(lbl).font(medium_font(11.5)).color(if sel { ACCENT_WHITE_BTN_TEXT } else { TEXT_SECONDARY }))
-                                    .fill(if sel { ACCENT_WHITE_BTN } else { BG_INPUT })
+                                egui::Button::new(egui::RichText::new(lbl).font(medium_font(11.5)).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_SECONDARY() }))
+                                    .fill(if sel { ACCENT_WHITE_BTN() } else { BG_INPUT() })
                                     .corner_radius(CornerRadius::same(7))
                                     .min_size(vec2(88.0, 28.0)),
                             )
@@ -982,18 +982,18 @@ pub fn show_calendar_view(
                 });
 
                 ui.add_space(10.0);
-                ui.label(egui::RichText::new("TITLE (OPTIONAL)").font(bold_font(9.5)).color(TEXT_FAINT));
+                ui.label(egui::RichText::new("TITLE (OPTIONAL)").font(bold_font(9.5)).color(TEXT_FAINT()));
                 ui.add_space(3.0);
                 ui.add(TextEdit::singleline(&mut state.new_title).hint_text("e.g. Morning briefing").desired_width(f32::INFINITY));
 
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new("GOAL / INSTRUCTION").font(bold_font(9.5)).color(TEXT_FAINT));
+                ui.label(egui::RichText::new("GOAL / INSTRUCTION").font(bold_font(9.5)).color(TEXT_FAINT()));
                 ui.add_space(3.0);
                 ui.add(TextEdit::multiline(&mut state.new_goal).hint_text("What should run when this triggers?").desired_rows(3).desired_width(f32::INFINITY));
 
                 if state.new_source != "cron" && !agents.is_empty() {
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new("TEAMMATE").font(bold_font(9.5)).color(TEXT_FAINT));
+                    ui.label(egui::RichText::new("TEAMMATE").font(bold_font(9.5)).color(TEXT_FAINT()));
                     ui.add_space(3.0);
                     let sel_name = agents
                         .iter()
@@ -1014,16 +1014,16 @@ pub fn show_calendar_view(
 
                 if state.new_source != "followup" {
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new("REPEAT").font(bold_font(9.5)).color(TEXT_FAINT));
+                    ui.label(egui::RichText::new("REPEAT").font(bold_font(9.5)).color(TEXT_FAINT()));
                     ui.add_space(3.0);
                     ui.horizontal_wrapped(|ui| {
                         for (id, lbl) in [("daily", "Daily"), ("weekdays", "Weekdays"), ("weekly", "Weekly"), ("interval", "Interval"), ("once", "Once")] {
                             let sel = state.new_recurrence == id;
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new(lbl).font(regular_font(11.0)).color(if sel { TEXT_PRIMARY } else { TEXT_MUTED }))
-                                        .fill(if sel { BG_ELEVATED } else { BG_INPUT })
-                                        .stroke(Stroke::new(1.0, if sel { BORDER_STRONG } else { BORDER_HAIRLINE }))
+                                    egui::Button::new(egui::RichText::new(lbl).font(regular_font(11.0)).color(if sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
+                                        .fill(if sel { BG_ELEVATED() } else { BG_INPUT() })
+                                        .stroke(Stroke::new(1.0, if sel { BORDER_STRONG() } else { BORDER_HAIRLINE() }))
                                         .corner_radius(CornerRadius::same(6)),
                                 )
                                 .clicked()
@@ -1039,7 +1039,7 @@ pub fn show_calendar_view(
                 match rec {
                     "interval" => {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Every").font(regular_font(11.5)).color(TEXT_SECONDARY));
+                            ui.label(egui::RichText::new("Every").font(regular_font(11.5)).color(TEXT_SECONDARY()));
                             for preset in INTERVAL_PRESETS {
                                 let sel = state.new_every == preset;
                                 if ui.selectable_label(sel, preset).clicked() {
@@ -1055,8 +1055,8 @@ pub fn show_calendar_view(
                                 let sel = state.new_days.contains(&day_num);
                                 if ui
                                     .add(
-                                        egui::Button::new(egui::RichText::new(*lbl).font(regular_font(10.5)).color(if sel { ACCENT_WHITE_BTN_TEXT } else { TEXT_MUTED }))
-                                            .fill(if sel { ACCENT_WHITE_BTN } else { BG_INPUT })
+                                        egui::Button::new(egui::RichText::new(*lbl).font(regular_font(10.5)).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() }))
+                                            .fill(if sel { ACCENT_WHITE_BTN() } else { BG_INPUT() })
                                             .corner_radius(CornerRadius::same(6))
                                             .min_size(vec2(38.0, 24.0)),
                                     )
@@ -1073,22 +1073,22 @@ pub fn show_calendar_view(
                         });
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Time (HH:MM)").font(regular_font(11.5)).color(TEXT_SECONDARY));
+                            ui.label(egui::RichText::new("Time (HH:MM)").font(regular_font(11.5)).color(TEXT_SECONDARY()));
                             ui.add(TextEdit::singleline(&mut state.new_time).desired_width(86.0));
                         });
                     }
                     "once" => {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Date").font(regular_font(11.5)).color(TEXT_SECONDARY));
+                            ui.label(egui::RichText::new("Date").font(regular_font(11.5)).color(TEXT_SECONDARY()));
                             ui.add(TextEdit::singleline(&mut state.new_date).hint_text("YYYY-MM-DD").desired_width(110.0));
                             ui.add_space(8.0);
-                            ui.label(egui::RichText::new("Time").font(regular_font(11.5)).color(TEXT_SECONDARY));
+                            ui.label(egui::RichText::new("Time").font(regular_font(11.5)).color(TEXT_SECONDARY()));
                             ui.add(TextEdit::singleline(&mut state.new_time).hint_text("HH:MM").desired_width(72.0));
                         });
                     }
                     _ => {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Time (HH:MM)").font(regular_font(11.5)).color(TEXT_SECONDARY));
+                            ui.label(egui::RichText::new("Time (HH:MM)").font(regular_font(11.5)).color(TEXT_SECONDARY()));
                             ui.add(TextEdit::singleline(&mut state.new_time).desired_width(86.0));
                         });
                     }
@@ -1100,8 +1100,8 @@ pub fn show_calendar_view(
                     if ui
                         .add_enabled(
                             can_save,
-                            egui::Button::new(egui::RichText::new("Save Schedule").font(medium_font(12.0)).color(ACCENT_WHITE_BTN_TEXT))
-                                .fill(ACCENT_WHITE_BTN)
+                            egui::Button::new(egui::RichText::new("Save Schedule").font(medium_font(12.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                                .fill(ACCENT_WHITE_BTN())
                                 .corner_radius(CornerRadius::same(8))
                                 .min_size(vec2(114.0, 32.0)),
                         )
@@ -1143,7 +1143,7 @@ pub fn show_calendar_view(
                     if ui
                         .add(
                             egui::Button::new("Cancel")
-                                .fill(BG_ELEVATED)
+                                .fill(BG_ELEVATED())
                                 .corner_radius(CornerRadius::same(8))
                                 .min_size(vec2(72.0, 32.0)),
                         )
@@ -1172,8 +1172,8 @@ fn render_schedule_card(
     let sc = status_color(item);
     let ag = item.agent_id.as_deref().and_then(|aid| agents.iter().find(|a| a.id == aid));
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(9))
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
@@ -1191,7 +1191,7 @@ fn render_schedule_card(
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.5;
                         let title_resp = ui.add(
-                            egui::Label::new(egui::RichText::new(&item.title).font(medium_font(12.0)).color(TEXT_PRIMARY))
+                            egui::Label::new(egui::RichText::new(&item.title).font(medium_font(12.0)).color(TEXT_PRIMARY()))
                                 .wrap()
                                 .sense(Sense::click()),
                         );
@@ -1209,7 +1209,7 @@ fn render_schedule_card(
                             "Paused".to_string()
                         };
                         let meta = format!("{} · {} · {cd}", format_cadence_summary(item), source_label(&item.source));
-                        ui.add(egui::Label::new(egui::RichText::new(meta).font(regular_font(10.5)).color(TEXT_MUTED)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(meta).font(regular_font(10.5)).color(TEXT_MUTED())).wrap());
                     });
                 });
 
@@ -1218,10 +1218,10 @@ fn render_schedule_card(
                         ui.spacing_mut().item_spacing.x = 5.0;
                         let (tr, tresp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
                         if tresp.hovered() {
-                            ui.painter().rect_filled(tr, CornerRadius::same(5), BG_HOVER);
+                            ui.painter().rect_filled(tr, CornerRadius::same(5), BG_HOVER());
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        paint_trash(ui.painter(), tr.center(), 11.0, if tresp.hovered() { ACCENT_RED } else { TEXT_FAINT });
+                        paint_trash(ui.painter(), tr.center(), 11.0, if tresp.hovered() { ACCENT_RED() } else { TEXT_FAINT() });
                         if tresp.on_hover_text("Delete").clicked() {
                             action.delete = Some((item.source.clone(), item.source_id.clone()));
                         }
@@ -1230,8 +1230,8 @@ fn render_schedule_card(
                             let toggle_lbl = if item.enabled { "Pause" } else { "Resume" };
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new(toggle_lbl).font(regular_font(10.0)).color(if item.enabled { TEXT_MUTED } else { ACCENT_GREEN }))
-                                        .fill(BG_INPUT)
+                                    egui::Button::new(egui::RichText::new(toggle_lbl).font(regular_font(10.0)).color(if item.enabled { TEXT_MUTED() } else { ACCENT_GREEN() }))
+                                        .fill(BG_INPUT())
                                         .corner_radius(CornerRadius::same(5))
                                         .min_size(vec2(48.0, 22.0)),
                                 )
@@ -1243,10 +1243,10 @@ fn render_schedule_card(
 
                         let (pr, presp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
                         if presp.hovered() {
-                            ui.painter().rect_filled(pr, CornerRadius::same(5), BG_HOVER);
+                            ui.painter().rect_filled(pr, CornerRadius::same(5), BG_HOVER());
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        paint_play_triangle(ui.painter(), pr.center(), 10.0, if presp.hovered() { ACCENT_GREEN } else { TEXT_SECONDARY });
+                        paint_play_triangle(ui.painter(), pr.center(), 10.0, if presp.hovered() { ACCENT_GREEN() } else { TEXT_SECONDARY() });
                         if presp.on_hover_text("Run now").clicked() {
                             action.run_now = Some((item.source.clone(), item.source_id.clone()));
                         }
@@ -1254,7 +1254,7 @@ fn render_schedule_card(
                 });
 
                 if let Some(err) = item.error.as_deref().filter(|s| !s.trim().is_empty()) {
-                    ui.label(egui::RichText::new(err).font(mono_font(10.0)).color(ACCENT_RED));
+                    ui.label(egui::RichText::new(err).font(mono_font(10.0)).color(ACCENT_RED()));
                 }
             });
         });

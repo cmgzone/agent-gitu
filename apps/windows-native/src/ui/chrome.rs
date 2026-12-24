@@ -89,12 +89,12 @@ pub fn show_title_bar(
     egui::TopBottomPanel::top("pikpam_title_bar")
         .exact_height(CHROME_HEIGHT)
         .show_separator_line(false)
-        .frame(egui::Frame::NONE.fill(BG_CHROME))
+        .frame(egui::Frame::NONE.fill(BG_CHROME()))
         .show(ctx, |ui| {
             let full = ui.max_rect();
             ui.painter().line_segment(
                 [pos2(full.min.x, full.max.y - 0.5), pos2(full.max.x, full.max.y - 0.5)],
-                Stroke::new(1.0, BORDER_HAIRLINE),
+                Stroke::new(1.0, BORDER_HAIRLINE()),
             );
 
             // Drag region covering the bar (controls sit above it).
@@ -127,7 +127,7 @@ pub fn show_title_bar(
                 Align2::LEFT_CENTER,
                 "Pikpam",
                 regular_font(12.5),
-                TEXT_PRIMARY,
+                TEXT_PRIMARY(),
             );
 
             // Right: clean native-style Minimize / Maximize / Close controls.
@@ -141,7 +141,7 @@ pub fn show_title_bar(
                 ui.painter().rect_filled(min_rect, CornerRadius::ZERO, Color32::from_white_alpha(18));
             }
             let mc = min_rect.center();
-            ui.painter().line_segment([pos2(mc.x - 5.0, mc.y), pos2(mc.x + 5.0, mc.y)], Stroke::new(1.2, TEXT_MUTED));
+            ui.painter().line_segment([pos2(mc.x - 5.0, mc.y), pos2(mc.x + 5.0, mc.y)], Stroke::new(1.2, TEXT_MUTED()));
             if min_resp.clicked() {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             }
@@ -154,7 +154,7 @@ pub fn show_title_bar(
             ui.painter().rect_stroke(
                 Rect::from_center_size(xc, vec2(9.0, 9.0)),
                 CornerRadius::ZERO,
-                Stroke::new(1.2, TEXT_MUTED),
+                Stroke::new(1.2, TEXT_MUTED()),
                 StrokeKind::Inside,
             );
             if max_resp.clicked() {
@@ -165,7 +165,7 @@ pub fn show_title_bar(
             if close_resp.hovered() {
                 ui.painter().rect_filled(close_rect, CornerRadius::ZERO, Color32::from_rgb(0xC4, 0x2B, 0x1C));
             }
-            let close_fg = if close_resp.hovered() { Color32::WHITE } else { TEXT_MUTED };
+            let close_fg = if close_resp.hovered() { Color32::WHITE } else { TEXT_MUTED() };
             paint_close(ui.painter(), close_rect.center(), 12.0, close_fg);
             if close_resp.clicked() {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -187,12 +187,12 @@ pub fn show_floating_toast(ctx: &egui::Context, toast: &ToastNotice) -> ChromeAc
         .fixed_pos(pos)
         .show(ctx, |ui| {
             let stroke_color = if toast.is_error {
-                with_alpha(ACCENT_RED, 110)
+                with_alpha(ACCENT_RED(), 110)
             } else {
-                BORDER_STRONG
+                BORDER_STRONG()
             };
             egui::Frame::NONE
-                .fill(crate::theme::BG_CARD)
+                .fill(crate::theme::BG_CARD())
                 .stroke(Stroke::new(1.0, stroke_color))
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(egui::Margin::same(14))
@@ -200,18 +200,18 @@ pub fn show_floating_toast(ctx: &egui::Context, toast: &ToastNotice) -> ChromeAc
                     offset: [0, 10],
                     blur: 28,
                     spread: 0,
-                    color: Color32::from_black_alpha(175),
+                    color: crate::theme::popover_shadow().color,
                 })
                 .show(ui, |ui| {
                     ui.set_width(card_w - 28.0);
                     ui.horizontal(|ui| {
-                        let dot_c = if toast.is_error { ACCENT_RED } else { ACCENT_GREEN };
+                        let dot_c = if toast.is_error { ACCENT_RED() } else { ACCENT_GREEN() };
                         let (dr, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
                         ui.painter().circle_filled(dr.center(), 3.2, dot_c);
-                        ui.label(egui::RichText::new(&toast.title).font(bold_font(12.5)).color(TEXT_PRIMARY));
+                        ui.label(egui::RichText::new(&toast.title).font(bold_font(12.5)).color(TEXT_PRIMARY()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (xr, xresp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-                            paint_close(ui.painter(), xr.center(), 10.0, if xresp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED });
+                            paint_close(ui.painter(), xr.center(), 10.0, if xresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
                             if xresp.clicked() {
                                 action.dismissed_toast = true;
                             }
@@ -219,7 +219,7 @@ pub fn show_floating_toast(ctx: &egui::Context, toast: &ToastNotice) -> ChromeAc
                     });
                     if !toast.subtitle.is_empty() {
                         ui.add_space(4.0);
-                        ui.label(egui::RichText::new(&toast.subtitle).font(regular_font(11.5)).color(TEXT_MUTED));
+                        ui.label(egui::RichText::new(&toast.subtitle).font(regular_font(11.5)).color(TEXT_MUTED()));
                     }
                     if let Some(label) = &toast.action_label {
                         ui.add_space(10.0);
@@ -227,14 +227,14 @@ pub fn show_floating_toast(ctx: &egui::Context, toast: &ToastNotice) -> ChromeAc
                             let btn = egui::Button::new(
                                 egui::RichText::new(label)
                                     .font(bold_font(12.0))
-                                    .color(ACCENT_WHITE_BTN_TEXT),
+                                    .color(ACCENT_WHITE_BTN_TEXT()),
                             )
-                            .fill(ACCENT_WHITE_BTN)
+                            .fill(ACCENT_WHITE_BTN())
                             .corner_radius(CornerRadius::same(8))
                             .min_size(vec2(68.0, 28.0));
                             let resp = ui.add(btn);
                             if resp.hovered() {
-                                ui.painter().rect_filled(resp.rect, CornerRadius::same(8), with_alpha(ACCENT_WHITE_BTN_HOVER, 60));
+                                ui.painter().rect_filled(resp.rect, CornerRadius::same(8), with_alpha(ACCENT_WHITE_BTN_HOVER(), 60));
                             }
                             if resp.clicked() {
                                 action.clicked_toast_action = true;

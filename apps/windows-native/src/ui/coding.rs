@@ -705,7 +705,7 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
                 feed.items.push(CodingFeedItem::Note {
                     label: "Failed".into(),
                     text: status.to_string(),
-                    tone: ACCENT_RED,
+                    tone: ACCENT_RED(),
                 });
             }
             continue;
@@ -778,7 +778,7 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
                     last_output_step_id = Some(step.id);
                     feed.live_status = "Reviewing result…".into();
                 } else if tag != "ok" && !body.is_empty() {
-                    let tone = if tag == "error" { ACCENT_RED } else { ACCENT_AMBER };
+                    let tone = if tag == "error" { ACCENT_RED() } else { ACCENT_AMBER() };
                     feed.items.push(CodingFeedItem::Note {
                         label: tag.to_ascii_uppercase(),
                         text: body.to_string(),
@@ -822,7 +822,7 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
                     feed.items.push(CodingFeedItem::Note {
                         label: "Check failed".into(),
                         text: body.to_string(),
-                        tone: ACCENT_RED,
+                        tone: ACCENT_RED(),
                     });
                 }
             }
@@ -962,7 +962,7 @@ fn paint_active_agent_dot(ctx: &egui::Context, painter: &egui::Painter, center: 
     painter.circle_stroke(
         center,
         size * 0.62 + pulse * 2.5,
-        Stroke::new(1.2, with_alpha(TEXT_SECONDARY, (30.0 + pulse * 65.0) as u8)),
+        Stroke::new(1.2, with_alpha(TEXT_SECONDARY(), (30.0 + pulse * 65.0) as u8)),
     );
     let r = Rect::from_center_size(center, vec2(size, size));
     paint_pikpam_logo(painter, r);
@@ -981,8 +981,8 @@ fn render_flat_code_block(
     let copied = state.copied_hint.as_ref().is_some_and(|(k, t)| k == &key && time - t < 1.8);
     let w = width.max(180.0);
     egui::Frame::NONE
-        .fill(BG_INPUT)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_INPUT())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(9))
         .show(ui, |ui| {
             ui.set_width(w);
@@ -993,11 +993,11 @@ fn render_flat_code_block(
                 ui.painter().rect_filled(
                     hdr,
                     CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 },
-                    BG_CARD,
+                    BG_CARD(),
                 );
                 ui.painter().line_segment(
                     [pos2(hdr.min.x, hdr.max.y - 0.5), pos2(hdr.max.x, hdr.max.y - 0.5)],
-                    Stroke::new(1.0, BORDER_HAIRLINE),
+                    Stroke::new(1.0, BORDER_HAIRLINE()),
                 );
                 let title = if lang.trim().is_empty() { "code" } else { lang.trim() };
                 ui.painter().text(
@@ -1005,18 +1005,18 @@ fn render_flat_code_block(
                     Align2::LEFT_CENTER,
                     title,
                     mono_font(10.5),
-                    TEXT_MUTED,
+                    TEXT_MUTED(),
                 );
                 let cp_r = Rect::from_center_size(pos2(hdr.max.x - 16.0, hdr.center().y), vec2(22.0, 22.0));
                 let cp_resp = ui.interact(cp_r, Id::new(("code_cp_hdr", &key)), Sense::click());
                 if cp_resp.hovered() {
-                    ui.painter().rect_filled(cp_r, CornerRadius::same(5), BG_ELEVATED);
+                    ui.painter().rect_filled(cp_r, CornerRadius::same(5), BG_ELEVATED());
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if copied {
-                    paint_check(ui.painter(), cp_r.center(), 11.0, ACCENT_GREEN);
+                    paint_check(ui.painter(), cp_r.center(), 11.0, ACCENT_GREEN());
                 } else {
-                    paint_copy(ui.painter(), cp_r.center(), 11.0, if cp_resp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED });
+                    paint_copy(ui.painter(), cp_r.center(), 11.0, if cp_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
                 }
                 if cp_resp.on_hover_text(if copied { "Copied" } else { "Copy" }).clicked() {
                     ui.ctx().copy_text(content.to_string());
@@ -1032,7 +1032,7 @@ fn render_flat_code_block(
                             egui::Label::new(
                                 egui::RichText::new(content)
                                     .font(mono_font(11.8))
-                                    .color(TEXT_PRIMARY),
+                                    .color(TEXT_PRIMARY()),
                             )
                             .selectable(true)
                             .wrap(),
@@ -1120,7 +1120,7 @@ fn render_coding_prose_and_code(
     if is_streaming {
         let alpha = ((((time * 4.5).sin() as f32) * 0.5 + 0.5) * 210.0 + 35.0) as u8;
         let (cr, _) = ui.allocate_exact_size(vec2(2.5, 13.0), Sense::hover());
-        ui.painter().rect_filled(cr, CornerRadius::same(1), with_alpha(TEXT_PRIMARY, alpha));
+        ui.painter().rect_filled(cr, CornerRadius::same(1), with_alpha(TEXT_PRIMARY(), alpha));
         ui.ctx().request_repaint();
     }
 }
@@ -1143,7 +1143,7 @@ fn render_step_row(
         let row_w = max_w.max(200.0);
         let (row_r, row_resp) = ui.allocate_exact_size(vec2(row_w, 26.0), if expandable { Sense::click() } else { Sense::hover() });
         if expandable && row_resp.hovered() {
-            ui.painter().rect_filled(row_r, CornerRadius::same(6), with_alpha(Color32::WHITE, 8));
+            ui.painter().rect_filled(row_r, CornerRadius::same(6), crate::theme::hover_tint());
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
 
@@ -1154,76 +1154,76 @@ fn render_step_row(
                 if is_agent_step {
                     paint_active_agent_dot(ui.ctx(), ui.painter(), icon_c, 13.0, time);
                 } else {
-                    paint_spinner(ui.painter(), icon_c, 5.2, TEXT_SECONDARY, time);
+                    paint_spinner(ui.painter(), icon_c, 5.2, TEXT_SECONDARY(), time);
                     ui.ctx().request_repaint();
                 }
             }
-            ToolStepStatus::Done => paint_check(ui.painter(), icon_c, 10.5, ACCENT_GREEN),
+            ToolStepStatus::Done => paint_check(ui.painter(), icon_c, 10.5, ACCENT_GREEN()),
             ToolStepStatus::Error => {
-                ui.painter().circle_filled(icon_c, 3.2, ACCENT_RED);
+                ui.painter().circle_filled(icon_c, 3.2, ACCENT_RED());
             }
             ToolStepStatus::Blocked => {
-                ui.painter().circle_filled(icon_c, 3.2, ACCENT_AMBER);
+                ui.painter().circle_filled(icon_c, 3.2, ACCENT_AMBER());
             }
         }
 
         // Middle: label + compact chip / monospace command
         let mut cursor_x = row_r.min.x + 26.0;
         if step.kind == ToolStepKind::FileRead || step.kind == ToolStepKind::FileEdit {
-            let lbl_g = ui.painter().layout_no_wrap(step.label.clone(), regular_font(11.2), TEXT_MUTED);
-            ui.painter().galley(pos2(cursor_x, row_r.center().y - lbl_g.rect.height() * 0.5), lbl_g.clone(), TEXT_MUTED);
+            let lbl_g = ui.painter().layout_no_wrap(step.label.clone(), regular_font(11.2), TEXT_MUTED());
+            ui.painter().galley(pos2(cursor_x, row_r.center().y - lbl_g.rect.height() * 0.5), lbl_g.clone(), TEXT_MUTED());
             cursor_x += lbl_g.rect.width() + 7.0;
 
             let path_short: String = step.path_or_cmd.chars().take(48).collect();
-            let chip_g = ui.painter().layout_no_wrap(path_short, mono_font(10.8), TEXT_PRIMARY);
+            let chip_g = ui.painter().layout_no_wrap(path_short, mono_font(10.8), TEXT_PRIMARY());
             let chip_w = (chip_g.rect.width() + 12.0).min((row_r.max.x - cursor_x - 135.0).max(60.0));
             let chip_r = Rect::from_min_size(pos2(cursor_x, row_r.center().y - 10.0), vec2(chip_w, 20.0));
-            ui.painter().rect_filled(chip_r, CornerRadius::same(5), BG_CARD);
-            ui.painter().rect_stroke(chip_r, CornerRadius::same(5), Stroke::new(1.0, BORDER_HAIRLINE), StrokeKind::Inside);
+            ui.painter().rect_filled(chip_r, CornerRadius::same(5), BG_CARD());
+            ui.painter().rect_stroke(chip_r, CornerRadius::same(5), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
             ui.painter().with_clip_rect(chip_r.shrink2(vec2(5.0, 0.0))).galley(
                 pos2(chip_r.min.x + 6.0, chip_r.center().y - chip_g.rect.height() * 0.5),
                 chip_g,
-                TEXT_PRIMARY,
+                TEXT_PRIMARY(),
             );
             cursor_x = chip_r.max.x + 8.0;
             if step.added > 0 {
-                let ag = ui.painter().layout_no_wrap(format!("+{}", step.added), mono_font(10.5), ACCENT_GREEN);
-                ui.painter().galley(pos2(cursor_x, row_r.center().y - ag.rect.height() * 0.5), ag.clone(), ACCENT_GREEN);
+                let ag = ui.painter().layout_no_wrap(format!("+{}", step.added), mono_font(10.5), ACCENT_GREEN());
+                ui.painter().galley(pos2(cursor_x, row_r.center().y - ag.rect.height() * 0.5), ag.clone(), ACCENT_GREEN());
                 cursor_x += ag.rect.width() + 5.0;
             }
             if step.removed > 0 {
-                let rg = ui.painter().layout_no_wrap(format!("-{}", step.removed), mono_font(10.5), ACCENT_RED);
-                ui.painter().galley(pos2(cursor_x, row_r.center().y - rg.rect.height() * 0.5), rg, ACCENT_RED);
+                let rg = ui.painter().layout_no_wrap(format!("-{}", step.removed), mono_font(10.5), ACCENT_RED());
+                ui.painter().galley(pos2(cursor_x, row_r.center().y - rg.rect.height() * 0.5), rg, ACCENT_RED());
             }
         } else if step.kind == ToolStepKind::Shell || step.kind == ToolStepKind::Test {
             let cmd_text = format!("$ {}", step.path_or_cmd);
-            let cg = ui.painter().layout_no_wrap(cmd_text, mono_font(11.0), TEXT_SECONDARY);
+            let cg = ui.painter().layout_no_wrap(cmd_text, mono_font(11.0), TEXT_SECONDARY());
             let max_cw = (row_r.max.x - cursor_x - 130.0).max(60.0);
             ui.painter()
                 .with_clip_rect(Rect::from_min_size(pos2(cursor_x, row_r.min.y), vec2(max_cw, row_r.height())))
-                .galley(pos2(cursor_x, row_r.center().y - cg.rect.height() * 0.5), cg, TEXT_SECONDARY);
+                .galley(pos2(cursor_x, row_r.center().y - cg.rect.height() * 0.5), cg, TEXT_SECONDARY());
         } else {
-            let dg = ui.painter().layout_no_wrap(step.summary.clone(), regular_font(11.5), TEXT_SECONDARY);
+            let dg = ui.painter().layout_no_wrap(step.summary.clone(), regular_font(11.5), TEXT_SECONDARY());
             let max_dw = (row_r.max.x - cursor_x - 86.0).max(60.0);
             ui.painter()
                 .with_clip_rect(Rect::from_min_size(pos2(cursor_x, row_r.min.y), vec2(max_dw, row_r.height())))
-                .galley(pos2(cursor_x, row_r.center().y - dg.rect.height() * 0.5), dg, TEXT_SECONDARY);
+                .galley(pos2(cursor_x, row_r.center().y - dg.rect.height() * 0.5), dg, TEXT_SECONDARY());
         }
 
         // Right-aligned metadata: exit code badge + duration + chevron
         let mut rx = row_r.max.x - 6.0;
         if expandable {
-            paint_chevron(ui.painter(), pos2(rx - 4.0, row_r.center().y), 3.4, expanded, TEXT_FAINT);
+            paint_chevron(ui.painter(), pos2(rx - 4.0, row_r.center().y), 3.4, expanded, TEXT_FAINT());
             rx -= 16.0;
         }
         if let Some(d) = step.duration_secs {
-            let dg = ui.painter().layout_no_wrap(format_duration_short(d), mono_font(10.0), TEXT_FAINT);
+            let dg = ui.painter().layout_no_wrap(format_duration_short(d), mono_font(10.0), TEXT_FAINT());
             rx -= dg.rect.width();
-            ui.painter().galley(pos2(rx, row_r.center().y - dg.rect.height() * 0.5), dg, TEXT_FAINT);
+            ui.painter().galley(pos2(rx, row_r.center().y - dg.rect.height() * 0.5), dg, TEXT_FAINT());
             rx -= 8.0;
         }
         if let Some(code) = step.exit_code {
-            let col = if code == 0 { ACCENT_GREEN } else { ACCENT_RED };
+            let col = if code == 0 { ACCENT_GREEN() } else { ACCENT_RED() };
             let txt = format!("exit {code}");
             let eg = ui.painter().layout_no_wrap(txt, mono_font(9.5), col);
             let bw = eg.rect.width() + 10.0;
@@ -1248,21 +1248,21 @@ fn render_step_row(
                 let det_w = (row_w - 22.0).max(180.0);
                 if has_diff {
                     egui::Frame::NONE
-                        .fill(BG_INPUT)
-                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                        .fill(BG_INPUT())
+                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(egui::Margin::symmetric(0, 6))
                         .show(ui, |ui| {
                             ui.set_width(det_w);
                             for dl in &step.diff_lines {
                                 let (bg, fg) = if dl.starts_with('+') && !dl.starts_with("+++") {
-                                    (with_alpha(ACCENT_GREEN, 20), ACCENT_GREEN)
+                                    (with_alpha(ACCENT_GREEN(), 20), ACCENT_GREEN())
                                 } else if dl.starts_with('-') && !dl.starts_with("---") {
-                                    (with_alpha(ACCENT_RED, 22), ACCENT_RED)
+                                    (with_alpha(ACCENT_RED(), 22), ACCENT_RED())
                                 } else if dl.starts_with("@@") {
-                                    (Color32::TRANSPARENT, ACCENT_BLUE)
+                                    (Color32::TRANSPARENT, ACCENT_BLUE())
                                 } else {
-                                    (Color32::TRANSPARENT, TEXT_MUTED)
+                                    (Color32::TRANSPARENT, TEXT_MUTED())
                                 };
                                 let lr = Rect::from_min_size(ui.cursor().min, vec2(det_w, 17.0));
                                 let (_, _) = ui.allocate_exact_size(vec2(det_w, 17.0), Sense::hover());
@@ -1344,7 +1344,7 @@ pub fn show_coding_view(
     let mut model_btn_rect = Rect::NOTHING;
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP))
+        .frame(egui::Frame::NONE.fill(BG_APP()))
         .show(ctx, |ui| {
             let full = ui.max_rect();
 
@@ -1370,25 +1370,25 @@ pub fn show_coding_view(
             // LEFT PANE: Projects & Runs
             // -----------------------------------------------------------------
             if state.sidebar_open {
-                ui.painter().rect_filled(left_rect, CornerRadius::ZERO, BG_SIDEBAR);
+                ui.painter().rect_filled(left_rect, CornerRadius::ZERO, BG_SIDEBAR());
                 ui.painter().line_segment(
                     [pos2(left_rect.max.x - 0.5, left_rect.min.y), pos2(left_rect.max.x - 0.5, left_rect.max.y)],
-                    Stroke::new(1.0, BORDER_HAIRLINE),
+                    Stroke::new(1.0, BORDER_HAIRLINE()),
                 );
 
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(left_rect.shrink(12.0)), |ui| {
                 ui.horizontal(|ui| {
                     let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                    paint_code_brackets(ui.painter(), ir.center(), 14.0, TEXT_SECONDARY);
-                    ui.label(egui::RichText::new("Coding Agent").font(bold_font(13.5)).color(TEXT_PRIMARY));
+                    paint_code_brackets(ui.painter(), ir.center(), 14.0, TEXT_SECONDARY());
+                    ui.label(egui::RichText::new("Coding Agent").font(bold_font(13.5)).color(TEXT_PRIMARY()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (pr, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::empty());
                         let presp = ui.interact(pr, Id::new("code_new_run_btn"), Sense::click()).on_hover_text("New coding run");
                         if presp.hovered() {
-                            ui.painter().rect_filled(pr, CornerRadius::same(6), BG_ELEVATED);
+                            ui.painter().rect_filled(pr, CornerRadius::same(6), BG_ELEVATED());
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        paint_plus(ui.painter(), pr.center(), 11.0, TEXT_PRIMARY);
+                        paint_plus(ui.painter(), pr.center(), 11.0, TEXT_PRIMARY());
                         if presp.clicked() {
                             state.active_run_id = None;
                             action.new_run_mode = true;
@@ -1399,10 +1399,10 @@ pub fn show_coding_view(
 
                 // Projects section.
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("PROJECTS").font(bold_font(10.0)).color(TEXT_FAINT));
+                    ui.label(egui::RichText::new("PROJECTS").font(bold_font(10.0)).color(TEXT_FAINT()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .add(egui::Button::new(egui::RichText::new("+ Folder").font(regular_font(10.5)).color(TEXT_SECONDARY)).frame(false))
+                            .add(egui::Button::new(egui::RichText::new("+ Folder").font(regular_font(10.5)).color(TEXT_SECONDARY())).frame(false))
                             .clicked()
                         {
                             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
@@ -1413,7 +1413,7 @@ pub fn show_coding_view(
                 });
                 ui.add_space(4.0);
                 if projects.is_empty() {
-                    ui.label(egui::RichText::new("No projects yet. Add a folder.").font(regular_font(11.5)).color(TEXT_MUTED));
+                    ui.label(egui::RichText::new("No projects yet. Add a folder.").font(regular_font(11.5)).color(TEXT_MUTED()));
                 } else {
                     egui::ScrollArea::vertical().id_salt("code_projects_scroll").max_height(150.0).show(ui, |ui| {
                         for p in projects {
@@ -1421,14 +1421,14 @@ pub fn show_coding_view(
                             let label = if !p.name.is_empty() { &p.name } else { &p.path };
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
                             if sel {
-                                ui.painter().rect_filled(r, CornerRadius::same(7), BG_ELEVATED);
+                                ui.painter().rect_filled(r, CornerRadius::same(7), BG_ELEVATED());
                             } else if resp.hovered() {
-                                ui.painter().rect_filled(r, CornerRadius::same(7), with_alpha(Color32::WHITE, 10));
+                                ui.painter().rect_filled(r, CornerRadius::same(7), crate::theme::hover_tint());
                             }
                             if resp.hovered() {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
-                            let dot_col = if sel { TEXT_PRIMARY } else { TEXT_FAINT };
+                            let dot_col = if sel { TEXT_PRIMARY() } else { TEXT_FAINT() };
                             ui.painter().circle_filled(pos2(r.min.x + 10.0, r.center().y), 2.8, dot_col);
                             let max_chars = ((r.width() - 48.0) / 6.5).max(12.0) as usize;
                             let clip: String = if label.chars().count() > max_chars {
@@ -1441,7 +1441,7 @@ pub fn show_coding_view(
                                 Align2::LEFT_CENTER,
                                 clip,
                                 if sel { medium_font(11.5) } else { regular_font(11.5) },
-                                if sel { TEXT_PRIMARY } else { TEXT_SECONDARY },
+                                if sel { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
                             );
                             if resp.clicked() {
                                 state.selected_project_path = Some(p.path.clone());
@@ -1453,9 +1453,9 @@ pub fn show_coding_view(
 
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("RUNS").font(bold_font(10.0)).color(TEXT_FAINT));
+                    ui.label(egui::RichText::new("RUNS").font(bold_font(10.0)).color(TEXT_FAINT()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(egui::RichText::new("Refresh").font(regular_font(10.5)).color(TEXT_MUTED)).frame(false)).clicked() {
+                        if ui.add(egui::Button::new(egui::RichText::new("Refresh").font(regular_font(10.5)).color(TEXT_MUTED())).frame(false)).clicked() {
                             action.refresh_runs = true;
                         }
                     });
@@ -1464,16 +1464,16 @@ pub fn show_coding_view(
 
                 egui::ScrollArea::vertical().id_salt("code_runs_scroll").auto_shrink([false, false]).show(ui, |ui| {
                     if runs.is_empty() {
-                        ui.label(egui::RichText::new("No coding runs yet.").font(regular_font(11.5)).color(TEXT_MUTED));
+                        ui.label(egui::RichText::new("No coding runs yet.").font(regular_font(11.5)).color(TEXT_MUTED()));
                     } else {
                         for run in runs {
                             let sel = state.active_run_id.as_deref() == Some(run.run_id.as_str());
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
                             if sel {
-                                ui.painter().rect_filled(r, CornerRadius::same(8), BG_ELEVATED);
-                                ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, BORDER_STRONG), StrokeKind::Inside);
+                                ui.painter().rect_filled(r, CornerRadius::same(8), BG_ELEVATED());
+                                ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, BORDER_STRONG()), StrokeKind::Inside);
                             } else if resp.hovered() {
-                                ui.painter().rect_filled(r, CornerRadius::same(8), with_alpha(Color32::WHITE, 8));
+                                ui.painter().rect_filled(r, CornerRadius::same(8), crate::theme::hover_tint());
                             }
                             if resp.hovered() {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1492,19 +1492,19 @@ pub fn show_coding_view(
                                 Align2::LEFT_CENTER,
                                 title,
                                 if sel { medium_font(11.5) } else { regular_font(11.5) },
-                                TEXT_PRIMARY,
+                                TEXT_PRIMARY(),
                             );
                             ui.painter().text(
                                 pos2(r.min.x + 21.0, r.min.y + 32.0),
                                 Align2::LEFT_CENTER,
                                 badge_txt,
                                 regular_font(10.0),
-                                TEXT_MUTED,
+                                TEXT_MUTED(),
                             );
                             if resp.hovered() {
                                 let xr = Rect::from_center_size(pos2(r.max.x - 14.0, r.min.y + 15.0), vec2(16.0, 16.0));
                                 let xresp = ui.interact(xr, Id::new(("del_run", &run.run_id)), Sense::click()).on_hover_text("Delete run");
-                                paint_close(ui.painter(), xr.center(), 8.0, TEXT_MUTED);
+                                paint_close(ui.painter(), xr.center(), 8.0, TEXT_MUTED());
                                 if xresp.clicked() {
                                     action.delete_run = Some(run.run_id.clone());
                                 }
@@ -1542,7 +1542,7 @@ pub fn show_coding_view(
             // Compact Header bar (zero overlap at 1280px with drawer open).
             ui.painter().line_segment(
                 [pos2(header_rect.min.x, header_rect.max.y - 0.5), pos2(header_rect.max.x, header_rect.max.y - 0.5)],
-                Stroke::new(1.0, BORDER_HAIRLINE),
+                Stroke::new(1.0, BORDER_HAIRLINE()),
             );
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(header_rect), |ui| {
                 ui.horizontal_centered(|ui| {
@@ -1553,14 +1553,14 @@ pub fn show_coding_view(
                         .interact(sb_r, Id::new("code_sidebar_toggle_btn"), Sense::click())
                         .on_hover_text("Toggle sidebar");
                     if sb_resp.hovered() {
-                        ui.painter().rect_filled(sb_r, CornerRadius::same(6), BG_ELEVATED);
+                        ui.painter().rect_filled(sb_r, CornerRadius::same(6), BG_ELEVATED());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     paint_sidebar_toggle(
                         ui.painter(),
                         sb_r.center(),
                         13.0,
-                        if state.sidebar_open { TEXT_PRIMARY } else { TEXT_MUTED },
+                        if state.sidebar_open { TEXT_PRIMARY() } else { TEXT_MUTED() },
                     );
                     if sb_resp.clicked() {
                         state.sidebar_open = !state.sidebar_open;
@@ -1584,12 +1584,12 @@ pub fn show_coding_view(
                         full_ctx.clone()
                     };
                     egui::Frame::NONE
-                        .fill(BG_CARD)
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        .fill(BG_CARD())
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                         .corner_radius(CornerRadius::same(7))
                         .inner_margin(egui::Margin::symmetric(7, 2))
                         .show(ui, |ui| {
-                            ui.label(egui::RichText::new(clip_ctx).font(mono_font(10.5)).color(TEXT_SECONDARY))
+                            ui.label(egui::RichText::new(clip_ctx).font(mono_font(10.5)).color(TEXT_SECONDARY()))
                                 .on_hover_text(full_ctx);
                         });
 
@@ -1605,8 +1605,8 @@ pub fn show_coding_view(
                         let br_lbl = if state.browser.texture.is_some() { "● Browser" } else { "Browser" };
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new(br_lbl).font(regular_font(10.5)).color(if br_sel { TEXT_PRIMARY } else { TEXT_MUTED }))
-                                    .fill(if br_sel { BG_ELEVATED } else { Color32::TRANSPARENT })
+                                egui::Button::new(egui::RichText::new(br_lbl).font(regular_font(10.5)).color(if br_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
+                                    .fill(if br_sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
                                     .corner_radius(CornerRadius::same(6))
                                     .min_size(vec2(54.0, 22.0)),
                             )
@@ -1628,8 +1628,8 @@ pub fn show_coding_view(
                         let cp_sel = state.drawer_open && state.drawer_tab == RightDrawerTab::Checkpoints;
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new("Saves").font(regular_font(10.5)).color(if cp_sel { TEXT_PRIMARY } else { TEXT_MUTED }))
-                                    .fill(if cp_sel { BG_ELEVATED } else { Color32::TRANSPARENT })
+                                egui::Button::new(egui::RichText::new("Saves").font(regular_font(10.5)).color(if cp_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
+                                    .fill(if cp_sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
                                     .corner_radius(CornerRadius::same(6))
                                     .min_size(vec2(44.0, 22.0)),
                             )
@@ -1650,8 +1650,8 @@ pub fn show_coding_view(
                         let git_sel = state.drawer_open && state.drawer_tab == RightDrawerTab::Git;
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new("Git").font(regular_font(10.5)).color(if git_sel { TEXT_PRIMARY } else { TEXT_MUTED }))
-                                    .fill(if git_sel { BG_ELEVATED } else { Color32::TRANSPARENT })
+                                egui::Button::new(egui::RichText::new("Git").font(regular_font(10.5)).color(if git_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
+                                    .fill(if git_sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
                                     .corner_radius(CornerRadius::same(6))
                                     .min_size(vec2(34.0, 22.0)),
                             )
@@ -1676,7 +1676,8 @@ pub fn show_coding_view(
             let left_pad = ((timeline_rect.width() - content_w) * 0.5).max(22.0);
             let mut scroll_max_y = 0.0_f32;
             let mut scroll_off_y = 0.0_f32;
-            let user_scrolled_up = ui.rect_contains_pointer(timeline_rect) && ui.input(|i| i.raw_scroll_delta.y > 1.5);
+            let user_scrolled_up = ui.rect_contains_pointer(timeline_rect)
+                && ui.input(|i| i.raw_scroll_delta.y > 0.25 || i.smooth_scroll_delta.y > 0.25);
             if user_scrolled_up {
                 state.pin_to_bottom = false;
             }
@@ -1699,15 +1700,15 @@ pub fn show_coding_view(
                     if let Some(run) = active_run {
                         let md_style = MarkdownStyle {
                             body_size: 13.5,
-                            text_color: TEXT_PRIMARY,
-                            muted_color: TEXT_MUTED,
-                            accent_color: TEXT_SECONDARY,
-                            code_bg: BG_ELEVATED,
-                            code_fg: TEXT_PRIMARY,
-                            quote_bg: BG_CARD,
-                            link_color: ACCENT_BLUE,
+                            text_color: TEXT_PRIMARY(),
+                            muted_color: TEXT_MUTED(),
+                            accent_color: TEXT_SECONDARY(),
+                            code_bg: BG_ELEVATED(),
+                            code_fg: TEXT_PRIMARY(),
+                            quote_bg: BG_CARD(),
+                            link_color: ACCENT_BLUE(),
                             highlight_bg: highlight_text_bg(),
-                            highlight_fg: TEXT_PRIMARY,
+                            highlight_fg: TEXT_PRIMARY(),
                             thick_body: false,
                         };
 
@@ -1717,22 +1718,22 @@ pub fn show_coding_view(
                             let hdr = ui.vertical(|ui| {
                                 ui.set_width(content_w);
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("TASK").font(bold_font(9.0)).color(TEXT_FAINT));
+                                    ui.label(egui::RichText::new("TASK").font(bold_font(9.0)).color(TEXT_FAINT()));
                                     if let Some(u) = &run.usage {
                                         let in_t = u.input_tokens.unwrap_or(0);
                                         let out_t = u.output_tokens.unwrap_or(0);
                                         let cost = u.cost_usd.map(|c| format!(" · ${c:.4}")).unwrap_or_default();
-                                        ui.label(egui::RichText::new(format!("{in_t} in · {out_t} out{cost}")).font(mono_font(9.5)).color(TEXT_FAINT));
+                                        ui.label(egui::RichText::new(format!("{in_t} in · {out_t} out{cost}")).font(mono_font(9.5)).color(TEXT_FAINT()));
                                     }
                                 });
                                 ui.add_space(2.0);
-                                ui.add(egui::Label::new(egui::RichText::new(&run.goal).font(bold_font(14.5)).color(TEXT_PRIMARY)).selectable(true).wrap());
+                                ui.add(egui::Label::new(egui::RichText::new(&run.goal).font(bold_font(14.5)).color(TEXT_PRIMARY())).selectable(true).wrap());
                             });
                             let hr = hdr.response.rect;
                             ui.painter().rect_filled(
                                 Rect::from_min_max(pos2(hr.min.x - 10.0, hr.min.y + 2.0), pos2(hr.min.x - 8.0, hr.max.y - 2.0)),
                                 CornerRadius::same(1),
-                                BORDER_STRONG,
+                                BORDER_STRONG(),
                             );
                         });
                         ui.add_space(12.0);
@@ -1742,30 +1743,30 @@ pub fn show_coding_view(
                             ui.horizontal(|ui| {
                                 ui.add_space(left_pad);
                                 egui::Frame::NONE
-                                    .fill(with_alpha(ACCENT_AMBER, 16))
-                                    .stroke(Stroke::new(1.0, with_alpha(ACCENT_AMBER, 120)))
+                                    .fill(with_alpha(ACCENT_AMBER(), 16))
+                                    .stroke(Stroke::new(1.0, with_alpha(ACCENT_AMBER(), 120)))
                                     .corner_radius(CornerRadius::same(10))
                                     .inner_margin(egui::Margin::same(12))
                                     .show(ui, |ui| {
                                         ui.set_width((content_w - 24.0).max(200.0));
                                         ui.vertical(|ui| {
-                                            ui.label(egui::RichText::new(format!("Approval Required · {}", ap.tool)).font(bold_font(12.5)).color(ACCENT_AMBER));
+                                            ui.label(egui::RichText::new(format!("Approval Required · {}", ap.tool)).font(bold_font(12.5)).color(ACCENT_AMBER()));
                                             if !ap.why.is_empty() {
-                                                ui.label(egui::RichText::new(&ap.why).font(regular_font(11.5)).color(TEXT_SECONDARY));
+                                                ui.label(egui::RichText::new(&ap.why).font(regular_font(11.5)).color(TEXT_SECONDARY()));
                                             }
                                             if !ap.summary.is_empty() {
-                                                ui.add(egui::Label::new(egui::RichText::new(&ap.summary).font(mono_font(11.5)).color(TEXT_PRIMARY)).selectable(true).wrap());
+                                                ui.add(egui::Label::new(egui::RichText::new(&ap.summary).font(mono_font(11.5)).color(TEXT_PRIMARY())).selectable(true).wrap());
                                             }
                                             ui.add_space(8.0);
                                             ui.horizontal(|ui| {
                                                 if ui
-                                                    .add(egui::Button::new(egui::RichText::new("Approve").font(medium_font(11.5)).color(Color32::from_rgb(0x0A, 0x1A, 0x10))).fill(ACCENT_GREEN).corner_radius(CornerRadius::same(7)))
+                                                    .add(egui::Button::new(egui::RichText::new("Approve").font(medium_font(11.5)).color(Color32::from_rgb(0x0A, 0x1A, 0x10))).fill(ACCENT_GREEN()).corner_radius(CornerRadius::same(7)))
                                                     .clicked()
                                                 {
                                                     action.resolve_approval = Some((ap.id.clone(), true));
                                                 }
                                                 if ui
-                                                    .add(egui::Button::new(egui::RichText::new("Deny").font(regular_font(11.5)).color(ACCENT_RED)).fill(BG_ELEVATED).corner_radius(CornerRadius::same(7)))
+                                                    .add(egui::Button::new(egui::RichText::new("Deny").font(regular_font(11.5)).color(ACCENT_RED())).fill(BG_ELEVATED()).corner_radius(CornerRadius::same(7)))
                                                     .clicked()
                                                 {
                                                     action.resolve_approval = Some((ap.id.clone(), false));
@@ -1782,18 +1783,18 @@ pub fn show_coding_view(
                             ui.horizontal(|ui| {
                                 ui.add_space(left_pad);
                                 egui::Frame::NONE
-                                    .fill(BG_CARD)
-                                    .stroke(Stroke::new(1.0, BORDER_STRONG))
+                                    .fill(BG_CARD())
+                                    .stroke(Stroke::new(1.0, BORDER_STRONG()))
                                     .corner_radius(CornerRadius::same(10))
                                     .inner_margin(egui::Margin::same(12))
                                     .show(ui, |ui| {
                                         ui.set_width((content_w - 24.0).max(200.0));
                                         ui.vertical(|ui| {
-                                            ui.label(egui::RichText::new("Plan Review").font(bold_font(12.5)).color(TEXT_PRIMARY));
+                                            ui.label(egui::RichText::new("Plan Review").font(bold_font(12.5)).color(TEXT_PRIMARY()));
                                             for (idx, step) in pr.steps.iter().enumerate() {
-                                                ui.label(egui::RichText::new(format!("{}. {}", idx + 1, step.description)).font(regular_font(12.0)).color(TEXT_PRIMARY));
+                                                ui.label(egui::RichText::new(format!("{}. {}", idx + 1, step.description)).font(regular_font(12.0)).color(TEXT_PRIMARY()));
                                                 if !step.verification.is_empty() {
-                                                    ui.label(egui::RichText::new(format!("   Verify: {}", step.verification)).font(mono_font(10.5)).color(TEXT_MUTED));
+                                                    ui.label(egui::RichText::new(format!("   Verify: {}", step.verification)).font(mono_font(10.5)).color(TEXT_MUTED()));
                                                 }
                                             }
                                             ui.add_space(6.0);
@@ -1801,7 +1802,7 @@ pub fn show_coding_view(
                                             ui.add_space(6.0);
                                             ui.horizontal(|ui| {
                                                 if ui
-                                                    .add(egui::Button::new(egui::RichText::new("Approve Plan").color(Color32::from_rgb(0x0A, 0x1A, 0x10))).fill(ACCENT_GREEN).corner_radius(CornerRadius::same(7)))
+                                                    .add(egui::Button::new(egui::RichText::new("Approve Plan").color(Color32::from_rgb(0x0A, 0x1A, 0x10))).fill(ACCENT_GREEN()).corner_radius(CornerRadius::same(7)))
                                                     .clicked()
                                                 {
                                                     let n = (!state.plan_note.trim().is_empty()).then(|| state.plan_note.trim().to_string());
@@ -1809,7 +1810,7 @@ pub fn show_coding_view(
                                                     state.plan_note.clear();
                                                 }
                                                 if ui
-                                                    .add(egui::Button::new(egui::RichText::new("Revise / Reject").color(ACCENT_RED)).fill(BG_ELEVATED).corner_radius(CornerRadius::same(7)))
+                                                    .add(egui::Button::new(egui::RichText::new("Revise / Reject").color(ACCENT_RED())).fill(BG_ELEVATED()).corner_radius(CornerRadius::same(7)))
                                                     .clicked()
                                                 {
                                                     let n = (!state.plan_note.trim().is_empty()).then(|| state.plan_note.trim().to_string());
@@ -1828,18 +1829,18 @@ pub fn show_coding_view(
                             ui.horizontal(|ui| {
                                 ui.add_space(left_pad);
                                 egui::Frame::NONE
-                                    .fill(BG_CARD)
-                                    .stroke(Stroke::new(1.0, BORDER_STRONG))
+                                    .fill(BG_CARD())
+                                    .stroke(Stroke::new(1.0, BORDER_STRONG()))
                                     .corner_radius(CornerRadius::same(10))
                                     .inner_margin(egui::Margin::same(12))
                                     .show(ui, |ui| {
                                         ui.set_width((content_w - 24.0).max(200.0));
                                         ui.vertical(|ui| {
-                                            ui.label(egui::RichText::new("Clarification Needed").font(bold_font(12.5)).color(TEXT_PRIMARY));
+                                            ui.label(egui::RichText::new("Clarification Needed").font(bold_font(12.5)).color(TEXT_PRIMARY()));
                                             for (qi, q) in pq.questions.iter().enumerate() {
                                                 let key = format!("{}:{qi}", pq.id);
                                                 ui.add_space(4.0);
-                                                ui.label(egui::RichText::new(&q.question).font(medium_font(12.0)).color(TEXT_PRIMARY));
+                                                ui.label(egui::RichText::new(&q.question).font(medium_font(12.0)).color(TEXT_PRIMARY()));
                                                 if !q.options.is_empty() {
                                                     ui.horizontal_wrapped(|ui| {
                                                         for opt in &q.options {
@@ -1855,7 +1856,7 @@ pub fn show_coding_view(
                                             }
                                             ui.add_space(8.0);
                                             if ui
-                                                .add(egui::Button::new(egui::RichText::new("Submit Answers").color(ACCENT_WHITE_BTN_TEXT)).fill(ACCENT_WHITE_BTN).corner_radius(CornerRadius::same(7)))
+                                                .add(egui::Button::new(egui::RichText::new("Submit Answers").color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN()).corner_radius(CornerRadius::same(7)))
                                                 .clicked()
                                             {
                                                 let answers: Vec<String> = pq
@@ -1898,7 +1899,7 @@ pub fn show_coding_view(
                                         ui.add_space(left_pad);
                                         let inner = ui.vertical(|ui| {
                                             ui.set_width(content_w);
-                                            ui.label(egui::RichText::new("PROMPT").font(bold_font(9.0)).color(TEXT_FAINT));
+                                            ui.label(egui::RichText::new("PROMPT").font(bold_font(9.0)).color(TEXT_FAINT()));
                                             ui.add_space(2.0);
                                             render_rich_markdown(ui, txt, &md_style, content_w);
                                         });
@@ -1906,7 +1907,7 @@ pub fn show_coding_view(
                                         ui.painter().rect_filled(
                                             Rect::from_min_max(pos2(pr.min.x - 10.0, pr.min.y + 2.0), pos2(pr.min.x - 8.0, pr.max.y - 2.0)),
                                             CornerRadius::same(1),
-                                            BORDER_STRONG,
+                                            BORDER_STRONG(),
                                         );
                                     });
                                     ui.add_space(10.0);
@@ -1922,18 +1923,18 @@ pub fn show_coding_view(
                                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                             }
                                             if *active {
-                                                paint_spinner(ui.painter(), pos2(hr.min.x + 8.0, hr.center().y), 4.8, TEXT_MUTED, time);
+                                                paint_spinner(ui.painter(), pos2(hr.min.x + 8.0, hr.center().y), 4.8, TEXT_MUTED(), time);
                                                 let shimmer = (130.0 + ((time * 3.0).sin() as f32 * 0.5 + 0.5) * 80.0) as u8;
                                                 ui.painter().text(
                                                     pos2(hr.min.x + 22.0, hr.center().y),
                                                     Align2::LEFT_CENTER,
                                                     "Thinking…",
                                                     regular_font(11.5),
-                                                    with_alpha(TEXT_SECONDARY, shimmer),
+                                                    with_alpha(TEXT_SECONDARY(), shimmer),
                                                 );
                                                 ui.ctx().request_repaint();
                                             } else {
-                                                let col = if hresp.hovered() { TEXT_SECONDARY } else { TEXT_MUTED };
+                                                let col = if hresp.hovered() { TEXT_SECONDARY() } else { TEXT_MUTED() };
                                                 paint_chevron(ui.painter(), pos2(hr.min.x + 5.0, hr.center().y), 3.5, expanded, col);
                                                 let lbl = duration_secs
                                                     .map(|d| format!("Thought for {}", format_duration_short(d)))
@@ -1958,13 +1959,13 @@ pub fn show_coding_view(
                                                     ui.add_space(12.0);
                                                     let t_inner = ui.vertical(|ui| {
                                                         ui.set_width((content_w - 16.0).max(160.0));
-                                                        ui.add(egui::Label::new(egui::RichText::new(text.trim()).font(regular_font(11.2)).color(TEXT_MUTED)).selectable(true).wrap());
+                                                        ui.add(egui::Label::new(egui::RichText::new(text.trim()).font(regular_font(11.2)).color(TEXT_MUTED())).selectable(true).wrap());
                                                     });
                                                     let tr = t_inner.response.rect;
                                                     ui.painter().rect_filled(
                                                         Rect::from_min_max(pos2(tr.min.x - 8.0, tr.min.y + 1.0), pos2(tr.min.x - 6.5, tr.max.y - 1.0)),
                                                         CornerRadius::same(1),
-                                                        BORDER_HAIRLINE,
+                                                        BORDER_HAIRLINE(),
                                                     );
                                                 });
                                             }
@@ -1983,10 +1984,10 @@ pub fn show_coding_view(
                                                 let summary = format_group_summary(steps, *total_secs);
                                                 let (gr, gresp) = ui.allocate_exact_size(vec2(content_w, 24.0), Sense::click());
                                                 if gresp.hovered() {
-                                                    ui.painter().rect_filled(gr, CornerRadius::same(6), with_alpha(Color32::WHITE, 8));
+                                                    ui.painter().rect_filled(gr, CornerRadius::same(6), crate::theme::hover_tint());
                                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                                 }
-                                                let col = if gresp.hovered() { TEXT_PRIMARY } else { TEXT_SECONDARY };
+                                                let col = if gresp.hovered() { TEXT_PRIMARY() } else { TEXT_SECONDARY() };
                                                 paint_chevron(ui.painter(), pos2(gr.min.x + 5.0, gr.center().y), 3.5, expanded, col);
                                                 ui.painter().text(
                                                     pos2(gr.min.x + 16.0, gr.center().y),
@@ -2017,7 +2018,7 @@ pub fn show_coding_view(
                                                         ui.painter().rect_filled(
                                                             Rect::from_min_max(pos2(br.min.x - 8.0, br.min.y + 2.0), pos2(br.min.x - 6.5, br.max.y - 2.0)),
                                                             CornerRadius::same(1),
-                                                            BORDER_HAIRLINE,
+                                                            BORDER_HAIRLINE(),
                                                         );
                                                     });
                                                 } else {
@@ -2088,7 +2089,7 @@ pub fn show_coding_view(
                                         ui.add_space(left_pad);
                                         ui.horizontal_wrapped(|ui| {
                                             ui.label(egui::RichText::new(label).font(bold_font(10.0)).color(*tone));
-                                            ui.add(egui::Label::new(egui::RichText::new(text).font(regular_font(11.2)).color(TEXT_MUTED)).selectable(true).wrap());
+                                            ui.add(egui::Label::new(egui::RichText::new(text).font(regular_font(11.2)).color(TEXT_MUTED())).selectable(true).wrap());
                                         });
                                     });
                                     ui.add_space(5.0);
@@ -2100,19 +2101,19 @@ pub fn show_coding_view(
                                     ui.horizontal(|ui| {
                                         ui.add_space(left_pad);
                                         egui::Frame::NONE
-                                            .fill(BG_CARD)
-                                            .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                                            .fill(BG_CARD())
+                                            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                                             .corner_radius(CornerRadius::same(10))
                                             .inner_margin(egui::Margin::same(8))
                                             .show(ui, |ui| {
                                                 ui.set_max_width(card_w);
                                                 ui.vertical(|ui| {
                                                     ui.horizontal(|ui| {
-                                                        ui.label(egui::RichText::new("Visual check").font(bold_font(11.0)).color(TEXT_PRIMARY));
-                                                        ui.label(egui::RichText::new(label).font(regular_font(11.0)).color(TEXT_MUTED));
+                                                        ui.label(egui::RichText::new("Visual check").font(bold_font(11.0)).color(TEXT_PRIMARY()));
+                                                        ui.label(egui::RichText::new(label).font(regular_font(11.0)).color(TEXT_MUTED()));
                                                         if is_loaded {
                                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                                ui.label(egui::RichText::new("Click to expand").font(regular_font(10.0)).color(TEXT_FAINT));
+                                                                ui.label(egui::RichText::new("Click to expand").font(regular_font(10.0)).color(TEXT_FAINT()));
                                                             });
                                                         }
                                                     });
@@ -2134,17 +2135,17 @@ pub fn show_coding_view(
                                                             state.lightbox = Some((key.clone(), label.clone()));
                                                         }
                                                     } else if state.image_failed.contains(key) {
-                                                        ui.label(egui::RichText::new("Screenshot unavailable").font(regular_font(11.0)).color(TEXT_MUTED));
+                                                        ui.label(egui::RichText::new("Screenshot unavailable").font(regular_font(11.0)).color(TEXT_MUTED()));
                                                     } else {
                                                         request_coding_image(state, &mut action, key, src);
                                                         let (sr, _) = ui.allocate_exact_size(vec2(inner_w.min(360.0), 120.0), Sense::hover());
-                                                        ui.painter().rect_filled(sr, CornerRadius::same(7), BG_ELEVATED);
+                                                        ui.painter().rect_filled(sr, CornerRadius::same(7), BG_ELEVATED());
                                                         ui.painter().text(
                                                             sr.center(),
                                                             Align2::CENTER_CENTER,
                                                             "Loading screenshot…",
                                                             regular_font(11.0),
-                                                            TEXT_MUTED,
+                                                            TEXT_MUTED(),
                                                         );
                                                         ui.ctx().request_repaint();
                                                     }
@@ -2174,8 +2175,8 @@ pub fn show_coding_view(
                                     ui.horizontal(|ui| {
                                         ui.add_space(left_pad);
                                         egui::Frame::NONE
-                                            .fill(BG_CARD)
-                                            .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                                            .fill(BG_CARD())
+                                            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                                             .corner_radius(CornerRadius::same(9))
                                             .inner_margin(egui::Margin::symmetric(10, 7))
                                             .show(ui, |ui| {
@@ -2186,14 +2187,14 @@ pub fn show_coding_view(
                                                         ui.painter().rect_filled(br, CornerRadius::same(6), with_alpha(bcol, 24));
                                                         ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, bold_font(9.0), bcol);
                                                         ui.vertical(|ui| {
-                                                            ui.label(egui::RichText::new(&rf.name).font(medium_font(11.8)).color(TEXT_PRIMARY));
+                                                            ui.label(egui::RichText::new(&rf.name).font(medium_font(11.8)).color(TEXT_PRIMARY()));
                                                             if !size_str.is_empty() {
-                                                                ui.label(egui::RichText::new(size_str).font(regular_font(10.0)).color(TEXT_MUTED));
+                                                                ui.label(egui::RichText::new(size_str).font(regular_font(10.0)).color(TEXT_MUTED()));
                                                             }
                                                         });
                                                         if !rf.download_url.is_empty() && !server_url.is_empty() {
                                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                                if ui.add(egui::Button::new("Open").fill(BG_ELEVATED).corner_radius(CornerRadius::same(6))).clicked() {
+                                                                if ui.add(egui::Button::new("Open").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(6))).clicked() {
                                                                     let base = server_url.trim_end_matches('/');
                                                                     let url = if rf.download_url.starts_with("http") {
                                                                         rf.download_url.clone()
@@ -2224,12 +2225,12 @@ pub fn show_coding_view(
                                                                 state.lightbox = Some((img_url.to_string(), rf.name.clone()));
                                                             }
                                                         } else if state.image_failed.contains(img_url) {
-                                                            ui.label(egui::RichText::new("Preview unavailable").font(regular_font(10.5)).color(TEXT_MUTED));
+                                                            ui.label(egui::RichText::new("Preview unavailable").font(regular_font(10.5)).color(TEXT_MUTED()));
                                                         } else {
                                                             request_coding_image(state, &mut action, img_url, img_url);
                                                             let (sr, _) = ui.allocate_exact_size(vec2(inner_w.min(320.0), 100.0), Sense::hover());
-                                                            ui.painter().rect_filled(sr, CornerRadius::same(7), BG_ELEVATED);
-                                                            ui.painter().text(sr.center(), Align2::CENTER_CENTER, "Loading image…", regular_font(11.0), TEXT_MUTED);
+                                                            ui.painter().rect_filled(sr, CornerRadius::same(7), BG_ELEVATED());
+                                                            ui.painter().text(sr.center(), Align2::CENTER_CENTER, "Loading image…", regular_font(11.0), TEXT_MUTED());
                                                             ui.ctx().request_repaint();
                                                         }
                                                     }
@@ -2272,10 +2273,10 @@ pub fn show_coding_view(
                                             } else {
                                                 "Thinking"
                                             };
-                                            ui.label(egui::RichText::new(status_txt).font(regular_font(11.5)).color(TEXT_MUTED));
+                                            ui.label(egui::RichText::new(status_txt).font(regular_font(11.5)).color(TEXT_MUTED()));
                                             let dots = ".".repeat(((time * 2.5) as usize) % 4);
                                             if !dots.is_empty() {
-                                                ui.label(egui::RichText::new(dots).font(regular_font(11.5)).color(TEXT_FAINT));
+                                                ui.label(egui::RichText::new(dots).font(regular_font(11.5)).color(TEXT_FAINT()));
                                             }
                                         });
                                     }
@@ -2288,7 +2289,7 @@ pub fn show_coding_view(
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 ui.add_space(left_pad);
-                                ui.add(egui::Label::new(egui::RichText::new(format!("Error: {err}")).font(mono_font(11.2)).color(ACCENT_RED)).selectable(true).wrap());
+                                ui.add(egui::Label::new(egui::RichText::new(format!("Error: {err}")).font(mono_font(11.2)).color(ACCENT_RED())).selectable(true).wrap());
                             });
                         }
                     } else {
@@ -2296,13 +2297,13 @@ pub fn show_coding_view(
                         ui.add_space((timeline_rect.height() * 0.24).max(32.0));
                         ui.vertical_centered(|ui| {
                             let (ir, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
-                            ui.painter().rect_filled(ir, CornerRadius::same(14), BG_ELEVATED);
-                            ui.painter().rect_stroke(ir, CornerRadius::same(14), Stroke::new(1.0, BORDER_SUBTLE), StrokeKind::Inside);
-                            paint_code_brackets(ui.painter(), ir.center(), 24.0, TEXT_PRIMARY);
+                            ui.painter().rect_filled(ir, CornerRadius::same(14), BG_ELEVATED());
+                            ui.painter().rect_stroke(ir, CornerRadius::same(14), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+                            paint_code_brackets(ui.painter(), ir.center(), 24.0, TEXT_PRIMARY());
                             ui.add_space(12.0);
-                            ui.label(egui::RichText::new("Pikpam Coding Agent").font(bold_font(18.0)).color(TEXT_PRIMARY));
+                            ui.label(egui::RichText::new("Pikpam Coding Agent").font(bold_font(18.0)).color(TEXT_PRIMARY()));
                             ui.add_space(4.0);
-                            ui.label(egui::RichText::new("Start a coding task, inspect git diffs, approve commands, and restore checkpoints.").font(regular_font(12.5)).color(TEXT_MUTED));
+                            ui.label(egui::RichText::new("Start a coding task, inspect git diffs, approve commands, and restore checkpoints.").font(regular_font(12.5)).color(TEXT_MUTED()));
                         });
                     }
 
@@ -2326,15 +2327,15 @@ pub fn show_coding_view(
                     vec2(126.0, 26.0),
                 );
                 let jb_resp = ui.interact(jb_rect, Id::new("code_jump_bottom_btn"), Sense::click());
-                ui.painter().rect_filled(jb_rect, CornerRadius::same(13), BG_ELEVATED);
-                ui.painter().rect_stroke(jb_rect, CornerRadius::same(13), Stroke::new(1.0, BORDER_STRONG), StrokeKind::Inside);
-                paint_down_arrow(ui.painter(), pos2(jb_rect.min.x + 18.0, jb_rect.center().y), 3.8, TEXT_PRIMARY);
+                ui.painter().rect_filled(jb_rect, CornerRadius::same(13), BG_ELEVATED());
+                ui.painter().rect_stroke(jb_rect, CornerRadius::same(13), Stroke::new(1.0, BORDER_STRONG()), StrokeKind::Inside);
+                paint_down_arrow(ui.painter(), pos2(jb_rect.min.x + 18.0, jb_rect.center().y), 3.8, TEXT_PRIMARY());
                 ui.painter().text(
                     pos2(jb_rect.min.x + 29.0, jb_rect.center().y),
                     Align2::LEFT_CENTER,
                     "Jump to bottom",
                     medium_font(11.0),
-                    TEXT_PRIMARY,
+                    TEXT_PRIMARY(),
                 );
                 if jb_resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -2352,8 +2353,8 @@ pub fn show_coding_view(
                     pos2(composer_rect.max.x - 18.0, composer_rect.max.y - 12.0),
                 );
                 let focused = ui.memory(|m| m.has_focus(Id::new("code_composer_input")));
-                ui.painter().rect_filled(pill_rect, CornerRadius::same(16), BG_CARD);
-                ui.painter().rect_stroke(pill_rect, CornerRadius::same(16), Stroke::new(1.0, if focused { BORDER_STRONG } else { BORDER_SUBTLE }), StrokeKind::Inside);
+                ui.painter().rect_filled(pill_rect, CornerRadius::same(16), BG_CARD());
+                ui.painter().rect_stroke(pill_rect, CornerRadius::same(16), Stroke::new(1.0, if focused { BORDER_STRONG() } else { BORDER_SUBTLE() }), StrokeKind::Inside);
 
                 let toolbar_y = pill_rect.max.y - 19.0;
 
@@ -2366,8 +2367,8 @@ pub fn show_coding_view(
                     if mresp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    ui.painter().rect_filled(mr, CornerRadius::same(6), if sel { ACCENT_WHITE_BTN } else if mresp.hovered() { BG_ELEVATED } else { BG_INPUT });
-                    ui.painter().text(mr.center(), Align2::CENTER_CENTER, m_label, if sel { medium_font(10.5) } else { regular_font(10.5) }, if sel { ACCENT_WHITE_BTN_TEXT } else { TEXT_MUTED });
+                    ui.painter().rect_filled(mr, CornerRadius::same(6), if sel { ACCENT_WHITE_BTN() } else if mresp.hovered() { BG_ELEVATED() } else { BG_INPUT() });
+                    ui.painter().text(mr.center(), Align2::CENTER_CENTER, m_label, if sel { medium_font(10.5) } else { regular_font(10.5) }, if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() });
                     if mresp.clicked() {
                         state.mode = m_id.to_string();
                     }
@@ -2389,16 +2390,16 @@ pub fn show_coding_view(
                 model_btn_rect = mr;
                 model_btn_anchor = pos2(mr.min.x, pill_rect.min.y - 8.0);
                 let mresp = ui.interact(mr, Id::new("code_composer_model_btn"), Sense::click());
-                ui.painter().rect_filled(mr, CornerRadius::same(6), if state.model_picker_open || mresp.hovered() { BG_ELEVATED } else { BG_INPUT });
-                ui.painter().rect_stroke(mr, CornerRadius::same(6), Stroke::new(1.0, if state.model_picker_open || mresp.hovered() { BORDER_STRONG } else { BORDER_HAIRLINE }), StrokeKind::Inside);
+                ui.painter().rect_filled(mr, CornerRadius::same(6), if state.model_picker_open || mresp.hovered() { BG_ELEVATED() } else { BG_INPUT() });
+                ui.painter().rect_stroke(mr, CornerRadius::same(6), Stroke::new(1.0, if state.model_picker_open || mresp.hovered() { BORDER_STRONG() } else { BORDER_HAIRLINE() }), StrokeKind::Inside);
                 let max_mc = ((mr.width() - 22.0) / 5.7).max(8.0) as usize;
                 let clip_m: String = if selector_txt.chars().count() > max_mc {
                     format!("{}…", selector_txt.chars().take(max_mc.saturating_sub(1)).collect::<String>())
                 } else {
                     selector_txt
                 };
-                ui.painter().text(pos2(mr.min.x + 8.0, mr.center().y), Align2::LEFT_CENTER, clip_m, regular_font(10.5), if state.model_picker_open { TEXT_PRIMARY } else { TEXT_SECONDARY });
-                paint_chevron_down(ui.painter(), pos2(mr.max.x - 10.0, mr.center().y), 8.0, TEXT_MUTED);
+                ui.painter().text(pos2(mr.min.x + 8.0, mr.center().y), Align2::LEFT_CENTER, clip_m, regular_font(10.5), if state.model_picker_open { TEXT_PRIMARY() } else { TEXT_SECONDARY() });
+                paint_chevron_down(ui.painter(), pos2(mr.max.x - 10.0, mr.center().y), 8.0, TEXT_MUTED());
                 if mresp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
@@ -2412,17 +2413,17 @@ pub fn show_coding_view(
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if is_running {
-                    ui.painter().circle_filled(btn_r.center(), 14.0, BG_ELEVATED);
-                    ui.painter().circle_stroke(btn_r.center(), 14.0, Stroke::new(1.0, BORDER_STRONG));
-                    paint_stop_square(ui.painter(), btn_r.center(), 11.0, TEXT_PRIMARY);
+                    ui.painter().circle_filled(btn_r.center(), 14.0, BG_ELEVATED());
+                    ui.painter().circle_stroke(btn_r.center(), 14.0, Stroke::new(1.0, BORDER_STRONG()));
+                    paint_stop_square(ui.painter(), btn_r.center(), 11.0, TEXT_PRIMARY());
                     if bresp.on_hover_text("Stop run").clicked() {
                         if let Some(rid) = state.active_run_id.clone() {
                             action.stop_run = Some(rid);
                         }
                     }
                 } else {
-                    ui.painter().circle_filled(btn_r.center(), 14.0, ACCENT_WHITE_BTN);
-                    paint_send_arrow(ui.painter(), btn_r.center(), 12.5, ACCENT_WHITE_BTN_TEXT);
+                    ui.painter().circle_filled(btn_r.center(), 14.0, ACCENT_WHITE_BTN());
+                    paint_send_arrow(ui.painter(), btn_r.center(), 12.5, ACCENT_WHITE_BTN_TEXT());
                     if bresp.on_hover_text("Send").clicked() {
                         let txt = state.composer_text.trim_end_matches('\n').trim().to_string();
                         if !txt.is_empty() {
@@ -2470,7 +2471,7 @@ pub fn show_coding_view(
                             let resp = ui.add(
                                 TextEdit::multiline(&mut state.composer_text)
                                     .id(Id::new("code_composer_input"))
-                                    .hint_text(egui::RichText::new(hint).color(TEXT_FAINT))
+                                    .hint_text(egui::RichText::new(hint).color(TEXT_FAINT()))
                                     .frame(false)
                                     .desired_rows(est_lines)
                                     .desired_width(edit_rect.width()),
@@ -2511,10 +2512,10 @@ pub fn show_coding_view(
             // RIGHT DRAWER: Git & Checkpoints
             // -----------------------------------------------------------------
             if state.drawer_open {
-                ui.painter().rect_filled(right_rect, CornerRadius::ZERO, BG_SIDEBAR);
+                ui.painter().rect_filled(right_rect, CornerRadius::ZERO, BG_SIDEBAR());
                 ui.painter().line_segment(
                     [pos2(right_rect.min.x + 0.5, right_rect.min.y), pos2(right_rect.min.x + 0.5, right_rect.max.y)],
-                    Stroke::new(1.0, BORDER_HAIRLINE),
+                    Stroke::new(1.0, BORDER_HAIRLINE()),
                 );
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(right_rect.shrink(12.0)), |ui| {
                     ui.horizontal(|ui| {
@@ -2526,8 +2527,8 @@ pub fn show_coding_view(
                             let sel = state.drawer_tab == tab;
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new(label).font(if sel { medium_font(12.0) } else { regular_font(12.0) }).color(if sel { TEXT_PRIMARY } else { TEXT_MUTED }))
-                                        .fill(if sel { BG_ELEVATED } else { Color32::TRANSPARENT })
+                                    egui::Button::new(egui::RichText::new(label).font(if sel { medium_font(12.0) } else { regular_font(12.0) }).color(if sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
+                                        .fill(if sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
                                         .corner_radius(CornerRadius::same(7)),
                                 )
                                 .clicked()
@@ -2555,14 +2556,14 @@ pub fn show_coding_view(
                                     } else {
                                         full_branch
                                     };
-                                    ui.label(egui::RichText::new(clip_branch).font(mono_font(11.0)).color(TEXT_SECONDARY))
+                                    ui.label(egui::RichText::new(clip_branch).font(mono_font(11.0)).color(TEXT_SECONDARY()))
                                         .on_hover_text(&gs.branch);
                                 } else {
-                                    ui.label(egui::RichText::new("Git Status").font(bold_font(12.0)).color(TEXT_PRIMARY));
+                                    ui.label(egui::RichText::new("Git Status").font(bold_font(12.0)).color(TEXT_PRIMARY()));
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if ui
-                                        .add(egui::Button::new(egui::RichText::new("Refresh").font(regular_font(10.5)).color(TEXT_MUTED)).frame(false))
+                                        .add(egui::Button::new(egui::RichText::new("Refresh").font(regular_font(10.5)).color(TEXT_MUTED())).frame(false))
                                         .clicked()
                                         && !proj_path.is_empty()
                                     {
@@ -2573,17 +2574,17 @@ pub fn show_coding_view(
                             ui.add_space(6.0);
                             if let Some(gs) = git_status {
                                 if !gs.is_repo {
-                                    ui.label(egui::RichText::new("This folder is not a git repository.").font(regular_font(11.5)).color(TEXT_MUTED));
+                                    ui.label(egui::RichText::new("This folder is not a git repository.").font(regular_font(11.5)).color(TEXT_MUTED()));
                                 } else if gs.changed.is_empty() {
-                                    ui.label(egui::RichText::new("Working tree clean.").font(regular_font(11.5)).color(ACCENT_GREEN));
+                                    ui.label(egui::RichText::new("Working tree clean.").font(regular_font(11.5)).color(ACCENT_GREEN()));
                                 } else {
                                     egui::ScrollArea::vertical().id_salt("git_files_scroll").max_height(180.0).show(ui, |ui| {
                                         for f in &gs.changed {
                                             let sel = state.selected_diff_file.as_deref() == Some(f.path.as_str());
                                             let sc = match f.status.as_str() {
-                                                "A" | "??" => ACCENT_GREEN,
-                                                "D" => ACCENT_RED,
-                                                _ => ACCENT_AMBER,
+                                                "A" | "??" => ACCENT_GREEN(),
+                                                "D" => ACCENT_RED(),
+                                                _ => ACCENT_AMBER(),
                                             };
                                             if ui
                                                 .selectable_label(sel, egui::RichText::new(format!("{}  {}", f.status, f.path)).font(mono_font(11.0)).color(sc))
@@ -2600,14 +2601,14 @@ pub fn show_coding_view(
                                     ui.horizontal(|ui| {
                                         let can_commit = !state.commit_message.trim().is_empty() && !gs.clean;
                                         if ui
-                                            .add_enabled(can_commit, egui::Button::new(egui::RichText::new("Commit").color(ACCENT_WHITE_BTN_TEXT)).fill(ACCENT_WHITE_BTN).corner_radius(CornerRadius::same(7)))
+                                            .add_enabled(can_commit, egui::Button::new(egui::RichText::new("Commit").color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN()).corner_radius(CornerRadius::same(7)))
                                             .clicked()
                                         {
                                             action.git_commit = Some((proj_path.clone(), state.commit_message.trim().to_string()));
                                             state.commit_message.clear();
                                         }
                                         if ui
-                                            .add(egui::Button::new("Push").fill(BG_ELEVATED).corner_radius(CornerRadius::same(7)))
+                                            .add(egui::Button::new("Push").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(7)))
                                             .clicked()
                                         {
                                             action.git_push = Some(proj_path.clone());
@@ -2615,20 +2616,20 @@ pub fn show_coding_view(
                                     });
 
                                     ui.add_space(10.0);
-                                    ui.label(egui::RichText::new("DIFF").font(bold_font(10.0)).color(TEXT_FAINT));
+                                    ui.label(egui::RichText::new("DIFF").font(bold_font(10.0)).color(TEXT_FAINT()));
                                     egui::ScrollArea::both().id_salt("git_diff_scroll").auto_shrink([false, false]).show(ui, |ui| {
                                         if git_diff.trim().is_empty() {
-                                            ui.label(egui::RichText::new("Click a changed file to inspect diff.").font(regular_font(11.0)).color(TEXT_FAINT));
+                                            ui.label(egui::RichText::new("Click a changed file to inspect diff.").font(regular_font(11.0)).color(TEXT_FAINT()));
                                         } else {
                                             for line in git_diff.lines().take(300) {
                                                 let lc = if line.starts_with('+') && !line.starts_with("+++") {
-                                                    ACCENT_GREEN
+                                                    ACCENT_GREEN()
                                                 } else if line.starts_with('-') && !line.starts_with("---") {
-                                                    ACCENT_RED
+                                                    ACCENT_RED()
                                                 } else if line.starts_with("@@") {
-                                                    ACCENT_BLUE
+                                                    ACCENT_BLUE()
                                                 } else {
-                                                    TEXT_MUTED
+                                                    TEXT_MUTED()
                                                 };
                                                 ui.add(egui::Label::new(egui::RichText::new(line).font(mono_font(10.5)).color(lc)).selectable(true));
                                             }
@@ -2636,24 +2637,24 @@ pub fn show_coding_view(
                                     });
                                 }
                             } else {
-                                ui.label(egui::RichText::new("Select a project to inspect Git status.").font(regular_font(11.5)).color(TEXT_MUTED));
+                                ui.label(egui::RichText::new("Select a project to inspect Git status.").font(regular_font(11.5)).color(TEXT_MUTED()));
                             }
                         }
                         RightDrawerTab::Checkpoints => {
                             if checkpoints.is_empty() {
-                                ui.label(egui::RichText::new("No checkpoints recorded for this run yet.").font(regular_font(11.5)).color(TEXT_MUTED));
+                                ui.label(egui::RichText::new("No checkpoints recorded for this run yet.").font(regular_font(11.5)).color(TEXT_MUTED()));
                             } else {
                                 egui::ScrollArea::vertical().id_salt("cp_scroll").auto_shrink([false, false]).show(ui, |ui| {
                                     for cp in checkpoints {
                                         egui::Frame::NONE
-                                            .fill(BG_CARD)
-                                            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                            .fill(BG_CARD())
+                                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                             .corner_radius(CornerRadius::same(8))
                                             .inner_margin(egui::Margin::same(10))
                                             .show(ui, |ui| {
-                                                ui.label(egui::RichText::new(&cp.label).font(bold_font(11.5)).color(TEXT_PRIMARY));
+                                                ui.label(egui::RichText::new(&cp.label).font(bold_font(11.5)).color(TEXT_PRIMARY()));
                                                 if !cp.created_at.is_empty() {
-                                                    ui.label(egui::RichText::new(&cp.created_at).font(mono_font(10.0)).color(TEXT_FAINT));
+                                                    ui.label(egui::RichText::new(&cp.created_at).font(mono_font(10.0)).color(TEXT_FAINT()));
                                                 }
                                                 ui.add_space(4.0);
                                                 if let Some(rid) = state.active_run_id.clone() {
@@ -2681,30 +2682,30 @@ pub fn show_coding_view(
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 let (br, bresp) = ui.allocate_exact_size(vec2(24.0, 26.0), Sense::click());
                                 if bresp.hovered() {
-                                    ui.painter().rect_filled(br, CornerRadius::same(6), BG_ELEVATED);
+                                    ui.painter().rect_filled(br, CornerRadius::same(6), BG_ELEVATED());
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                 }
-                                paint_arrow_left(ui.painter(), br.center(), 10.5, if state.browser.can_back { TEXT_PRIMARY } else { TEXT_FAINT });
+                                paint_arrow_left(ui.painter(), br.center(), 10.5, if state.browser.can_back { TEXT_PRIMARY() } else { TEXT_FAINT() });
                                 if bresp.on_hover_text("Back").clicked() {
                                     action.browser_cmd = Some(CodingBrowserCommand::Back);
                                 }
 
                                 let (fr, fresp) = ui.allocate_exact_size(vec2(24.0, 26.0), Sense::click());
                                 if fresp.hovered() {
-                                    ui.painter().rect_filled(fr, CornerRadius::same(6), BG_ELEVATED);
+                                    ui.painter().rect_filled(fr, CornerRadius::same(6), BG_ELEVATED());
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                 }
-                                paint_arrow_right(ui.painter(), fr.center(), 10.5, if state.browser.can_forward { TEXT_PRIMARY } else { TEXT_FAINT });
+                                paint_arrow_right(ui.painter(), fr.center(), 10.5, if state.browser.can_forward { TEXT_PRIMARY() } else { TEXT_FAINT() });
                                 if fresp.on_hover_text("Forward").clicked() {
                                     action.browser_cmd = Some(CodingBrowserCommand::Forward);
                                 }
 
                                 let (rr, rresp) = ui.allocate_exact_size(vec2(24.0, 26.0), Sense::click());
                                 if rresp.hovered() {
-                                    ui.painter().rect_filled(rr, CornerRadius::same(6), BG_ELEVATED);
+                                    ui.painter().rect_filled(rr, CornerRadius::same(6), BG_ELEVATED());
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                 }
-                                paint_refresh(ui.painter(), rr.center(), 11.0, TEXT_SECONDARY);
+                                paint_refresh(ui.painter(), rr.center(), 11.0, TEXT_SECONDARY());
                                 if rresp.on_hover_text("Reload").clicked() {
                                     action.browser_cmd = Some(CodingBrowserCommand::Reload);
                                 }
@@ -2722,8 +2723,8 @@ pub fn show_coding_view(
                                 }
                                 if ui
                                     .add(
-                                        egui::Button::new(egui::RichText::new("Go").font(medium_font(10.5)).color(ACCENT_WHITE_BTN_TEXT))
-                                            .fill(ACCENT_WHITE_BTN)
+                                        egui::Button::new(egui::RichText::new("Go").font(medium_font(10.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                                            .fill(ACCENT_WHITE_BTN())
                                             .corner_radius(CornerRadius::same(6))
                                             .min_size(vec2(32.0, 24.0)),
                                     )
@@ -2746,17 +2747,17 @@ pub fn show_coding_view(
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let is_user = state.browser.control == "user";
                                 let dot_col = if state.browser.texture.is_some() {
-                                    if is_user { ACCENT_GREEN } else { ACCENT_BLUE }
+                                    if is_user { ACCENT_GREEN() } else { ACCENT_BLUE() }
                                 } else {
-                                    TEXT_FAINT
+                                    TEXT_FAINT()
                                 };
                                 let (dr, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
                                 ui.painter().circle_filled(dr.center(), 3.0, dot_col);
-                                ui.label(egui::RichText::new(if is_user { "Control: You" } else { "Control: Agent" }).font(regular_font(10.5)).color(TEXT_SECONDARY));
+                                ui.label(egui::RichText::new(if is_user { "Control: You" } else { "Control: Agent" }).font(regular_font(10.5)).color(TEXT_SECONDARY()));
 
                                 let ctl_lbl = if is_user { "Return to agent" } else { "Take control" };
                                 if ui
-                                    .add(egui::Button::new(egui::RichText::new(ctl_lbl).font(regular_font(10.0)).color(TEXT_PRIMARY)).fill(BG_ELEVATED).corner_radius(CornerRadius::same(6)))
+                                    .add(egui::Button::new(egui::RichText::new(ctl_lbl).font(regular_font(10.0)).color(TEXT_PRIMARY())).fill(BG_ELEVATED()).corner_radius(CornerRadius::same(6)))
                                     .clicked()
                                 {
                                     action.browser_cmd = Some(if is_user {
@@ -2766,7 +2767,7 @@ pub fn show_coding_view(
                                     });
                                 }
                                 if ui
-                                    .add(egui::Button::new(egui::RichText::new("Restart").font(regular_font(10.0)).color(TEXT_MUTED)).fill(BG_CARD).stroke(Stroke::new(1.0, BORDER_HAIRLINE)).corner_radius(CornerRadius::same(6)))
+                                    .add(egui::Button::new(egui::RichText::new("Restart").font(regular_font(10.0)).color(TEXT_MUTED())).fill(BG_CARD()).stroke(Stroke::new(1.0, BORDER_HAIRLINE())).corner_radius(CornerRadius::same(6)))
                                     .clicked()
                                 {
                                     action.browser_cmd = Some(CodingBrowserCommand::Restart);
@@ -2778,7 +2779,7 @@ pub fn show_coding_view(
                                 };
                                 if !ext_url.is_empty()
                                     && ui
-                                        .add(egui::Button::new(egui::RichText::new("External").font(regular_font(10.0)).color(TEXT_MUTED)).fill(BG_CARD).stroke(Stroke::new(1.0, BORDER_HAIRLINE)).corner_radius(CornerRadius::same(6)))
+                                        .add(egui::Button::new(egui::RichText::new("External").font(regular_font(10.0)).color(TEXT_MUTED())).fill(BG_CARD()).stroke(Stroke::new(1.0, BORDER_HAIRLINE())).corner_radius(CornerRadius::same(6)))
                                         .clicked()
                                 {
                                     open_url(ext_url);
@@ -2786,7 +2787,7 @@ pub fn show_coding_view(
                                 if let Some(purl) = preview_url {
                                     if purl != state.browser.current_url
                                         && ui
-                                            .add(egui::Button::new(egui::RichText::new("Open Preview").font(medium_font(10.0)).color(ACCENT_GREEN)).fill(with_alpha(ACCENT_GREEN, 24)).stroke(Stroke::new(1.0, with_alpha(ACCENT_GREEN, 80))).corner_radius(CornerRadius::same(6)))
+                                            .add(egui::Button::new(egui::RichText::new("Open Preview").font(medium_font(10.0)).color(ACCENT_GREEN())).fill(with_alpha(ACCENT_GREEN(), 24)).stroke(Stroke::new(1.0, with_alpha(ACCENT_GREEN(), 80))).corner_radius(CornerRadius::same(6)))
                                             .clicked()
                                     {
                                         state.browser.url_input = purl.clone();
@@ -2800,11 +2801,11 @@ pub fn show_coding_view(
                             // Interactive viewport canvas
                             let avail = ui.available_rect_before_wrap();
                             let vp_rect = Rect::from_min_max(avail.min, pos2(avail.max.x, avail.max.y.max(avail.min.y + 180.0)));
-                            ui.painter().rect_filled(vp_rect, CornerRadius::same(10), BG_APP);
+                            ui.painter().rect_filled(vp_rect, CornerRadius::same(10), BG_APP());
                             ui.painter().rect_stroke(
                                 vp_rect,
                                 CornerRadius::same(10),
-                                Stroke::new(1.0, if state.browser.viewport_focused { BORDER_STRONG } else { BORDER_HAIRLINE }),
+                                Stroke::new(1.0, if state.browser.viewport_focused { BORDER_STRONG() } else { BORDER_HAIRLINE() }),
                                 StrokeKind::Inside,
                             );
 
@@ -2875,21 +2876,21 @@ pub fn show_coding_view(
                                     ui.vertical_centered(|ui| {
                                         ui.add_space((vp_rect.height() * 0.30).max(24.0));
                                         if let Some(err) = state.browser.last_error.as_deref().filter(|s| !s.is_empty()) {
-                                            ui.label(egui::RichText::new("Browser unavailable").font(bold_font(13.0)).color(TEXT_PRIMARY));
+                                            ui.label(egui::RichText::new("Browser unavailable").font(bold_font(13.0)).color(TEXT_PRIMARY()));
                                             ui.add_space(4.0);
-                                            ui.label(egui::RichText::new(err).font(regular_font(11.0)).color(TEXT_MUTED));
+                                            ui.label(egui::RichText::new(err).font(regular_font(11.0)).color(TEXT_MUTED()));
                                             ui.add_space(10.0);
-                                            if ui.add(egui::Button::new("Retry").fill(BG_ELEVATED).corner_radius(CornerRadius::same(7))).clicked() {
+                                            if ui.add(egui::Button::new("Retry").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(7))).clicked() {
                                                 state.browser.last_fetch_at = -10.0;
                                                 state.browser.consecutive_errors = 0;
                                                 state.browser.in_flight = false;
                                             }
                                         } else {
-                                            paint_spinner(ui.painter(), ui.cursor().min + vec2(ui.available_width() * 0.5, 8.0), 8.0, TEXT_SECONDARY, time);
+                                            paint_spinner(ui.painter(), ui.cursor().min + vec2(ui.available_width() * 0.5, 8.0), 8.0, TEXT_SECONDARY(), time);
                                             ui.add_space(26.0);
-                                            ui.label(egui::RichText::new("Starting Coding Agent Browser…").font(medium_font(12.5)).color(TEXT_PRIMARY));
+                                            ui.label(egui::RichText::new("Starting Coding Agent Browser…").font(medium_font(12.5)).color(TEXT_PRIMARY()));
                                             ui.add_space(4.0);
-                                            ui.label(egui::RichText::new("Enter a URL above or click Go to load a page.").font(regular_font(11.0)).color(TEXT_MUTED));
+                                            ui.label(egui::RichText::new("Enter a URL above or click Go to load a page.").font(regular_font(11.0)).color(TEXT_MUTED()));
                                             ui.ctx().request_repaint();
                                         }
                                     });
@@ -2910,9 +2911,9 @@ pub fn show_coding_view(
                 if sresp.hovered() || sresp.dragged() {
                     ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                     let line_col = if sresp.dragged() {
-                        with_alpha(TEXT_PRIMARY, 110)
+                        with_alpha(TEXT_PRIMARY(), 110)
                     } else {
-                        BORDER_STRONG
+                        BORDER_STRONG()
                     };
                     ui.painter().line_segment(
                         [pos2(bx - 0.5, full.min.y), pos2(bx - 0.5, full.max.y)],
@@ -2935,9 +2936,9 @@ pub fn show_coding_view(
                 if sresp.hovered() || sresp.dragged() {
                     ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                     let line_col = if sresp.dragged() {
-                        with_alpha(TEXT_PRIMARY, 110)
+                        with_alpha(TEXT_PRIMARY(), 110)
                     } else {
-                        BORDER_STRONG
+                        BORDER_STRONG()
                     };
                     ui.painter().line_segment(
                         [pos2(bx + 0.5, full.min.y), pos2(bx + 0.5, full.max.y)],
@@ -2968,29 +2969,29 @@ pub fn show_coding_view(
             .fixed_pos(model_btn_anchor)
             .frame(
                 egui::Frame::NONE
-                    .fill(BG_CARD)
-                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                    .fill(BG_CARD())
+                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(egui::Margin::same(14))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 12],
                         blur: 32,
                         spread: 0,
-                        color: Color32::from_black_alpha(195),
+                        color: crate::theme::popover_shadow().color,
                     }),
             )
             .show(ctx, |ui| {
                 ui.set_width(296.0);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Model & Effort").font(bold_font(13.0)).color(TEXT_PRIMARY));
+                    ui.label(egui::RichText::new("Model & Effort").font(bold_font(13.0)).color(TEXT_PRIMARY()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (xr, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::empty());
                         let xresp = ui.interact(xr, Id::new("coding_model_close"), Sense::click());
                         if xresp.hovered() {
-                            ui.painter().rect_filled(xr, CornerRadius::same(6), BG_HOVER);
+                            ui.painter().rect_filled(xr, CornerRadius::same(6), BG_HOVER());
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        paint_close(ui.painter(), xr.center(), 9.0, if xresp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED });
+                        paint_close(ui.painter(), xr.center(), 9.0, if xresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
                         if xresp.clicked() {
                             close_now = true;
                         }
@@ -2998,11 +2999,11 @@ pub fn show_coding_view(
                 });
 
                 ui.add_space(10.0);
-                ui.label(egui::RichText::new("REASONING EFFORT").font(bold_font(9.5)).color(TEXT_FAINT));
+                ui.label(egui::RichText::new("REASONING EFFORT").font(bold_font(9.5)).color(TEXT_FAINT()));
                 ui.add_space(5.0);
                 egui::Frame::NONE
-                    .fill(BG_INPUT)
-                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                    .fill(BG_INPUT())
+                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(egui::Margin::same(3))
                     .show(ui, |ui| {
@@ -3013,10 +3014,10 @@ pub fn show_coding_view(
                                 let sel = state.effort == eff;
                                 let (sr, sresp) = ui.allocate_exact_size(vec2(seg_w, 26.0), Sense::click());
                                 if sel {
-                                    ui.painter().rect_filled(sr, CornerRadius::same(6), BG_ELEVATED);
-                                    ui.painter().rect_stroke(sr, CornerRadius::same(6), Stroke::new(1.0, BORDER_STRONG), StrokeKind::Inside);
+                                    ui.painter().rect_filled(sr, CornerRadius::same(6), BG_ELEVATED());
+                                    ui.painter().rect_stroke(sr, CornerRadius::same(6), Stroke::new(1.0, BORDER_STRONG()), StrokeKind::Inside);
                                 } else if sresp.hovered() {
-                                    ui.painter().rect_filled(sr, CornerRadius::same(6), with_alpha(Color32::WHITE, 8));
+                                    ui.painter().rect_filled(sr, CornerRadius::same(6), crate::theme::hover_tint());
                                 }
                                 if sresp.hovered() {
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -3026,7 +3027,7 @@ pub fn show_coding_view(
                                     Align2::CENTER_CENTER,
                                     eff,
                                     if sel { medium_font(11.5) } else { regular_font(11.5) },
-                                    if sel { TEXT_PRIMARY } else { TEXT_MUTED },
+                                    if sel { TEXT_PRIMARY() } else { TEXT_MUTED() },
                                 );
                                 if sresp.clicked() {
                                     state.effort = eff.to_string();
@@ -3037,10 +3038,10 @@ pub fn show_coding_view(
 
                 ui.add_space(12.0);
                 let (dr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE);
+                ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE());
                 ui.add_space(10.0);
 
-                ui.label(egui::RichText::new("MODELS").font(bold_font(9.5)).color(TEXT_FAINT));
+                ui.label(egui::RichText::new("MODELS").font(bold_font(9.5)).color(TEXT_FAINT()));
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical().id_salt("coding_models_list_scroll").max_height(260.0).show(ui, |ui| {
                     if let Some(cat) = models {
@@ -3051,17 +3052,17 @@ pub fn show_coding_view(
                             if p_idx > 0 {
                                 ui.add_space(8.0);
                             }
-                            ui.label(egui::RichText::new(prov.label.to_uppercase()).font(bold_font(9.5)).color(TEXT_MUTED));
+                            ui.label(egui::RichText::new(prov.label.to_uppercase()).font(bold_font(9.5)).color(TEXT_MUTED()));
                             ui.add_space(3.0);
                             for m in &prov.models {
                                 let sel = state.selected_model.as_deref() == Some(m.id.as_str());
                                 let row_w = ui.available_width();
                                 let (rr, rresp) = ui.allocate_exact_size(vec2(row_w, 28.0), Sense::click());
                                 if sel {
-                                    ui.painter().rect_filled(rr, CornerRadius::same(7), BG_ELEVATED);
-                                    ui.painter().rect_stroke(rr, CornerRadius::same(7), Stroke::new(1.0, BORDER_HAIRLINE), StrokeKind::Inside);
+                                    ui.painter().rect_filled(rr, CornerRadius::same(7), BG_ELEVATED());
+                                    ui.painter().rect_stroke(rr, CornerRadius::same(7), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
                                 } else if rresp.hovered() {
-                                    ui.painter().rect_filled(rr, CornerRadius::same(7), with_alpha(Color32::WHITE, 10));
+                                    ui.painter().rect_filled(rr, CornerRadius::same(7), crate::theme::hover_tint());
                                 }
                                 if rresp.hovered() {
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -3072,10 +3073,10 @@ pub fn show_coding_view(
                                     Align2::LEFT_CENTER,
                                     clip_label,
                                     if sel { medium_font(12.0) } else { regular_font(12.0) },
-                                    if sel { TEXT_PRIMARY } else { TEXT_SECONDARY },
+                                    if sel { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
                                 );
                                 if sel {
-                                    paint_check(ui.painter(), pos2(rr.max.x - 14.0, rr.center().y), 11.0, TEXT_PRIMARY);
+                                    paint_check(ui.painter(), pos2(rr.max.x - 14.0, rr.center().y), 11.0, TEXT_PRIMARY());
                                 }
                                 if rresp.clicked() {
                                     state.selected_provider = Some(prov.id.clone());
@@ -3086,7 +3087,7 @@ pub fn show_coding_view(
                             }
                         }
                     } else {
-                        ui.label(egui::RichText::new("Connect to a server to load models.").font(regular_font(11.5)).color(TEXT_MUTED));
+                        ui.label(egui::RichText::new("Connect to a server to load models.").font(regular_font(11.5)).color(TEXT_MUTED()));
                     }
                 });
             });
@@ -3120,9 +3121,9 @@ pub fn show_coding_view(
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(panel), |ui| {
                     ui.vertical_centered(|ui| {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(&lb_title).font(bold_font(14.0)).color(TEXT_PRIMARY));
+                            ui.label(egui::RichText::new(&lb_title).font(bold_font(14.0)).color(TEXT_PRIMARY()));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add(egui::Button::new("Close").fill(BG_ELEVATED).corner_radius(CornerRadius::same(8))).clicked() {
+                                if ui.add(egui::Button::new("Close").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(8))).clicked() {
                                     close_lb = true;
                                 }
                             });
@@ -3158,14 +3159,14 @@ fn request_coding_image(state: &mut CodingState, action: &mut CodingAction, key:
 
 fn run_status_badge(run: &Run) -> (Color32, &'static str) {
     if run.needs_input() {
-        return (ACCENT_AMBER, "Needs input");
+        return (ACCENT_AMBER(), "Needs input");
     }
     match run.status.as_str() {
-        "running" | "waiting_for_model" => (ACCENT_GREEN, "Running"),
-        "done" | "completed" => (ACCENT_BLUE, "Done"),
-        "stopped" | "cancelled" => (TEXT_MUTED, "Stopped"),
-        "failed" | "error" => (ACCENT_RED, "Failed"),
-        _ => (TEXT_MUTED, "Idle"),
+        "running" | "waiting_for_model" => (ACCENT_GREEN(), "Running"),
+        "done" | "completed" => (ACCENT_BLUE(), "Done"),
+        "stopped" | "cancelled" => (TEXT_MUTED(), "Stopped"),
+        "failed" | "error" => (ACCENT_RED(), "Failed"),
+        _ => (TEXT_MUTED(), "Idle"),
     }
 }
 

@@ -406,9 +406,9 @@ impl AppLogoCache {
             Align2::CENTER_CENTER,
             initial,
             bold_font(font_sz),
-            TEXT_PRIMARY,
+            TEXT_PRIMARY(),
         );
-        let _ = BORDER_HAIRLINE;
+        let _ = BORDER_HAIRLINE();
     }
 
     /// Returns true if a real decoded logo texture is ready for this service.

@@ -1,9 +1,13 @@
 use crate::models::PikpamAccountState;
 use crate::system::open_url;
 use crate::theme::{
-    blend, bold_font, regular_font, with_alpha, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED,
-    ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP, BG_CARD, BG_ELEVATED, BG_INPUT,
-    BORDER_STRONG, BORDER_SUBTLE, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY,
+    blend, bold_font, medium_font, paint_status_pill, paint_toggle_switch, regular_font,
+    with_alpha, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT,
+    BG_APP, BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT, BORDER_HAIRLINE,
+    BORDER_SUBTLE, BRAND_LAVENDER, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+};
+use crate::ui::icons::{
+    paint_arrow_left, paint_arrow_right, paint_cpu, paint_globe, paint_key, paint_sparkle,
 };
 use crate::ui::mascots::{paint_pikpam_logo, paint_squiggly_loader, paint_team_lineup};
 use crate::ui::OnboardingStep;
@@ -80,6 +84,7 @@ pub struct OnboardingActions {
     pub set_ai_mode: Option<String>,
     pub toggle_telemetry: bool,
     pub retry_splash: bool,
+    pub download_local_server: bool,
 }
 
 pub fn show_onboarding(
@@ -94,7 +99,7 @@ pub fn show_onboarding(
     let mut actions = OnboardingActions::default();
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP))
+        .frame(egui::Frame::NONE.fill(BG_APP()))
         .show(ctx, |ui| {
             match step {
                 OnboardingStep::Language => show_language_step(ui, state, &mut actions),
@@ -142,7 +147,7 @@ fn show_language_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &
         Align2::LEFT_CENTER,
         "Pikpam",
         bold_font(34.0),
-        TEXT_PRIMARY,
+        TEXT_PRIMARY(),
     );
 
     // Subtitle.
@@ -151,7 +156,7 @@ fn show_language_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &
         Align2::CENTER_CENTER,
         "Choose your language",
         regular_font(13.5),
-        TEXT_MUTED,
+        TEXT_MUTED(),
     );
 
     // 5-row wheel centered on state.language_index.
@@ -175,13 +180,13 @@ fn show_language_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &
         };
 
         if is_selected {
-            ui.painter().rect_filled(row_rect, CornerRadius::same(12), BG_ELEVATED);
-            ui.painter().rect_stroke(row_rect, CornerRadius::same(12), Stroke::new(1.0, BORDER_SUBTLE), StrokeKind::Inside);
+            ui.painter().rect_filled(row_rect, CornerRadius::same(12), BG_ELEVATED());
+            ui.painter().rect_stroke(row_rect, CornerRadius::same(12), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
         }
 
         let resp = ui.interact(row_rect, Id::new(("lang_row", idx)), Sense::click());
         if resp.hovered() && !is_selected {
-            ui.painter().rect_filled(row_rect, CornerRadius::same(12), with_alpha(BG_ELEVATED, 90));
+            ui.painter().rect_filled(row_rect, CornerRadius::same(12), with_alpha(BG_ELEVATED(), 90));
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         if resp.clicked() {
@@ -189,8 +194,8 @@ fn show_language_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &
         }
 
         // Country code badge + native label centered together.
-        let code_color = with_alpha(TEXT_MUTED, alpha);
-        let label_color = with_alpha(TEXT_PRIMARY, alpha);
+        let code_color = with_alpha(TEXT_MUTED(), alpha);
+        let label_color = with_alpha(TEXT_PRIMARY(), alpha);
         ui.painter().text(
             pos2(center_x - 38.0, ry),
             Align2::RIGHT_CENTER,
@@ -213,7 +218,7 @@ fn show_language_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &
     let dn_rect = Rect::from_center_size(pos2(chev_x, wheel_cy + 14.0), vec2(26.0, 24.0));
 
     let up_resp = ui.interact(up_rect, Id::new("lang_up"), Sense::click());
-    let up_col = if up_resp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED };
+    let up_col = if up_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() };
     ui.painter().line_segment([pos2(chev_x - 5.0, wheel_cy - 11.0), pos2(chev_x, wheel_cy - 16.0)], Stroke::new(1.5, up_col));
     ui.painter().line_segment([pos2(chev_x, wheel_cy - 16.0), pos2(chev_x + 5.0, wheel_cy - 11.0)], Stroke::new(1.5, up_col));
     if up_resp.clicked() && state.language_index > 0 {
@@ -221,7 +226,7 @@ fn show_language_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &
     }
 
     let dn_resp = ui.interact(dn_rect, Id::new("lang_down"), Sense::click());
-    let dn_col = if dn_resp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED };
+    let dn_col = if dn_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() };
     ui.painter().line_segment([pos2(chev_x - 5.0, wheel_cy + 11.0), pos2(chev_x, wheel_cy + 16.0)], Stroke::new(1.5, dn_col));
     ui.painter().line_segment([pos2(chev_x, wheel_cy + 16.0), pos2(chev_x + 5.0, wheel_cy + 11.0)], Stroke::new(1.5, dn_col));
     if dn_resp.clicked() && state.language_index + 1 < LANGUAGES.len() {
@@ -231,14 +236,14 @@ fn show_language_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &
     // White pill "Continue ->" button.
     let btn_rect = Rect::from_center_size(pos2(center_x, wheel_cy + 136.0), vec2(256.0, 44.0));
     let btn_resp = ui.interact(btn_rect, Id::new("lang_continue"), Sense::click());
-    let bg = if btn_resp.hovered() { blend(ACCENT_WHITE_BTN, Color32::WHITE, 0.3) } else { ACCENT_WHITE_BTN };
+    let bg = if btn_resp.hovered() { blend(ACCENT_WHITE_BTN(), Color32::WHITE, 0.3) } else { ACCENT_WHITE_BTN() };
     ui.painter().rect_filled(btn_rect, CornerRadius::same(22), bg);
     ui.painter().text(
         btn_rect.center(),
         Align2::CENTER_CENTER,
         "Continue  →",
         bold_font(14.0),
-        ACCENT_WHITE_BTN_TEXT,
+        ACCENT_WHITE_BTN_TEXT(),
     );
     if btn_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -269,7 +274,7 @@ fn show_sign_in_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &m
                 Align2::LEFT_CENTER,
                 "Pikpam",
                 bold_font(32.0),
-                TEXT_PRIMARY,
+                TEXT_PRIMARY(),
             );
 
             ui.add_space(18.0);
@@ -278,14 +283,14 @@ fn show_sign_in_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &m
                 SignInMode::Register => "Create Pikpam account",
                 SignInMode::LocalServer => "Connect Local Server",
             };
-            ui.label(egui::RichText::new(heading).font(bold_font(22.0)).color(TEXT_PRIMARY));
+            ui.label(egui::RichText::new(heading).font(bold_font(22.0)).color(TEXT_PRIMARY()));
             ui.add_space(6.0);
             let subtitle = match state.sign_in_mode {
                 SignInMode::SignIn => "Use your Pikpam email and password, or continue in your browser.",
                 SignInMode::Register => "Create a free Pikpam account to sync agents and cloud access.",
                 SignInMode::LocalServer => "Connect directly to your local or self-hosted Agent Gitu server.",
             };
-            ui.label(egui::RichText::new(subtitle).font(regular_font(12.5)).color(TEXT_MUTED));
+            ui.label(egui::RichText::new(subtitle).font(regular_font(12.5)).color(TEXT_MUTED()));
             ui.add_space(16.0);
 
             // Compact mode tabs.
@@ -297,13 +302,13 @@ fn show_sign_in_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &m
                     (SignInMode::LocalServer, "Local"),
                 ] {
                     let selected = state.sign_in_mode == mode;
-                    let fill = if selected { BG_ELEVATED } else { Color32::TRANSPARENT };
-                    let col = if selected { TEXT_PRIMARY } else { TEXT_MUTED };
+                    let fill = if selected { BG_ELEVATED() } else { Color32::TRANSPARENT };
+                    let col = if selected { TEXT_PRIMARY() } else { TEXT_MUTED() };
                     if ui
                         .add(
                             egui::Button::new(egui::RichText::new(label).font(if selected { bold_font(12.5) } else { regular_font(12.5) }).color(col))
                                 .fill(fill)
-                                .stroke(if selected { Stroke::new(1.0, BORDER_SUBTLE) } else { Stroke::NONE })
+                                .stroke(if selected { Stroke::new(1.0, BORDER_SUBTLE()) } else { Stroke::NONE })
                                 .corner_radius(CornerRadius::same(8))
                                 .min_size(vec2(88.0, 30.0)),
                         )
@@ -332,7 +337,7 @@ fn show_sign_in_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &m
             // Password with show/hide toggle.
             ui.horizontal(|ui| {
                 let edit = TextEdit::singleline(&mut state.password)
-                    .hint_text(egui::RichText::new("Password").color(TEXT_FAINT))
+                    .hint_text(egui::RichText::new("Password").color(TEXT_FAINT()))
                     .password(!state.show_password)
                     .margin(egui::Margin::symmetric(12, 10))
                     .desired_width(form_w - 58.0);
@@ -343,9 +348,9 @@ fn show_sign_in_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &m
                 let eye_label = if state.show_password { "Hide" } else { "Show" };
                 if ui
                     .add(
-                        egui::Button::new(egui::RichText::new(eye_label).font(regular_font(11.5)).color(TEXT_MUTED))
-                            .fill(BG_INPUT)
-                            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        egui::Button::new(egui::RichText::new(eye_label).font(regular_font(11.5)).color(TEXT_MUTED()))
+                            .fill(BG_INPUT())
+                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                             .corner_radius(CornerRadius::same(8))
                             .min_size(vec2(50.0, 40.0)),
                     )
@@ -358,18 +363,38 @@ fn show_sign_in_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &m
             if state.sign_in_mode == SignInMode::LocalServer {
                 ui.add_space(8.0);
                 styled_input(ui, &mut state.local_access_key, "Access key (optional)", true, form_w);
+                ui.add_space(6.0);
+                if ui
+                    .add_enabled(
+                        !state.auth_busy,
+                        egui::Button::new(egui::RichText::new("Download local server").font(medium_font(12.0)).color(TEXT_PRIMARY()))
+                            .fill(BG_CARD())
+                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                            .corner_radius(CornerRadius::same(8))
+                            .min_size(vec2(form_w, 32.0)),
+                    )
+                    .clicked()
+                {
+                    actions.download_local_server = true;
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("Windows server archive from the latest GitHub release.")
+                        .font(regular_font(11.0))
+                        .color(TEXT_MUTED()),
+                );
             }
 
             if let Some(err) = &state.auth_error {
                 ui.add_space(8.0);
                 egui::Frame::NONE
-                    .fill(with_alpha(ACCENT_RED, 26))
-                    .stroke(Stroke::new(1.0, with_alpha(ACCENT_RED, 95)))
+                    .fill(with_alpha(ACCENT_RED(), 26))
+                    .stroke(Stroke::new(1.0, with_alpha(ACCENT_RED(), 95)))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |ui| {
                         ui.set_width(form_w - 24.0);
-                        ui.label(egui::RichText::new(err).font(regular_font(12.0)).color(ACCENT_RED));
+                        ui.label(egui::RichText::new(err).font(regular_font(12.0)).color(ACCENT_RED()));
                     });
             }
 
@@ -389,11 +414,11 @@ fn show_sign_in_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &m
                 _ => !state.email.trim().is_empty() && !state.password.is_empty(),
             };
             let btn_fill = if ready && !state.auth_busy {
-                ACCENT_WHITE_BTN
+                ACCENT_WHITE_BTN()
             } else {
                 Color32::from_rgb(0x6E, 0x6E, 0x73)
             };
-            let btn_fg = ACCENT_WHITE_BTN_TEXT;
+            let btn_fg = ACCENT_WHITE_BTN_TEXT();
             if ui
                 .add_enabled(
                     !state.auth_busy && ready,
@@ -415,10 +440,10 @@ fn show_sign_in_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &m
                         egui::Button::new(
                             egui::RichText::new("Continue in Browser (Pikpam OAuth)")
                                 .font(regular_font(12.5))
-                                .color(TEXT_PRIMARY),
+                                .color(TEXT_PRIMARY()),
                         )
-                        .fill(BG_CARD)
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        .fill(BG_CARD())
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                         .corner_radius(CornerRadius::same(8))
                         .min_size(vec2(form_w, 36.0)),
                     )
@@ -435,7 +460,7 @@ fn show_sign_in_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &m
     let bottom_y = full.max.y - 26.0;
     let inv_rect = Rect::from_min_size(pos2(full.min.x + 20.0, bottom_y - 12.0), vec2(110.0, 24.0));
     let inv_resp = ui.interact(inv_rect, Id::new("invite_code_btn"), Sense::click());
-    let inv_col = if inv_resp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED };
+    let inv_col = if inv_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() };
     ui.painter().text(inv_rect.left_center(), Align2::LEFT_CENTER, "Invite code", regular_font(12.0), inv_col);
     if inv_resp.clicked() {
         state.invite_modal_open = true;
@@ -446,7 +471,7 @@ fn show_sign_in_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &m
         Align2::CENTER_CENTER,
         "Your chats and files stay on the computer that runs Pikpam.",
         regular_font(11.5),
-        TEXT_MUTED,
+        TEXT_MUTED(),
     );
 
     let skip_rect = Rect::from_min_size(pos2(full.max.x - 130.0, bottom_y - 12.0), vec2(110.0, 24.0));
@@ -456,7 +481,7 @@ fn show_sign_in_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &m
         Align2::RIGHT_CENTER,
         "Skip for now →",
         regular_font(11.5),
-        if skip_resp.hovered() { TEXT_PRIMARY } else { TEXT_FAINT },
+        if skip_resp.hovered() { TEXT_PRIMARY() } else { TEXT_FAINT() },
     );
     if skip_resp.clicked() {
         actions.next_step = Some(OnboardingStep::SetupTeam);
@@ -470,7 +495,7 @@ fn show_sign_in_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &m
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ui.ctx(), |ui| {
                 ui.set_width(300.0);
-                ui.label(egui::RichText::new("Paste a workspace invite code or URL.").font(regular_font(12.5)).color(TEXT_MUTED));
+                ui.label(egui::RichText::new("Paste a workspace invite code or URL.").font(regular_font(12.5)).color(TEXT_MUTED()));
                 ui.add_space(8.0);
                 ui.add(TextEdit::singleline(&mut state.invite_code).hint_text("PKP-XXXX-XXXX").desired_width(f32::INFINITY));
                 ui.add_space(12.0);
@@ -478,7 +503,7 @@ fn show_sign_in_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &m
                     if ui.button("Cancel").clicked() {
                         state.invite_modal_open = false;
                     }
-                    if ui.add(egui::Button::new(egui::RichText::new("Continue").color(ACCENT_WHITE_BTN_TEXT)).fill(ACCENT_WHITE_BTN)).clicked() {
+                    if ui.add(egui::Button::new(egui::RichText::new("Continue").color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN())).clicked() {
                         state.invite_modal_open = false;
                         if !state.invite_code.trim().is_empty() {
                             actions.next_step = Some(OnboardingStep::SetupTeam);
@@ -519,7 +544,7 @@ fn trigger_sign_in_submit(state: &mut OnboardingState, actions: &mut OnboardingA
 
 fn styled_input(ui: &mut egui::Ui, value: &mut String, hint: &str, secret: bool, width: f32) {
     let edit = TextEdit::singleline(value)
-        .hint_text(egui::RichText::new(hint).color(TEXT_FAINT))
+        .hint_text(egui::RichText::new(hint).color(TEXT_FAINT()))
         .password(secret)
         .margin(egui::Margin::symmetric(12, 10))
         .desired_width(width);
@@ -541,40 +566,77 @@ fn show_setup_team_step(
     let full = ui.max_rect();
     let cx = full.center().x;
 
-    // 7-character mascot lineup (positioned so footer always fits inside 760px height).
-    let lineup_y = full.center().y - 208.0;
-    paint_team_lineup(ui.ctx(), ui.painter(), pos2(cx, lineup_y), 0.94, time);
+    let lineup_y = full.center().y - 214.0;
+
+    // Subtle top navigation bar: Back button + step pills.
+    let top_y = full.min.y + 26.0;
+    let back_rect = Rect::from_min_size(pos2(full.min.x + 22.0, top_y - 14.0), vec2(74.0, 28.0));
+    let back_resp = ui.interact(back_rect, Id::new("setup_back_btn"), Sense::click());
+    if back_resp.hovered() {
+        ui.painter().rect_filled(back_rect, CornerRadius::same(7), BG_HOVER());
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let back_col = if back_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() };
+    paint_arrow_left(ui.painter(), pos2(back_rect.min.x + 14.0, back_rect.center().y), 11.0, back_col);
+    ui.painter().text(pos2(back_rect.min.x + 28.0, back_rect.center().y), Align2::LEFT_CENTER, "Back", medium_font(12.0), back_col);
+    if back_resp.clicked() {
+        actions.next_step = Some(OnboardingStep::SignIn);
+    }
+
+    // Centered step indicator dots.
+    let dots_x = cx - 28.0;
+    for i in 0..3 {
+        let active = i == 2;
+        let dr = Rect::from_min_size(pos2(dots_x + i as f32 * 22.0, top_y - 3.0), vec2(if active { 18.0 } else { 8.0 }, 6.0));
+        ui.painter().rect_filled(
+            dr,
+            CornerRadius::same(3),
+            if active { TEXT_PRIMARY() } else { with_alpha(TEXT_FAINT(), 120) },
+        );
+    }
+
+    // 7-character mascot lineup.
+    paint_team_lineup(ui.ctx(), ui.painter(), pos2(cx, lineup_y), 0.96, time);
 
     // Hero heading.
     ui.painter().text(
-        pos2(cx, lineup_y + 88.0),
+        pos2(cx, lineup_y + 84.0),
         Align2::CENTER_CENTER,
         "Build your AI team.",
-        bold_font(42.0),
-        TEXT_PRIMARY,
+        bold_font(40.0),
+        TEXT_PRIMARY(),
     );
     ui.painter().text(
-        pos2(cx, lineup_y + 130.0),
+        pos2(cx, lineup_y + 124.0),
         Align2::CENTER_CENTER,
-        "Pikpam is free for personal use. Choose the AI for your agents.",
+        "Pikpam is free for personal use. Choose how your agents connect.",
         regular_font(13.5),
-        TEXT_MUTED,
+        TEXT_MUTED(),
     );
 
-    // Grouped dark rounded card (matching Image 3).
-    let card_w = 400.0;
-    let card_top = lineup_y + 160.0;
-    let card_rect = Rect::from_min_size(pos2(cx - card_w * 0.5, card_top), vec2(card_w, 340.0));
+    // Elevated grouped dark rounded card.
+    let card_w = 460.0;
+    let card_top = lineup_y + 154.0;
+    let card_rect = Rect::from_min_size(pos2(cx - card_w * 0.5, card_top), vec2(card_w, 376.0));
 
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(card_rect), |ui| {
         egui::Frame::NONE
-            .fill(Color32::from_rgb(0x1B, 0x1B, 0x1E))
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(12))
+            .fill(BG_CARD())
+            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(egui::Margin::same(6))
+            .shadow(egui::epaint::Shadow {
+                offset: [0, 16],
+                blur: 40,
+                spread: 0,
+                color: crate::theme::popover_shadow().color,
+            })
             .show(ui, |ui| {
-                ui.set_width(card_w);
+                ui.set_width(card_w - 12.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
 
                 // Row 1: Connect to Pikpam Cloud.
+                let cloud_active = account.is_some_and(|a| a.instances.iter().any(|i| i.is_active()));
                 let cloud_sub = if let Some(acc) = account {
                     if let Some(inst) = acc.instances.iter().find(|i| i.is_active()) {
                         format!("Active: {}", inst.name)
@@ -586,7 +648,16 @@ fn show_setup_team_step(
                 } else {
                     "Sign in to connect a cloud workspace.".to_string()
                 };
-                if setup_row(ui, "Connect to Pikpam Cloud", &cloud_sub, account.is_some_and(|a| !a.instances.is_empty()), false) {
+                if setup_row(
+                    ui,
+                    "Connect to Pikpam Cloud",
+                    &cloud_sub,
+                    cloud_active,
+                    ACCENT_GREEN(),
+                    SetupRowIcon::Cloud,
+                    if cloud_active { Some("Active") } else { None },
+                    false,
+                ) {
                     if let Some(acc) = account {
                         if let Some(inst) = acc.instances.iter().find(|i| i.is_active()) {
                             actions.connect_cloud_instance = Some(inst.id.clone());
@@ -604,7 +675,16 @@ fn show_setup_team_step(
 
                 // Row 2: Connect to Local Server.
                 let local_sub = format!("Use {}", state.local_url);
-                if setup_row(ui, "Connect to Local Server", &local_sub, false, false) {
+                if setup_row(
+                    ui,
+                    "Connect to Local Server",
+                    &local_sub,
+                    false,
+                    ACCENT_BLUE(),
+                    SetupRowIcon::Local,
+                    None,
+                    false,
+                ) {
                     actions.connect_local_server = Some((
                         state.local_url.clone(),
                         state.email.clone(),
@@ -615,63 +695,82 @@ fn show_setup_team_step(
 
                 row_divider(ui);
 
-                // Row 3: Use free models (from Image 3).
-                if setup_row(ui, "Use free models", "No AI subscription needed.", ai_mode == "free", false) {
+                // Row 3: Use free models.
+                if setup_row(
+                    ui,
+                    "Use free models",
+                    "No AI subscription needed.",
+                    ai_mode == "free",
+                    BRAND_LAVENDER(),
+                    SetupRowIcon::Free,
+                    Some("Free"),
+                    false,
+                ) {
                     actions.set_ai_mode = Some("free".to_string());
                     actions.next_step = Some(OnboardingStep::Splash);
                 }
 
                 row_divider(ui);
 
-                // Row 4: Use my AI subscription (from Image 3).
-                if setup_row(ui, "Use my AI subscription", "ChatGPT, Claude, or Grok", ai_mode == "subscription", true) {
+                // Row 4: Use my AI subscription.
+                if setup_row(
+                    ui,
+                    "Use my AI subscription",
+                    "ChatGPT, Claude, or Grok",
+                    ai_mode == "subscription",
+                    TEXT_SECONDARY(),
+                    SetupRowIcon::Subscription,
+                    None,
+                    true,
+                ) {
                     actions.set_ai_mode = Some("subscription".to_string());
                     actions.next_step = Some(OnboardingStep::Splash);
                 }
 
                 row_divider(ui);
 
-                // Row 5: Telemetry checkbox row (from Image 3).
-                let (chk_rect, chk_resp) = ui.allocate_exact_size(vec2(card_w, 52.0), Sense::click());
+                // Row 5: Telemetry toggle switch row (no broken Unicode checkbox glyphs).
+                let mut tel_val = telemetry_opt_in;
+                let w = ui.available_width();
+                let (chk_rect, chk_resp) = ui.allocate_exact_size(vec2(w, 60.0), Sense::click());
                 if chk_resp.hovered() {
-                    ui.painter().rect_filled(chk_rect, CornerRadius::same(8), with_alpha(Color32::WHITE, 10));
+                    ui.painter().rect_filled(chk_rect, CornerRadius::same(10), crate::theme::hover_tint());
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-                let box_rect = Rect::from_center_size(pos2(chk_rect.min.x + 24.0, chk_rect.center().y), vec2(16.0, 16.0));
-                ui.painter().rect_stroke(box_rect, CornerRadius::same(4), Stroke::new(1.2, if telemetry_opt_in { ACCENT_BLUE } else { BORDER_STRONG }), StrokeKind::Inside);
-                if telemetry_opt_in {
-                    ui.painter().rect_filled(box_rect, CornerRadius::same(4), ACCENT_BLUE);
-                    ui.painter().text(box_rect.center(), Align2::CENTER_CENTER, "✓", bold_font(11.0), Color32::WHITE);
-                }
                 ui.painter().text(
-                    pos2(chk_rect.min.x + 42.0, chk_rect.min.y + 17.0),
+                    pos2(chk_rect.min.x + 14.0, chk_rect.min.y + 21.0),
                     Align2::LEFT_CENTER,
                     "Help make Pikpam better",
-                    bold_font(12.5),
-                    TEXT_PRIMARY,
+                    bold_font(12.8),
+                    TEXT_PRIMARY(),
                 );
                 ui.painter().text(
-                    pos2(chk_rect.min.x + 42.0, chk_rect.min.y + 34.0),
+                    pos2(chk_rect.min.x + 14.0, chk_rect.min.y + 39.0),
                     Align2::LEFT_CENTER,
-                    "Share usage with your account. Never chats or files.",
-                    regular_font(11.5),
-                    TEXT_MUTED,
+                    "Share usage metrics. Never chats or files.",
+                    regular_font(11.3),
+                    TEXT_MUTED(),
                 );
-                if chk_resp.clicked() {
+                let sw_rect = Rect::from_center_size(pos2(chk_rect.max.x - 32.0, chk_rect.center().y), vec2(38.0, 21.0));
+                let mut sw_ui = ui.new_child(egui::UiBuilder::new().max_rect(sw_rect));
+                let sw_resp = paint_toggle_switch(&mut sw_ui, &mut tel_val, "onboarding_telemetry_toggle");
+                if chk_resp.clicked() || sw_resp.clicked() {
                     actions.toggle_telemetry = true;
                 }
             });
 
         ui.add_space(12.0);
         ui.vertical_centered(|ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(18.0);
-                ui.label(egui::RichText::new("By continuing, you accept the").font(regular_font(11.0)).color(TEXT_MUTED));
-                if ui.link(egui::RichText::new("Terms of Service").font(regular_font(11.0)).color(TEXT_PRIMARY)).clicked() {
+            ui.horizontal(|ui| {
+                let total_w = 310.0;
+                ui.add_space(((card_w - total_w) * 0.5).max(0.0));
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(egui::RichText::new("By continuing, you accept the").font(regular_font(11.0)).color(TEXT_MUTED()));
+                if ui.link(egui::RichText::new("Terms of Service").font(regular_font(11.0)).color(TEXT_PRIMARY())).clicked() {
                     open_url("https://pikpam.com/terms");
                 }
-                ui.label(egui::RichText::new("and").font(regular_font(11.0)).color(TEXT_MUTED));
-                if ui.link(egui::RichText::new("Privacy Policy").font(regular_font(11.0)).color(TEXT_PRIMARY)).clicked() {
+                ui.label(egui::RichText::new("and").font(regular_font(11.0)).color(TEXT_MUTED()));
+                if ui.link(egui::RichText::new("Privacy Policy").font(regular_font(11.0)).color(TEXT_PRIMARY())).clicked() {
                     open_url("https://pikpam.com/privacy");
                 }
             });
@@ -679,43 +778,90 @@ fn show_setup_team_step(
     });
 }
 
-fn setup_row(ui: &mut egui::Ui, title: &str, subtitle: &str, highlighted: bool, show_badges: bool) -> bool {
+#[derive(Clone, Copy)]
+enum SetupRowIcon {
+    Cloud,
+    Local,
+    Free,
+    Subscription,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn setup_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: &str,
+    highlighted: bool,
+    accent: Color32,
+    icon: SetupRowIcon,
+    pill: Option<&str>,
+    show_providers: bool,
+) -> bool {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 54.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 60.0), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(8), with_alpha(Color32::WHITE, 12));
+        ui.painter().rect_filled(rect, CornerRadius::same(10), BG_ELEVATED());
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+
+    // Left 34x34 rounded tinted icon tile.
+    let ir = Rect::from_center_size(pos2(rect.min.x + 29.0, rect.center().y), vec2(34.0, 34.0));
+    ui.painter().rect_filled(ir, CornerRadius::same(9), with_alpha(accent, 28));
+    ui.painter().rect_stroke(ir, CornerRadius::same(9), Stroke::new(1.0, with_alpha(accent, 75)), StrokeKind::Inside);
+    match icon {
+        SetupRowIcon::Cloud => paint_globe(ui.painter(), ir.center(), 15.0, accent),
+        SetupRowIcon::Local => paint_cpu(ui.painter(), ir.center(), 15.0, accent),
+        SetupRowIcon::Free => paint_sparkle(ui.painter(), ir.center(), 15.0, accent),
+        SetupRowIcon::Subscription => paint_key(ui.painter(), ir.center(), 15.0, accent),
+    }
+
     ui.painter().text(
-        pos2(rect.min.x + 16.0, rect.min.y + 19.0),
+        pos2(ir.max.x + 12.0, rect.min.y + 21.0),
         Align2::LEFT_CENTER,
         title,
-        bold_font(13.0),
-        TEXT_PRIMARY,
+        bold_font(13.2),
+        TEXT_PRIMARY(),
     );
     ui.painter().text(
-        pos2(rect.min.x + 16.0, rect.min.y + 36.0),
+        pos2(ir.max.x + 12.0, rect.min.y + 39.0),
         Align2::LEFT_CENTER,
         subtitle,
-        regular_font(11.5),
-        if highlighted { ACCENT_GREEN } else { TEXT_MUTED },
+        regular_font(11.3),
+        if highlighted { ACCENT_GREEN() } else { TEXT_MUTED() },
     );
-    if show_badges {
-        let bx = rect.max.x - 76.0;
-        let by = rect.center().y;
-        let colors = [Color32::from_rgb(0xE4, 0xE4, 0xE7), Color32::from_rgb(0xD9, 0x77, 0x57), Color32::from_rgb(0x94, 0xA3, 0xB8)];
-        for (i, c) in colors.into_iter().enumerate() {
-            ui.painter().circle_filled(pos2(bx + i as f32 * 18.0, by), 6.0, c);
+
+    if let Some(p_txt) = pill {
+        let pr = Rect::from_min_size(pos2(rect.max.x - 86.0, rect.center().y - 10.0), vec2(52.0, 20.0));
+        let mut p_ui = ui.new_child(egui::UiBuilder::new().max_rect(pr).layout(egui::Layout::right_to_left(Align::Center)));
+        paint_status_pill(&mut p_ui, p_txt, accent);
+    } else if show_providers {
+        let mut px = rect.max.x - 36.0;
+        for lbl in ["Grok", "Claude", "OpenAI"] {
+            let pw = (lbl.len() as f32 * 5.2 + 12.0).max(34.0);
+            let pr = Rect::from_min_size(pos2(px - pw, rect.center().y - 9.0), vec2(pw, 18.0));
+            ui.painter().rect_filled(pr, CornerRadius::same(9), BG_INPUT());
+            ui.painter().rect_stroke(pr, CornerRadius::same(9), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
+            ui.painter().text(pr.center(), Align2::CENTER_CENTER, lbl, regular_font(9.2), TEXT_SECONDARY());
+            px -= pw + 4.0;
         }
     }
-    ui.painter().text(pos2(rect.max.x - 16.0, rect.center().y), Align2::CENTER_CENTER, "›", regular_font(18.0), TEXT_MUTED);
+
+    paint_arrow_right(
+        ui.painter(),
+        pos2(rect.max.x - 18.0, rect.center().y),
+        10.0,
+        if resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() },
+    );
     resp.clicked()
 }
 
 fn row_divider(ui: &mut egui::Ui) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
-    ui.painter().line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0, BORDER_SUBTLE));
+    ui.painter().line_segment(
+        [pos2(rect.min.x + 12.0, rect.center().y), pos2(rect.max.x - 12.0, rect.center().y)],
+        Stroke::new(1.0, BORDER_HAIRLINE()),
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -736,20 +882,20 @@ fn show_splash_step(ui: &mut egui::Ui, state: &mut OnboardingState, time: f64, a
         Align2::CENTER_CENTER,
         &state.splash_status,
         regular_font(13.5),
-        TEXT_MUTED,
+        TEXT_MUTED(),
     );
 
     if let Some(err) = &state.splash_error {
         let box_rect = Rect::from_center_size(pos2(cx, cy + 136.0), vec2(360.0, 88.0));
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(box_rect).layout(egui::Layout::top_down(Align::Center)), |ui| {
-            ui.label(egui::RichText::new(err).font(regular_font(12.0)).color(ACCENT_RED));
+            ui.label(egui::RichText::new(err).font(regular_font(12.0)).color(ACCENT_RED()));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.add_space(80.0);
                 if ui.button("Back").clicked() {
                     actions.next_step = Some(OnboardingStep::SetupTeam);
                 }
-                if ui.add(egui::Button::new(egui::RichText::new("Retry").color(ACCENT_WHITE_BTN_TEXT)).fill(ACCENT_WHITE_BTN)).clicked() {
+                if ui.add(egui::Button::new(egui::RichText::new("Retry").color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN())).clicked() {
                     actions.retry_splash = true;
                 }
             });

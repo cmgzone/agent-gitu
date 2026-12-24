@@ -61,12 +61,12 @@ pub fn show_sidebar(
         .default_width(SIDEBAR_WIDTH)
         .width_range(200.0..=380.0)
         .show_separator_line(false)
-        .frame(egui::Frame::NONE.fill(BG_SIDEBAR))
+        .frame(egui::Frame::NONE.fill(BG_SIDEBAR()))
         .show(ctx, |ui| {
             let full = ui.max_rect();
             ui.painter().line_segment(
                 [pos2(full.max.x - 0.5, full.min.y), pos2(full.max.x - 0.5, full.max.y)],
-                Stroke::new(1.0, BORDER_HAIRLINE),
+                Stroke::new(1.0, BORDER_HAIRLINE()),
             );
 
             // Top bar: Space switcher + collapse toggle (dead back/forward arrows removed).
@@ -85,7 +85,7 @@ pub fn show_sidebar(
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(sp_rect), |ui| {
                     egui::ComboBox::from_id_salt("sb_space_combo")
                         .width(sp_w - 6.0)
-                        .selected_text(egui::RichText::new(active_label).font(regular_font(11.0)).color(TEXT_PRIMARY))
+                        .selected_text(egui::RichText::new(active_label).font(regular_font(11.0)).color(TEXT_PRIMARY()))
                         .show_ui(ui, |ui| {
                             for sp in spaces {
                                 let sel = active_space_id == Some(sp.id.as_str());
@@ -123,10 +123,10 @@ pub fn show_sidebar(
             let tog_r = Rect::from_center_size(pos2(top_bar.max.x - 20.0, top_bar.center().y), vec2(24.0, 24.0));
             let tog_resp = ui.interact(tog_r, Id::new("sb_collapse"), Sense::click()).on_hover_text("Collapse sidebar");
             if tog_resp.hovered() {
-                ui.painter().rect_filled(tog_r, CornerRadius::same(6), with_alpha(Color32::WHITE, 12));
+                ui.painter().rect_filled(tog_r, CornerRadius::same(6), crate::theme::hover_tint());
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            paint_sidebar_toggle(ui.painter(), tog_r.center(), 13.0, if tog_resp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED });
+            paint_sidebar_toggle(ui.painter(), tog_r.center(), 13.0, if tog_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
             if tog_resp.clicked() {
                 action.toggle_sidebar = true;
             }
@@ -134,28 +134,28 @@ pub fn show_sidebar(
             // Search bar row with funnel icon + '+' button.
             let search_y = full.min.y + 38.0;
             let search_rect = Rect::from_min_size(pos2(full.min.x + 12.0, search_y), vec2(full.width() - 56.0, 32.0));
-            ui.painter().rect_filled(search_rect, CornerRadius::same(16), BG_INPUT);
-            ui.painter().rect_stroke(search_rect, CornerRadius::same(16), Stroke::new(1.0, BORDER_SUBTLE), egui::StrokeKind::Inside);
-            paint_search(ui.painter(), pos2(search_rect.min.x + 16.0, search_rect.center().y), 12.0, TEXT_MUTED);
+            ui.painter().rect_filled(search_rect, CornerRadius::same(16), BG_INPUT());
+            ui.painter().rect_stroke(search_rect, CornerRadius::same(16), Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);
+            paint_search(ui.painter(), pos2(search_rect.min.x + 16.0, search_rect.center().y), 12.0, TEXT_MUTED());
 
             let edit_rect = Rect::from_min_max(pos2(search_rect.min.x + 28.0, search_rect.min.y + 4.0), pos2(search_rect.max.x - 26.0, search_rect.max.y - 4.0));
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
                 ui.add(
                     TextEdit::singleline(&mut state.search)
-                        .hint_text(egui::RichText::new("Search").color(TEXT_FAINT))
+                        .hint_text(egui::RichText::new("Search").color(TEXT_FAINT()))
                         .frame(false)
                         .desired_width(edit_rect.width()),
                 );
             });
-            paint_filter_funnel(ui.painter(), pos2(search_rect.max.x - 14.0, search_rect.center().y), 11.0, TEXT_FAINT);
+            paint_filter_funnel(ui.painter(), pos2(search_rect.max.x - 14.0, search_rect.center().y), 11.0, TEXT_FAINT());
 
             let plus_r = Rect::from_center_size(pos2(full.max.x - 24.0, search_rect.center().y), vec2(28.0, 28.0));
             let plus_resp = ui.interact(plus_r, Id::new("sb_new_chat"), Sense::click()).on_hover_text("New agent or chat");
             if plus_resp.hovered() {
-                ui.painter().circle_filled(plus_r.center(), 13.0, BG_ELEVATED);
+                ui.painter().circle_filled(plus_r.center(), 13.0, BG_ELEVATED());
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            paint_plus(ui.painter(), plus_r.center(), 12.0, TEXT_PRIMARY);
+            paint_plus(ui.painter(), plus_r.center(), 12.0, TEXT_PRIMARY());
             if plus_resp.clicked() {
                 action.open_new_chat_modal = true;
             }
@@ -177,12 +177,12 @@ pub fn show_sidebar(
                     Align2::CENTER_CENTER,
                     label,
                     if active { bold_font(12.5) } else { regular_font(12.5) },
-                    if active { TEXT_PRIMARY } else { TEXT_MUTED },
+                    if active { TEXT_PRIMARY() } else { TEXT_MUTED() },
                 );
                 if active {
                     ui.painter().line_segment(
                         [pos2(r.min.x, tabs_rect.max.y - 1.0), pos2(r.max.x, tabs_rect.max.y - 1.0)],
-                        Stroke::new(2.0, TEXT_PRIMARY),
+                        Stroke::new(2.0, TEXT_PRIMARY()),
                     );
                 }
                 if resp.clicked() {
@@ -190,10 +190,10 @@ pub fn show_sidebar(
                 }
                 tx += w + 12.0;
             }
-            paint_sliders(ui.painter(), pos2(tabs_rect.max.x - 10.0, tabs_rect.center().y - 2.0), 12.0, TEXT_MUTED);
+            paint_sliders(ui.painter(), pos2(tabs_rect.max.x - 10.0, tabs_rect.center().y - 2.0), 12.0, TEXT_MUTED());
             ui.painter().line_segment(
                 [pos2(full.min.x, tabs_rect.max.y), pos2(full.max.x, tabs_rect.max.y)],
-                Stroke::new(1.0, BORDER_HAIRLINE),
+                Stroke::new(1.0, BORDER_HAIRLINE()),
             );
 
             // Split conversations into Needs you and Regular.
@@ -251,9 +251,9 @@ pub fn show_sidebar(
                         if !needs_you.is_empty() {
                             ui.horizontal(|ui| {
                                 ui.add_space(14.0);
-                                ui.label(egui::RichText::new("Needs you").font(bold_font(11.5)).color(TEXT_MUTED));
+                                ui.label(egui::RichText::new("Needs you").font(bold_font(11.5)).color(TEXT_MUTED()));
                                 let (br, _) = ui.allocate_exact_size(vec2(17.0, 15.0), Sense::hover());
-                                ui.painter().circle_filled(br.center(), 7.5, ACCENT_AMBER);
+                                ui.painter().circle_filled(br.center(), 7.5, ACCENT_AMBER());
                                 ui.painter().text(br.center(), Align2::CENTER_CENTER, needs_you.len().to_string(), bold_font(9.5), Color32::from_rgb(0x18, 0x18, 0x1B));
                             });
                             ui.add_space(4.0);
@@ -279,7 +279,7 @@ pub fn show_sidebar(
                         if regular.is_empty() && conversations.is_empty() {
                             ui.add_space(28.0);
                             ui.vertical_centered(|ui| {
-                                ui.label(egui::RichText::new("No conversations yet").font(regular_font(12.5)).color(TEXT_MUTED));
+                                ui.label(egui::RichText::new("No conversations yet").font(regular_font(12.5)).color(TEXT_MUTED()));
                                 ui.add_space(6.0);
                                 if ui.button("+ Start a chat").clicked() {
                                     action.open_new_chat_modal = true;
@@ -314,8 +314,8 @@ pub fn show_sidebar(
                         pos2(full.min.x + card_margin, full.max.y - bottom_card_h - card_margin),
                         pos2(full.max.x - card_margin, full.max.y - card_margin),
                     );
-                    ui.painter().rect_filled(card_rect, CornerRadius::same(12), BG_CARD);
-                    ui.painter().rect_stroke(card_rect, CornerRadius::same(12), Stroke::new(1.0, BORDER_SUBTLE), egui::StrokeKind::Inside);
+                    ui.painter().rect_filled(card_rect, CornerRadius::same(12), BG_CARD());
+                    ui.painter().rect_stroke(card_rect, CornerRadius::same(12), Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);
 
                     let gc = pos2(card_rect.min.x + 34.0, card_rect.min.y + 42.0);
                     ui.painter().circle_stroke(gc, 20.0, Stroke::new(4.2, Color32::from_rgb(0x32, 0x32, 0x38)));
@@ -328,33 +328,33 @@ pub fn show_sidebar(
                         })
                         .collect();
                     for w in pts.windows(2) {
-                        ui.painter().line_segment([w[0], w[1]], Stroke::new(4.2, ACCENT_AMBER));
+                        ui.painter().line_segment([w[0], w[1]], Stroke::new(4.2, ACCENT_AMBER()));
                     }
-                    ui.painter().text(gc, Align2::CENTER_CENTER, format!("{}%", d.percent.round() as u32), bold_font(10.5), TEXT_PRIMARY);
+                    ui.painter().text(gc, Align2::CENTER_CENTER, format!("{}%", d.percent.round() as u32), bold_font(10.5), TEXT_PRIMARY());
 
                     // Dismiss button.
                     let xr = Rect::from_center_size(pos2(card_rect.max.x - 16.0, card_rect.min.y + 16.0), vec2(18.0, 18.0));
                     let xresp = ui.interact(xr, Id::new("storage_close"), Sense::click());
-                    paint_close(ui.painter(), xr.center(), 9.0, if xresp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED });
+                    paint_close(ui.painter(), xr.center(), 9.0, if xresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
                     if xresp.clicked() {
                         action.dismiss_storage_card = true;
                     }
 
-                    ui.painter().text(pos2(card_rect.min.x + 66.0, card_rect.min.y + 24.0), Align2::LEFT_CENTER, "Storage almost full", bold_font(12.0), TEXT_PRIMARY);
+                    ui.painter().text(pos2(card_rect.min.x + 66.0, card_rect.min.y + 24.0), Align2::LEFT_CENTER, "Storage almost full", bold_font(12.0), TEXT_PRIMARY());
                     let txt_rect = Rect::from_min_max(pos2(card_rect.min.x + 66.0, card_rect.min.y + 36.0), pos2(card_rect.max.x - 12.0, card_rect.min.y + 72.0));
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(txt_rect), |ui| {
                         ui.label(
                             egui::RichText::new(format!("{:.1} GB of {:.1} GB used on this computer.", d.used_gb, d.total_gb))
                                 .font(regular_font(10.5))
-                                .color(TEXT_MUTED),
+                                .color(TEXT_MUTED()),
                         );
                     });
 
                     let btn_rect = Rect::from_min_max(pos2(card_rect.min.x + 12.0, card_rect.max.y - 38.0), pos2(card_rect.max.x - 12.0, card_rect.max.y - 10.0));
                     let bresp = ui.interact(btn_rect, Id::new("storage_free_btn"), Sense::click());
-                    ui.painter().rect_filled(btn_rect, CornerRadius::same(8), if bresp.hovered() { Color32::from_rgb(0x2E, 0x2E, 0x34) } else { BG_ELEVATED });
-                    ui.painter().rect_stroke(btn_rect, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE), egui::StrokeKind::Inside);
-                    ui.painter().text(btn_rect.center(), Align2::CENTER_CENTER, "Free up space", bold_font(11.5), TEXT_PRIMARY);
+                    ui.painter().rect_filled(btn_rect, CornerRadius::same(8), if bresp.hovered() { Color32::from_rgb(0x2E, 0x2E, 0x34) } else { BG_ELEVATED() });
+                    ui.painter().rect_stroke(btn_rect, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);
+                    ui.painter().text(btn_rect.center(), Align2::CENTER_CENTER, "Free up space", bold_font(11.5), TEXT_PRIMARY());
                     if bresp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
@@ -367,12 +367,12 @@ pub fn show_sidebar(
                     pos2(full.min.x + card_margin, full.max.y - bottom_card_h - card_margin),
                     pos2(full.max.x - card_margin, full.max.y - card_margin),
                 );
-                ui.painter().rect_filled(card_rect, CornerRadius::same(12), BG_CARD);
-                ui.painter().rect_stroke(card_rect, CornerRadius::same(12), Stroke::new(1.0, BORDER_SUBTLE), egui::StrokeKind::Inside);
+                ui.painter().rect_filled(card_rect, CornerRadius::same(12), BG_CARD());
+                ui.painter().rect_stroke(card_rect, CornerRadius::same(12), Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);
 
                 let x_rect = Rect::from_center_size(pos2(card_rect.max.x - 16.0, card_rect.min.y + 16.0), vec2(18.0, 18.0));
                 let x_resp = ui.interact(x_rect, Id::new("mobile_card_close"), Sense::click());
-                paint_close(ui.painter(), x_rect.center(), 9.0, if x_resp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED });
+                paint_close(ui.painter(), x_rect.center(), 9.0, if x_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
                 if x_resp.clicked() {
                     action.dismiss_mobile_card = true;
                 }
@@ -385,7 +385,7 @@ pub fn show_sidebar(
                     Align2::CENTER_CENTER,
                     "Your agents, in your pocket",
                     bold_font(12.0),
-                    TEXT_PRIMARY,
+                    TEXT_PRIMARY(),
                 );
 
                 let btn_gap = 8.0;
@@ -396,9 +396,9 @@ pub fn show_sidebar(
                         vec2(bw, 28.0),
                     );
                     let resp = ui.interact(br, Id::new(("mob_btn", platform)), Sense::click());
-                    ui.painter().rect_filled(br, CornerRadius::same(8), if resp.hovered() { crate::theme::BG_HOVER } else { BG_ELEVATED });
-                    ui.painter().rect_stroke(br, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE), egui::StrokeKind::Inside);
-                    ui.painter().text(br.center(), Align2::CENTER_CENTER, platform, bold_font(11.5), TEXT_PRIMARY);
+                    ui.painter().rect_filled(br, CornerRadius::same(8), if resp.hovered() { crate::theme::BG_HOVER() } else { BG_ELEVATED() });
+                    ui.painter().rect_stroke(br, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);
+                    ui.painter().text(br.center(), Align2::CENTER_CENTER, platform, bold_font(11.5), TEXT_PRIMARY());
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
@@ -430,9 +430,9 @@ fn conv_row(
         ui.add_space(8.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
         let bg = if selected {
-            crate::theme::BG_ELEVATED
+            crate::theme::BG_ELEVATED()
         } else if resp.hovered() {
-            with_alpha(Color32::WHITE, 8)
+            crate::theme::hover_tint()
         } else {
             Color32::TRANSPARENT
         };
@@ -459,7 +459,7 @@ fn conv_row(
 
         if waiting {
             let bc = pos2(av_rect.max.x - 1.0, av_rect.max.y - 1.0);
-            ui.painter().circle_filled(bc, 7.0, ACCENT_AMBER);
+            ui.painter().circle_filled(bc, 7.0, ACCENT_AMBER());
             ui.painter().text(bc, Align2::CENTER_CENTER, "?", bold_font(9.5), Color32::from_rgb(0x18, 0x18, 0x1B));
         }
 
@@ -493,20 +493,20 @@ fn conv_row(
             Align2::LEFT_CENTER,
             title_clip,
             bold_font(12.5),
-            TEXT_PRIMARY,
+            TEXT_PRIMARY(),
         );
 
         if waiting {
             let bc = pos2(rect.max.x - 14.0, rect.min.y + 19.0);
-            ui.painter().circle_filled(bc, 7.0, with_alpha(ACCENT_AMBER, 42));
-            ui.painter().text(bc, Align2::CENTER_CENTER, "?", bold_font(9.5), ACCENT_AMBER);
+            ui.painter().circle_filled(bc, 7.0, with_alpha(ACCENT_AMBER(), 42));
+            ui.painter().text(bc, Align2::CENTER_CENTER, "?", bold_font(9.5), ACCENT_AMBER());
         } else if !ts.is_empty() {
             ui.painter().text(
                 pos2(rect.max.x - 10.0, rect.min.y + 19.0),
                 Align2::RIGHT_CENTER,
                 &ts,
                 regular_font(10.5),
-                TEXT_FAINT,
+                TEXT_FAINT(),
             );
         }
 
@@ -516,7 +516,7 @@ fn conv_row(
             Align2::LEFT_CENTER,
             prev_clip,
             regular_font(11.5),
-            if waiting { ACCENT_AMBER } else { TEXT_MUTED },
+            if waiting { ACCENT_AMBER() } else { TEXT_MUTED() },
         );
 
         resp.clicked()

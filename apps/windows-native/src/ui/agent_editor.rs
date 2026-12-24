@@ -3,13 +3,15 @@ use crate::models::{
     TeammatePersonality, TeammateRole,
 };
 use crate::theme::{
-    bold_font, medium_font, mono_font, paint_status_pill, parse_hex_color, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE,
-    ACCENT_GREEN, ACCENT_PURPLE, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP,
-    BG_CARD, BG_ELEVATED, BG_INPUT, BORDER_HAIRLINE, BORDER_SUBTLE, TEXT_FAINT, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
+    bold_font, card_highlight_bg, field_label, medium_font, mono_font, paint_status_pill,
+    paint_toggle_switch, parse_hex_color, regular_font, styled_multiline_input, styled_text_input,
+    with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_PURPLE, ACCENT_RED,
+    ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP, BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT,
+    BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY,
 };
 use crate::ui::app_logos::AppLogoCache;
-use crate::ui::icons::paint_arrow_left;
+use crate::ui::icons::{paint_arrow_left, paint_check, paint_close, paint_monitor, paint_wand};
 use crate::ui::mascots::{
     canonical_dot_shape, default_accent_hex_for, effective_avatar_for_agent, paint_character_png,
     paint_clay_avatar, resolve_character_key, CHARACTER_KEYS,
@@ -18,7 +20,6 @@ use crate::ui::AvatarExpression;
 use base64::Engine as _;
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind,
-    TextEdit,
 };
 use serde_json::{json, Value};
 
@@ -250,6 +251,10 @@ pub struct AgentEditorState {
     pub new_role_resp: String,
     pub new_memory_claim: String,
     pub new_memory_kind: String,
+    pub memory_search: String,
+    pub memory_kind_filter: String,
+    pub app_search: String,
+    pub primary_role_id: Option<String>,
     pub refining: bool,
     pub confirm_delete: bool,
 }
@@ -286,6 +291,10 @@ impl Default for AgentEditorState {
             new_role_resp: String::new(),
             new_memory_claim: String::new(),
             new_memory_kind: "fact".to_string(),
+            memory_search: String::new(),
+            memory_kind_filter: "all".to_string(),
+            app_search: String::new(),
+            primary_role_id: None,
             refining: false,
             confirm_delete: false,
         }
@@ -325,6 +334,7 @@ impl AgentEditorState {
             skills: ag.skills.clone(),
             personality: ag.personality.clone().unwrap_or_default(),
             roles: ag.roles.clone(),
+            primary_role_id: ag.primary_role_id.clone(),
             ..Default::default()
         };
     }
@@ -379,8 +389,13 @@ impl AgentEditorState {
         obj.insert("personality".into(), json!(self.personality));
         if !self.roles.is_empty() {
             obj.insert("roles".into(), json!(self.roles));
-            if let Some(first) = self.roles.first() {
-                obj.insert("primaryRoleId".into(), json!(first.id));
+            let primary = self
+                .primary_role_id
+                .as_deref()
+                .filter(|id| self.roles.iter().any(|r| r.id == *id))
+                .or_else(|| self.roles.first().map(|r| r.id.as_str()));
+            if let Some(pid) = primary {
+                obj.insert("primaryRoleId".into(), json!(pid));
             }
         }
         Value::Object(obj)
@@ -418,6 +433,7 @@ pub struct AgentEditorAction {
     pub add_memory: Option<(String, String, String)>, // (agent_id, claim, kind)
     pub delete_memory: Option<(String, String)>,
     pub connect_app: Option<(String, String)>, // (toolkit, agent_id)
+    pub open_chat_with_agent: Option<String>,
     pub fetch_logo_urls: Vec<String>,
 }
 
@@ -436,7 +452,7 @@ pub fn show_agent_editor(
     let is_editing = state.editing_id.is_some();
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP))
+        .frame(egui::Frame::NONE.fill(BG_APP()))
         .show(ctx, |ui| {
             let full = ui.max_rect();
             let top_h = 56.0;
@@ -448,17 +464,17 @@ pub fn show_agent_editor(
             // Header.
             ui.painter().line_segment(
                 [pos2(top_rect.min.x, top_rect.max.y - 0.5), pos2(top_rect.max.x, top_rect.max.y - 0.5)],
-                Stroke::new(1.0, BORDER_HAIRLINE),
+                Stroke::new(1.0, BORDER_HAIRLINE()),
             );
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(top_rect.shrink2(vec2(20.0, 0.0))), |ui| {
                 ui.horizontal_centered(|ui| {
                     let (br, bresp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
                     let bresp = bresp.on_hover_text("Back");
                     if bresp.hovered() {
-                        ui.painter().rect_filled(br, CornerRadius::same(7), BG_ELEVATED);
+                        ui.painter().rect_filled(br, CornerRadius::same(7), BG_ELEVATED());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    paint_arrow_left(ui.painter(), br.center(), 14.0, TEXT_PRIMARY);
+                    paint_arrow_left(ui.painter(), br.center(), 14.0, TEXT_PRIMARY());
                     if bresp.clicked() {
                         action.close = true;
                     }
@@ -468,36 +484,42 @@ pub fn show_agent_editor(
                     } else {
                         "Create AI Teammate".to_string()
                     };
-                    ui.label(egui::RichText::new(title).font(bold_font(18.0)).color(TEXT_PRIMARY));
+                    ui.label(egui::RichText::new(title).font(bold_font(18.0)).color(TEXT_PRIMARY()));
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let tabs: &[(EditorTab, &str)] = if is_editing {
-                            &[
-                                (EditorTab::ConnectedApps, "Connected Apps"),
-                                (EditorTab::Memory, "Memory"),
-                                (EditorTab::SkillsPerms, "Skills & Permissions"),
-                                (EditorTab::Personality, "Personality & Roles"),
-                                (EditorTab::Details, "Identity"),
+                        let role_count = state.roles.len();
+                        let skill_count = state.skills.len();
+                        let mem_count = memory.len();
+                        let app_count = apps.map(|a| a.accounts.len()).unwrap_or(0);
+                        let tabs: Vec<(EditorTab, String)> = if is_editing {
+                            vec![
+                                (EditorTab::ConnectedApps, format!("Apps ({app_count})")),
+                                (EditorTab::Memory, format!("Memory ({mem_count})")),
+                                (EditorTab::SkillsPerms, format!("Skills & Access ({skill_count})")),
+                                (EditorTab::Personality, format!("Personality ({role_count})")),
+                                (EditorTab::Details, "Identity".to_string()),
                             ]
                         } else {
-                            &[
-                                (EditorTab::SkillsPerms, "Skills & Permissions"),
-                                (EditorTab::Personality, "Personality & Roles"),
-                                (EditorTab::Details, "Identity & Templates"),
+                            vec![
+                                (EditorTab::SkillsPerms, format!("Skills & Access ({skill_count})")),
+                                (EditorTab::Personality, format!("Personality ({role_count})")),
+                                (EditorTab::Details, "Identity & Templates".to_string()),
                             ]
                         };
                         for (tab, label) in tabs {
-                            let sel = state.active_tab == *tab;
+                            let sel = state.active_tab == tab;
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new(*label).font(if sel { bold_font(11.5) } else { regular_font(11.5) }).color(if sel { ACCENT_WHITE_BTN_TEXT } else { TEXT_MUTED }))
-                                        .fill(if sel { ACCENT_WHITE_BTN } else { BG_CARD })
-                                        .corner_radius(CornerRadius::same(8)),
+                                    egui::Button::new(egui::RichText::new(label).font(if sel { bold_font(11.5) } else { medium_font(11.5) }).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() }))
+                                        .fill(if sel { ACCENT_WHITE_BTN() } else { BG_CARD() })
+                                        .stroke(Stroke::new(1.0, if sel { Color32::TRANSPARENT } else { BORDER_HAIRLINE() }))
+                                        .corner_radius(CornerRadius::same(14))
+                                        .min_size(vec2(0.0, 28.0)),
                                 )
                                 .clicked()
                             {
-                                state.active_tab = *tab;
-                                if *tab == EditorTab::Memory {
+                                state.active_tab = tab;
+                                if tab == EditorTab::Memory {
                                     if let Some(id) = state.editing_id.clone() {
                                         action.load_memory = Some(id);
                                     }
@@ -523,6 +545,12 @@ pub fn show_agent_editor(
                                 ui.set_max_width(inner_w);
                                 ui.add_space(18.0);
 
+                                // Designer Profile Hero Banner (clean elevated card, no ambient glow blobs).
+                                if is_editing {
+                                    show_profile_hero(ui, state, time, &mut action);
+                                    ui.add_space(14.0);
+                                }
+
                                 match state.active_tab {
                                     EditorTab::Details => show_details_tab(ui, state, is_editing, models, time, &mut action),
                                     EditorTab::Personality => show_personality_tab(ui, state),
@@ -540,21 +568,21 @@ pub fn show_agent_editor(
             // Footer bar.
             ui.painter().line_segment(
                 [pos2(foot_rect.min.x, foot_rect.min.y + 0.5), pos2(foot_rect.max.x, foot_rect.min.y + 0.5)],
-                Stroke::new(1.0, BORDER_HAIRLINE),
+                Stroke::new(1.0, BORDER_HAIRLINE()),
             );
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(foot_rect.shrink2(vec2(24.0, 0.0))), |ui| {
                 ui.horizontal_centered(|ui| {
                     if let Some(id) = state.editing_id.clone() {
                         if state.confirm_delete {
-                            ui.label(egui::RichText::new("Delete permanently?").font(bold_font(12.0)).color(ACCENT_RED));
-                            if ui.add(egui::Button::new(egui::RichText::new("Confirm Delete").color(Color32::WHITE)).fill(ACCENT_RED).corner_radius(CornerRadius::same(8))).clicked() {
+                            ui.label(egui::RichText::new("Delete permanently?").font(bold_font(12.0)).color(ACCENT_RED()));
+                            if ui.add(egui::Button::new(egui::RichText::new("Confirm Delete").color(Color32::WHITE)).fill(ACCENT_RED()).corner_radius(CornerRadius::same(8))).clicked() {
                                 action.delete_agent = Some(id);
                             }
                             if ui.button("Cancel").clicked() {
                                 state.confirm_delete = false;
                             }
                         } else if ui
-                            .add(egui::Button::new(egui::RichText::new("Delete Agent").color(ACCENT_RED)).fill(BG_CARD).corner_radius(CornerRadius::same(8)))
+                            .add(egui::Button::new(egui::RichText::new("Delete Agent").color(ACCENT_RED())).fill(BG_CARD()).corner_radius(CornerRadius::same(8)))
                             .clicked()
                         {
                             state.confirm_delete = true;
@@ -566,8 +594,8 @@ pub fn show_agent_editor(
                         if ui
                             .add_enabled(
                                 can_save,
-                                egui::Button::new(egui::RichText::new(if is_editing { "Save Changes" } else { "Create Agent" }).font(bold_font(12.5)).color(ACCENT_WHITE_BTN_TEXT))
-                                    .fill(if can_save { ACCENT_WHITE_BTN } else { Color32::from_rgb(0x52, 0x52, 0x5B) })
+                                egui::Button::new(egui::RichText::new(if is_editing { "Save Changes" } else { "Create Agent" }).font(bold_font(12.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                                    .fill(if can_save { ACCENT_WHITE_BTN() } else { Color32::from_rgb(0x52, 0x52, 0x5B) })
                                     .corner_radius(CornerRadius::same(9))
                                     .min_size(vec2(124.0, 34.0)),
                             )
@@ -576,7 +604,7 @@ pub fn show_agent_editor(
                             action.save = Some(state.build_payload());
                         }
                         if ui
-                            .add(egui::Button::new("Cancel").fill(BG_ELEVATED).corner_radius(CornerRadius::same(9)).min_size(vec2(82.0, 34.0)))
+                            .add(egui::Button::new("Cancel").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(9)).min_size(vec2(82.0, 34.0)))
                             .clicked()
                         {
                             action.close = true;
@@ -602,14 +630,14 @@ fn show_details_tab(
         card_frame(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Ready-Made Pikpam Specialists").font(bold_font(14.0)).color(TEXT_PRIMARY));
-                    ui.label(egui::RichText::new("Start from an official role template or deploy the entire 10-agent team at once.").font(regular_font(11.5)).color(TEXT_MUTED));
+                    ui.label(egui::RichText::new("Ready-Made Pikpam Specialists").font(bold_font(14.0)).color(TEXT_PRIMARY()));
+                    ui.label(egui::RichText::new("Start from an official role template or deploy the entire 10-agent team at once.").font(regular_font(11.5)).color(TEXT_MUTED()));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(
                             egui::Button::new(egui::RichText::new("Create all 10 specialists (Team)").font(bold_font(11.5)).color(Color32::WHITE))
-                                .fill(ACCENT_PURPLE)
+                                .fill(ACCENT_PURPLE())
                                 .corner_radius(CornerRadius::same(8))
                                 .min_size(vec2(205.0, 30.0)),
                         )
@@ -624,17 +652,17 @@ fn show_details_tab(
                 for tpl in PIKPAM_TEMPLATES {
                     let is_sel = state.name == tpl.name;
                     let (r, resp) = ui.allocate_exact_size(vec2(166.0, 56.0), Sense::click());
-                    let accent = parse_hex_color(Some(tpl.color), ACCENT_BLUE);
-                    ui.painter().rect_filled(r, CornerRadius::same(10), if is_sel { with_alpha(accent, 38) } else if resp.hovered() { BG_ELEVATED } else { BG_INPUT });
-                    ui.painter().rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, if is_sel { accent } else { BORDER_SUBTLE }), StrokeKind::Inside);
+                    let accent = parse_hex_color(Some(tpl.color), ACCENT_BLUE());
+                    ui.painter().rect_filled(r, CornerRadius::same(10), if is_sel { with_alpha(accent, 38) } else if resp.hovered() { BG_ELEVATED() } else { BG_INPUT() });
+                    ui.painter().rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, if is_sel { accent } else { BORDER_SUBTLE() }), StrokeKind::Inside);
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     let av_r = Rect::from_center_size(pos2(r.min.x + 26.0, r.center().y), vec2(34.0, 34.0));
                     paint_clay_avatar(ui.ctx(), ui.painter(), av_r, Some(tpl.shape), Some(tpl.color), AvatarExpression::Idle, time, 0.0);
-                    ui.painter().text(pos2(r.min.x + 50.0, r.min.y + 21.0), Align2::LEFT_CENTER, tpl.name, bold_font(12.0), TEXT_PRIMARY);
+                    ui.painter().text(pos2(r.min.x + 50.0, r.min.y + 21.0), Align2::LEFT_CENTER, tpl.name, bold_font(12.0), TEXT_PRIMARY());
                     let role_short = tpl.label.split('·').nth(1).unwrap_or("").trim();
-                    ui.painter().text(pos2(r.min.x + 50.0, r.min.y + 37.0), Align2::LEFT_CENTER, role_short, regular_font(10.5), TEXT_MUTED);
+                    ui.painter().text(pos2(r.min.x + 50.0, r.min.y + 37.0), Align2::LEFT_CENTER, role_short, regular_font(10.5), TEXT_MUTED());
                     if resp.clicked() {
                         state.apply_template(tpl);
                     }
@@ -651,8 +679,8 @@ fn show_details_tab(
             paint_clay_avatar(ui.ctx(), ui.painter(), pr, Some(&state.shape), Some(&state.color), AvatarExpression::Happy, time, 0.0);
             ui.add_space(12.0);
             ui.vertical(|ui| {
-                ui.label(egui::RichText::new("Character & Appearance").font(bold_font(14.0)).color(TEXT_PRIMARY));
-                ui.label(egui::RichText::new("Choose one of the 10 real Agent Gitu characters or upload a custom portrait.").font(regular_font(11.5)).color(TEXT_MUTED));
+                ui.label(egui::RichText::new("Character & Appearance").font(bold_font(14.0)).color(TEXT_PRIMARY()));
+                ui.label(egui::RichText::new("Choose one of the 10 real Agent Gitu characters or upload a custom portrait.").font(regular_font(11.5)).color(TEXT_MUTED()));
                 if let Some(id) = state.editing_id.clone() {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
@@ -685,10 +713,10 @@ fn show_details_tab(
             for (key, label) in CHARACTER_KEYS {
                 let sel = cur == *key;
                 let (cr, cresp) = ui.allocate_exact_size(vec2(58.0, 64.0), Sense::click());
-                ui.painter().rect_filled(cr, CornerRadius::same(10), if sel { with_alpha(ACCENT_BLUE, 42) } else if cresp.hovered() { BG_ELEVATED } else { BG_INPUT });
-                ui.painter().rect_stroke(cr, CornerRadius::same(10), Stroke::new(1.2, if sel { ACCENT_BLUE } else { BORDER_SUBTLE }), StrokeKind::Inside);
+                ui.painter().rect_filled(cr, CornerRadius::same(10), if sel { with_alpha(ACCENT_BLUE(), 42) } else if cresp.hovered() { BG_ELEVATED() } else { BG_INPUT() });
+                ui.painter().rect_stroke(cr, CornerRadius::same(10), Stroke::new(1.2, if sel { ACCENT_BLUE() } else { BORDER_SUBTLE() }), StrokeKind::Inside);
                 paint_character_png(ui.ctx(), ui.painter(), key, pos2(cr.center().x, cr.min.y + 24.0), 36.0);
-                ui.painter().text(pos2(cr.center().x, cr.max.y - 11.0), Align2::CENTER_CENTER, *label, regular_font(10.0), if sel { TEXT_PRIMARY } else { TEXT_MUTED });
+                ui.painter().text(pos2(cr.center().x, cr.max.y - 11.0), Align2::CENTER_CENTER, *label, regular_font(10.0), if sel { TEXT_PRIMARY() } else { TEXT_MUTED() });
                 if cresp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
@@ -701,9 +729,9 @@ fn show_details_tab(
 
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Accent:").font(regular_font(11.5)).color(TEXT_MUTED));
+            ui.label(egui::RichText::new("Accent:").font(regular_font(11.5)).color(TEXT_MUTED()));
             for hex in AVATAR_SWATCHES {
-                let col = parse_hex_color(Some(hex), ACCENT_BLUE);
+                let col = parse_hex_color(Some(hex), ACCENT_BLUE());
                 let sel = state.color.eq_ignore_ascii_case(hex);
                 let (sr, sresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
                 ui.painter().circle_filled(sr.center(), if sel { 10.0 } else { 8.5 }, col);
@@ -717,44 +745,70 @@ fn show_details_tab(
         });
 
         ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(egui::RichText::new("Name *").font(bold_font(11.5)).color(TEXT_SECONDARY));
-                ui.add(TextEdit::singleline(&mut state.name).hint_text("e.g. Forge").desired_width(240.0));
-            });
-            ui.add_space(12.0);
-            ui.vertical(|ui| {
-                ui.label(egui::RichText::new("Tagline").font(bold_font(11.5)).color(TEXT_SECONDARY));
-                ui.add(TextEdit::singleline(&mut state.tagline).hint_text("e.g. Full-Stack Coding Engineer").desired_width(360.0));
-            });
+        ui.columns(2, |cols| {
+            field_label(&mut cols[0], "Name", true, None);
+            styled_text_input(&mut cols[0], &mut state.name, "e.g. Forge", false, f32::INFINITY);
+            field_label(&mut cols[1], "Tagline", false, None);
+            styled_text_input(&mut cols[1], &mut state.tagline, "e.g. Full-Stack Coding Engineer", false, f32::INFINITY);
         });
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new("Description").font(bold_font(11.5)).color(TEXT_SECONDARY));
-        ui.add(TextEdit::singleline(&mut state.description).hint_text("Short summary of what this agent handles").desired_width(f32::INFINITY));
+        ui.add_space(10.0);
+        field_label(ui, "Description", false, None);
+        styled_text_input(ui, &mut state.description, "Short summary of what this agent handles", false, f32::INFINITY);
 
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("System Instructions").font(bold_font(11.5)).color(TEXT_SECONDARY));
+            field_label(ui, "System Instructions", false, None);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = if state.refining { "Refining..." } else { "Refine with AI" };
-                if ui
-                    .add_enabled(
-                        !state.refining && !state.system_prompt.trim().is_empty(),
-                        egui::Button::new(egui::RichText::new(label).font(bold_font(11.0)).color(Color32::from_rgb(0xE9, 0xD5, 0xFF)))
-                            .fill(with_alpha(ACCENT_PURPLE, 70))
-                            .corner_radius(CornerRadius::same(7)),
-                    )
-                    .clicked()
-                {
+                let enabled = !state.refining && !state.system_prompt.trim().is_empty();
+                let (wr, wresp) = ui.allocate_exact_size(vec2(108.0, 26.0), Sense::click());
+                let wresp = wresp.on_hover_cursor(if enabled { CursorIcon::PointingHand } else { CursorIcon::Default });
+                let bg = if enabled {
+                    if wresp.hovered() { with_alpha(ACCENT_PURPLE(), 70) } else { with_alpha(ACCENT_PURPLE(), 42) }
+                } else {
+                    BG_ELEVATED()
+                };
+                let fg = if enabled { ACCENT_PURPLE() } else { TEXT_FAINT() };
+                ui.painter().rect_filled(wr, CornerRadius::same(8), bg);
+                ui.painter().rect_stroke(wr, CornerRadius::same(8), Stroke::new(1.0, if enabled { with_alpha(ACCENT_PURPLE(), 100) } else { BORDER_HAIRLINE() }), StrokeKind::Inside);
+                paint_wand(ui.painter(), pos2(wr.min.x + 15.0, wr.center().y), 12.0, fg);
+                ui.painter().text(pos2(wr.min.x + 28.0, wr.center().y), Align2::LEFT_CENTER, label, bold_font(11.0), fg);
+                if enabled && wresp.clicked() {
                     state.refining = true;
                     action.refine_prompt = Some(state.system_prompt.clone());
                 }
             });
         });
-        ui.add(TextEdit::multiline(&mut state.system_prompt).hint_text("Define this teammate's goals, tool habits, and boundaries...").desired_rows(4).desired_width(f32::INFINITY));
+        styled_multiline_input(ui, &mut state.system_prompt, "Define this teammate's goals, tool habits, and boundaries...", 4);
+
+        ui.add_space(14.0);
+        field_label(ui, "Computer Mode", false, Some("Choose where this teammate runs desktop & browser actions."));
+        ui.add_space(4.0);
+        ui.columns(2, |cols| {
+            for (idx, (use_host, title, sub)) in [
+                (true, "My Laptop (Host PC)", "Acts directly on this Windows desktop with your approval."),
+                (false, "Private Desktop", "Runs in an isolated cloud or container desktop environment."),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let ui_c = &mut cols[idx];
+                let sel = state.use_host_computer == use_host;
+                let (cr, resp) = ui_c.allocate_exact_size(vec2(ui_c.available_width(), 64.0), Sense::click());
+                let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                ui_c.painter().rect_filled(cr, CornerRadius::same(11), if sel { card_highlight_bg() } else if resp.hovered() { BG_HOVER() } else { BG_INPUT() });
+                ui_c.painter().rect_stroke(cr, CornerRadius::same(11), Stroke::new(if sel { 1.5 } else { 1.0 }, if sel { ACCENT_BLUE() } else { BORDER_SUBTLE() }), StrokeKind::Inside);
+                paint_monitor(ui_c.painter(), pos2(cr.min.x + 22.0, cr.center().y), 16.0, if sel { ACCENT_BLUE() } else { TEXT_MUTED() });
+                ui_c.painter().text(pos2(cr.min.x + 42.0, cr.min.y + 22.0), Align2::LEFT_CENTER, title, bold_font(12.0), TEXT_PRIMARY());
+                ui_c.painter().text(pos2(cr.min.x + 42.0, cr.min.y + 42.0), Align2::LEFT_CENTER, sub, regular_font(10.5), TEXT_MUTED());
+                if resp.clicked() {
+                    state.use_host_computer = use_host;
+                }
+            }
+        });
 
         ui.add_space(12.0);
-        ui.label(egui::RichText::new("Model & Reasoning Effort").font(bold_font(11.5)).color(TEXT_SECONDARY));
+        field_label(ui, "Model & Reasoning Effort", false, None);
         ui.horizontal(|ui| {
             for eff in ["low", "medium", "high"] {
                 let sel = state.effort == eff;
@@ -764,7 +818,12 @@ fn show_details_tab(
                     _ => "Medium",
                 };
                 if ui
-                    .add(egui::Button::new(egui::RichText::new(lbl).color(if sel { ACCENT_WHITE_BTN_TEXT } else { TEXT_PRIMARY })).fill(if sel { ACCENT_WHITE_BTN } else { BG_ELEVATED }))
+                    .add(
+                        egui::Button::new(egui::RichText::new(lbl).font(if sel { bold_font(11.5) } else { medium_font(11.5) }).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() }))
+                            .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                            .corner_radius(CornerRadius::same(14))
+                            .min_size(vec2(68.0, 28.0)),
+                    )
                     .clicked()
                 {
                     state.effort = eff.to_string();
@@ -795,52 +854,82 @@ fn show_details_tab(
 
 fn show_personality_tab(ui: &mut egui::Ui, state: &mut AgentEditorState) {
     card_frame(ui, |ui| {
-        ui.label(egui::RichText::new("Personality").font(bold_font(14.0)).color(TEXT_PRIMARY));
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Tone:").font(regular_font(12.0)).color(TEXT_MUTED));
-            for t in ["warm", "direct", "playful", "calm", "executive"] {
-                if ui.selectable_label(state.personality.tone == t, t).clicked() {
-                    state.personality.tone = t.to_string();
+        ui.label(egui::RichText::new("Personality & Communication").font(bold_font(14.5)).color(TEXT_PRIMARY()));
+        ui.label(egui::RichText::new("Tune how this teammate speaks, collaborates, and takes initiative.").font(regular_font(11.5)).color(TEXT_MUTED()));
+        ui.add_space(10.0);
+
+        for (label, current, options) in [
+            ("Tone", &mut state.personality.tone, &["warm", "direct", "playful", "calm", "executive"][..]),
+            ("Proactivity", &mut state.personality.proactivity, &["quiet", "helpful", "proactive"][..]),
+            ("Style", &mut state.personality.communication_style, &["concise", "balanced", "detailed"][..]),
+        ] {
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(vec2(86.0, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new(label).font(medium_font(12.0)).color(TEXT_SECONDARY()));
+                });
+                for opt in options {
+                    let sel = current == opt;
+                    let cap = {
+                        let mut c = opt.chars();
+                        match c.next() {
+                            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                            None => String::new(),
+                        }
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new(cap).font(if sel { bold_font(11.5) } else { medium_font(11.5) }).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_SECONDARY() }))
+                                .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                .corner_radius(CornerRadius::same(14))
+                                .min_size(vec2(0.0, 28.0)),
+                        )
+                        .clicked()
+                    {
+                        *current = (*opt).to_string();
+                    }
                 }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Proactivity:").font(regular_font(12.0)).color(TEXT_MUTED));
-            for p in ["quiet", "helpful", "proactive"] {
-                if ui.selectable_label(state.personality.proactivity == p, p).clicked() {
-                    state.personality.proactivity = p.to_string();
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Style:").font(regular_font(12.0)).color(TEXT_MUTED));
-            for s in ["concise", "balanced", "detailed"] {
-                if ui.selectable_label(state.personality.communication_style == s, s).clicked() {
-                    state.personality.communication_style = s.to_string();
-                }
-            }
-        });
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new("Habits").font(bold_font(11.5)).color(TEXT_SECONDARY));
-        ui.add(TextEdit::multiline(&mut state.personality.habits).hint_text("Working habits, sign-off style, or verification routines...").desired_rows(2).desired_width(f32::INFINITY));
+            });
+            ui.add_space(4.0);
+        }
 
         ui.add_space(8.0);
-        ui.label(egui::RichText::new("Traits").font(bold_font(11.5)).color(TEXT_SECONDARY));
+        field_label(ui, "Working Habits", false, None);
+        styled_multiline_input(ui, &mut state.personality.habits, "Working habits, sign-off style, or verification routines...", 2);
+
+        ui.add_space(10.0);
+        field_label(ui, "Traits", false, None);
         ui.horizontal_wrapped(|ui| {
             let mut rem = None;
             for (i, tr) in state.personality.traits.iter().enumerate() {
-                if ui.button(format!("{tr}  ×")).clicked() {
-                    rem = Some(i);
-                }
+                egui::Frame::NONE
+                    .fill(BG_ELEVATED())
+                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(egui::Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            ui.label(egui::RichText::new(tr).font(medium_font(11.5)).color(TEXT_PRIMARY()));
+                            let (xr, xresp) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::click());
+                            let xresp = xresp.on_hover_cursor(CursorIcon::PointingHand);
+                            paint_close(ui.painter(), xr.center(), 8.0, TEXT_MUTED());
+                            if xresp.clicked() {
+                                rem = Some(i);
+                            }
+                        });
+                    });
             }
             if let Some(i) = rem {
                 state.personality.traits.remove(i);
             }
         });
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.add(TextEdit::singleline(&mut state.trait_input).hint_text("Add trait (e.g. concise, analytical)").desired_width(240.0));
-            if ui.button("+ Add").clicked() && !state.trait_input.trim().is_empty() {
+            let r = styled_text_input(ui, &mut state.trait_input, "Add trait (e.g. concise, analytical)", false, 260.0);
+            let add_enter = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (ui.add(egui::Button::new("+ Add").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(8))).clicked() || add_enter)
+                && !state.trait_input.trim().is_empty()
+            {
                 state.personality.traits.push(state.trait_input.trim().to_string());
                 state.trait_input.clear();
             }
@@ -849,43 +938,78 @@ fn show_personality_tab(ui: &mut egui::Ui, state: &mut AgentEditorState) {
 
     ui.add_space(14.0);
     card_frame(ui, |ui| {
-        ui.label(egui::RichText::new("Assigned Roles").font(bold_font(14.0)).color(TEXT_PRIMARY));
-        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Assigned Roles").font(bold_font(14.5)).color(TEXT_PRIMARY()));
+        ui.label(egui::RichText::new("Define responsibilities and mark a primary role for routing.").font(regular_font(11.5)).color(TEXT_MUTED()));
+        ui.add_space(8.0);
         let mut del_idx = None;
         for (i, r) in state.roles.iter().enumerate() {
+            let is_primary = state.primary_role_id.as_deref() == Some(r.id.as_str())
+                || (state.primary_role_id.is_none() && i == 0);
             egui::Frame::NONE
-                .fill(BG_INPUT)
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(egui::Margin::same(10))
+                .fill(if is_primary { card_highlight_bg() } else { BG_INPUT() })
+                .stroke(Stroke::new(1.0, if is_primary { ACCENT_BLUE() } else { BORDER_SUBTLE() }))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(12))
                 .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.label(egui::RichText::new(format!("{} — {}", r.name, r.title)).font(bold_font(12.0)).color(TEXT_PRIMARY));
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(format!("{} — {}", r.name, r.title)).font(bold_font(12.5)).color(TEXT_PRIMARY()));
+                                if is_primary {
+                                    paint_status_pill(ui, "Primary", ACCENT_BLUE());
+                                }
+                            });
                             if !r.responsibilities.is_empty() {
-                                ui.label(egui::RichText::new(&r.responsibilities).font(regular_font(11.0)).color(TEXT_MUTED));
+                                ui.label(egui::RichText::new(&r.responsibilities).font(regular_font(11.5)).color(TEXT_MUTED()));
                             }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Remove").clicked() {
+                            if ui.add(egui::Button::new(egui::RichText::new("Remove").color(ACCENT_RED())).fill(BG_ELEVATED()).corner_radius(CornerRadius::same(7))).clicked() {
                                 del_idx = Some(i);
+                            }
+                            if !is_primary && ui.add(egui::Button::new("Set Primary").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(7))).clicked() {
+                                state.primary_role_id = Some(r.id.clone());
                             }
                         });
                     });
                 });
-            ui.add_space(4.0);
+            ui.add_space(6.0);
         }
         if let Some(i) = del_idx {
-            state.roles.remove(i);
+            let removed_id = state.roles.remove(i).id;
+            if state.primary_role_id.as_deref() == Some(removed_id.as_str()) {
+                state.primary_role_id = state.roles.first().map(|r| r.id.clone());
+            }
         }
         ui.add_space(8.0);
+        ui.columns(2, |cols| {
+            field_label(&mut cols[0], "Role name", true, None);
+            styled_text_input(&mut cols[0], &mut state.new_role_name, "e.g. Deploy Lead", false, f32::INFINITY);
+            field_label(&mut cols[1], "Title", false, None);
+            styled_text_input(&mut cols[1], &mut state.new_role_title, "e.g. Release Manager", false, f32::INFINITY);
+        });
+        ui.add_space(6.0);
+        field_label(ui, "Responsibilities", false, None);
         ui.horizontal(|ui| {
-            ui.add(TextEdit::singleline(&mut state.new_role_name).hint_text("Role name").desired_width(150.0));
-            ui.add(TextEdit::singleline(&mut state.new_role_title).hint_text("Title").desired_width(170.0));
-            ui.add(TextEdit::singleline(&mut state.new_role_resp).hint_text("Responsibilities").desired_width(240.0));
-            if ui.button("+ Add Role").clicked() && !state.new_role_name.trim().is_empty() {
+            let w = (ui.available_width() - 104.0).max(160.0);
+            styled_text_input(ui, &mut state.new_role_resp, "What this role owns...", false, w);
+            if ui
+                .add_enabled(
+                    !state.new_role_name.trim().is_empty(),
+                    egui::Button::new(egui::RichText::new("+ Add Role").font(bold_font(11.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                        .fill(ACCENT_WHITE_BTN())
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(vec2(92.0, 32.0)),
+                )
+                .clicked()
+            {
+                let id = uuid::Uuid::new_v4().to_string();
+                if state.roles.is_empty() {
+                    state.primary_role_id = Some(id.clone());
+                }
                 state.roles.push(TeammateRole {
-                    id: uuid::Uuid::new_v4().to_string(),
+                    id,
                     name: state.new_role_name.trim().to_string(),
                     title: state.new_role_title.trim().to_string(),
                     responsibilities: state.new_role_resp.trim().to_string(),
@@ -905,28 +1029,54 @@ fn show_skills_perms_tab(
     available_skills: &[SkillItem],
 ) {
     card_frame(ui, |ui| {
-        ui.label(egui::RichText::new("Permissions & Computer Mode").font(bold_font(14.0)).color(TEXT_PRIMARY));
-        ui.add_space(8.0);
-        ui.checkbox(&mut state.chief_of_staff, "Chief of Staff (coordinates & delegates to other specialists)");
-        ui.checkbox(&mut state.delegate_only, "Delegate Only (focuses on orchestration rather than direct edits)");
-        ui.add_space(6.0);
-        ui.checkbox(&mut state.allow_shell, "Allow Shell Commands (runs terminal commands without prompting)");
-        ui.checkbox(&mut state.allow_writes, "Allow File Writes (creates and edits workspace files)");
-        ui.checkbox(&mut state.allow_config, "Allow Config Changes (can modify workspace settings & env)");
-        ui.add_space(6.0);
-        ui.checkbox(&mut state.use_host_computer, "Use Host Computer (operate this Windows desktop when needed)");
-        ui.checkbox(&mut state.allow_computer_switch, "Allow Computer Switch (let agent switch between Local / Cloud)");
+        ui.label(egui::RichText::new("Permissions & Execution Access").font(bold_font(14.5)).color(TEXT_PRIMARY()));
+        ui.label(egui::RichText::new("Control what actions this teammate can take autonomously.").font(regular_font(11.5)).color(TEXT_MUTED()));
+        ui.add_space(10.0);
+
+        let rows: [(&str, &str, &mut bool, &str); 7] = [
+            ("Chief of Staff", "Coordinates & delegates tasks to other specialists", &mut state.chief_of_staff, "perm_cos"),
+            ("Delegate Only", "Orchestrates team work instead of editing files directly", &mut state.delegate_only, "perm_del"),
+            ("Allow Shell Commands", "Runs terminal commands without asking each time", &mut state.allow_shell, "perm_sh"),
+            ("Allow File Writes", "Creates and modifies files in the active workspace", &mut state.allow_writes, "perm_wr"),
+            ("Allow Config Changes", "Modifies workspace settings and environment configuration", &mut state.allow_config, "perm_cfg"),
+            ("Use Host Computer", "Can operate this Windows desktop when requested", &mut state.use_host_computer, "perm_host"),
+            ("Allow Computer Switch", "May switch between Local PC and Private Desktop", &mut state.allow_computer_switch, "perm_sw"),
+        ];
+        for (idx, (title, sub, val, id)) in rows.into_iter().enumerate() {
+            egui::Frame::NONE
+                .fill(BG_INPUT())
+                .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(egui::RichText::new(title).font(medium_font(12.5)).color(TEXT_PRIMARY()));
+                            ui.label(egui::RichText::new(sub).font(regular_font(11.0)).color(TEXT_MUTED()));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            paint_toggle_switch(ui, val, (id, idx));
+                        });
+                    });
+                });
+            ui.add_space(5.0);
+        }
     });
 
     ui.add_space(14.0);
     card_frame(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Skills Checklist").font(bold_font(14.0)).color(TEXT_PRIMARY));
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(format!("Skills ({} enabled)", state.skills.len())).font(bold_font(14.5)).color(TEXT_PRIMARY()));
+                ui.label(egui::RichText::new("Enable specialized capabilities this agent can invoke.").font(regular_font(11.5)).color(TEXT_MUTED()));
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(TextEdit::singleline(&mut state.skill_filter).hint_text("Filter skills...").desired_width(180.0));
+                styled_text_input(ui, &mut state.skill_filter, "Filter skills...", false, 200.0);
             });
         });
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         let filter = state.skill_filter.trim().to_ascii_lowercase();
         let mut names: Vec<(String, String)> = available_skills
             .iter()
@@ -937,20 +1087,46 @@ fn show_skills_perms_tab(
                 names.push((builtin.to_string(), "Built-in Pikpam capability".to_string()));
             }
         }
-        for (name, desc) in names {
-            if !filter.is_empty() && !name.to_ascii_lowercase().contains(&filter) {
-                continue;
-            }
-            let mut checked = state.skills.iter().any(|s| s == &name);
-            if ui.checkbox(&mut checked, format!("{name} — {desc}")).changed() {
-                if checked {
-                    if !state.skills.contains(&name) {
-                        state.skills.push(name);
-                    }
+        names.retain(|(n, d)| filter.is_empty() || n.to_ascii_lowercase().contains(&filter) || d.to_ascii_lowercase().contains(&filter));
+
+        let avail_w = ui.available_width();
+        let gap = 10.0_f32;
+        let cols = if avail_w >= 540.0 { 2 } else { 1 };
+        let cw = (avail_w - gap * (cols - 1) as f32) / cols as f32;
+        let ch = 64.0_f32;
+        for row in names.chunks(cols) {
+            let (rr, _) = ui.allocate_exact_size(vec2(avail_w, ch), Sense::empty());
+            for (ci, (name, desc)) in row.iter().enumerate() {
+                let enabled = state.skills.iter().any(|s| s == name);
+                let cr = Rect::from_min_size(pos2(rr.min.x + ci as f32 * (cw + gap), rr.min.y), vec2(cw, ch));
+                let resp = ui.interact(cr, egui::Id::new(("ag_skill_card", name)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                ui.painter().rect_filled(cr, CornerRadius::same(10), if enabled { card_highlight_bg() } else if resp.hovered() { BG_HOVER() } else { BG_INPUT() });
+                ui.painter().rect_stroke(cr, CornerRadius::same(10), Stroke::new(1.0, if enabled { ACCENT_BLUE() } else { BORDER_HAIRLINE() }), StrokeKind::Inside);
+
+                let chk = Rect::from_center_size(pos2(cr.max.x - 22.0, cr.center().y), vec2(20.0, 20.0));
+                ui.painter().circle_filled(chk.center(), 9.0, if enabled { ACCENT_BLUE() } else { BG_ELEVATED() });
+                if enabled {
+                    paint_check(ui.painter(), chk.center(), 10.0, Color32::WHITE);
                 } else {
-                    state.skills.retain(|s| s != &name);
+                    ui.painter().circle_stroke(chk.center(), 9.0, Stroke::new(1.0, BORDER_STRONG()));
+                }
+                ui.painter().text(pos2(cr.min.x + 12.0, cr.min.y + 22.0), Align2::LEFT_CENTER, name, bold_font(12.0), TEXT_PRIMARY());
+                let max_d = (((cr.width() - 56.0) / 5.9) as usize).max(18);
+                let clip: String = if desc.chars().count() > max_d {
+                    format!("{}…", desc.chars().take(max_d - 1).collect::<String>())
+                } else {
+                    desc.clone()
+                };
+                ui.painter().text(pos2(cr.min.x + 12.0, cr.min.y + 43.0), Align2::LEFT_CENTER, clip, regular_font(10.5), TEXT_MUTED());
+                if resp.clicked() {
+                    if enabled {
+                        state.skills.retain(|s| s != name);
+                    } else {
+                        state.skills.push(name.clone());
+                    }
                 }
             }
+            ui.add_space(gap);
         }
     });
 }
@@ -964,24 +1140,35 @@ fn show_memory_tab(
     let Some(agent_id) = state.editing_id.clone() else { return };
     card_frame(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Agent Memory").font(bold_font(14.0)).color(TEXT_PRIMARY));
+            ui.label(egui::RichText::new(format!("Agent Memory ({})", memory.len())).font(bold_font(14.5)).color(TEXT_PRIMARY()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Refresh").clicked() {
+                if ui.add(egui::Button::new("Refresh").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(8))).clicked() {
                     action.load_memory = Some(agent_id.clone());
                 }
             });
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.add(TextEdit::singleline(&mut state.new_memory_claim).hint_text("Add a durable fact, rule, or preference...").desired_width(380.0));
+            let input_w = (ui.available_width() - 210.0).max(160.0);
+            styled_text_input(ui, &mut state.new_memory_claim, "Add a durable fact, rule, or preference...", false, input_w);
             egui::ComboBox::from_id_salt("mem_kind_combo")
+                .width(110.0)
                 .selected_text(&state.new_memory_kind)
                 .show_ui(ui, |ui| {
                     for k in ["fact", "preference", "rule", "note"] {
                         ui.selectable_value(&mut state.new_memory_kind, k.to_string(), k);
                     }
                 });
-            if ui.button("+ Add").clicked() && !state.new_memory_claim.trim().is_empty() {
+            if ui
+                .add_enabled(
+                    !state.new_memory_claim.trim().is_empty(),
+                    egui::Button::new(egui::RichText::new("+ Add").font(bold_font(11.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                        .fill(ACCENT_WHITE_BTN())
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(vec2(72.0, 32.0)),
+                )
+                .clicked()
+            {
                 action.add_memory = Some((
                     agent_id.clone(),
                     state.new_memory_claim.trim().to_string(),
@@ -991,32 +1178,68 @@ fn show_memory_tab(
             }
         });
         ui.add_space(10.0);
-        if memory.is_empty() {
-            ui.label(egui::RichText::new("No memories stored for this agent yet.").font(regular_font(12.0)).color(TEXT_MUTED));
+        ui.horizontal(|ui| {
+            styled_text_input(ui, &mut state.memory_search, "Search memories...", false, 240.0);
+            ui.add_space(8.0);
+            for (val, lbl) in [("all", "All"), ("fact", "Fact"), ("preference", "Preference"), ("rule", "Rule"), ("note", "Note")] {
+                let sel = state.memory_kind_filter == val;
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new(lbl).font(medium_font(11.0)).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() }))
+                            .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                            .corner_radius(CornerRadius::same(12)),
+                    )
+                    .clicked()
+                {
+                    state.memory_kind_filter = val.to_string();
+                }
+            }
+        });
+        ui.add_space(10.0);
+        let q = state.memory_search.trim().to_ascii_lowercase();
+        let filtered: Vec<&AgentMemoryEntry> = memory
+            .iter()
+            .filter(|m| {
+                (state.memory_kind_filter == "all" || m.kind.eq_ignore_ascii_case(&state.memory_kind_filter))
+                    && (q.is_empty() || m.claim.to_ascii_lowercase().contains(&q))
+            })
+            .collect();
+        if filtered.is_empty() {
+            ui.label(egui::RichText::new(if memory.is_empty() { "No memories stored for this agent yet." } else { "No memories match your filter." }).font(regular_font(12.0)).color(TEXT_MUTED()));
         } else {
-            for m in memory {
+            for m in filtered {
+                let kind_col = match m.kind.to_ascii_lowercase().as_str() {
+                    "rule" => ACCENT_RED(),
+                    "preference" => ACCENT_BLUE(),
+                    "note" => ACCENT_GREEN(),
+                    _ => ACCENT_AMBER(),
+                };
                 egui::Frame::NONE
-                    .fill(BG_INPUT)
-                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(egui::Margin::same(10))
+                    .fill(BG_INPUT())
+                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                ui.label(egui::RichText::new(m.kind.to_uppercase()).font(bold_font(9.5)).color(ACCENT_AMBER));
-                                ui.label(egui::RichText::new(&m.claim).font(regular_font(12.0)).color(TEXT_PRIMARY));
-                                if !m.created_at.is_empty() {
-                                    ui.label(egui::RichText::new(&m.created_at).font(mono_font(10.0)).color(TEXT_FAINT));
-                                }
+                                ui.horizontal(|ui| {
+                                    paint_status_pill(ui, &m.kind, kind_col);
+                                    if !m.created_at.is_empty() {
+                                        ui.label(egui::RichText::new(&m.created_at).font(mono_font(10.0)).color(TEXT_FAINT()));
+                                    }
+                                });
+                                ui.add_space(3.0);
+                                ui.label(egui::RichText::new(&m.claim).font(regular_font(12.5)).color(TEXT_PRIMARY()));
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.button("Delete").clicked() {
+                                if ui.add(egui::Button::new(egui::RichText::new("Delete").color(ACCENT_RED())).fill(BG_ELEVATED()).corner_radius(CornerRadius::same(7))).clicked() {
                                     action.delete_memory = Some((agent_id.clone(), m.id.clone()));
                                 }
                             });
                         });
                     });
-                ui.add_space(5.0);
+                ui.add_space(6.0);
             }
         }
     });
@@ -1031,19 +1254,25 @@ fn show_apps_tab(
 ) {
     let Some(agent_id) = state.editing_id.clone() else { return };
     card_frame(ui, |ui| {
-        ui.label(egui::RichText::new("Connected Apps for this Agent").font(bold_font(14.0)).color(TEXT_PRIMARY));
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Connected Apps for this Agent").font(bold_font(14.5)).color(TEXT_PRIMARY()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                styled_text_input(ui, &mut state.app_search, "Search apps...", false, 200.0);
+            });
+        });
         ui.add_space(10.0);
         if let Some(a) = apps {
+            let q = state.app_search.trim().to_ascii_lowercase();
             app_logos.remember_service_logos(&a.services);
             if !a.accounts.is_empty() {
-                ui.label(egui::RichText::new("Active Accounts").font(bold_font(11.5)).color(TEXT_SECONDARY));
+                ui.label(egui::RichText::new("Active Accounts").font(bold_font(11.5)).color(TEXT_SECONDARY()));
                 ui.add_space(6.0);
                 for acc in &a.accounts {
                     let svc = a.services.iter().find(|s| s.slug.eq_ignore_ascii_case(&acc.toolkit));
                     let name = svc.map(|s| s.name.as_str()).unwrap_or(&acc.toolkit);
                     egui::Frame::NONE
-                        .fill(BG_INPUT)
-                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                        .fill(BG_INPUT())
+                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                         .corner_radius(CornerRadius::same(9))
                         .inner_margin(egui::Margin::symmetric(10, 8))
                         .show(ui, |ui| {
@@ -1060,11 +1289,11 @@ fn show_apps_tab(
                                 );
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 1.0;
-                                    ui.label(egui::RichText::new(name).font(medium_font(12.0)).color(TEXT_PRIMARY));
+                                    ui.label(egui::RichText::new(name).font(medium_font(12.0)).color(TEXT_PRIMARY()));
                                     ui.label(
                                         egui::RichText::new(acc.label.as_deref().or(acc.address.as_deref()).unwrap_or(&acc.id))
                                             .font(regular_font(10.5))
-                                            .color(TEXT_MUTED),
+                                            .color(TEXT_MUTED()),
                                     );
                                 });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1072,9 +1301,9 @@ fn show_apps_tab(
                                         ui,
                                         if acc.disabled { "Disabled" } else { &acc.status },
                                         if acc.status.eq_ignore_ascii_case("active") && !acc.disabled {
-                                            ACCENT_GREEN
+                                            ACCENT_GREEN()
                                         } else {
-                                            ACCENT_AMBER
+                                            ACCENT_AMBER()
                                         },
                                     );
                                 });
@@ -1085,19 +1314,25 @@ fn show_apps_tab(
                 ui.add_space(10.0);
             }
             if !a.services.is_empty() {
-                ui.label(egui::RichText::new("Available Services").font(bold_font(11.5)).color(TEXT_SECONDARY));
+                ui.label(egui::RichText::new("Available Services").font(bold_font(11.5)).color(TEXT_SECONDARY()));
                 ui.add_space(6.0);
                 let avail_w = ui.available_width();
                 let gap = 8.0_f32;
                 let cols = if avail_w >= 640.0 { 3 } else if avail_w >= 400.0 { 2 } else { 1 };
                 let cw = (avail_w - gap * (cols - 1) as f32) / cols as f32;
-                for row in a.services.iter().take(24).collect::<Vec<_>>().chunks(cols) {
+                let filtered: Vec<_> = a
+                    .services
+                    .iter()
+                    .filter(|s| q.is_empty() || s.name.to_ascii_lowercase().contains(&q) || s.slug.to_ascii_lowercase().contains(&q))
+                    .take(36)
+                    .collect();
+                for row in filtered.chunks(cols) {
                     let (rr, _) = ui.allocate_exact_size(vec2(avail_w, 50.0), Sense::empty());
                     for (ci, svc) in row.iter().enumerate() {
                         let cr = Rect::from_min_size(pos2(rr.min.x + ci as f32 * (cw + gap), rr.min.y), vec2(cw, 50.0));
                         let resp = ui.interact(cr, egui::Id::new(("ag_ed_svc", &svc.slug)), Sense::click());
-                        ui.painter().rect_filled(cr, CornerRadius::same(9), if resp.hovered() { BG_ELEVATED } else { BG_INPUT });
-                        ui.painter().rect_stroke(cr, CornerRadius::same(9), Stroke::new(1.0, if resp.hovered() { BORDER_SUBTLE } else { BORDER_HAIRLINE }), StrokeKind::Inside);
+                        ui.painter().rect_filled(cr, CornerRadius::same(9), if resp.hovered() { BG_ELEVATED() } else { BG_INPUT() });
+                        ui.painter().rect_stroke(cr, CornerRadius::same(9), Stroke::new(1.0, if resp.hovered() { BORDER_SUBTLE() } else { BORDER_HAIRLINE() }), StrokeKind::Inside);
                         let lr = Rect::from_center_size(pos2(cr.min.x + 24.0, cr.center().y), vec2(28.0, 28.0));
                         app_logos.paint_logo_tile(
                             ui.painter(),
@@ -1114,7 +1349,7 @@ fn show_apps_tab(
                         } else {
                             svc.name.clone()
                         };
-                        ui.painter().text(pos2(lr.max.x + 10.0, cr.center().y), Align2::LEFT_CENTER, disp, medium_font(12.0), TEXT_PRIMARY);
+                        ui.painter().text(pos2(lr.max.x + 10.0, cr.center().y), Align2::LEFT_CENTER, disp, medium_font(12.0), TEXT_PRIMARY());
                         if resp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
@@ -1126,19 +1361,104 @@ fn show_apps_tab(
                 }
             }
         } else {
-            ui.label(egui::RichText::new("Connect to a server to manage app integrations.").font(regular_font(12.0)).color(TEXT_MUTED));
+            ui.label(egui::RichText::new("Connect to a server to manage app integrations.").font(regular_font(12.0)).color(TEXT_MUTED()));
         }
+    });
+}
+
+fn show_profile_hero(
+    ui: &mut egui::Ui,
+    state: &AgentEditorState,
+    time: f64,
+    action: &mut AgentEditorAction,
+) {
+    card_frame(ui, |ui| {
+        ui.horizontal(|ui| {
+            let (av_r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+            let tile = av_r;
+            ui.painter().rect_filled(tile, CornerRadius::same(16), BG_ELEVATED());
+            ui.painter().rect_stroke(tile, CornerRadius::same(16), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
+            paint_clay_avatar(ui.ctx(), ui.painter(), tile.shrink(4.0), Some(&state.shape), Some(&state.color), AvatarExpression::Idle, time, 0.0);
+            ui.add_space(12.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.label(egui::RichText::new(if state.name.trim().is_empty() { "Unnamed Agent" } else { state.name.trim() }).font(bold_font(20.0)).color(TEXT_PRIMARY()));
+                if !state.tagline.trim().is_empty() {
+                    ui.label(egui::RichText::new(state.tagline.trim()).font(regular_font(12.5)).color(TEXT_MUTED()));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if state.chief_of_staff {
+                        paint_status_pill(ui, "Chief of Staff", ACCENT_PURPLE());
+                    }
+                    if state.allow_shell {
+                        paint_status_pill(ui, "Shell", ACCENT_AMBER());
+                    }
+                    if state.allow_writes {
+                        paint_status_pill(ui, "Writes", ACCENT_GREEN());
+                    }
+                    paint_status_pill(
+                        ui,
+                        if state.use_host_computer { "Host PC" } else { "Private Desktop" },
+                        ACCENT_BLUE(),
+                    );
+                });
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(id) = state.editing_id.clone() {
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("Start Chat").font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                                .fill(ACCENT_WHITE_BTN())
+                                .corner_radius(CornerRadius::same(16))
+                                .min_size(vec2(104.0, 34.0)),
+                        )
+                        .clicked()
+                    {
+                        action.open_chat_with_agent = Some(id);
+                    }
+                }
+            });
+        });
     });
 }
 
 fn card_frame(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             body(ui);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_editor_payload_includes_profile_and_primary_role() {
+        let mut st = AgentEditorState::default();
+        st.name = "Forge".into();
+        st.tagline = "Engineer".into();
+        st.use_host_computer = false;
+        st.allow_computer_switch = true;
+        st.skills = vec!["pikpam-ecosystem".into()];
+        st.roles = vec![
+            TeammateRole { id: "r1".into(), name: "Lead".into(), title: "Dev".into(), ..Default::default() },
+            TeammateRole { id: "r2".into(), name: "QA".into(), title: "Tester".into(), ..Default::default() },
+        ];
+        st.primary_role_id = Some("r2".into());
+        st.personality.tone = "direct".into();
+
+        let payload = st.build_payload();
+        assert_eq!(payload["name"], "Forge");
+        assert_eq!(payload["useHostComputer"], false);
+        assert_eq!(payload["allowComputerSwitch"], true);
+        assert_eq!(payload["primaryRoleId"], "r2");
+        assert_eq!(payload["personality"]["tone"], "direct");
+        assert_eq!(payload["skills"][0], "pikpam-ecosystem");
+    }
 }

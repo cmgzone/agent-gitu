@@ -117,7 +117,7 @@ pub fn show_workflows(
     let wf_count = workflows.len();
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP))
+        .frame(egui::Frame::NONE.fill(BG_APP()))
         .show(ctx, |ui| {
             let full = ui.max_rect();
             let bar_rect = Rect::from_min_max(full.min, pos2(full.max.x, full.min.y + TABBAR_HEIGHT));
@@ -126,28 +126,28 @@ pub fn show_workflows(
             // 1. Top Workflow Bar (42px) — Image 7.
             ui.painter().line_segment(
                 [pos2(bar_rect.min.x, bar_rect.max.y - 0.5), pos2(bar_rect.max.x, bar_rect.max.y - 0.5)],
-                Stroke::new(1.0, BORDER_HAIRLINE),
+                Stroke::new(1.0, BORDER_HAIRLINE()),
             );
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.add_space(10.0);
                     let (al, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-                    paint_arrow_left(ui.painter(), al.center(), 11.0, TEXT_FAINT);
+                    paint_arrow_left(ui.painter(), al.center(), 11.0, TEXT_FAINT());
                     let (ar, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-                    paint_arrow_right(ui.painter(), ar.center(), 11.0, TEXT_FAINT);
+                    paint_arrow_right(ui.painter(), ar.center(), 11.0, TEXT_FAINT());
                     ui.add_space(4.0);
 
                     let active_name = workflows[state.active_index].name.clone();
                     let tab_r = ui.allocate_exact_size(vec2(142.0, 28.0), Sense::hover()).0;
-                    ui.painter().rect_filled(tab_r, CornerRadius::same(8), BG_ELEVATED);
-                    paint_workflow_branch(ui.painter(), pos2(tab_r.min.x + 15.0, tab_r.center().y), 12.0, TEXT_MUTED);
-                    ui.painter().text(pos2(tab_r.min.x + 28.0, tab_r.center().y), Align2::LEFT_CENTER, &active_name, bold_font(12.0), TEXT_PRIMARY);
+                    ui.painter().rect_filled(tab_r, CornerRadius::same(8), BG_ELEVATED());
+                    paint_workflow_branch(ui.painter(), pos2(tab_r.min.x + 15.0, tab_r.center().y), 12.0, TEXT_MUTED());
+                    ui.painter().text(pos2(tab_r.min.x + 28.0, tab_r.center().y), Align2::LEFT_CENTER, &active_name, bold_font(12.0), TEXT_PRIMARY());
 
                     let (pr, presp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
                     if presp.hovered() {
                         ui.painter().rect_filled(pr, CornerRadius::same(6), with_alpha(Color32::WHITE, 12));
                     }
-                    paint_plus(ui.painter(), pr.center(), 11.0, if presp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED });
+                    paint_plus(ui.painter(), pr.center(), 11.0, if presp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
                     if presp.on_hover_text("New workflow").clicked() {
                         action.create_new_workflow = true;
                         workflows.push(WorkflowGraph {
@@ -187,9 +187,9 @@ pub fn show_workflows(
                         ui.add_space(12.0);
                         let wf = &mut workflows[state.active_index];
                         let run_r = ui.allocate_exact_size(vec2(120.0, 28.0), Sense::click());
-                        ui.painter().rect_filled(run_r.0, CornerRadius::same(14), ACCENT_WHITE_BTN);
-                        paint_play(ui.painter(), pos2(run_r.0.min.x + 18.0, run_r.0.center().y), 11.0, ACCENT_WHITE_BTN_TEXT);
-                        ui.painter().text(pos2(run_r.0.min.x + 30.0, run_r.0.center().y), Align2::LEFT_CENTER, "Run workflow", bold_font(12.0), ACCENT_WHITE_BTN_TEXT);
+                        ui.painter().rect_filled(run_r.0, CornerRadius::same(14), ACCENT_WHITE_BTN());
+                        paint_play(ui.painter(), pos2(run_r.0.min.x + 18.0, run_r.0.center().y), 11.0, ACCENT_WHITE_BTN_TEXT());
+                        ui.painter().text(pos2(run_r.0.min.x + 30.0, run_r.0.center().y), Align2::LEFT_CENTER, "Run workflow", bold_font(12.0), ACCENT_WHITE_BTN_TEXT());
                         if run_r.1.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
@@ -206,10 +206,10 @@ pub fn show_workflows(
                         }
 
                         let (step_r, _) = ui.allocate_exact_size(vec2(24.0, 26.0), Sense::hover());
-                        paint_play(ui.painter(), step_r.center(), 11.0, TEXT_MUTED);
+                        paint_play(ui.painter(), step_r.center(), 11.0, TEXT_MUTED());
 
                         let status_r = ui.allocate_exact_size(vec2(72.0, 26.0), Sense::click());
-                        let scol = if wf.enabled { ACCENT_GREEN } else { TEXT_MUTED };
+                        let scol = if wf.enabled { ACCENT_GREEN() } else { TEXT_MUTED() };
                         if wf.enabled {
                             ui.painter().circle_filled(pos2(status_r.0.min.x + 12.0, status_r.0.center().y), 3.5, scol);
                             ui.painter().text(pos2(status_r.0.min.x + 22.0, status_r.0.center().y), Align2::LEFT_CENTER, "Active", regular_font(12.0), scol);
@@ -320,19 +320,19 @@ pub fn show_workflows(
                     CanvasAnnotationKind::Note { x, y, text } => {
                         let p = world_to_screen(pos2(*x, *y), origin, state.pan, state.zoom);
                         let nr = Rect::from_min_size(p, vec2(150.0 * state.zoom, 90.0 * state.zoom));
-                        painter.rect_filled(nr, CornerRadius::same(8), ACCENT_AMBER);
+                        painter.rect_filled(nr, CornerRadius::same(8), ACCENT_AMBER());
                         painter.text(nr.min + vec2(10.0, 12.0), Align2::LEFT_TOP, text, regular_font(12.0 * state.zoom), Color32::from_rgb(0x18, 0x18, 0x1B));
                     }
                     CanvasAnnotationKind::Text { x, y, text } => {
                         let p = world_to_screen(pos2(*x, *y), origin, state.pan, state.zoom);
-                        painter.text(p, Align2::LEFT_TOP, text, bold_font(15.0 * state.zoom), TEXT_PRIMARY);
+                        painter.text(p, Align2::LEFT_TOP, text, bold_font(15.0 * state.zoom), TEXT_PRIMARY());
                     }
                     CanvasAnnotationKind::Comment { x, y, text } => {
                         let p = world_to_screen(pos2(*x, *y), origin, state.pan, state.zoom);
                         let cr = Rect::from_min_size(p, vec2(130.0 * state.zoom, 36.0 * state.zoom));
-                        painter.rect_filled(cr, CornerRadius::same(10), BG_ELEVATED);
-                        painter.rect_stroke(cr, CornerRadius::same(10), Stroke::new(1.0, BORDER_STRONG), StrokeKind::Inside);
-                        painter.text(cr.center(), Align2::CENTER_CENTER, text, regular_font(11.5 * state.zoom), TEXT_PRIMARY);
+                        painter.rect_filled(cr, CornerRadius::same(10), BG_ELEVATED());
+                        painter.rect_stroke(cr, CornerRadius::same(10), Stroke::new(1.0, BORDER_STRONG()), StrokeKind::Inside);
+                        painter.text(cr.center(), Align2::CENTER_CENTER, text, regular_font(11.5 * state.zoom), TEXT_PRIMARY());
                     }
                 }
             }
@@ -374,7 +374,7 @@ pub fn show_workflows(
                     let p0 = pos2(from_r.max.x + 12.0 * state.zoom, from_r.center().y);
                     let pts = sample_cubic_bezier(p0, pos2(p0.x + 50.0, p0.y), pos2(cursor.x - 50.0, cursor.y), cursor, 22);
                     for w in pts.windows(2) {
-                        painter.line_segment([w[0], w[1]], Stroke::new(2.0, PORT_TEAL));
+                        painter.line_segment([w[0], w[1]], Stroke::new(2.0, PORT_TEAL()));
                     }
                 }
             }
@@ -395,11 +395,11 @@ pub fn show_workflows(
                     || node.prompt.to_ascii_lowercase().contains(&search_lc)
                     || node.output_title.to_ascii_lowercase().contains(&search_lc);
                 let border_col = if !matched {
-                    BORDER_SUBTLE
+                    BORDER_SUBTLE()
                 } else if !search_lc.is_empty() {
-                    ACCENT_AMBER
+                    ACCENT_AMBER()
                 } else {
-                    BORDER_SUBTLE
+                    BORDER_SUBTLE()
                 };
 
                 // Vector header label sitting above the card.
@@ -415,11 +415,11 @@ pub fn show_workflows(
                 }
                 let ic_c = pos2(header_r.min.x + 8.0 * state.zoom, header_r.center().y);
                 match node.kind {
-                    WorkflowNodeKind::Trigger => paint_lightning(ui.painter(), ic_c, 12.0 * state.zoom, TEXT_MUTED),
-                    WorkflowNodeKind::Agent => paint_robot(ui.painter(), ic_c, 12.0 * state.zoom, TEXT_MUTED),
-                    WorkflowNodeKind::Output => paint_paper_plane(ui.painter(), ic_c, 12.0 * state.zoom, TEXT_MUTED),
+                    WorkflowNodeKind::Trigger => paint_lightning(ui.painter(), ic_c, 12.0 * state.zoom, TEXT_MUTED()),
+                    WorkflowNodeKind::Agent => paint_robot(ui.painter(), ic_c, 12.0 * state.zoom, TEXT_MUTED()),
+                    WorkflowNodeKind::Output => paint_paper_plane(ui.painter(), ic_c, 12.0 * state.zoom, TEXT_MUTED()),
                     WorkflowNodeKind::Condition => {
-                        painter.text(ic_c, Align2::CENTER_CENTER, "◇", regular_font(12.0 * state.zoom), TEXT_MUTED);
+                        painter.text(ic_c, Align2::CENTER_CENTER, "◇", regular_font(12.0 * state.zoom), TEXT_MUTED());
                     }
                 }
                 painter.text(
@@ -427,11 +427,11 @@ pub fn show_workflows(
                     Align2::LEFT_CENTER,
                     &node.title,
                     regular_font(12.0 * state.zoom),
-                    TEXT_MUTED,
+                    TEXT_MUTED(),
                 );
 
                 // Card body.
-                painter.rect_filled(nrect, CornerRadius::same(12), BG_NODE);
+                painter.rect_filled(nrect, CornerRadius::same(12), BG_NODE());
                 painter.rect_stroke(nrect, CornerRadius::same(12), Stroke::new(1.0, border_col), StrokeKind::Inside);
 
                 let inner = nrect.shrink(11.0 * state.zoom);
@@ -440,8 +440,8 @@ pub fn show_workflows(
                     match node.kind {
                         WorkflowNodeKind::Trigger => {
                             egui::Frame::NONE
-                                .fill(BG_NODE_HEADER)
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                .fill(BG_NODE_HEADER())
+                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                 .corner_radius(CornerRadius::same(8))
                                 .inner_margin(egui::Margin::symmetric(8, 6))
                                 .show(ui, |ui| {
@@ -449,18 +449,18 @@ pub fn show_workflows(
                                     ui.horizontal(|ui| {
                                         let (cr, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                                         paint_calendar_badge(ui.painter(), cr.center(), 13.0);
-                                        ui.label(egui::RichText::new(&node.trigger_type).font(bold_font(12.0)).color(TEXT_PRIMARY));
+                                        ui.label(egui::RichText::new(&node.trigger_type).font(bold_font(12.0)).color(TEXT_PRIMARY()));
                                     });
                                 });
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 pill_chip(ui, &node.recurrence);
-                                ui.label(egui::RichText::new("on").font(regular_font(11.0)).color(TEXT_MUTED));
+                                ui.label(egui::RichText::new("on").font(regular_font(11.0)).color(TEXT_MUTED()));
                                 pill_chip(ui, &node.days_label);
-                                ui.label(egui::RichText::new("at").font(regular_font(11.0)).color(TEXT_MUTED));
+                                ui.label(egui::RichText::new("at").font(regular_font(11.0)).color(TEXT_MUTED()));
                                 egui::Frame::NONE
-                                    .fill(BG_INPUT)
-                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                    .fill(BG_INPUT())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                     .corner_radius(CornerRadius::same(6))
                                     .inner_margin(egui::Margin::symmetric(6, 2))
                                     .show(ui, |ui| {
@@ -480,8 +480,8 @@ pub fn show_workflows(
                         }
                         WorkflowNodeKind::Agent => {
                             egui::Frame::NONE
-                                .fill(BG_INPUT)
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                .fill(BG_INPUT())
+                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                 .corner_radius(CornerRadius::same(8))
                                 .inner_margin(egui::Margin::same(8))
                                 .show(ui, |ui| {
@@ -498,7 +498,7 @@ pub fn show_workflows(
                                         action.dirty = true;
                                     }
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                        ui.label(egui::RichText::new("{}").font(mono_font(10.5)).color(TEXT_FAINT));
+                                        ui.label(egui::RichText::new("{}").font(mono_font(10.5)).color(TEXT_FAINT()));
                                     });
                                 });
                             ui.add_space(8.0);
@@ -527,7 +527,7 @@ pub fn show_workflows(
                                         }
                                     });
                                 let mshort: String = node.model_label.chars().take(16).collect();
-                                ui.label(egui::RichText::new(mshort).font(regular_font(10.5)).color(TEXT_MUTED));
+                                ui.label(egui::RichText::new(mshort).font(regular_font(10.5)).color(TEXT_MUTED()));
                             });
                             ui.add_space(6.0);
                             if node_run_button(ui, "Run step", true) {
@@ -536,8 +536,8 @@ pub fn show_workflows(
                         }
                         WorkflowNodeKind::Output => {
                             egui::Frame::NONE
-                                .fill(BG_NODE_HEADER)
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                .fill(BG_NODE_HEADER())
+                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                 .corner_radius(CornerRadius::same(8))
                                 .inner_margin(egui::Margin::symmetric(8, 6))
                                 .show(ui, |ui| {
@@ -545,15 +545,15 @@ pub fn show_workflows(
                                     ui.horizontal(|ui| {
                                         let (br, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                                         paint_bell_badge(ui.painter(), br.center(), 13.0);
-                                        ui.label(egui::RichText::new(&node.output_type).font(bold_font(12.0)).color(TEXT_PRIMARY));
+                                        ui.label(egui::RichText::new(&node.output_type).font(bold_font(12.0)).color(TEXT_PRIMARY()));
                                     });
                                 });
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("Title").font(regular_font(11.5)).color(TEXT_MUTED));
+                                ui.label(egui::RichText::new("Title").font(regular_font(11.5)).color(TEXT_MUTED()));
                                 egui::Frame::NONE
-                                    .fill(BG_INPUT)
-                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                    .fill(BG_INPUT())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                     .corner_radius(CornerRadius::same(6))
                                     .inner_margin(egui::Margin::symmetric(6, 3))
                                     .show(ui, |ui| {
@@ -564,8 +564,8 @@ pub fn show_workflows(
                             });
                             ui.add_space(6.0);
                             egui::Frame::NONE
-                                .fill(BG_INPUT)
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                .fill(BG_INPUT())
+                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                 .corner_radius(CornerRadius::same(6))
                                 .inner_margin(egui::Margin::symmetric(6, 4))
                                 .show(ui, |ui| {
@@ -587,11 +587,11 @@ pub fn show_workflows(
                             }
                         }
                         WorkflowNodeKind::Condition => {
-                            ui.label(egui::RichText::new("Condition expression").font(regular_font(11.0)).color(TEXT_MUTED));
+                            ui.label(egui::RichText::new("Condition expression").font(regular_font(11.0)).color(TEXT_MUTED()));
                             ui.add_space(4.0);
                             egui::Frame::NONE
-                                .fill(BG_INPUT)
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                .fill(BG_INPUT())
+                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                 .corner_radius(CornerRadius::same(6))
                                 .inner_margin(egui::Margin::symmetric(6, 4))
                                 .show(ui, |ui| {
@@ -613,9 +613,9 @@ pub fn show_workflows(
                 if has_in {
                     let pc = pos2(nrect.min.x - 12.0 * state.zoom, nrect.center().y);
                     let pr = Rect::from_center_size(pc, vec2(22.0, 22.0) * state.zoom);
-                    painter.circle_filled(pc, 10.5 * state.zoom, with_alpha(PORT_TEAL, 165));
+                    painter.circle_filled(pc, 10.5 * state.zoom, with_alpha(PORT_TEAL(), 165));
                     painter.circle_stroke(pc, 10.5 * state.zoom, Stroke::new(1.0, Color32::from_rgb(0x6E, 0xA8, 0xB8)));
-                    painter.text(pc, Align2::CENTER_CENTER, "T", bold_font(10.0 * state.zoom), TEXT_PRIMARY);
+                    painter.text(pc, Align2::CENTER_CENTER, "T", bold_font(10.0 * state.zoom), TEXT_PRIMARY());
                     let presp = ui.interact(pr, Id::new(("port_in", &node.id)), Sense::click());
                     if presp.clicked() {
                         if let Some(from_id) = state.connecting_from.take() {
@@ -633,9 +633,9 @@ pub fn show_workflows(
                 if has_out {
                     let pc = pos2(nrect.max.x + 12.0 * state.zoom, nrect.center().y);
                     let pr = Rect::from_center_size(pc, vec2(22.0, 22.0) * state.zoom);
-                    painter.circle_filled(pc, 10.5 * state.zoom, with_alpha(PORT_TEAL, 165));
+                    painter.circle_filled(pc, 10.5 * state.zoom, with_alpha(PORT_TEAL(), 165));
                     painter.circle_stroke(pc, 10.5 * state.zoom, Stroke::new(1.0, Color32::from_rgb(0x6E, 0xA8, 0xB8)));
-                    painter.text(pc, Align2::CENTER_CENTER, "T", bold_font(10.0 * state.zoom), TEXT_PRIMARY);
+                    painter.text(pc, Align2::CENTER_CENTER, "T", bold_font(10.0 * state.zoom), TEXT_PRIMARY());
                     let presp = ui.interact(pr, Id::new(("port_out", &node.id)), Sense::click());
                     if presp.clicked() {
                         state.connecting_from = Some(node.id.clone());
@@ -655,10 +655,10 @@ pub fn show_workflows(
                 .fixed_pos(all_pos)
                 .show(ctx, |ui| {
                     let br = ui.allocate_exact_size(vec2(138.0, 28.0), Sense::click());
-                    ui.painter().rect_filled(br.0, CornerRadius::same(9), with_alpha(BG_CARD, 235));
-                    ui.painter().rect_stroke(br.0, CornerRadius::same(9), Stroke::new(1.0, BORDER_SUBTLE), StrokeKind::Inside);
-                    paint_grid(ui.painter(), pos2(br.0.min.x + 15.0, br.0.center().y), 11.0, TEXT_MUTED);
-                    ui.painter().text(pos2(br.0.min.x + 28.0, br.0.center().y), Align2::LEFT_CENTER, format!("All workflows  {wf_count}"), regular_font(11.5), TEXT_SECONDARY);
+                    ui.painter().rect_filled(br.0, CornerRadius::same(9), with_alpha(BG_CARD(), 235));
+                    ui.painter().rect_stroke(br.0, CornerRadius::same(9), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+                    paint_grid(ui.painter(), pos2(br.0.min.x + 15.0, br.0.center().y), 11.0, TEXT_MUTED());
+                    ui.painter().text(pos2(br.0.min.x + 28.0, br.0.center().y), Align2::LEFT_CENTER, format!("All workflows  {wf_count}"), regular_font(11.5), TEXT_SECONDARY());
                     if br.1.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
@@ -667,8 +667,8 @@ pub fn show_workflows(
                     }
                     if state.all_dropdown_open {
                         egui::Frame::NONE
-                            .fill(BG_CARD)
-                            .stroke(Stroke::new(1.0, BORDER_STRONG))
+                            .fill(BG_CARD())
+                            .stroke(Stroke::new(1.0, BORDER_STRONG()))
                             .corner_radius(CornerRadius::same(10))
                             .inner_margin(egui::Margin::same(8))
                             .show(ui, |ui| {
@@ -689,15 +689,15 @@ pub fn show_workflows(
                     .fixed_pos(pos2(canvas_rect.center().x - 110.0, canvas_rect.min.y + 12.0))
                     .show(ctx, |ui| {
                         egui::Frame::NONE
-                            .fill(BG_CARD)
-                            .stroke(Stroke::new(1.0, BORDER_STRONG))
+                            .fill(BG_CARD())
+                            .stroke(Stroke::new(1.0, BORDER_STRONG()))
                             .corner_radius(CornerRadius::same(10))
                             .inner_margin(egui::Margin::symmetric(10, 6))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.add(TextEdit::singleline(&mut state.search_query).hint_text("Search nodes...").desired_width(160.0));
                                     let (xr, xresp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-                                    paint_close(ui.painter(), xr.center(), 9.0, TEXT_MUTED);
+                                    paint_close(ui.painter(), xr.center(), 9.0, TEXT_MUTED());
                                     if xresp.clicked() {
                                         state.show_search = false;
                                         state.search_query.clear();
@@ -716,31 +716,31 @@ pub fn show_workflows(
                 .fixed_pos(pos2(canvas_rect.min.x + 16.0, bottom_y))
                 .show(ctx, |ui| {
                     egui::Frame::NONE
-                        .fill(with_alpha(BG_CARD, 240))
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        .fill(with_alpha(BG_CARD(), 240))
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                         .corner_radius(CornerRadius::same(18))
                         .inner_margin(egui::Margin::symmetric(8, 5))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 let (mr, mresp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-                                paint_minus(ui.painter(), mr.center(), 10.0, TEXT_MUTED);
+                                paint_minus(ui.painter(), mr.center(), 10.0, TEXT_MUTED());
                                 if mresp.clicked() {
                                     state.zoom = (state.zoom - 0.1).max(0.45);
                                 }
-                                ui.label(egui::RichText::new(format!("{}%", (state.zoom * 100.0).round() as u32)).font(regular_font(11.5)).color(TEXT_PRIMARY));
+                                ui.label(egui::RichText::new(format!("{}%", (state.zoom * 100.0).round() as u32)).font(regular_font(11.5)).color(TEXT_PRIMARY()));
                                 let (pr, presp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-                                paint_plus(ui.painter(), pr.center(), 10.0, TEXT_MUTED);
+                                paint_plus(ui.painter(), pr.center(), 10.0, TEXT_MUTED());
                                 if presp.clicked() {
                                     state.zoom = (state.zoom + 0.1).min(2.0);
                                 }
                                 let (fr, fresp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-                                paint_fit_view(ui.painter(), fr.center(), 12.0, TEXT_MUTED);
+                                paint_fit_view(ui.painter(), fr.center(), 12.0, TEXT_MUTED());
                                 if fresp.on_hover_text("Reset view").clicked() {
                                     state.zoom = 1.0;
                                     state.pan = vec2(10.0, 36.0);
                                 }
                                 let (mmr, mmresp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-                                paint_minimap(ui.painter(), mmr.center(), 12.0, if state.show_minimap { TEXT_PRIMARY } else { TEXT_MUTED });
+                                paint_minimap(ui.painter(), mmr.center(), 12.0, if state.show_minimap { TEXT_PRIMARY() } else { TEXT_MUTED() });
                                 if mmresp.on_hover_text("Toggle minimap").clicked() {
                                     state.show_minimap = !state.show_minimap;
                                 }
@@ -755,8 +755,8 @@ pub fn show_workflows(
                 .fixed_pos(pos2(canvas_rect.center().x - dock_w * 0.5, bottom_y - 3.0))
                 .show(ctx, |ui| {
                     egui::Frame::NONE
-                        .fill(with_alpha(BG_CARD, 244))
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        .fill(with_alpha(BG_CARD(), 244))
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                         .corner_radius(CornerRadius::same(22))
                         .inner_margin(egui::Margin::symmetric(8, 5))
                         .show(ui, |ui| {
@@ -774,16 +774,16 @@ pub fn show_workflows(
                                     let active = state.tool == t || (t == CanvasTool::Search && state.show_search);
                                     let (tr, tresp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
                                     if active {
-                                        ui.painter().rect_filled(tr, CornerRadius::same(8), BG_ELEVATED);
+                                        ui.painter().rect_filled(tr, CornerRadius::same(8), BG_ELEVATED());
                                     } else if tresp.hovered() {
                                         ui.painter().rect_filled(tr, CornerRadius::same(8), with_alpha(Color32::WHITE, 12));
                                     }
-                                    let col = if active { TEXT_PRIMARY } else { TEXT_MUTED };
+                                    let col = if active { TEXT_PRIMARY() } else { TEXT_MUTED() };
                                     match t {
                                         CanvasTool::Select => paint_pointer(ui.painter(), tr.center(), 13.0, col),
                                         CanvasTool::Hand => paint_hand(ui.painter(), tr.center(), 13.0, col),
                                         CanvasTool::Pencil => paint_pencil(ui.painter(), tr.center(), 13.0, col),
-                                        CanvasTool::Note => paint_sticky_note(ui.painter(), tr.center(), 13.0, ACCENT_AMBER),
+                                        CanvasTool::Note => paint_sticky_note(ui.painter(), tr.center(), 13.0, ACCENT_AMBER()),
                                         CanvasTool::Comment => paint_comment(ui.painter(), tr.center(), 13.0, Color32::from_rgb(0xE4, 0xE4, 0xEA)),
                                         CanvasTool::Text => {
                                             ui.painter().text(tr.center(), Align2::CENTER_CENTER, "T", bold_font(13.0), col);
@@ -800,9 +800,9 @@ pub fn show_workflows(
                                 }
 
                                 let (ar, aresp) = ui.allocate_exact_size(vec2(92.0, 28.0), Sense::click());
-                                ui.painter().rect_filled(ar, CornerRadius::same(14), ACCENT_WHITE_BTN);
-                                paint_plus(ui.painter(), pos2(ar.min.x + 15.0, ar.center().y), 10.0, ACCENT_WHITE_BTN_TEXT);
-                                ui.painter().text(pos2(ar.min.x + 26.0, ar.center().y), Align2::LEFT_CENTER, "Add node", bold_font(11.5), ACCENT_WHITE_BTN_TEXT);
+                                ui.painter().rect_filled(ar, CornerRadius::same(14), ACCENT_WHITE_BTN());
+                                paint_plus(ui.painter(), pos2(ar.min.x + 15.0, ar.center().y), 10.0, ACCENT_WHITE_BTN_TEXT());
+                                ui.painter().text(pos2(ar.min.x + 26.0, ar.center().y), Align2::LEFT_CENTER, "Add node", bold_font(11.5), ACCENT_WHITE_BTN_TEXT());
                                 if aresp.hovered() {
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                 }
@@ -815,8 +815,8 @@ pub fn show_workflows(
                     if state.add_menu_open {
                         ui.add_space(4.0);
                         egui::Frame::NONE
-                            .fill(BG_CARD)
-                            .stroke(Stroke::new(1.0, BORDER_STRONG))
+                            .fill(BG_CARD())
+                            .stroke(Stroke::new(1.0, BORDER_STRONG()))
                             .corner_radius(CornerRadius::same(10))
                             .inner_margin(egui::Margin::same(8))
                             .show(ui, |ui| {
@@ -853,11 +853,11 @@ pub fn show_workflows(
                 .fixed_pos(pos2(canvas_rect.max.x - 166.0, bottom_y))
                 .show(ctx, |ui| {
                     let (sr, sresp) = ui.allocate_exact_size(vec2(148.0, 32.0), Sense::click());
-                    ui.painter().rect_filled(sr, CornerRadius::same(16), with_alpha(BG_CARD, 240));
-                    ui.painter().rect_stroke(sr, CornerRadius::same(16), Stroke::new(1.0, BORDER_SUBTLE), StrokeKind::Inside);
-                    ui.painter().circle_filled(pos2(sr.min.x + 16.0, sr.center().y), 3.5, ACCENT_BLUE);
-                    ui.painter().text(pos2(sr.min.x + 28.0, sr.center().y), Align2::LEFT_CENTER, &active_name, regular_font(12.0), TEXT_PRIMARY);
-                    paint_chevron_up(ui.painter(), pos2(sr.max.x - 16.0, sr.center().y), 10.0, TEXT_MUTED);
+                    ui.painter().rect_filled(sr, CornerRadius::same(16), with_alpha(BG_CARD(), 240));
+                    ui.painter().rect_stroke(sr, CornerRadius::same(16), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+                    ui.painter().circle_filled(pos2(sr.min.x + 16.0, sr.center().y), 3.5, ACCENT_BLUE());
+                    ui.painter().text(pos2(sr.min.x + 28.0, sr.center().y), Align2::LEFT_CENTER, &active_name, regular_font(12.0), TEXT_PRIMARY());
+                    paint_chevron_up(ui.painter(), pos2(sr.max.x - 16.0, sr.center().y), 10.0, TEXT_MUTED());
                     if sresp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
@@ -868,16 +868,16 @@ pub fn show_workflows(
 
             if state.show_minimap {
                 let mm = Rect::from_min_size(pos2(canvas_rect.max.x - 172.0, bottom_y - 110.0), vec2(156.0, 96.0));
-                painter.rect_filled(mm, CornerRadius::same(10), with_alpha(BG_CARD, 225));
-                painter.rect_stroke(mm, CornerRadius::same(10), Stroke::new(1.0, BORDER_SUBTLE), StrokeKind::Inside);
+                painter.rect_filled(mm, CornerRadius::same(10), with_alpha(BG_CARD(), 225));
+                painter.rect_stroke(mm, CornerRadius::same(10), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
                 for n in &workflows[state.active_index].nodes {
                     let nx = mm.min.x + 12.0 + (n.x / 1200.0).clamp(0.0, 1.0) * (mm.width() - 36.0);
                     let ny = mm.min.y + 12.0 + (n.y / 600.0).clamp(0.0, 1.0) * (mm.height() - 28.0);
                     let col = match n.kind {
-                        WorkflowNodeKind::Trigger => ACCENT_AMBER,
-                        WorkflowNodeKind::Agent => ACCENT_BLUE,
-                        WorkflowNodeKind::Output => ACCENT_GREEN,
-                        WorkflowNodeKind::Condition => PORT_TEAL,
+                        WorkflowNodeKind::Trigger => ACCENT_AMBER(),
+                        WorkflowNodeKind::Agent => ACCENT_BLUE(),
+                        WorkflowNodeKind::Output => ACCENT_GREEN(),
+                        WorkflowNodeKind::Condition => PORT_TEAL(),
                     };
                     painter.rect_filled(Rect::from_min_size(pos2(nx, ny), vec2(22.0, 12.0)), CornerRadius::same(3), with_alpha(col, 180));
                 }
@@ -889,18 +889,18 @@ pub fn show_workflows(
 
 fn pill_chip(ui: &mut egui::Ui, label: &str) {
     egui::Frame::NONE
-        .fill(BG_INPUT)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(BG_INPUT())
+        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::symmetric(6, 3))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(label).font(regular_font(11.0)).color(TEXT_PRIMARY));
+            ui.label(egui::RichText::new(label).font(regular_font(11.0)).color(TEXT_PRIMARY()));
         });
 }
 
 fn node_run_button(ui: &mut egui::Ui, label: &str, primary: bool) -> bool {
-    let fill = if primary { ACCENT_WHITE_BTN } else { BG_ELEVATED };
-    let fg = if primary { ACCENT_WHITE_BTN_TEXT } else { TEXT_MUTED };
+    let fill = if primary { ACCENT_WHITE_BTN() } else { BG_ELEVATED() };
+    let fg = if primary { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() };
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
     ui.painter().rect_filled(r, CornerRadius::same(8), fill);
     ui.painter().text(pos2(r.center().x - 8.0, r.center().y), Align2::CENTER_CENTER, label, bold_font(12.0), fg);

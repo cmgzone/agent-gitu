@@ -227,6 +227,35 @@ pub enum AppEvent {
         error: Option<String>,
     },
 
+    // Voice Mode & Setup Wizard
+    VoiceConfigLoaded(Result<crate::models::VoiceConfigResponse, String>),
+    VoiceConfigSaved(Result<crate::models::VoiceConfigResponse, String>),
+    VoiceCallStarted(Result<crate::models::VoiceCallStartResponse, String>),
+    VoiceTurnReplied {
+        call_id: String,
+        result: Result<crate::models::VoiceTurnReply, String>,
+    },
+    VoiceUpdatesLoaded {
+        call_id: String,
+        result: Result<crate::models::VoiceUpdatesResponse, String>,
+    },
+    VoiceDictationResult(Result<Option<String>, String>),
+    VoiceListenResult {
+        call_id: String,
+        result: Result<Option<String>, String>,
+    },
+    VoiceCallEnded {
+        call_id: String,
+    },
+    SetupWizardCompleted {
+        mode: String,
+        created_count: usize,
+        error: Option<String>,
+    },
+
+    // Open an external URL in the browser.
+    OpenExternalUrl(String),
+
     // Tray actions
     TrayOpen,
     TrayWorkflows,

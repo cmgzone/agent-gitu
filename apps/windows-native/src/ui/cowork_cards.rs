@@ -57,14 +57,14 @@ pub fn show_cowork_request_card(
 ) -> CardAction {
     let mut action = CardAction::default();
     let agent_name = teammate.map(|a| a.name.as_str()).filter(|s| !s.is_empty()).unwrap_or("Teammate");
-    let agent_accent = ACCENT_BLUE;
+    let agent_accent = ACCENT_BLUE();
 
     ui.horizontal_top(|ui| {
         let inner_w = (card_w - 28.0).clamp(260.0, 560.0);
 
         egui::Frame::NONE
-            .fill(BG_CARD)
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+            .fill(BG_CARD())
+            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
@@ -107,11 +107,11 @@ pub fn show_cowork_request_card(
 
 fn card_header(ui: &mut egui::Ui, label: &str, badge: &str, badge_color: Color32) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(label).font(bold_font(11.0)).color(TEXT_MUTED));
+        ui.label(egui::RichText::new(label).font(bold_font(11.0)).color(TEXT_MUTED()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             egui::Frame::NONE
                 .fill(with_alpha(badge_color, 26))
-                .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(egui::Margin::symmetric(7, 2))
                 .show(ui, |ui| {
@@ -149,11 +149,11 @@ fn render_app_connection_card(
     let auth_link = pending_auth_links.get(&req.id);
 
     let badge = if is_connected {
-        ("Connected", ACCENT_GREEN)
+        ("Connected", ACCENT_GREEN())
     } else if is_dismissed {
-        ("Skipped", TEXT_MUTED)
+        ("Skipped", TEXT_MUTED())
     } else {
-        ("Action needed", ACCENT_BLUE)
+        ("Action needed", ACCENT_BLUE())
     };
     card_header(ui, &format!("{agent_name} · Suggested app"), badge.0, badge.1);
 
@@ -164,8 +164,8 @@ fn render_app_connection_card(
     } else {
         app.service.as_str()
     };
-    ui.label(egui::RichText::new(format!("Connect {app_name}")).font(bold_font(14.5)).color(TEXT_PRIMARY));
-    ui.label(egui::RichText::new(format!("For {agent_name} only")).font(regular_font(11.0)).color(TEXT_FAINT));
+    ui.label(egui::RichText::new(format!("Connect {app_name}")).font(bold_font(14.5)).color(TEXT_PRIMARY()));
+    ui.label(egui::RichText::new(format!("For {agent_name} only")).font(regular_font(11.0)).color(TEXT_FAINT()));
 
     let reason = if !app.reason.trim().is_empty() {
         app.reason.as_str()
@@ -174,7 +174,7 @@ fn render_app_connection_card(
     };
     if !reason.trim().is_empty() {
         ui.add_space(6.0);
-        ui.label(egui::RichText::new(reason).font(regular_font(12.5)).color(TEXT_SECONDARY));
+        ui.label(egui::RichText::new(reason).font(regular_font(12.5)).color(TEXT_SECONDARY()));
     }
 
     ui.add_space(10.0);
@@ -186,8 +186,8 @@ fn render_app_connection_card(
         if let Some(link) = auth_link {
             if ui
                 .add(
-                    egui::Button::new(egui::RichText::new("Continue sign-in").font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT))
-                        .fill(ACCENT_WHITE_BTN)
+                    egui::Button::new(egui::RichText::new("Continue sign-in").font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                        .fill(ACCENT_WHITE_BTN())
                         .corner_radius(CornerRadius::same(16))
                         .min_size(vec2(118.0, 30.0)),
                 )
@@ -199,8 +199,8 @@ fn render_app_connection_card(
             let lbl = avail.label.as_deref().or(avail.alias.as_deref()).unwrap_or("existing account");
             if ui
                 .add(
-                    egui::Button::new(egui::RichText::new(format!("Assign {lbl}")).font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT))
-                        .fill(ACCENT_WHITE_BTN)
+                    egui::Button::new(egui::RichText::new(format!("Assign {lbl}")).font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                        .fill(ACCENT_WHITE_BTN())
                         .corner_radius(CornerRadius::same(16))
                         .min_size(vec2(110.0, 30.0)),
                 )
@@ -209,15 +209,15 @@ fn render_app_connection_card(
                 action.assign_existing_app = Some((req.agent_id.clone(), avail.id.clone(), req.id.clone()));
             }
             if ui
-                .add(egui::Button::new("New account").fill(BG_ELEVATED).corner_radius(CornerRadius::same(16)).min_size(vec2(92.0, 30.0)))
+                .add(egui::Button::new("New account").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(16)).min_size(vec2(92.0, 30.0)))
                 .clicked()
             {
                 action.connect_app = Some((req.agent_id.clone(), app.service.clone(), req.id.clone()));
             }
         } else if ui
             .add(
-                egui::Button::new(egui::RichText::new(format!("Connect {app_name}")).font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT))
-                    .fill(ACCENT_WHITE_BTN)
+                egui::Button::new(egui::RichText::new(format!("Connect {app_name}")).font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                    .fill(ACCENT_WHITE_BTN())
                     .corner_radius(CornerRadius::same(16))
                     .min_size(vec2(124.0, 30.0)),
             )
@@ -227,13 +227,13 @@ fn render_app_connection_card(
         }
 
         if ui
-            .add(egui::Button::new("Use existing").fill(BG_ELEVATED).corner_radius(CornerRadius::same(16)).min_size(vec2(88.0, 30.0)))
+            .add(egui::Button::new("Use existing").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(16)).min_size(vec2(88.0, 30.0)))
             .clicked()
         {
             action.open_manage_apps = Some(req.agent_id.clone());
         }
         if ui
-            .add(egui::Button::new(egui::RichText::new("Skip").color(TEXT_MUTED)).fill(Color32::TRANSPARENT).corner_radius(CornerRadius::same(16)).min_size(vec2(54.0, 30.0)))
+            .add(egui::Button::new(egui::RichText::new("Skip").color(TEXT_MUTED())).fill(Color32::TRANSPARENT).corner_radius(CornerRadius::same(16)).min_size(vec2(54.0, 30.0)))
             .clicked()
         {
             action.resolve_request = Some((req.id.clone(), "dismiss".into(), None, None, false, None, None));
@@ -255,7 +255,7 @@ fn render_browser_auth_card(
         ui,
         &format!("{agent_name} · Secure website sign-in"),
         if settled { req.status.as_str() } else { "Secure" },
-        if settled { ACCENT_GREEN } else { ACCENT_PURPLE },
+        if settled { ACCENT_GREEN() } else { ACCENT_PURPLE() },
     );
 
     let title_prefix = match spec.as_ref().map(|s| s.mode.as_str()) {
@@ -264,15 +264,15 @@ fn render_browser_auth_card(
         _ => "Sign in",
     };
     let origin = spec.as_ref().map(|s| s.origin.as_str()).unwrap_or("Website");
-    ui.label(egui::RichText::new(format!("{title_prefix} · {origin}")).font(bold_font(13.5)).color(TEXT_PRIMARY));
+    ui.label(egui::RichText::new(format!("{title_prefix} · {origin}")).font(bold_font(13.5)).color(TEXT_PRIMARY()));
     if !req.detail.trim().is_empty() {
-        ui.label(egui::RichText::new(&req.detail).font(regular_font(12.0)).color(TEXT_SECONDARY));
+        ui.label(egui::RichText::new(&req.detail).font(regular_font(12.0)).color(TEXT_SECONDARY()));
     }
 
     if settled {
         if let Some(resp) = &req.response {
             ui.add_space(6.0);
-            ui.label(egui::RichText::new(resp).font(regular_font(12.0)).color(ACCENT_GREEN));
+            ui.label(egui::RichText::new(resp).font(regular_font(12.0)).color(ACCENT_GREEN()));
         }
         return;
     }
@@ -284,7 +284,7 @@ fn render_browser_auth_card(
             let is_secret = f.r#type.eq_ignore_ascii_case("password");
             let reveal = *cards.reveal_secret.get(&fkey).unwrap_or(&false);
             let lbl = if f.required { f.label.clone() } else { format!("{} (optional)", f.label) };
-            ui.label(egui::RichText::new(lbl).font(regular_font(11.0)).color(TEXT_MUTED));
+            ui.label(egui::RichText::new(lbl).font(regular_font(11.0)).color(TEXT_MUTED()));
             ui.horizontal(|ui| {
                 let entry = cards.field_values.entry(fkey.clone()).or_default();
                 ui.add(TextEdit::singleline(entry).password(is_secret && !reveal).desired_width((ui.available_width() - 62.0).max(140.0)));
@@ -309,7 +309,7 @@ fn render_browser_auth_card(
             });
         }
         ui.add_space(6.0);
-        ui.label(egui::RichText::new("Credentials go directly to your agent's private browser, never chat.").font(regular_font(10.5)).color(TEXT_FAINT));
+        ui.label(egui::RichText::new("Credentials go directly to your agent's private browser, never chat.").font(regular_font(10.5)).color(TEXT_FAINT()));
         ui.add_space(8.0);
 
         let fields_ok = card.fields.iter().filter(|f| f.required).all(|f| {
@@ -322,8 +322,8 @@ fn render_browser_auth_card(
             if ui
                 .add_enabled(
                     fields_ok && terms_ok,
-                    egui::Button::new(egui::RichText::new(format!("{title_prefix} & continue")).font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT))
-                        .fill(ACCENT_WHITE_BTN)
+                    egui::Button::new(egui::RichText::new(format!("{title_prefix} & continue")).font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                        .fill(ACCENT_WHITE_BTN())
                         .corner_radius(CornerRadius::same(16)),
                 )
                 .clicked()
@@ -362,19 +362,19 @@ fn render_credential_card(
         ui,
         &format!("{agent_name} · Secure credential request"),
         if settled { req.status.as_str() } else { "Required" },
-        if settled { ACCENT_GREEN } else { ACCENT_PURPLE },
+        if settled { ACCENT_GREEN() } else { ACCENT_PURPLE() },
     );
 
     let default_label = cred.as_ref().and_then(|c| c.label.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| req.title.clone());
-    ui.label(egui::RichText::new(&default_label).font(bold_font(13.5)).color(TEXT_PRIMARY));
+    ui.label(egui::RichText::new(&default_label).font(bold_font(13.5)).color(TEXT_PRIMARY()));
     if !req.detail.trim().is_empty() {
-        ui.label(egui::RichText::new(&req.detail).font(regular_font(12.0)).color(TEXT_SECONDARY));
+        ui.label(egui::RichText::new(&req.detail).font(regular_font(12.0)).color(TEXT_SECONDARY()));
     }
 
     if settled {
         if let Some(resp) = &req.response {
             ui.add_space(6.0);
-            ui.label(egui::RichText::new(resp).font(regular_font(12.0)).color(ACCENT_GREEN));
+            ui.label(egui::RichText::new(resp).font(regular_font(12.0)).color(ACCENT_GREEN()));
         }
         return;
     }
@@ -391,11 +391,11 @@ fn render_credential_card(
 
     ui.add_space(8.0);
     if is_ssh {
-        ui.label(egui::RichText::new("SSH address (ssh://user@host:22)").font(regular_font(11.0)).color(TEXT_MUTED));
+        ui.label(egui::RichText::new("SSH address (ssh://user@host:22)").font(regular_font(11.0)).color(TEXT_MUTED()));
         ui.add(TextEdit::singleline(cards.field_values.entry(url_key.clone()).or_default()).desired_width(f32::INFINITY));
         ui.add_space(4.0);
         let reveal = *cards.reveal_secret.get(&tok_key).unwrap_or(&false);
-        ui.label(egui::RichText::new("SSH password").font(regular_font(11.0)).color(TEXT_MUTED));
+        ui.label(egui::RichText::new("SSH password").font(regular_font(11.0)).color(TEXT_MUTED()));
         ui.horizontal(|ui| {
             ui.add(TextEdit::singleline(cards.field_values.entry(tok_key.clone()).or_default()).password(!reveal).desired_width((ui.available_width() - 62.0).max(140.0)));
             if ui.button(if reveal { "Hide" } else { "Show" }).clicked() {
@@ -411,7 +411,7 @@ fn render_credential_card(
         if let Some((probed_addr, res)) = ssh_fingerprints.get(&req.id) {
             match res {
                 Ok(fp) if probed_addr == cur_url.trim() => {
-                    ui.label(egui::RichText::new(format!("Fingerprint: {fp}")).font(mono_font(10.5)).color(ACCENT_GREEN));
+                    ui.label(egui::RichText::new(format!("Fingerprint: {fp}")).font(mono_font(10.5)).color(ACCENT_GREEN()));
                     let mut chk = *cards.ssh_confirmed.get(&req.id).unwrap_or(&false);
                     if ui.checkbox(&mut chk, "Fingerprint matches my server key").changed() {
                         cards.ssh_confirmed.insert(req.id.clone(), chk);
@@ -421,7 +421,7 @@ fn render_credential_card(
                     }
                 }
                 Err(e) => {
-                    ui.label(egui::RichText::new(e).font(regular_font(11.0)).color(ACCENT_RED));
+                    ui.label(egui::RichText::new(e).font(regular_font(11.0)).color(ACCENT_RED()));
                 }
                 _ => {}
             }
@@ -432,7 +432,7 @@ fn render_credential_card(
             if ui
                 .add_enabled(
                     !pw.is_empty() && !fp_ok.is_empty(),
-                    egui::Button::new(egui::RichText::new("Test & continue").color(ACCENT_WHITE_BTN_TEXT)).fill(ACCENT_WHITE_BTN).corner_radius(CornerRadius::same(16)),
+                    egui::Button::new(egui::RichText::new("Test & continue").color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN()).corner_radius(CornerRadius::same(16)),
                 )
                 .clicked()
             {
@@ -453,7 +453,7 @@ fn render_credential_card(
             let fkey = format!("{}:{}", req.id, f.id);
             let is_secret = f.secret || f.input_type.as_deref() == Some("password");
             let reveal = *cards.reveal_secret.get(&fkey).unwrap_or(&false);
-            ui.label(egui::RichText::new(if f.required { f.label.clone() } else { format!("{} (optional)", f.label) }).font(regular_font(11.0)).color(TEXT_MUTED));
+            ui.label(egui::RichText::new(if f.required { f.label.clone() } else { format!("{} (optional)", f.label) }).font(regular_font(11.0)).color(TEXT_MUTED()));
             ui.horizontal(|ui| {
                 ui.add(TextEdit::singleline(cards.field_values.entry(fkey.clone()).or_default()).password(is_secret && !reveal).desired_width((ui.available_width() - 62.0).max(140.0)));
                 if is_secret && ui.button(if reveal { "Hide" } else { "Show" }).clicked() {
@@ -464,12 +464,12 @@ fn render_credential_card(
         }
     } else {
         if setup_json.is_none() {
-            ui.label(egui::RichText::new("API address").font(regular_font(11.0)).color(TEXT_MUTED));
+            ui.label(egui::RichText::new("API address").font(regular_font(11.0)).color(TEXT_MUTED()));
             ui.add(TextEdit::singleline(cards.field_values.entry(url_key.clone()).or_default()).desired_width(f32::INFINITY));
             ui.add_space(4.0);
         }
         let reveal = *cards.reveal_secret.get(&tok_key).unwrap_or(&false);
-        ui.label(egui::RichText::new("API key or access token").font(regular_font(11.0)).color(TEXT_MUTED));
+        ui.label(egui::RichText::new("API key or access token").font(regular_font(11.0)).color(TEXT_MUTED()));
         ui.horizontal(|ui| {
             ui.add(TextEdit::singleline(cards.field_values.entry(tok_key.clone()).or_default()).password(!reveal).hint_text("Paste your key here").desired_width((ui.available_width() - 62.0).max(140.0)));
             if ui.button(if reveal { "Hide" } else { "Show" }).clicked() {
@@ -479,7 +479,7 @@ fn render_credential_card(
     }
 
     ui.add_space(6.0);
-    ui.label(egui::RichText::new("Saved securely on server. Never enters chat history.").font(regular_font(10.5)).color(TEXT_FAINT));
+    ui.label(egui::RichText::new("Saved securely on server. Never enters chat history.").font(regular_font(10.5)).color(TEXT_FAINT()));
     ui.add_space(8.0);
     let can_submit = if !structured_fields.is_empty() {
         structured_fields.iter().filter(|f| f.required).all(|f| cards.field_values.get(&format!("{}:{}", req.id, f.id)).is_some_and(|v| !v.trim().is_empty()))
@@ -490,7 +490,7 @@ fn render_credential_card(
         if ui
             .add_enabled(
                 can_submit,
-                egui::Button::new(egui::RichText::new("Connect & continue").font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT)).fill(ACCENT_WHITE_BTN).corner_radius(CornerRadius::same(16)),
+                egui::Button::new(egui::RichText::new("Connect & continue").font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN()).corner_radius(CornerRadius::same(16)),
             )
             .clicked()
         {
@@ -531,9 +531,9 @@ fn render_app_approval_card(
         ui,
         &format!("{agent_name} · App approval · {}", app_act.service),
         if settled { req.status.as_str() } else { "Review required" },
-        if settled { ACCENT_GREEN } else { ACCENT_AMBER },
+        if settled { ACCENT_GREEN() } else { ACCENT_AMBER() },
     );
-    ui.label(egui::RichText::new(if req.title.is_empty() { &app_act.tool } else { &req.title }).font(bold_font(13.5)).color(TEXT_PRIMARY));
+    ui.label(egui::RichText::new(if req.title.is_empty() { &app_act.tool } else { &req.title }).font(bold_font(13.5)).color(TEXT_PRIMARY()));
     ui.add_space(6.0);
 
     for (k, v) in &app_act.args {
@@ -545,10 +545,10 @@ fn render_app_approval_card(
         if !cards.edited_args.contains_key(&akey) {
             cards.edited_args.insert(akey.clone(), init_text);
         }
-        ui.label(egui::RichText::new(k).font(regular_font(10.5)).color(TEXT_FAINT));
+        ui.label(egui::RichText::new(k).font(regular_font(10.5)).color(TEXT_FAINT()));
         if settled {
             let txt = cards.edited_args.get(&akey).map(String::as_str).unwrap_or("");
-            ui.label(egui::RichText::new(txt).font(regular_font(12.0)).color(TEXT_SECONDARY));
+            ui.label(egui::RichText::new(txt).font(regular_font(12.0)).color(TEXT_SECONDARY()));
         } else {
             let multiline = matches!(k.as_str(), "body" | "text" | "message_body");
             let entry = cards.edited_args.entry(akey).or_default();
@@ -584,7 +584,7 @@ fn render_app_approval_card(
         if ui
             .add(
                 egui::Button::new(egui::RichText::new(if is_mail { "Approve send" } else { "Accept" }).font(bold_font(12.0)).color(Color32::from_rgb(0x0A, 0x1A, 0x10)))
-                    .fill(ACCENT_GREEN)
+                    .fill(ACCENT_GREEN())
                     .corner_radius(CornerRadius::same(16)),
             )
             .clicked()
@@ -623,24 +623,24 @@ fn render_standard_request_card(
     let (badge, badge_col) = if is_chief {
         ("Handled by Chief", agent_accent)
     } else if settled {
-        (req.status.as_str(), ACCENT_GREEN)
+        (req.status.as_str(), ACCENT_GREEN())
     } else if matches!(req.kind.as_str(), "permission" | "approval" | "plan_review") {
-        ("Needs approval", ACCENT_AMBER)
+        ("Needs approval", ACCENT_AMBER())
     } else {
         ("Waiting", agent_accent)
     };
     card_header(ui, label, badge, badge_col);
 
-    ui.label(egui::RichText::new(&req.title).font(bold_font(13.5)).color(TEXT_PRIMARY));
+    ui.label(egui::RichText::new(&req.title).font(bold_font(13.5)).color(TEXT_PRIMARY()));
     if !req.detail.trim().is_empty() {
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(&req.detail).font(regular_font(12.0)).color(TEXT_SECONDARY));
+        ui.label(egui::RichText::new(&req.detail).font(regular_font(12.0)).color(TEXT_SECONDARY()));
     }
 
     if let Some(lm) = &req.local_access {
         ui.add_space(6.0);
         if let Some(dev) = &lm.device_name {
-            ui.label(egui::RichText::new(format!("PC: {dev}")).font(mono_font(11.0)).color(ACCENT_BLUE));
+            ui.label(egui::RichText::new(format!("PC: {dev}")).font(mono_font(11.0)).color(ACCENT_BLUE()));
         }
         if !settled && lm.needs_pairing && ui.button("Open Local PC Link setup").clicked() {
             action.open_local_link_settings = true;
@@ -650,16 +650,16 @@ fn render_standard_request_card(
     if let Some(perm) = req.permission.as_deref().filter(|s| !s.trim().is_empty()) {
         let show = *cards.show_technical.get(&req.id).unwrap_or(&false);
         ui.add_space(4.0);
-        if ui.add(egui::Button::new(egui::RichText::new(if show { "Hide technical details" } else { "Technical details" }).font(regular_font(11.0)).color(TEXT_FAINT)).frame(false)).clicked() {
+        if ui.add(egui::Button::new(egui::RichText::new(if show { "Hide technical details" } else { "Technical details" }).font(regular_font(11.0)).color(TEXT_FAINT())).frame(false)).clicked() {
             cards.show_technical.insert(req.id.clone(), !show);
         }
         if show {
             egui::Frame::NONE
-                .fill(BG_INPUT)
+                .fill(BG_INPUT())
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new(perm).font(mono_font(10.5)).color(TEXT_MUTED));
+                    ui.label(egui::RichText::new(perm).font(mono_font(10.5)).color(TEXT_MUTED()));
                 });
         }
     }
@@ -668,13 +668,13 @@ fn render_standard_request_card(
         if let Some(resp) = req.response.as_deref().filter(|s| !s.trim().is_empty()) {
             ui.add_space(8.0);
             egui::Frame::NONE
-                .fill(BG_INPUT)
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                .fill(BG_INPUT())
+                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new(if is_chief { "Chief of Staff answered" } else { "Your answer" }).font(bold_font(10.5)).color(TEXT_FAINT));
-                    ui.label(egui::RichText::new(resp).font(regular_font(12.0)).color(TEXT_PRIMARY));
+                    ui.label(egui::RichText::new(if is_chief { "Chief of Staff answered" } else { "Your answer" }).font(bold_font(10.5)).color(TEXT_FAINT()));
+                    ui.label(egui::RichText::new(resp).font(regular_font(12.0)).color(TEXT_PRIMARY()));
                 });
         }
         return;
@@ -684,20 +684,20 @@ fn render_standard_request_card(
     match req.kind.as_str() {
         "permission" => {
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(egui::RichText::new("Allow").font(bold_font(12.0)).color(Color32::from_rgb(0x0A, 0x1A, 0x10))).fill(ACCENT_GREEN).corner_radius(CornerRadius::same(16)).min_size(vec2(82.0, 30.0))).clicked() {
+                if ui.add(egui::Button::new(egui::RichText::new("Allow").font(bold_font(12.0)).color(Color32::from_rgb(0x0A, 0x1A, 0x10))).fill(ACCENT_GREEN()).corner_radius(CornerRadius::same(16)).min_size(vec2(82.0, 30.0))).clicked() {
                     action.resolve_request = Some((req.id.clone(), "approve".into(), None, None, false, None, None));
                 }
-                if ui.add(egui::Button::new(egui::RichText::new("Deny").color(ACCENT_RED)).fill(BG_ELEVATED).corner_radius(CornerRadius::same(16)).min_size(vec2(72.0, 30.0))).clicked() {
+                if ui.add(egui::Button::new(egui::RichText::new("Deny").color(ACCENT_RED())).fill(BG_ELEVATED()).corner_radius(CornerRadius::same(16)).min_size(vec2(72.0, 30.0))).clicked() {
                     action.resolve_request = Some((req.id.clone(), "deny".into(), None, None, false, None, None));
                 }
             });
         }
         "recommendation" => {
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(egui::RichText::new("Accept").font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT)).fill(ACCENT_WHITE_BTN).corner_radius(CornerRadius::same(16)).min_size(vec2(84.0, 30.0))).clicked() {
+                if ui.add(egui::Button::new(egui::RichText::new("Accept").font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN()).corner_radius(CornerRadius::same(16)).min_size(vec2(84.0, 30.0))).clicked() {
                     action.resolve_request = Some((req.id.clone(), "accept".into(), None, None, false, None, None));
                 }
-                if ui.add(egui::Button::new(egui::RichText::new("Dismiss").color(TEXT_MUTED)).fill(BG_ELEVATED).corner_radius(CornerRadius::same(16)).min_size(vec2(76.0, 30.0))).clicked() {
+                if ui.add(egui::Button::new(egui::RichText::new("Dismiss").color(TEXT_MUTED())).fill(BG_ELEVATED()).corner_radius(CornerRadius::same(16)).min_size(vec2(76.0, 30.0))).clicked() {
                     action.resolve_request = Some((req.id.clone(), "dismiss".into(), None, None, false, None, None));
                 }
             });
@@ -720,10 +720,10 @@ fn render_standard_request_card(
                                 egui::Button::new(
                                     egui::RichText::new(label_txt)
                                         .font(if is_sel { bold_font(12.0) } else { regular_font(12.0) })
-                                        .color(if is_sel { ACCENT_WHITE_BTN_TEXT } else { TEXT_PRIMARY }),
+                                        .color(if is_sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() }),
                                 )
-                                .fill(if is_sel { ACCENT_WHITE_BTN } else if is_rec { with_alpha(agent_accent, 34) } else { BG_ELEVATED })
-                                .stroke(Stroke::new(1.0, if is_sel { ACCENT_WHITE_BTN } else if is_rec { agent_accent } else { BORDER_SUBTLE }))
+                                .fill(if is_sel { ACCENT_WHITE_BTN() } else if is_rec { with_alpha(agent_accent, 34) } else { BG_ELEVATED() })
+                                .stroke(Stroke::new(1.0, if is_sel { ACCENT_WHITE_BTN() } else if is_rec { agent_accent } else { BORDER_SUBTLE() }))
                                 .corner_radius(CornerRadius::same(10)),
                             )
                             .clicked()
@@ -780,8 +780,8 @@ fn render_standard_request_card(
                 if ui
                     .add_enabled(
                         !combined.is_empty(),
-                        egui::Button::new(egui::RichText::new("Send answer").font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT))
-                            .fill(if !combined.is_empty() { ACCENT_WHITE_BTN } else { Color32::from_rgb(0x45, 0x45, 0x4E) })
+                        egui::Button::new(egui::RichText::new("Send answer").font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                            .fill(if !combined.is_empty() { ACCENT_WHITE_BTN() } else { Color32::from_rgb(0x45, 0x45, 0x4E) })
                             .corner_radius(CornerRadius::same(16)),
                     )
                     .clicked()
@@ -791,7 +791,7 @@ fn render_standard_request_card(
                     action.resolve_request = Some((req.id.clone(), "answer".into(), Some(combined), None, rem, pat, sc));
                 }
                 if ui
-                    .add(egui::Button::new(egui::RichText::new("Skip").color(TEXT_MUTED)).fill(Color32::TRANSPARENT).corner_radius(CornerRadius::same(16)))
+                    .add(egui::Button::new(egui::RichText::new("Skip").color(TEXT_MUTED())).fill(Color32::TRANSPARENT).corner_radius(CornerRadius::same(16)))
                     .clicked()
                 {
                     action.resolve_request = Some((req.id.clone(), "skip".into(), None, None, false, None, None));

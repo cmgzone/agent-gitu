@@ -321,10 +321,10 @@ pub fn show_computer_panel(
     }
 
     let full = ui.max_rect();
-    ui.painter().rect_filled(full, CornerRadius::ZERO, BG_SIDEBAR);
+    ui.painter().rect_filled(full, CornerRadius::ZERO, BG_SIDEBAR());
     ui.painter().line_segment(
         [pos2(full.min.x + 0.5, full.min.y), pos2(full.min.x + 0.5, full.max.y)],
-        Stroke::new(1.0, BORDER_HAIRLINE),
+        Stroke::new(1.0, BORDER_HAIRLINE()),
     );
 
     let content_rect = Rect::from_min_max(pos2(full.min.x + 14.0, full.min.y + 12.0), pos2(full.max.x - 14.0, full.max.y - 12.0));
@@ -333,35 +333,35 @@ pub fn show_computer_panel(
             // Header row
             ui.horizontal(|ui| {
                 let (dot_col, state_label) = if handoff.is_some() {
-                    (ACCENT_AMBER, "Your turn")
+                    (ACCENT_AMBER(), "Your turn")
                 } else if is_running {
-                    (ACCENT_GREEN, "Live")
+                    (ACCENT_GREEN(), "Live")
                 } else if is_starting {
-                    (ACCENT_BLUE, "Starting")
+                    (ACCENT_BLUE(), "Starting")
                 } else {
-                    (TEXT_MUTED, "Standby")
+                    (TEXT_MUTED(), "Standby")
                 };
 
                 let (ir, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-                paint_monitor(ui.painter(), ir.center(), 14.0, TEXT_SECONDARY);
+                paint_monitor(ui.painter(), ir.center(), 14.0, TEXT_SECONDARY());
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(format!("{agent_name} · Computer")).font(bold_font(13.0)).color(TEXT_PRIMARY));
+                        ui.label(egui::RichText::new(format!("{agent_name} · Computer")).font(bold_font(13.0)).color(TEXT_PRIMARY()));
                         paint_status_pill(ui, state_label, dot_col);
                     });
                     let mode_txt = if use_host { "My Laptop" } else { "Private Desktop" };
-                    ui.label(egui::RichText::new(mode_txt).font(regular_font(10.5)).color(TEXT_FAINT));
+                    ui.label(egui::RichText::new(mode_txt).font(regular_font(10.5)).color(TEXT_FAINT()));
                 });
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (xr, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::empty());
                     let xresp = ui.interact(xr, egui::Id::new("comp_close_btn"), Sense::click());
                     if xresp.hovered() {
-                        ui.painter().rect_filled(xr, CornerRadius::same(6), BG_HOVER);
+                        ui.painter().rect_filled(xr, CornerRadius::same(6), BG_HOVER());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    paint_close(ui.painter(), xr.center(), 9.5, if xresp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED });
+                    paint_close(ui.painter(), xr.center(), 9.5, if xresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
                     if xresp.on_hover_text("Close computer panel").clicked() {
                         action.close = true;
                     }
@@ -369,9 +369,9 @@ pub fn show_computer_panel(
                     let exp_lbl = if state.expanded { "Dock" } else { "Expand" };
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new(exp_lbl).font(medium_font(10.5)).color(TEXT_SECONDARY))
-                                .fill(BG_ELEVATED)
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                            egui::Button::new(egui::RichText::new(exp_lbl).font(medium_font(10.5)).color(TEXT_SECONDARY()))
+                                .fill(BG_ELEVATED())
+                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                 .corner_radius(CornerRadius::same(7)),
                         )
                         .clicked()
@@ -386,22 +386,22 @@ pub fn show_computer_panel(
             // Optional amber handoff banner
             if let Some(ho) = handoff {
                 egui::Frame::NONE
-                    .fill(with_alpha(ACCENT_AMBER, 20))
-                    .stroke(Stroke::new(1.0, with_alpha(ACCENT_AMBER, 85)))
+                    .fill(with_alpha(ACCENT_AMBER(), 20))
+                    .stroke(Stroke::new(1.0, with_alpha(ACCENT_AMBER(), 85)))
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(egui::Margin::symmetric(10, 8))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                ui.label(egui::RichText::new("Control requested").font(bold_font(11.5)).color(ACCENT_AMBER));
+                                ui.label(egui::RichText::new("Control requested").font(bold_font(11.5)).color(ACCENT_AMBER()));
                                 let reason = ho.reason.as_deref().filter(|s| !s.is_empty()).unwrap_or("The agent paused for your input on the computer.");
-                                ui.label(egui::RichText::new(reason).font(regular_font(11.0)).color(TEXT_SECONDARY));
+                                ui.label(egui::RichText::new(reason).font(regular_font(11.0)).color(TEXT_SECONDARY()));
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui
                                     .add(
-                                        egui::Button::new(egui::RichText::new("Resume").font(bold_font(11.0)).color(ACCENT_WHITE_BTN_TEXT))
-                                            .fill(ACCENT_AMBER)
+                                        egui::Button::new(egui::RichText::new("Resume").font(bold_font(11.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                                            .fill(ACCENT_AMBER())
                                             .corner_radius(CornerRadius::same(8)),
                                     )
                                     .clicked()
@@ -426,11 +426,11 @@ pub fn show_computer_panel(
             let (vp_rect, _) = ui.allocate_exact_size(vec2(avail_w, viewport_h), Sense::empty());
             ui.painter().rect_filled(vp_rect, CornerRadius::same(10), Color32::from_rgb(0x09, 0x0A, 0x0E));
             let vp_border = if state.screen_focused {
-                BORDER_STRONG
+                BORDER_STRONG()
             } else if user_has_control {
-                with_alpha(ACCENT_AMBER, 100)
+                with_alpha(ACCENT_AMBER(), 100)
             } else {
-                BORDER_SUBTLE
+                BORDER_SUBTLE()
             };
             ui.painter().rect_stroke(vp_rect, CornerRadius::same(10), Stroke::new(1.0, vp_border), StrokeKind::Inside);
 
@@ -611,7 +611,7 @@ pub fn show_computer_panel(
                         let prog = elapsed / 0.35;
                         let r = 4.0 + prog * 18.0;
                         let alpha = ((1.0 - prog) * 190.0) as u8;
-                        let col = if is_right { ACCENT_AMBER } else { ACCENT_BLUE };
+                        let col = if is_right { ACCENT_AMBER() } else { ACCENT_BLUE() };
                         ui.painter().circle_stroke(p, r, Stroke::new(1.8, with_alpha(col, alpha)));
                         ui.painter().circle_filled(p, 2.5, with_alpha(col, alpha));
                         ctx.request_repaint();
@@ -636,7 +636,7 @@ pub fn show_computer_panel(
                 } else {
                     "Computer is on standby"
                 };
-                ui.painter().text(pos2(vp_rect.center().x, vp_rect.center().y + 10.0), Align2::CENTER_CENTER, headline, bold_font(13.0), TEXT_PRIMARY);
+                ui.painter().text(pos2(vp_rect.center().x, vp_rect.center().y + 10.0), Align2::CENTER_CENTER, headline, bold_font(13.0), TEXT_PRIMARY());
                 let sub = status
                     .and_then(|s| s.error.as_deref())
                     .filter(|s| !s.trim().is_empty())
@@ -647,7 +647,7 @@ pub fn show_computer_panel(
                 } else {
                     sub.to_string()
                 };
-                ui.painter().text(pos2(vp_rect.center().x, vp_rect.center().y + 30.0), Align2::CENTER_CENTER, sub_short, regular_font(11.0), TEXT_MUTED);
+                ui.painter().text(pos2(vp_rect.center().x, vp_rect.center().y + 30.0), Align2::CENTER_CENTER, sub_short, regular_font(11.0), TEXT_MUTED());
             }
 
             // Direct keyboard forwarding while the computer screen is focused and no TextEdit is active.
@@ -685,10 +685,10 @@ pub fn show_computer_panel(
                 } else {
                     "Click, double-click, right-click, or scroll".to_string()
                 };
-                ui.label(egui::RichText::new(left_msg).font(regular_font(10.5)).color(TEXT_MUTED));
+                ui.label(egui::RichText::new(left_msg).font(regular_font(10.5)).color(TEXT_MUTED()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(c) = coord_readout {
-                        ui.label(egui::RichText::new(c).font(crate::theme::mono_font(10.0)).color(TEXT_FAINT));
+                        ui.label(egui::RichText::new(c).font(crate::theme::mono_font(10.0)).color(TEXT_FAINT()));
                     }
                 });
             });
@@ -701,7 +701,7 @@ pub fn show_computer_panel(
                         err.clone()
                     };
                     ui.add_space(4.0);
-                    ui.label(egui::RichText::new(short_err).font(regular_font(10.5)).color(ACCENT_AMBER));
+                    ui.label(egui::RichText::new(short_err).font(regular_font(10.5)).color(ACCENT_AMBER()));
                 }
             }
 
@@ -714,8 +714,8 @@ pub fn show_computer_panel(
                     if user_has_control {
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new("Resume Agent").font(medium_font(11.5)).color(ACCENT_WHITE_BTN_TEXT))
-                                    .fill(ACCENT_WHITE_BTN)
+                                egui::Button::new(egui::RichText::new("Resume Agent").font(medium_font(11.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                                    .fill(ACCENT_WHITE_BTN())
                                     .corner_radius(CornerRadius::same(8))
                                     .min_size(vec2(98.0, 28.0)),
                             )
@@ -726,8 +726,8 @@ pub fn show_computer_panel(
                         }
                     } else if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("Take Control").font(medium_font(11.5)).color(ACCENT_WHITE_BTN_TEXT))
-                                .fill(ACCENT_WHITE_BTN)
+                            egui::Button::new(egui::RichText::new("Take Control").font(medium_font(11.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                                .fill(ACCENT_WHITE_BTN())
                                 .corner_radius(CornerRadius::same(8))
                                 .min_size(vec2(94.0, 28.0)),
                         )
@@ -740,9 +740,9 @@ pub fn show_computer_panel(
                     // Refresh button
                     let (rr, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::empty());
                     let rresp = ui.interact(rr, egui::Id::new("comp_refresh_btn"), Sense::click()).on_hover_text("Refresh screen");
-                    ui.painter().rect_filled(rr, CornerRadius::same(8), if rresp.hovered() { BG_HOVER } else { BG_ELEVATED });
-                    ui.painter().rect_stroke(rr, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE), StrokeKind::Inside);
-                    paint_refresh(ui.painter(), rr.center(), 13.0, if rresp.hovered() { TEXT_PRIMARY } else { TEXT_SECONDARY });
+                    ui.painter().rect_filled(rr, CornerRadius::same(8), if rresp.hovered() { BG_HOVER() } else { BG_ELEVATED() });
+                    ui.painter().rect_stroke(rr, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+                    paint_refresh(ui.painter(), rr.center(), 13.0, if rresp.hovered() { TEXT_PRIMARY() } else { TEXT_SECONDARY() });
                     if rresp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
@@ -756,9 +756,9 @@ pub fn show_computer_panel(
 
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("Stop").font(medium_font(11.5)).color(ACCENT_RED))
-                                .fill(with_alpha(ACCENT_RED, 18))
-                                .stroke(Stroke::new(1.0, with_alpha(ACCENT_RED, 55)))
+                            egui::Button::new(egui::RichText::new("Stop").font(medium_font(11.5)).color(ACCENT_RED()))
+                                .fill(with_alpha(ACCENT_RED(), 18))
+                                .stroke(Stroke::new(1.0, with_alpha(ACCENT_RED(), 55)))
                                 .corner_radius(CornerRadius::same(8))
                                 .min_size(vec2(52.0, 28.0)),
                         )
@@ -771,8 +771,8 @@ pub fn show_computer_panel(
                 } else {
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("Start Computer").font(medium_font(11.5)).color(ACCENT_WHITE_BTN_TEXT))
-                                .fill(ACCENT_WHITE_BTN)
+                            egui::Button::new(egui::RichText::new("Start Computer").font(medium_font(11.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                                .fill(ACCENT_WHITE_BTN())
                                 .corner_radius(CornerRadius::same(8))
                                 .min_size(vec2(108.0, 28.0)),
                         )
@@ -786,9 +786,9 @@ pub fn show_computer_panel(
                     if use_host
                         && ui
                             .add(
-                                egui::Button::new(egui::RichText::new("Use Private").font(medium_font(11.5)).color(TEXT_PRIMARY))
-                                    .fill(BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                egui::Button::new(egui::RichText::new("Use Private").font(medium_font(11.5)).color(TEXT_PRIMARY()))
+                                    .fill(BG_ELEVATED())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                     .corner_radius(CornerRadius::same(8))
                                     .min_size(vec2(84.0, 28.0)),
                             )
@@ -803,10 +803,10 @@ pub fn show_computer_panel(
                 // Open full desktop button
                 let (or, _) = ui.allocate_exact_size(vec2(118.0, 28.0), Sense::empty());
                 let oresp = ui.interact(or, egui::Id::new("comp_open_full"), Sense::click());
-                ui.painter().rect_filled(or, CornerRadius::same(8), if oresp.hovered() { BG_HOVER } else { BG_CARD });
-                ui.painter().rect_stroke(or, CornerRadius::same(8), Stroke::new(1.0, if oresp.hovered() { BORDER_STRONG } else { BORDER_SUBTLE }), StrokeKind::Inside);
-                paint_external_link(ui.painter(), pos2(or.min.x + 14.0, or.center().y), 11.5, TEXT_MUTED);
-                ui.painter().text(pos2(or.min.x + 26.0, or.center().y), Align2::LEFT_CENTER, "Full Desktop", medium_font(11.0), TEXT_SECONDARY);
+                ui.painter().rect_filled(or, CornerRadius::same(8), if oresp.hovered() { BG_HOVER() } else { BG_CARD() });
+                ui.painter().rect_stroke(or, CornerRadius::same(8), Stroke::new(1.0, if oresp.hovered() { BORDER_STRONG() } else { BORDER_SUBTLE() }), StrokeKind::Inside);
+                paint_external_link(ui.painter(), pos2(or.min.x + 14.0, or.center().y), 11.5, TEXT_MUTED());
+                ui.painter().text(pos2(or.min.x + 26.0, or.center().y), Align2::LEFT_CENTER, "Full Desktop", medium_font(11.0), TEXT_SECONDARY());
                 if oresp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
@@ -819,8 +819,8 @@ pub fn show_computer_panel(
             if is_running {
                 ui.add_space(8.0);
                 egui::Frame::NONE
-                    .fill(BG_INPUT)
-                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                    .fill(BG_INPUT())
+                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                     .corner_radius(CornerRadius::same(9))
                     .inner_margin(egui::Margin::symmetric(8, 6))
                     .show(ui, |ui| {
@@ -828,16 +828,16 @@ pub fn show_computer_panel(
                             let ed_w = (ui.available_width() - 148.0).max(70.0);
                             let resp = ui.add(
                                 TextEdit::singleline(&mut state.type_input)
-                                    .hint_text(egui::RichText::new("Type text to computer...").color(TEXT_FAINT))
+                                    .hint_text(egui::RichText::new("Type text to computer...").color(TEXT_FAINT()))
                                     .frame(false)
                                     .desired_width(ed_w),
                             );
                             let send_now = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                             if (ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new("Type").font(medium_font(10.5)).color(TEXT_PRIMARY))
-                                        .fill(BG_ELEVATED)
-                                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                                    egui::Button::new(egui::RichText::new("Type").font(medium_font(10.5)).color(TEXT_PRIMARY()))
+                                        .fill(BG_ELEVATED())
+                                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                                         .corner_radius(CornerRadius::same(6)),
                                 )
                                 .clicked()
@@ -849,9 +849,9 @@ pub fn show_computer_panel(
                             }
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new("Enter").font(medium_font(10.0)).color(TEXT_SECONDARY))
-                                        .fill(BG_CARD)
-                                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                                    egui::Button::new(egui::RichText::new("Enter").font(medium_font(10.0)).color(TEXT_SECONDARY()))
+                                        .fill(BG_CARD())
+                                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                                         .corner_radius(CornerRadius::same(6)),
                                 )
                                 .clicked()
@@ -860,9 +860,9 @@ pub fn show_computer_panel(
                             }
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new("Esc").font(medium_font(10.0)).color(TEXT_SECONDARY))
-                                        .fill(BG_CARD)
-                                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                                    egui::Button::new(egui::RichText::new("Esc").font(medium_font(10.0)).color(TEXT_SECONDARY()))
+                                        .fill(BG_CARD())
+                                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                                         .corner_radius(CornerRadius::same(6)),
                                 )
                                 .clicked()

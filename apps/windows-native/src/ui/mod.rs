@@ -9,6 +9,7 @@ pub mod computer;
 pub mod connections;
 pub mod cowork_cards;
 pub mod icons;
+pub mod inbox;
 pub mod mail;
 pub mod markdown;
 pub mod mascots;
@@ -17,6 +18,8 @@ pub mod rail;
 pub mod sidebar;
 pub mod vault;
 pub mod views;
+pub mod voice;
+pub mod wizard;
 pub mod workflows;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -683,8 +683,8 @@ pub fn show_a2ui_surface(
     runtime.model_mut(&surface_key, &payload.initial_data_model);
 
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
@@ -693,14 +693,14 @@ pub fn show_a2ui_surface(
                 ui.label(
                     egui::RichText::new(payload.title.as_deref().unwrap_or("Interactive Surface"))
                         .font(bold_font(12.5))
-                        .color(TEXT_PRIMARY),
+                        .color(TEXT_PRIMARY()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let is_sent = submitted_label.is_some();
                     let badge_txt = if is_sent { "Sent" } else { "A2UI" };
-                    let badge_fill = if is_sent { with_alpha(ACCENT_GREEN, 28) } else { BG_ELEVATED };
-                    let badge_stroke = if is_sent { Stroke::new(1.0, with_alpha(ACCENT_GREEN, 70)) } else { Stroke::new(1.0, BORDER_HAIRLINE) };
-                    let badge_col = if is_sent { ACCENT_GREEN } else { TEXT_MUTED };
+                    let badge_fill = if is_sent { with_alpha(ACCENT_GREEN(), 28) } else { BG_ELEVATED() };
+                    let badge_stroke = if is_sent { Stroke::new(1.0, with_alpha(ACCENT_GREEN(), 70)) } else { Stroke::new(1.0, BORDER_HAIRLINE()) };
+                    let badge_col = if is_sent { ACCENT_GREEN() } else { TEXT_MUTED() };
                     egui::Frame::NONE
                         .fill(badge_fill)
                         .stroke(badge_stroke)
@@ -777,8 +777,8 @@ fn render_a2ui_node(
                 extract_child_ids(&props)
             };
             egui::Frame::NONE
-                .fill(BG_CARD)
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                .fill(BG_CARD())
+                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
@@ -828,7 +828,7 @@ fn render_a2ui_node(
             if is_open {
                 if let Some(cid) = props.get("contentChild").or_else(|| props.get("content")).and_then(|v| v.as_str()) {
                     egui::Frame::NONE
-                        .fill(BG_ELEVATED)
+                        .fill(BG_ELEVATED())
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(egui::Margin::same(8))
                         .show(ui, |ui| {
@@ -850,10 +850,10 @@ fn render_a2ui_node(
                 .to_ascii_lowercase();
             if !txt.is_empty() {
                 let rt = match variant.as_str() {
-                    "h1" => egui::RichText::new(txt).font(bold_font(15.5)).color(TEXT_PRIMARY),
-                    "h2" | "h3" => egui::RichText::new(txt).font(bold_font(13.5)).color(TEXT_PRIMARY),
-                    "caption" => egui::RichText::new(txt).font(regular_font(11.0)).color(TEXT_MUTED),
-                    _ => egui::RichText::new(txt).font(regular_font(12.5)).color(TEXT_PRIMARY),
+                    "h1" => egui::RichText::new(txt).font(bold_font(15.5)).color(TEXT_PRIMARY()),
+                    "h2" | "h3" => egui::RichText::new(txt).font(bold_font(13.5)).color(TEXT_PRIMARY()),
+                    "caption" => egui::RichText::new(txt).font(regular_font(11.0)).color(TEXT_MUTED()),
+                    _ => egui::RichText::new(txt).font(regular_font(12.5)).color(TEXT_PRIMARY()),
                 };
                 ui.label(rt);
             }
@@ -862,18 +862,18 @@ fn render_a2ui_node(
             let txt = resolve_string(props.get("text").or_else(|| props.get("label")), model);
             if !txt.is_empty() {
                 egui::Frame::NONE
-                    .fill(with_alpha(ACCENT_BLUE, 38))
+                    .fill(with_alpha(ACCENT_BLUE(), 38))
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(egui::Margin::symmetric(7, 2))
                     .show(ui, |ui| {
-                        ui.label(egui::RichText::new(txt).font(bold_font(10.5)).color(ACCENT_BLUE));
+                        ui.label(egui::RichText::new(txt).font(bold_font(10.5)).color(ACCENT_BLUE()));
                     });
             }
         }
         "Icon" => {
             let name = resolve_string(props.get("name").or_else(|| props.get("icon")), model);
             if !name.is_empty() {
-                ui.label(egui::RichText::new(format!("[{name}]")).font(mono_font(10.5)).color(ACCENT_BLUE));
+                ui.label(egui::RichText::new(format!("[{name}]")).font(mono_font(10.5)).color(ACCENT_BLUE()));
             }
         }
         "Image" => {
@@ -892,7 +892,7 @@ fn render_a2ui_node(
             let mut val = resolve_string(props.get("value").or_else(|| props.get("text")), model);
             let is_long = props.get("variant").and_then(|v| v.as_str()).is_some_and(|s| s.eq_ignore_ascii_case("longText"));
             if !label.is_empty() {
-                ui.label(egui::RichText::new(label).font(regular_font(11.0)).color(TEXT_MUTED));
+                ui.label(egui::RichText::new(label).font(regular_font(11.0)).color(TEXT_MUTED()));
             }
             let resp = if is_long {
                 ui.add(TextEdit::multiline(&mut val).hint_text(ph).desired_rows(2).desired_width(f32::INFINITY))
@@ -922,7 +922,7 @@ fn render_a2ui_node(
             let bp = bound_path(props.get("value"));
             let mut cur = resolve_f64(props.get("value"), model, min);
             if !label.is_empty() {
-                ui.label(egui::RichText::new(format!("{label}: {cur:.1}")).font(regular_font(11.0)).color(TEXT_MUTED));
+                ui.label(egui::RichText::new(format!("{label}: {cur:.1}")).font(regular_font(11.0)).color(TEXT_MUTED()));
             }
             if ui.add(egui::Slider::new(&mut cur, min..=max)).changed() {
                 if let Some(p) = bp {
@@ -935,7 +935,7 @@ fn render_a2ui_node(
             let bp = bound_path(props.get("value"));
             let mut val = resolve_string(props.get("value"), model);
             if !label.is_empty() {
-                ui.label(egui::RichText::new(label).font(regular_font(11.0)).color(TEXT_MUTED));
+                ui.label(egui::RichText::new(label).font(regular_font(11.0)).color(TEXT_MUTED()));
             }
             if ui.add(TextEdit::singleline(&mut val).hint_text("YYYY-MM-DD").desired_width(180.0)).changed() {
                 if let Some(p) = bp {
@@ -952,7 +952,7 @@ fn render_a2ui_node(
             let bp = bound_path(props.get("value"));
             let mut selected = resolve_string_list(props.get("value"), model);
             if !label.is_empty() {
-                ui.label(egui::RichText::new(label).font(regular_font(11.5)).color(TEXT_SECONDARY));
+                ui.label(egui::RichText::new(label).font(regular_font(11.5)).color(TEXT_SECONDARY()));
             }
             let raw_opts = props.get("options").and_then(|v| v.as_array()).cloned().unwrap_or_default();
             let opts = normalize_options(&raw_opts);
@@ -964,10 +964,10 @@ fn render_a2ui_node(
                             egui::Button::new(
                                 egui::RichText::new(lbl)
                                     .font(regular_font(11.5))
-                                    .color(if is_sel { ACCENT_WHITE_BTN_TEXT } else { TEXT_PRIMARY }),
+                                    .color(if is_sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() }),
                             )
-                            .fill(if is_sel { ACCENT_WHITE_BTN } else { BG_ELEVATED })
-                            .stroke(Stroke::new(1.0, if is_sel { ACCENT_WHITE_BTN } else { BORDER_SUBTLE }))
+                            .fill(if is_sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                            .stroke(Stroke::new(1.0, if is_sel { ACCENT_WHITE_BTN() } else { BORDER_SUBTLE() }))
                             .corner_radius(CornerRadius::same(14)),
                         )
                         .clicked()
@@ -1000,13 +1000,13 @@ fn render_a2ui_node(
             let label = child_lbl.or_else(|| (!direct_lbl.is_empty()).then_some(direct_lbl)).unwrap_or_else(|| "Continue".into());
 
             let fill = if variant == "primary" {
-                ACCENT_WHITE_BTN
+                ACCENT_WHITE_BTN()
             } else if variant == "borderless" {
                 Color32::TRANSPARENT
             } else {
-                BG_ELEVATED
+                BG_ELEVATED()
             };
-            let fg = if variant == "primary" { ACCENT_WHITE_BTN_TEXT } else { TEXT_PRIMARY };
+            let fg = if variant == "primary" { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() };
             if ui
                 .add(
                     egui::Button::new(egui::RichText::new(&label).font(bold_font(11.5)).color(fg))
@@ -2119,26 +2119,26 @@ pub fn show_rich_block(
             let code_key = format!("code_{msg_id}_{block_idx}");
             let copied = runtime.copied_hint.as_ref().is_some_and(|(k, t)| k == &code_key && time - t < 1.8);
             egui::Frame::NONE
-                .fill(BG_INPUT)
-                .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                .fill(BG_INPUT())
+                .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::same(12))
                 .show(ui, |ui| {
                     ui.set_width((card_w - 24.0).max(160.0));
                     ui.horizontal(|ui| {
                         let lbl = if lang.is_empty() { "code" } else { lang.as_str() };
-                        ui.label(egui::RichText::new(lbl).font(mono_font(10.5)).color(TEXT_MUTED));
+                        ui.label(egui::RichText::new(lbl).font(mono_font(10.5)).color(TEXT_MUTED()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (br, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::empty());
                             let resp = ui.interact(br, Id::new(("code_cp_blk", &code_key)), Sense::click());
                             if resp.hovered() {
-                                ui.painter().rect_filled(br, CornerRadius::same(5), BG_ELEVATED);
+                                ui.painter().rect_filled(br, CornerRadius::same(5), BG_ELEVATED());
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
                             if copied {
-                                paint_check(ui.painter(), br.center(), 11.5, ACCENT_GREEN);
+                                paint_check(ui.painter(), br.center(), 11.5, ACCENT_GREEN());
                             } else {
-                                paint_copy(ui.painter(), br.center(), 11.5, if resp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED });
+                                paint_copy(ui.painter(), br.center(), 11.5, if resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
                             }
                             if resp.on_hover_text(if copied { "Copied" } else { "Copy code" }).clicked() {
                                 ui.ctx().copy_text(content.clone());
@@ -2147,15 +2147,15 @@ pub fn show_rich_block(
                         });
                     });
                     ui.add_space(6.0);
-                    ui.add(egui::Label::new(egui::RichText::new(content).font(mono_font(12.0)).color(TEXT_PRIMARY)).selectable(true).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(content).font(mono_font(12.0)).color(TEXT_PRIMARY())).selectable(true).wrap());
                 });
         }
         RichBlock::SnippetPreview { lang, line_count, preview_line, content } => {
             let key = format!("snip_{msg_id}_{block_idx}");
             let copied = runtime.copied_hint.as_ref().is_some_and(|(k, t)| k == &key && time - t < 1.8);
             egui::Frame::NONE
-                .fill(BG_CARD)
-                .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                .fill(BG_CARD())
+                .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::symmetric(12, 9))
                 .show(ui, |ui| {
@@ -2166,18 +2166,18 @@ pub fn show_rich_block(
                             ui.label(
                                 egui::RichText::new(format!("{lang} · {line_count} line{}", if *line_count == 1 { "" } else { "s" }))
                                     .font(medium_font(12.0))
-                                    .color(TEXT_PRIMARY),
+                                    .color(TEXT_PRIMARY()),
                             );
                             if !preview_line.is_empty() {
-                                ui.label(egui::RichText::new("Formatted snippet ready to open or copy").font(regular_font(10.5)).color(TEXT_MUTED));
+                                ui.label(egui::RichText::new("Formatted snippet ready to open or copy").font(regular_font(10.5)).color(TEXT_MUTED()));
                             }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new("Preview").font(medium_font(11.0)).color(TEXT_PRIMARY))
-                                        .fill(BG_ELEVATED)
-                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                    egui::Button::new(egui::RichText::new("Preview").font(medium_font(11.0)).color(TEXT_PRIMARY()))
+                                        .fill(BG_ELEVATED())
+                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                         .corner_radius(CornerRadius::same(7)),
                                 )
                                 .clicked()
@@ -2189,9 +2189,9 @@ pub fn show_rich_block(
                             }
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new(if copied { "Copied" } else { "Copy" }).font(regular_font(11.0)).color(if copied { ACCENT_GREEN } else { TEXT_SECONDARY }))
+                                    egui::Button::new(egui::RichText::new(if copied { "Copied" } else { "Copy" }).font(regular_font(11.0)).color(if copied { ACCENT_GREEN() } else { TEXT_SECONDARY() }))
                                         .fill(Color32::TRANSPARENT)
-                                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                                         .corner_radius(CornerRadius::same(7)),
                                 )
                                 .clicked()
@@ -2205,16 +2205,16 @@ pub fn show_rich_block(
         }
         RichBlock::PreparingPreview { label } => {
             egui::Frame::NONE
-                .fill(BG_CARD)
-                .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                .fill(BG_CARD())
+                .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let pulse = ((time * 4.0).sin() as f32) * 0.5 + 0.5;
                         let (dr, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
-                        ui.painter().circle_filled(dr.center(), 3.0, with_alpha(TEXT_SECONDARY, (90.0 + pulse * 140.0) as u8));
-                        ui.label(egui::RichText::new(label).font(regular_font(11.5)).color(TEXT_MUTED));
+                        ui.painter().circle_filled(dr.center(), 3.0, with_alpha(TEXT_SECONDARY(), (90.0 + pulse * 140.0) as u8));
+                        ui.label(egui::RichText::new(label).font(regular_font(11.5)).color(TEXT_MUTED()));
                         ui.ctx().request_repaint();
                     });
                 });
@@ -2293,20 +2293,20 @@ pub fn show_chart_block_ext(
     series: &[ChartSeries],
     max_w: f32,
 ) {
-    let palette = [ACCENT_BLUE, ACCENT_GREEN, ACCENT_AMBER, ACCENT_PURPLE, Color32::from_rgb(0x4A, 0xA3, 0xC7)];
+    let palette = [ACCENT_BLUE(), ACCENT_GREEN(), ACCENT_AMBER(), ACCENT_PURPLE(), Color32::from_rgb(0x4A, 0xA3, 0xC7)];
     let inner_w = (max_w - 24.0).max(160.0);
 
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(inner_w);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(title).font(bold_font(12.5)).color(TEXT_PRIMARY));
+                ui.label(egui::RichText::new(title).font(bold_font(12.5)).color(TEXT_PRIMARY()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(chart_type.to_uppercase()).font(bold_font(9.5)).color(TEXT_FAINT));
+                    ui.label(egui::RichText::new(chart_type.to_uppercase()).font(bold_font(9.5)).color(TEXT_FAINT()));
                 });
             });
             ui.add_space(8.0);
@@ -2337,7 +2337,7 @@ pub fn show_chart_block_ext(
                             ui.horizontal(|ui| {
                                 let (dr, _) = ui.allocate_exact_size(vec2(8.0, 12.0), Sense::hover());
                                 ui.painter().rect_filled(Rect::from_center_size(dr.center(), vec2(7.0, 7.0)), CornerRadius::same(2), palette[i % palette.len()]);
-                                ui.label(egui::RichText::new(format!("{lbl} {pct}%")).font(regular_font(11.0)).color(TEXT_SECONDARY));
+                                ui.label(egui::RichText::new(format!("{lbl} {pct}%")).font(regular_font(11.0)).color(TEXT_SECONDARY()));
                             });
                         }
                     });
@@ -2350,7 +2350,7 @@ pub fn show_chart_block_ext(
                 // Subtle horizontal gridlines
                 for g in 0..=3 {
                     let y = plot_r.min.y + plot_r.height() * (g as f32 / 3.0);
-                    ui.painter().line_segment([pos2(plot_r.min.x, y), pos2(plot_r.max.x, y)], Stroke::new(1.0, BORDER_HAIRLINE));
+                    ui.painter().line_segment([pos2(plot_r.min.x, y), pos2(plot_r.max.x, y)], Stroke::new(1.0, BORDER_HAIRLINE()));
                 }
                 for (si, ser) in series.iter().enumerate() {
                     let col = palette[si % palette.len()];
@@ -2378,7 +2378,7 @@ pub fn show_chart_block_ext(
                     let step = (labels.len() / 6).max(1);
                     for (i, lbl) in labels.iter().enumerate() {
                         if i % step == 0 || i + 1 == labels.len() {
-                            ui.label(egui::RichText::new(lbl).font(mono_font(9.5)).color(TEXT_FAINT));
+                            ui.label(egui::RichText::new(lbl).font(mono_font(9.5)).color(TEXT_FAINT()));
                         }
                     }
                 });
@@ -2393,15 +2393,15 @@ pub fn show_chart_block_ext(
                         .collect::<Vec<_>>()
                         .join(" / ");
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(lbl).font(regular_font(11.0)).color(TEXT_SECONDARY));
+                        ui.label(egui::RichText::new(lbl).font(regular_font(11.0)).color(TEXT_SECONDARY()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new(val_summary).font(mono_font(10.5)).color(TEXT_MUTED));
+                            ui.label(egui::RichText::new(val_summary).font(mono_font(10.5)).color(TEXT_MUTED()));
                         });
                     });
                     for (si, ser) in series.iter().enumerate() {
                         let v = ser.values.get(i).copied().unwrap_or(0.0);
                         let (r, _) = ui.allocate_exact_size(vec2(inner_w, if series.len() > 1 { 6.0 } else { 8.0 }), Sense::hover());
-                        ui.painter().rect_filled(r, CornerRadius::same(3), BG_ELEVATED);
+                        ui.painter().rect_filled(r, CornerRadius::same(3), BG_ELEVATED());
                         let frac = (v.abs() / max_val).clamp(0.02, 1.0) as f32;
                         let col = if series.len() > 1 { palette[si % palette.len()] } else { palette[i % palette.len()] };
                         ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * frac, r.height())), CornerRadius::same(3), col);
@@ -2417,7 +2417,7 @@ pub fn show_chart_block_ext(
                         ui.horizontal(|ui| {
                             let (dr, _) = ui.allocate_exact_size(vec2(8.0, 12.0), Sense::hover());
                             ui.painter().rect_filled(Rect::from_center_size(dr.center(), vec2(7.0, 7.0)), CornerRadius::same(2), palette[si % palette.len()]);
-                            ui.label(egui::RichText::new(&ser.name).font(regular_font(10.5)).color(TEXT_MUTED));
+                            ui.label(egui::RichText::new(&ser.name).font(regular_font(10.5)).color(TEXT_MUTED()));
                         });
                     }
                 });
@@ -2458,14 +2458,14 @@ pub fn show_table_block_interactive(
     }
 
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(11))
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
             ui.set_max_width(max_w);
             if let Some(t) = title {
-                ui.label(egui::RichText::new(t).font(bold_font(12.0)).color(TEXT_PRIMARY));
+                ui.label(egui::RichText::new(t).font(bold_font(12.0)).color(TEXT_PRIMARY()));
                 ui.add_space(5.0);
             }
             egui::ScrollArea::horizontal().id_salt(("tbl_h", table_key)).show(ui, |ui| {
@@ -2478,7 +2478,7 @@ pub fn show_table_block_interactive(
                         };
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new(format!("{h}{arrow}")).font(bold_font(11.0)).color(TEXT_PRIMARY))
+                                egui::Button::new(egui::RichText::new(format!("{h}{arrow}")).font(bold_font(11.0)).color(TEXT_PRIMARY()))
                                     .frame(false),
                             )
                             .on_hover_text("Click to sort")
@@ -2494,7 +2494,7 @@ pub fn show_table_block_interactive(
                     ui.end_row();
                     for row in &sorted_rows {
                         for c in row {
-                            ui.add(egui::Label::new(egui::RichText::new(c).font(regular_font(11.5)).color(TEXT_SECONDARY)).selectable(true));
+                            ui.add(egui::Label::new(egui::RichText::new(c).font(regular_font(11.5)).color(TEXT_SECONDARY())).selectable(true));
                         }
                         ui.end_row();
                     }
@@ -2505,8 +2505,8 @@ pub fn show_table_block_interactive(
 
 pub fn show_table_block(ui: &mut egui::Ui, headers: &[String], rows: &[Vec<String>], max_w: f32) {
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
@@ -2514,12 +2514,12 @@ pub fn show_table_block(ui: &mut egui::Ui, headers: &[String], rows: &[Vec<Strin
             egui::ScrollArea::horizontal().id_salt(ui.next_auto_id()).show(ui, |ui| {
                 egui::Grid::new(ui.next_auto_id()).striped(true).spacing(vec2(16.0, 5.0)).show(ui, |ui| {
                     for h in headers {
-                        ui.label(egui::RichText::new(h).font(bold_font(11.0)).color(TEXT_PRIMARY));
+                        ui.label(egui::RichText::new(h).font(bold_font(11.0)).color(TEXT_PRIMARY()));
                     }
                     ui.end_row();
                     for row in rows {
                         for c in row {
-                            ui.add(egui::Label::new(egui::RichText::new(c).font(regular_font(11.5)).color(TEXT_SECONDARY)).selectable(true));
+                            ui.add(egui::Label::new(egui::RichText::new(c).font(regular_font(11.5)).color(TEXT_SECONDARY())).selectable(true));
                         }
                         ui.end_row();
                     }
@@ -2533,17 +2533,17 @@ pub fn show_kpi_block_ext(ui: &mut egui::Ui, items: &[(String, String, Option<St
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         for (lbl, val, detail) in items {
             egui::Frame::NONE
-                .fill(BG_CARD)
-                .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                .fill(BG_CARD())
+                .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::symmetric(12, 9))
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(egui::RichText::new(lbl).font(regular_font(10.5)).color(TEXT_MUTED));
-                        ui.add(egui::Label::new(egui::RichText::new(val).font(bold_font(16.5)).color(TEXT_PRIMARY)).selectable(true));
+                        ui.label(egui::RichText::new(lbl).font(regular_font(10.5)).color(TEXT_MUTED()));
+                        ui.add(egui::Label::new(egui::RichText::new(val).font(bold_font(16.5)).color(TEXT_PRIMARY())).selectable(true));
                         if let Some(d) = detail {
-                            ui.label(egui::RichText::new(d).font(regular_font(10.5)).color(TEXT_SECONDARY));
+                            ui.label(egui::RichText::new(d).font(regular_font(10.5)).color(TEXT_SECONDARY()));
                         }
                     });
                 });
@@ -2560,7 +2560,7 @@ pub fn show_kpi_block(ui: &mut egui::Ui, items: &[(String, String)]) {
 fn show_suggestion_chips_ext(ui: &mut egui::Ui, title: &str, items: &[SuggestionChip]) -> Option<(String, bool)> {
     let mut picked = None;
     if !title.is_empty() {
-        ui.label(egui::RichText::new(title).font(medium_font(11.0)).color(TEXT_MUTED));
+        ui.label(egui::RichText::new(title).font(medium_font(11.0)).color(TEXT_MUTED()));
         ui.add_space(4.0);
     }
     ui.horizontal_wrapped(|ui| {
@@ -2571,9 +2571,9 @@ fn show_suggestion_chips_ext(ui: &mut egui::Ui, title: &str, items: &[Suggestion
             } else {
                 chip.label.clone()
             };
-            let btn = egui::Button::new(egui::RichText::new(text).font(regular_font(11.5)).color(TEXT_PRIMARY))
-                .fill(if chip.recommended { BG_ELEVATED } else { BG_CARD })
-                .stroke(Stroke::new(1.0, if chip.recommended { BORDER_STRONG } else { BORDER_SUBTLE }))
+            let btn = egui::Button::new(egui::RichText::new(text).font(regular_font(11.5)).color(TEXT_PRIMARY()))
+                .fill(if chip.recommended { BG_ELEVATED() } else { BG_CARD() })
+                .stroke(Stroke::new(1.0, if chip.recommended { BORDER_STRONG() } else { BORDER_SUBTLE() }))
                 .corner_radius(CornerRadius::same(14));
             if ui.add(btn).clicked() {
                 picked = Some((chip.prompt.clone(), chip.draft));
@@ -2598,29 +2598,29 @@ fn show_email_digest_block(
 ) {
     let inner_w = (max_w - 24.0).max(180.0);
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(inner_w);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(title).font(bold_font(13.0)).color(TEXT_PRIMARY));
+                ui.label(egui::RichText::new(title).font(bold_font(13.0)).color(TEXT_PRIMARY()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(format!("{} email{}", messages.len(), if messages.len() == 1 { "" } else { "s" })).font(regular_font(10.5)).color(TEXT_FAINT));
+                    ui.label(egui::RichText::new(format!("{} email{}", messages.len(), if messages.len() == 1 { "" } else { "s" })).font(regular_font(10.5)).color(TEXT_FAINT()));
                 });
             });
             if !summary.is_empty() {
                 ui.add_space(4.0);
-                ui.add(egui::Label::new(egui::RichText::new(summary).font(regular_font(12.0)).color(TEXT_SECONDARY)).selectable(true).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(summary).font(regular_font(12.0)).color(TEXT_SECONDARY())).selectable(true).wrap());
             }
             ui.add_space(8.0);
             for (ei, m) in messages.iter().enumerate() {
                 let ekey = format!("em_{msg_id}_{block_idx}_{ei}");
                 let expanded = runtime.expanded_items.contains(&ekey);
                 egui::Frame::NONE
-                    .fill(if expanded { BG_ELEVATED } else { BG_INPUT })
-                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                    .fill(if expanded { BG_ELEVATED() } else { BG_INPUT() })
+                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(egui::Margin::symmetric(10, 8))
                     .show(ui, |ui| {
@@ -2628,14 +2628,14 @@ fn show_email_digest_block(
                         let head = ui.horizontal(|ui| {
                             if m.unread {
                                 let (dr, _) = ui.allocate_exact_size(vec2(7.0, 12.0), Sense::hover());
-                                ui.painter().circle_filled(dr.center(), 2.8, ACCENT_BLUE);
+                                ui.painter().circle_filled(dr.center(), 2.8, ACCENT_BLUE());
                             }
-                            ui.label(egui::RichText::new(&m.subject).font(medium_font(12.0)).color(TEXT_PRIMARY));
+                            ui.label(egui::RichText::new(&m.subject).font(medium_font(12.0)).color(TEXT_PRIMARY()));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if let Some(d) = &m.date {
-                                    ui.label(egui::RichText::new(d).font(regular_font(10.0)).color(TEXT_FAINT));
+                                    ui.label(egui::RichText::new(d).font(regular_font(10.0)).color(TEXT_FAINT()));
                                 }
-                                ui.label(egui::RichText::new(if expanded { "−" } else { "+" }).font(medium_font(12.0)).color(TEXT_MUTED));
+                                ui.label(egui::RichText::new(if expanded { "−" } else { "+" }).font(medium_font(12.0)).color(TEXT_MUTED()));
                             });
                         }).response.interact(Sense::click());
                         if head.hovered() {
@@ -2649,22 +2649,22 @@ fn show_email_digest_block(
                             }
                         }
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(&m.sender).font(regular_font(10.5)).color(TEXT_MUTED));
+                            ui.label(egui::RichText::new(&m.sender).font(regular_font(10.5)).color(TEXT_MUTED()));
                             if let Some(lbl) = m.label.as_deref().filter(|s| !s.trim().is_empty()) {
-                                ui.label(egui::RichText::new(format!("· {lbl}")).font(regular_font(10.0)).color(TEXT_FAINT));
+                                ui.label(egui::RichText::new(format!("· {lbl}")).font(regular_font(10.0)).color(TEXT_FAINT()));
                             }
                         });
                         if !m.summary.is_empty() && (expanded || m.summary.chars().count() < 120) {
                             ui.add_space(3.0);
-                            ui.add(egui::Label::new(egui::RichText::new(&m.summary).font(regular_font(11.5)).color(TEXT_SECONDARY)).selectable(true).wrap());
+                            ui.add(egui::Label::new(egui::RichText::new(&m.summary).font(regular_font(11.5)).color(TEXT_SECONDARY())).selectable(true).wrap());
                         }
                         if expanded {
                             if let Some(ns) = &m.next_step {
                                 ui.add_space(4.0);
-                                ui.label(egui::RichText::new(format!("Next step: {ns}")).font(medium_font(11.0)).color(TEXT_PRIMARY));
+                                ui.label(egui::RichText::new(format!("Next step: {ns}")).font(medium_font(11.0)).color(TEXT_PRIMARY()));
                             }
                             if let Some(u) = &m.url {
-                                if ui.add(egui::Button::new(egui::RichText::new("Open email ↗").font(medium_font(11.0)).color(ACCENT_BLUE)).frame(false)).clicked() {
+                                if ui.add(egui::Button::new(egui::RichText::new("Open email ↗").font(medium_font(11.0)).color(ACCENT_BLUE())).frame(false)).clicked() {
                                     actions.push(PreviewAction::OpenUrl(u.clone()));
                                 }
                             }
@@ -2673,7 +2673,7 @@ fn show_email_digest_block(
                 ui.add_space(4.0);
             }
             if truncated {
-                ui.label(egui::RichText::new("Showing a selection of returned emails.").font(regular_font(10.5)).color(TEXT_FAINT));
+                ui.label(egui::RichText::new("Showing a selection of returned emails.").font(regular_font(10.5)).color(TEXT_FAINT()));
             }
         });
 }
@@ -2688,28 +2688,28 @@ fn show_brief_block(
 ) {
     let inner_w = (max_w - 24.0).max(180.0);
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(inner_w);
-            ui.label(egui::RichText::new(title).font(bold_font(13.0)).color(TEXT_PRIMARY));
+            ui.label(egui::RichText::new(title).font(bold_font(13.0)).color(TEXT_PRIMARY()));
             if !summary.is_empty() {
                 ui.add_space(4.0);
-                ui.add(egui::Label::new(egui::RichText::new(summary).font(regular_font(12.2)).color(TEXT_SECONDARY)).selectable(true).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(summary).font(regular_font(12.2)).color(TEXT_SECONDARY())).selectable(true).wrap());
             }
             if !highlights.is_empty() {
                 ui.add_space(8.0);
                 for (i, (lbl, txt)) in highlights.iter().enumerate() {
                     ui.horizontal_top(|ui| {
-                        ui.label(egui::RichText::new(format!("{:02}", i + 1)).font(mono_font(10.0)).color(TEXT_FAINT));
+                        ui.label(egui::RichText::new(format!("{:02}", i + 1)).font(mono_font(10.0)).color(TEXT_FAINT()));
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
                             if let Some(l) = lbl {
-                                ui.label(egui::RichText::new(l).font(medium_font(11.5)).color(TEXT_PRIMARY));
+                                ui.label(egui::RichText::new(l).font(medium_font(11.5)).color(TEXT_PRIMARY()));
                             }
-                            ui.add(egui::Label::new(egui::RichText::new(txt).font(regular_font(11.8)).color(TEXT_SECONDARY)).selectable(true).wrap());
+                            ui.add(egui::Label::new(egui::RichText::new(txt).font(regular_font(11.8)).color(TEXT_SECONDARY())).selectable(true).wrap());
                         });
                     });
                     ui.add_space(4.0);
@@ -2718,14 +2718,14 @@ fn show_brief_block(
             if let Some(ns) = next_step {
                 ui.add_space(6.0);
                 egui::Frame::NONE
-                    .fill(BG_INPUT)
-                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                    .fill(BG_INPUT())
+                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(egui::Margin::symmetric(10, 7))
                     .show(ui, |ui| {
                         ui.set_width((inner_w - 20.0).max(120.0));
-                        ui.label(egui::RichText::new("NEXT STEP").font(bold_font(9.0)).color(TEXT_FAINT));
-                        ui.add(egui::Label::new(egui::RichText::new(ns).font(regular_font(11.8)).color(TEXT_PRIMARY)).selectable(true).wrap());
+                        ui.label(egui::RichText::new("NEXT STEP").font(bold_font(9.0)).color(TEXT_FAINT()));
+                        ui.add(egui::Label::new(egui::RichText::new(ns).font(regular_font(11.8)).color(TEXT_PRIMARY())).selectable(true).wrap());
                     });
             }
         });
@@ -2746,49 +2746,49 @@ fn show_tasks_block(
     let done = items.iter().filter(|t| t.status == "done").count();
     let total = items.len().max(1);
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(inner_w);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(title).font(bold_font(13.0)).color(TEXT_PRIMARY));
+                ui.label(egui::RichText::new(title).font(bold_font(13.0)).color(TEXT_PRIMARY()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(format!("{done}/{total}")).font(mono_font(10.5)).color(TEXT_MUTED));
+                    ui.label(egui::RichText::new(format!("{done}/{total}")).font(mono_font(10.5)).color(TEXT_MUTED()));
                 });
             });
             if !summary.is_empty() {
                 ui.add_space(3.0);
-                ui.add(egui::Label::new(egui::RichText::new(summary).font(regular_font(11.8)).color(TEXT_SECONDARY)).selectable(true).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(summary).font(regular_font(11.8)).color(TEXT_SECONDARY())).selectable(true).wrap());
             }
             ui.add_space(6.0);
             let (pr, _) = ui.allocate_exact_size(vec2(inner_w, 4.0), Sense::hover());
-            ui.painter().rect_filled(pr, CornerRadius::same(2), BG_ELEVATED);
+            ui.painter().rect_filled(pr, CornerRadius::same(2), BG_ELEVATED());
             let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
             if frac > 0.0 {
-                ui.painter().rect_filled(Rect::from_min_size(pr.min, vec2(pr.width() * frac, pr.height())), CornerRadius::same(2), ACCENT_GREEN);
+                ui.painter().rect_filled(Rect::from_min_size(pr.min, vec2(pr.width() * frac, pr.height())), CornerRadius::same(2), ACCENT_GREEN());
             }
             ui.add_space(8.0);
             for (ti, t) in items.iter().enumerate() {
                 let (dot_col, marker) = match t.status.as_str() {
-                    "done" => (ACCENT_GREEN, "✓"),
-                    "in_progress" => (ACCENT_BLUE, "•"),
-                    _ => (TEXT_FAINT, "○"),
+                    "done" => (ACCENT_GREEN(), "✓"),
+                    "in_progress" => (ACCENT_BLUE(), "•"),
+                    _ => (TEXT_FAINT(), "○"),
                 };
                 ui.horizontal_top(|ui| {
                     ui.label(egui::RichText::new(marker).font(bold_font(12.0)).color(dot_col));
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        let col = if t.status == "done" { TEXT_MUTED } else { TEXT_PRIMARY };
+                        let col = if t.status == "done" { TEXT_MUTED() } else { TEXT_PRIMARY() };
                         ui.add(egui::Label::new(egui::RichText::new(&t.text).font(regular_font(12.0)).color(col)).selectable(true).wrap());
                         if let Some(due) = &t.due {
-                            ui.label(egui::RichText::new(format!("Due {due}")).font(regular_font(10.0)).color(TEXT_FAINT));
+                            ui.label(egui::RichText::new(format!("Due {due}")).font(regular_font(10.0)).color(TEXT_FAINT()));
                         }
                         if let Some(det) = &t.detail {
                             let tkey = format!("tsk_{msg_id}_{block_idx}_{ti}");
                             let exp = runtime.expanded_items.contains(&tkey);
-                            if ui.add(egui::Button::new(egui::RichText::new(if exp { "Hide details" } else { "Details" }).font(regular_font(10.5)).color(TEXT_MUTED)).frame(false)).clicked() {
+                            if ui.add(egui::Button::new(egui::RichText::new(if exp { "Hide details" } else { "Details" }).font(regular_font(10.5)).color(TEXT_MUTED())).frame(false)).clicked() {
                                 if exp {
                                     runtime.expanded_items.remove(&tkey);
                                 } else {
@@ -2796,7 +2796,7 @@ fn show_tasks_block(
                                 }
                             }
                             if exp {
-                                ui.add(egui::Label::new(egui::RichText::new(det).font(regular_font(11.0)).color(TEXT_SECONDARY)).selectable(true).wrap());
+                                ui.add(egui::Label::new(egui::RichText::new(det).font(regular_font(11.0)).color(TEXT_SECONDARY())).selectable(true).wrap());
                             }
                         }
                     });
@@ -2823,29 +2823,29 @@ fn show_adaptive_result_block(
     let summary = val.get("summary").and_then(|v| v.as_str()).unwrap_or("");
 
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(inner_w);
-            ui.label(egui::RichText::new(title).font(bold_font(13.5)).color(TEXT_PRIMARY));
+            ui.label(egui::RichText::new(title).font(bold_font(13.5)).color(TEXT_PRIMARY()));
             if !summary.is_empty() {
                 ui.add_space(3.0);
-                ui.add(egui::Label::new(egui::RichText::new(summary).font(regular_font(12.0)).color(TEXT_SECONDARY)).selectable(true).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(summary).font(regular_font(12.0)).color(TEXT_SECONDARY())).selectable(true).wrap());
             }
             ui.add_space(8.0);
             if let Some(blocks) = val.get("blocks").and_then(|v| v.as_array()) {
                 for (bi, blk) in blocks.iter().enumerate() {
                     let btype = blk.get("type").and_then(|v| v.as_str()).unwrap_or("");
                     if let Some(bt) = blk.get("title").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-                        ui.label(egui::RichText::new(bt).font(medium_font(12.0)).color(TEXT_PRIMARY));
+                        ui.label(egui::RichText::new(bt).font(medium_font(12.0)).color(TEXT_PRIMARY()));
                         ui.add_space(3.0);
                     }
                     match btype {
                         "text" | "callout" | "quote" => {
                             if let Some(t) = blk.get("text").and_then(|v| v.as_str()) {
-                                ui.add(egui::Label::new(egui::RichText::new(t).font(regular_font(12.0)).color(TEXT_SECONDARY)).selectable(true).wrap());
+                                ui.add(egui::Label::new(egui::RichText::new(t).font(regular_font(12.0)).color(TEXT_SECONDARY())).selectable(true).wrap());
                             }
                         }
                         "metrics" => {
@@ -2872,7 +2872,7 @@ fn show_adaptive_result_block(
                                     };
                                     if !txt.is_empty() {
                                         let time_prefix = it.get("time").and_then(|v| v.as_str()).map(|t| format!("{t} · ")).unwrap_or_default();
-                                        ui.add(egui::Label::new(egui::RichText::new(format!("• {time_prefix}{txt}")).font(regular_font(11.8)).color(TEXT_SECONDARY)).selectable(true).wrap());
+                                        ui.add(egui::Label::new(egui::RichText::new(format!("• {time_prefix}{txt}")).font(regular_font(11.8)).color(TEXT_SECONDARY())).selectable(true).wrap());
                                     }
                                 }
                             }
@@ -2881,11 +2881,11 @@ fn show_adaptive_result_block(
                             let v = blk.get("value").and_then(|x| x.as_f64()).unwrap_or(0.0);
                             let max = blk.get("max").and_then(|x| x.as_f64()).unwrap_or(100.0).max(1.0);
                             let lbl = blk.get("label").and_then(|x| x.as_str()).unwrap_or("Progress");
-                            ui.label(egui::RichText::new(format!("{lbl}  {v:.0}/{max:.0}")).font(regular_font(11.0)).color(TEXT_MUTED));
+                            ui.label(egui::RichText::new(format!("{lbl}  {v:.0}/{max:.0}")).font(regular_font(11.0)).color(TEXT_MUTED()));
                             let (pr, _) = ui.allocate_exact_size(vec2(inner_w, 5.0), Sense::hover());
-                            ui.painter().rect_filled(pr, CornerRadius::same(3), BG_ELEVATED);
+                            ui.painter().rect_filled(pr, CornerRadius::same(3), BG_ELEVATED());
                             let frac = (v / max).clamp(0.0, 1.0) as f32;
-                            ui.painter().rect_filled(Rect::from_min_size(pr.min, vec2(pr.width() * frac, pr.height())), CornerRadius::same(3), ACCENT_BLUE);
+                            ui.painter().rect_filled(Rect::from_min_size(pr.min, vec2(pr.width() * frac, pr.height())), CornerRadius::same(3), ACCENT_BLUE());
                         }
                         "table" => {
                             if let Some((h, r)) = parse_table(&blk.to_string()) {
@@ -2930,9 +2930,9 @@ fn show_adaptive_result_block(
                         }
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new(lbl).font(medium_font(11.5)).color(TEXT_PRIMARY))
-                                    .fill(BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                egui::Button::new(egui::RichText::new(lbl).font(medium_font(11.5)).color(TEXT_PRIMARY()))
+                                    .fill(BG_ELEVATED())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                     .corner_radius(CornerRadius::same(14)),
                             )
                             .clicked()
@@ -2964,14 +2964,14 @@ pub fn show_image_preview_card(
 ) {
     let inner_w = (max_w - 16.0).max(120.0);
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
             ui.set_max_width(max_w);
             if let Some(t) = title {
-                ui.label(egui::RichText::new(t).font(medium_font(11.5)).color(TEXT_PRIMARY));
+                ui.label(egui::RichText::new(t).font(medium_font(11.5)).color(TEXT_PRIMARY()));
                 ui.add_space(4.0);
             }
             if let Some((tex, sz)) = image_textures.get(url) {
@@ -2991,7 +2991,7 @@ pub fn show_image_preview_card(
                 }
             } else if image_failed.contains(url) {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("Image unavailable: {alt}")).font(regular_font(11.0)).color(TEXT_MUTED));
+                    ui.label(egui::RichText::new(format!("Image unavailable: {alt}")).font(regular_font(11.0)).color(TEXT_MUTED()));
                     if url.starts_with("http") && ui.link("Open").clicked() {
                         actions.push(PreviewAction::OpenUrl(url.to_string()));
                     }
@@ -2999,12 +2999,12 @@ pub fn show_image_preview_card(
             } else {
                 actions.push(PreviewAction::RequestImage(url.to_string()));
                 let (sr, _) = ui.allocate_exact_size(vec2(inner_w.min(280.0), 80.0), Sense::hover());
-                ui.painter().rect_filled(sr, CornerRadius::same(8), BG_ELEVATED);
-                ui.painter().text(sr.center(), Align2::CENTER_CENTER, "Loading image…", regular_font(11.0), TEXT_MUTED);
+                ui.painter().rect_filled(sr, CornerRadius::same(8), BG_ELEVATED());
+                ui.painter().text(sr.center(), Align2::CENTER_CENTER, "Loading image…", regular_font(11.0), TEXT_MUTED());
             }
             if let Some(cap) = caption.filter(|s| !s.trim().is_empty()) {
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new(cap).font(regular_font(11.0)).color(TEXT_MUTED));
+                ui.label(egui::RichText::new(cap).font(regular_font(11.0)).color(TEXT_MUTED()));
             }
         });
 }
@@ -3019,7 +3019,7 @@ fn show_gallery_block(
     actions: &mut Vec<PreviewAction>,
 ) {
     if let Some(t) = title {
-        ui.label(egui::RichText::new(t).font(bold_font(12.0)).color(TEXT_PRIMARY));
+        ui.label(egui::RichText::new(t).font(bold_font(12.0)).color(TEXT_PRIMARY()));
         ui.add_space(4.0);
     }
     let tile_w = ((max_w - 16.0) / 3.0).clamp(110.0, 200.0);
@@ -3035,37 +3035,37 @@ pub fn doc_badge_for_name(mime: &str, name: &str) -> (&'static str, Color32) {
     let m = mime.to_ascii_lowercase();
     let n = name.to_ascii_lowercase();
     if m.contains("pdf") || n.ends_with(".pdf") {
-        ("PDF", ACCENT_RED)
+        ("PDF", ACCENT_RED())
     } else if m.contains("sheet") || n.ends_with(".xlsx") || n.ends_with(".xls") || n.ends_with(".csv") {
-        ("XLS", ACCENT_GREEN)
+        ("XLS", ACCENT_GREEN())
     } else if m.contains("word") || n.ends_with(".docx") || n.ends_with(".doc") {
-        ("DOC", ACCENT_BLUE)
+        ("DOC", ACCENT_BLUE())
     } else if m.contains("presentation") || n.ends_with(".pptx") || n.ends_with(".ppt") {
-        ("PPT", ACCENT_AMBER)
+        ("PPT", ACCENT_AMBER())
     } else if m.contains("html") || n.ends_with(".html") || n.ends_with(".htm") {
-        ("HTML", ACCENT_BLUE)
+        ("HTML", ACCENT_BLUE())
     } else if m.contains("image") || n.ends_with(".png") || n.ends_with(".jpg") || n.ends_with(".jpeg") || n.ends_with(".webp") || n.ends_with(".svg") {
-        ("IMG", ACCENT_PURPLE)
+        ("IMG", ACCENT_PURPLE())
     } else if m.contains("zip") || n.ends_with(".zip") || n.ends_with(".tar") || n.ends_with(".gz") {
-        ("ZIP", ACCENT_AMBER)
+        ("ZIP", ACCENT_AMBER())
     } else if m.contains("markdown") || n.ends_with(".md") {
-        ("MD", TEXT_SECONDARY)
+        ("MD", TEXT_SECONDARY())
     } else {
-        ("FILE", TEXT_MUTED)
+        ("FILE", TEXT_MUTED())
     }
 }
 
 fn show_docs_block(ui: &mut egui::Ui, title: Option<&str>, items: &[DocPreviewItem], max_w: f32, actions: &mut Vec<PreviewAction>) {
     if let Some(t) = title {
-        ui.label(egui::RichText::new(t).font(bold_font(12.0)).color(TEXT_PRIMARY));
+        ui.label(egui::RichText::new(t).font(bold_font(12.0)).color(TEXT_PRIMARY()));
         ui.add_space(4.0);
     }
     let inner_w = (max_w - 4.0).max(180.0);
     for d in items {
         let (badge, bcol) = doc_badge_for_name(&d.mime, &d.name);
         egui::Frame::NONE
-            .fill(BG_CARD)
-            .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+            .fill(BG_CARD())
+            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(egui::Margin::symmetric(10, 8))
             .show(ui, |ui| {
@@ -3077,19 +3077,19 @@ fn show_docs_block(ui: &mut egui::Ui, title: Option<&str>, items: &[DocPreviewIt
                     ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, bold_font(9.5), bcol);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(egui::RichText::new(&d.name).font(medium_font(12.0)).color(TEXT_PRIMARY));
+                        ui.label(egui::RichText::new(&d.name).font(medium_font(12.0)).color(TEXT_PRIMARY()));
                         let meta = d.size_label.clone().unwrap_or_else(|| d.mime.clone());
                         if !meta.is_empty() {
-                            ui.label(egui::RichText::new(meta).font(regular_font(10.5)).color(TEXT_MUTED));
+                            ui.label(egui::RichText::new(meta).font(regular_font(10.5)).color(TEXT_MUTED()));
                         }
                     });
                     if !d.url.is_empty() {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new("Open").font(medium_font(11.0)).color(TEXT_PRIMARY))
-                                        .fill(BG_ELEVATED)
-                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                    egui::Button::new(egui::RichText::new("Open").font(medium_font(11.0)).color(TEXT_PRIMARY()))
+                                        .fill(BG_ELEVATED())
+                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                         .corner_radius(CornerRadius::same(7)),
                                 )
                                 .clicked()
@@ -3106,14 +3106,14 @@ fn show_docs_block(ui: &mut egui::Ui, title: Option<&str>, items: &[DocPreviewIt
 
 fn show_links_block(ui: &mut egui::Ui, title: Option<&str>, items: &[LinkPreviewItem], max_w: f32, actions: &mut Vec<PreviewAction>) {
     if let Some(t) = title {
-        ui.label(egui::RichText::new(t).font(bold_font(12.0)).color(TEXT_PRIMARY));
+        ui.label(egui::RichText::new(t).font(bold_font(12.0)).color(TEXT_PRIMARY()));
         ui.add_space(4.0);
     }
     let inner_w = (max_w - 4.0).max(180.0);
     for l in items {
         let frame = egui::Frame::NONE
-            .fill(BG_CARD)
-            .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+            .fill(BG_CARD())
+            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(egui::Margin::symmetric(12, 9))
             .show(ui, |ui| {
@@ -3121,17 +3121,17 @@ fn show_links_block(ui: &mut egui::Ui, title: Option<&str>, items: &[LinkPreview
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(egui::RichText::new(&l.title).font(medium_font(12.0)).color(TEXT_PRIMARY));
+                        ui.label(egui::RichText::new(&l.title).font(medium_font(12.0)).color(TEXT_PRIMARY()));
                         if let Some(desc) = &l.description {
-                            ui.label(egui::RichText::new(desc).font(regular_font(11.0)).color(TEXT_SECONDARY));
+                            ui.label(egui::RichText::new(desc).font(regular_font(11.0)).color(TEXT_SECONDARY()));
                         }
                         if let Some(host) = &l.host {
-                            ui.label(egui::RichText::new(host).font(regular_font(10.0)).color(TEXT_FAINT));
+                            ui.label(egui::RichText::new(host).font(regular_font(10.0)).color(TEXT_FAINT()));
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                        paint_external_link(ui.painter(), ir.center(), 12.0, TEXT_MUTED);
+                        paint_external_link(ui.painter(), ir.center(), 12.0, TEXT_MUTED());
                     });
                 });
             });
@@ -3159,8 +3159,8 @@ fn show_web_preview_card(
 ) {
     let inner_w = (max_w - 24.0).max(180.0);
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
@@ -3168,14 +3168,14 @@ fn show_web_preview_card(
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(egui::RichText::new(if is_svg { "SVG PREVIEW" } else { "LIVE PREVIEW" }).font(bold_font(9.0)).color(TEXT_FAINT));
-                    ui.label(egui::RichText::new(title).font(bold_font(12.8)).color(TEXT_PRIMARY));
+                    ui.label(egui::RichText::new(if is_svg { "SVG PREVIEW" } else { "LIVE PREVIEW" }).font(bold_font(9.0)).color(TEXT_FAINT()));
+                    ui.label(egui::RichText::new(title).font(bold_font(12.8)).color(TEXT_PRIMARY()));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("Open Preview").font(medium_font(11.0)).color(ACCENT_WHITE_BTN_TEXT))
-                                .fill(ACCENT_WHITE_BTN)
+                            egui::Button::new(egui::RichText::new("Open Preview").font(medium_font(11.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                                .fill(ACCENT_WHITE_BTN())
                                 .corner_radius(CornerRadius::same(7)),
                         )
                         .clicked()
@@ -3193,7 +3193,7 @@ fn show_web_preview_card(
             });
             if !summary_text.is_empty() {
                 ui.add_space(6.0);
-                ui.add(egui::Label::new(egui::RichText::new(summary_text).font(regular_font(11.5)).color(TEXT_SECONDARY)).selectable(true).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(summary_text).font(regular_font(11.5)).color(TEXT_SECONDARY())).selectable(true).wrap());
             }
         });
 }
@@ -3210,26 +3210,26 @@ fn show_media_preview_card(
     let inner_w = (max_w - 24.0).max(180.0);
     let cta = if kind == "audio" { "Play Audio" } else { "Watch Video" };
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(inner_w);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new(kind.to_uppercase()).font(bold_font(9.0)).color(TEXT_FAINT));
-                    ui.label(egui::RichText::new(title).font(medium_font(12.5)).color(TEXT_PRIMARY));
+                    ui.label(egui::RichText::new(kind.to_uppercase()).font(bold_font(9.0)).color(TEXT_FAINT()));
+                    ui.label(egui::RichText::new(title).font(medium_font(12.5)).color(TEXT_PRIMARY()));
                     if let Some(c) = caption {
-                        ui.label(egui::RichText::new(c).font(regular_font(11.0)).color(TEXT_SECONDARY));
+                        ui.label(egui::RichText::new(c).font(regular_font(11.0)).color(TEXT_SECONDARY()));
                     }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new(cta).font(medium_font(11.0)).color(TEXT_PRIMARY))
-                                .fill(BG_ELEVATED)
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                            egui::Button::new(egui::RichText::new(cta).font(medium_font(11.0)).color(TEXT_PRIMARY()))
+                                .fill(BG_ELEVATED())
+                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                 .corner_radius(CornerRadius::same(7)),
                         )
                         .clicked()
@@ -3258,29 +3258,29 @@ fn show_map_preview_card(
 ) {
     let inner_w = (max_w - 24.0).max(180.0);
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(inner_w);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("LOCATION").font(bold_font(9.0)).color(TEXT_FAINT));
-                    ui.label(egui::RichText::new(title).font(medium_font(12.5)).color(TEXT_PRIMARY));
+                    ui.label(egui::RichText::new("LOCATION").font(bold_font(9.0)).color(TEXT_FAINT()));
+                    ui.label(egui::RichText::new(title).font(medium_font(12.5)).color(TEXT_PRIMARY()));
                     if let (Some(la), Some(lo)) = (lat, lon) {
-                        ui.label(egui::RichText::new(format!("{la:.4}, {lo:.4}")).font(mono_font(10.5)).color(TEXT_MUTED));
+                        ui.label(egui::RichText::new(format!("{la:.4}, {lo:.4}")).font(mono_font(10.5)).color(TEXT_MUTED()));
                     } else if let Some(q) = query {
-                        ui.label(egui::RichText::new(q).font(regular_font(11.0)).color(TEXT_MUTED));
+                        ui.label(egui::RichText::new(q).font(regular_font(11.0)).color(TEXT_MUTED()));
                     }
                 });
                 if let Some(u) = url {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new("Open Map").font(medium_font(11.0)).color(TEXT_PRIMARY))
-                                    .fill(BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                egui::Button::new(egui::RichText::new("Open Map").font(medium_font(11.0)).color(TEXT_PRIMARY()))
+                                    .fill(BG_ELEVATED())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                     .corner_radius(CornerRadius::same(7)),
                             )
                             .clicked()
@@ -3295,7 +3295,7 @@ fn show_map_preview_card(
                 show_image_preview_card(ui, None, img_u, title, caption, inner_w, 200.0, image_textures, image_failed, actions);
             } else if let Some(c) = caption {
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new(c).font(regular_font(11.0)).color(TEXT_SECONDARY));
+                ui.label(egui::RichText::new(c).font(regular_font(11.0)).color(TEXT_SECONDARY()));
             }
         });
 }
@@ -3303,33 +3303,33 @@ fn show_map_preview_card(
 fn show_structured_data_card(ui: &mut egui::Ui, title: Option<&str>, value: &Value, max_w: f32) {
     let inner_w = (max_w - 24.0).max(180.0);
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(11))
         .inner_margin(egui::Margin::same(11))
         .show(ui, |ui| {
             ui.set_width(inner_w);
             if let Some(t) = title {
-                ui.label(egui::RichText::new(t).font(bold_font(12.0)).color(TEXT_PRIMARY));
+                ui.label(egui::RichText::new(t).font(bold_font(12.0)).color(TEXT_PRIMARY()));
                 ui.add_space(5.0);
             }
             match value {
                 Value::Object(map) => {
                     egui::Grid::new(ui.next_auto_id()).striped(true).spacing(vec2(14.0, 5.0)).show(ui, |ui| {
                         for (k, v) in map.iter().take(24) {
-                            ui.label(egui::RichText::new(k).font(medium_font(11.0)).color(TEXT_MUTED));
-                            ui.add(egui::Label::new(egui::RichText::new(json_val_to_string(v)).font(regular_font(11.5)).color(TEXT_PRIMARY)).selectable(true).wrap());
+                            ui.label(egui::RichText::new(k).font(medium_font(11.0)).color(TEXT_MUTED()));
+                            ui.add(egui::Label::new(egui::RichText::new(json_val_to_string(v)).font(regular_font(11.5)).color(TEXT_PRIMARY())).selectable(true).wrap());
                             ui.end_row();
                         }
                     });
                 }
                 Value::Array(arr) => {
                     for (i, item) in arr.iter().take(20).enumerate() {
-                        ui.add(egui::Label::new(egui::RichText::new(format!("{}. {}", i + 1, json_val_to_string(item))).font(regular_font(11.5)).color(TEXT_SECONDARY)).selectable(true).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(format!("{}. {}", i + 1, json_val_to_string(item))).font(regular_font(11.5)).color(TEXT_SECONDARY())).selectable(true).wrap());
                     }
                 }
                 other => {
-                    ui.add(egui::Label::new(egui::RichText::new(json_val_to_string(other)).font(regular_font(12.0)).color(TEXT_PRIMARY)).selectable(true).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(json_val_to_string(other)).font(regular_font(12.0)).color(TEXT_PRIMARY())).selectable(true).wrap());
                 }
             }
         });
@@ -3353,23 +3353,23 @@ fn show_diagram_preview_card(
     let copied = runtime.copied_hint.as_ref().is_some_and(|(k, t)| k == &key && time - t < 1.8);
     let inner_w = (max_w - 24.0).max(180.0);
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(inner_w);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new(kind).font(bold_font(9.0)).color(TEXT_FAINT));
-                    ui.label(egui::RichText::new(title).font(medium_font(12.5)).color(TEXT_PRIMARY));
+                    ui.label(egui::RichText::new(kind).font(bold_font(9.0)).color(TEXT_FAINT()));
+                    ui.label(egui::RichText::new(title).font(medium_font(12.5)).color(TEXT_PRIMARY()));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("View").font(medium_font(11.0)).color(TEXT_PRIMARY))
-                                .fill(BG_ELEVATED)
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                            egui::Button::new(egui::RichText::new("View").font(medium_font(11.0)).color(TEXT_PRIMARY()))
+                                .fill(BG_ELEVATED())
+                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                 .corner_radius(CornerRadius::same(7)),
                         )
                         .clicked()
@@ -3381,9 +3381,9 @@ fn show_diagram_preview_card(
                     }
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new(if copied { "Copied" } else { "Copy" }).font(regular_font(11.0)).color(if copied { ACCENT_GREEN } else { TEXT_SECONDARY }))
+                            egui::Button::new(egui::RichText::new(if copied { "Copied" } else { "Copy" }).font(regular_font(11.0)).color(if copied { ACCENT_GREEN() } else { TEXT_SECONDARY() }))
                                 .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                                .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                                 .corner_radius(CornerRadius::same(7)),
                         )
                         .clicked()
@@ -3396,7 +3396,7 @@ fn show_diagram_preview_card(
             if !summary_lines.is_empty() {
                 ui.add_space(6.0);
                 for line in summary_lines {
-                    ui.label(egui::RichText::new(line).font(regular_font(11.5)).color(TEXT_SECONDARY));
+                    ui.label(egui::RichText::new(line).font(regular_font(11.5)).color(TEXT_SECONDARY()));
                 }
             }
         });

@@ -422,26 +422,34 @@ fn read_log_tail() -> String {
     tail.trim().to_string()
 }
 
-/// Ensure a local Gitu server is installed and running; returns its base URL.
-pub async fn ensure_local_server() -> Result<String, String> {
-    // Reuse a server that is already running on a loopback candidate port.
+/// True for URLs that point at this computer's loopback interface.
+pub fn is_loopback_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    matches!(
+        parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+        Some("127.0.0.1") | Some("localhost") | Some("::1") | Some("[::1]")
+    )
+}
+
+/// If a Gitu server is already answering on a loopback candidate port, return its URL.
+pub async fn running_local_server_url() -> Option<String> {
     for port in PORT_CANDIDATES {
         if gitu_health_ok(port).await {
-            return Ok(format!("http://127.0.0.1:{port}"));
+            return Some(format!("http://127.0.0.1:{port}"));
         }
     }
+    None
+}
 
-    let manifest = match installed_server() {
-        Some(manifest) => manifest,
-        None => install_latest().await?,
-    };
-
+async fn start_server_with_manifest(manifest: &ServerManifest) -> Result<String, String> {
     let mut last_error = String::new();
     for port in PORT_CANDIDATES {
         if gitu_health_ok(port).await {
             return Ok(format!("http://127.0.0.1:{port}"));
         }
-        let mut child = match spawn_server(&manifest, port) {
+        let mut child = match spawn_server(manifest, port) {
             Ok(child) => child,
             Err(err) => {
                 last_error = err;
@@ -475,6 +483,32 @@ pub async fn ensure_local_server() -> Result<String, String> {
     })
 }
 
+/// Start the already-installed local server if needed (never downloads).
+pub async fn start_installed_local_server() -> Result<String, String> {
+    if let Some(url) = running_local_server_url().await {
+        return Ok(url);
+    }
+    let manifest = installed_server().ok_or_else(|| {
+        "The local server is not installed yet. Press Install & run local server to install it."
+            .to_string()
+    })?;
+    start_server_with_manifest(&manifest).await
+}
+
+/// Ensure a local Gitu server is installed and running; returns its base URL.
+pub async fn ensure_local_server() -> Result<String, String> {
+    // Reuse a server that is already running on a loopback candidate port.
+    if let Some(url) = running_local_server_url().await {
+        return Ok(url);
+    }
+
+    let manifest = match installed_server() {
+        Some(manifest) => manifest,
+        None => install_latest().await?,
+    };
+    start_server_with_manifest(&manifest).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,6 +520,15 @@ mod tests {
             Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".to_string())
         );
         assert_eq!(parse_sha256_text("not-a-checksum"), None);
+    }
+
+    #[test]
+    fn detects_loopback_urls() {
+        assert!(is_loopback_url("http://127.0.0.1:8321"));
+        assert!(is_loopback_url("http://localhost:8321/"));
+        assert!(is_loopback_url("http://[::1]:8321"));
+        assert!(!is_loopback_url("https://gitu-charles-71e9-fb8a5470.pikpam.com"));
+        assert!(!is_loopback_url("not a url"));
     }
 
     #[tokio::test]

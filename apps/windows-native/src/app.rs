@@ -985,6 +985,15 @@ impl PikpamApp {
             let ctx = self.egui_ctx.clone();
 
             self.rt.spawn(async move {
+                // Self-heal a loopback connection: start the installed local server
+                // if it isn't running instead of failing with "Could not reach server".
+                let url = if crate::local_server::is_loopback_url(&url) {
+                    crate::local_server::start_installed_local_server()
+                        .await
+                        .unwrap_or(url)
+                } else {
+                    url
+                };
                 let client = GituApiClient::new(&url);
                 if let Some(k) = access_key.as_deref() {
                     client.set_access_key(k);
@@ -1145,6 +1154,14 @@ impl PikpamApp {
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         self.rt.spawn(async move {
+            // Connecting to this PC: make sure the installed local server is running.
+            let url = if crate::local_server::is_loopback_url(&url) {
+                crate::local_server::start_installed_local_server()
+                    .await
+                    .unwrap_or(url)
+            } else {
+                url
+            };
             let client = GituApiClient::new(&url);
             if !access_key.trim().is_empty() {
                 client.set_access_key(&access_key);

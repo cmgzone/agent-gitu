@@ -216,24 +216,45 @@ impl GituApiClient {
         body: Option<&Value>,
     ) -> Result<String, String> {
         let url = format!("{}{path}", self.base_url);
-        let mut req = self.http.request(method.clone(), &url).headers(self.build_auth_headers());
-        if path.starts_with("/api/voice/") {
-            if let Ok(tok) = self.pikpam_token.read() {
-                if !tok.is_empty() {
-                    req = req.header("X-Pikpam-Token", tok.as_str());
+        // A busy or just-started local server can briefly refuse connections:
+        // retry idempotent requests on loopback before failing, but never retry
+        // mutations (a POST/PATCH may already have been applied).
+        let idempotent_local = (method == Method::GET || method == Method::HEAD)
+            && crate::local_server::is_loopback_url(&self.base_url);
+        let max_attempts: u32 = if idempotent_local { 3 } else { 1 };
+        let mut attempt: u32 = 0;
+        let res = loop {
+            let mut req = self
+                .http
+                .request(method.clone(), &url)
+                .headers(self.build_auth_headers());
+            if path.starts_with("/api/voice/") {
+                if let Ok(tok) = self.pikpam_token.read() {
+                    if !tok.is_empty() {
+                        req = req.header("X-Pikpam-Token", tok.as_str());
+                    }
                 }
             }
-        }
-        if let Some(b) = body {
-            req = req.json(b);
-        } else if matches!(method, Method::POST | Method::PUT | Method::PATCH) {
-            req = req.json(&json!({}));
-        }
-
-        let res = req
-            .send()
-            .await
-            .map_err(|e| format!("Could not reach server ({}): {e}", self.base_url))?;
+            if let Some(b) = body {
+                req = req.json(b);
+            } else if matches!(method, Method::POST | Method::PUT | Method::PATCH) {
+                req = req.json(&json!({}));
+            }
+            match req.send().await {
+                Ok(res) => break res,
+                Err(e) => {
+                    attempt += 1;
+                    if attempt < max_attempts {
+                        tokio::time::sleep(std::time::Duration::from_millis(
+                            350 * u64::from(attempt),
+                        ))
+                        .await;
+                        continue;
+                    }
+                    return Err(format!("Could not reach server ({}): {e}", self.base_url));
+                }
+            }
+        };
         self.absorb_set_cookies(res.headers());
         let status = res.status();
         let text = res.text().await.unwrap_or_default();

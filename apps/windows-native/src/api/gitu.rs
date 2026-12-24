@@ -10,7 +10,7 @@ use crate::models::{
     LocalLinkTestResponse, MailAccountsResponse, MailFoldersResponse, MailMessageDetail,
     MailMessagesResponse, MailSendResult, McpResponse, ModelSelection, ModelsCatalogResponse,
     PendingSkillsResponse, PersonalVaultItemFull, PersonalVaultListResponse, PersonalVaultRevealResponse, Project, ProjectsResponse,
-    RefinePromptResponse, Run, RunCheckpoint, SaveTeammateResponse, SchedulesResponse,
+    RefinePromptResponse, Run, RunCheckpoint, RunFoldersResponse, SaveTeammateResponse, SchedulesResponse,
     ServerBrowserActionResponse, ServerBrowserFrameResponse, SkillItem,
     SkillsResponse, SpacesResponse, StartRunResponse, TeamConversation, TeamProfileData,
     TeamProfileResponse, TeamThread, TeamView, Teammate, UploadAvatarResponse, UsageSummaryResponse,
@@ -1267,21 +1267,20 @@ impl GituApiClient {
 
     // --- Projects, Writable Files & Git ---
 
-    pub async fn add_project(&self, path: &str) -> Result<(), String> {
+    pub async fn add_project(&self, path: &str) -> Result<Project, String> {
         self.add_project_on_peer(path, None).await
     }
 
     /// Add a project folder. Without `peer_id` the server registers a folder on
     /// its own filesystem, or a folder shared by a linked Local PC (laptop).
-    pub async fn add_project_on_peer(&self, path: &str, peer_id: Option<&str>) -> Result<(), String> {
+    pub async fn add_project_on_peer(&self, path: &str, peer_id: Option<&str>) -> Result<Project, String> {
         let mut obj = serde_json::Map::new();
         obj.insert("path".into(), json!(path.trim()));
         if let Some(pid) = peer_id.filter(|s| !s.trim().is_empty()) {
             obj.insert("peerId".into(), json!(pid.trim()));
         }
-        self.execute_raw(Method::POST, "/api/projects", Some(&Value::Object(obj)))
-            .await?;
-        Ok(())
+        self.request(Method::POST, "/api/projects", Some(&Value::Object(obj)))
+            .await
     }
 
     /// Create a new project in the connected server workspace (a cloud project
@@ -1390,6 +1389,41 @@ impl GituApiClient {
             .request(Method::POST, "/api/runs", Some(&Value::Object(obj)))
             .await?;
         Ok(res.run_id)
+    }
+
+    pub async fn tag_run_folder(&self, run_id: &str, path: &str) -> Result<RunFoldersResponse, String> {
+        let rid = urlencoding_component(run_id);
+        self.request(
+            Method::POST,
+            &format!("/api/runs/{rid}/folders"),
+            Some(&json!({ "path": path.trim() })),
+        )
+        .await
+    }
+
+    pub async fn untag_run_folder(&self, run_id: &str, path: &str) -> Result<RunFoldersResponse, String> {
+        let rid = urlencoding_component(run_id);
+        self.request(
+            Method::DELETE,
+            &format!("/api/runs/{rid}/folders"),
+            Some(&json!({ "path": path.trim() })),
+        )
+        .await
+    }
+
+    pub async fn set_run_folder_writable(
+        &self,
+        run_id: &str,
+        path: &str,
+        writable: bool,
+    ) -> Result<RunFoldersResponse, String> {
+        let rid = urlencoding_component(run_id);
+        self.request(
+            Method::PATCH,
+            &format!("/api/runs/{rid}/folders"),
+            Some(&json!({ "path": path.trim(), "writable": writable })),
+        )
+        .await
     }
 
     pub async fn send_run_message(

@@ -11,7 +11,7 @@ use crate::models::{
     MailAccountsResponse, MailFoldersResponse, MailMessageDetail, MailMessagesResponse,
     MailSendResult, McpResponse,
     ModelsCatalogResponse, PendingSkillItem, PersonalVaultItemFull, PersonalVaultListResponse, PikpamAccountState,
-    PikpamCredits, PikpamUser, Project, Run, RunCheckpoint, SchedulesResponse,
+    PikpamCredits, PikpamUser, Project, Run, RunCheckpoint, RunFoldersResponse, SchedulesResponse,
     ServerBrowserState, SkillItem,
     SpacesResponse, TeamConversation, TeamProfileData, TeamStreamFrame, TeamThread, TeamView,
     Teammate, UsageSummaryResponse,
@@ -139,7 +139,11 @@ pub enum AppEvent {
         message: String,
         ok: bool,
     },
-    ProjectAdded(Result<(), String>),
+    ProjectAdded(Result<Project, String>),
+    RunFoldersUpdated {
+        run_id: String,
+        result: Result<RunFoldersResponse, String>,
+    },
     FileSaved(Result<String, String>),
 
     // Models, Schedules, Inbox, Files, Skills, Apps, Usage, Runs

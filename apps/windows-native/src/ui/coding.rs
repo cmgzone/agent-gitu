@@ -151,6 +151,8 @@ pub struct CodingState {
     pub lightbox: Option<(String, String)>, // (cache_key, title)
     pub browser: CodingBrowserState,
     pub a2ui: A2uiRuntimeState,
+    pub new_project_open: bool,
+    pub new_project_name: String,
     auto_selected_git: bool,
 }
 
@@ -203,6 +205,8 @@ impl Default for CodingState {
             lightbox: None,
             browser: CodingBrowserState::default(),
             a2ui: A2uiRuntimeState::default(),
+            new_project_open: false,
+            new_project_name: String::new(),
             auto_selected_git: false,
         }
     }
@@ -211,10 +215,15 @@ impl Default for CodingState {
 #[derive(Debug, Default)]
 pub struct CodingAction {
     pub add_project_path: Option<String>,
+    pub create_project: Option<String>,
     pub select_project: Option<String>,
     pub select_run: Option<String>,
     pub new_run_mode: bool,
     pub delete_run: Option<String>,
+    pub tag_folder: Option<String>,
+    pub untag_folder: Option<String>,
+    pub set_folder_writable: Option<(String, bool)>,
+    pub open_cloud_chat: bool,
     pub start_run: Option<(String, String, String, Option<String>, Option<String>, String)>, // goal, proj, mode, prov, model, effort
     pub send_run_msg: Option<(String, String, String, Option<String>, Option<String>, String)>, // run_id, text, mode, prov, model, effort
     pub stop_run: Option<String>,
@@ -1312,6 +1321,7 @@ pub fn show_coding_view(
     checkpoints: &[RunCheckpoint],
     models: Option<&ModelsCatalogResponse>,
     server_url: &str,
+    server_mode: &str,
     time: f64,
 ) -> CodingAction {
     let mut action = CodingAction::default();
@@ -1402,18 +1412,77 @@ pub fn show_coding_view(
                     ui.label(egui::RichText::new("PROJECTS").font(bold_font(10.0)).color(TEXT_FAINT()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .add(egui::Button::new(egui::RichText::new("+ Folder").font(regular_font(10.5)).color(TEXT_SECONDARY())).frame(false))
+                            .add(egui::Button::new(egui::RichText::new(if server_mode == "cloud" { "+ Laptop" } else { "+ Folder" }).font(regular_font(10.5)).color(TEXT_SECONDARY())).frame(false))
+                            .on_hover_text(if server_mode == "cloud" { "Add a folder from this PC to your Cloud Agent (shared through Local Link)" } else { "Add a local project folder" })
                             .clicked()
                         {
                             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                                 action.add_project_path = Some(folder.to_string_lossy().to_string());
                             }
                         }
+                        if ui
+                            .add(egui::Button::new(egui::RichText::new("+ New").font(regular_font(10.5)).color(TEXT_SECONDARY())).frame(false))
+                            .on_hover_text("Create a new project")
+                            .clicked()
+                        {
+                            state.new_project_open = !state.new_project_open;
+                        }
                     });
                 });
                 ui.add_space(4.0);
+                if state.new_project_open {
+                    egui::Frame::NONE
+                        .fill(BG_CARD())
+                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(egui::Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.add(
+                                TextEdit::singleline(&mut state.new_project_name)
+                                    .hint_text("Project name")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                let can_create = !state.new_project_name.trim().is_empty();
+                                if ui
+                                    .add_enabled(
+                                        can_create,
+                                        egui::Button::new(egui::RichText::new("Create").color(ACCENT_WHITE_BTN_TEXT()))
+                                            .fill(ACCENT_WHITE_BTN()),
+                                    )
+                                    .clicked()
+                                {
+                                    action.create_project = Some(state.new_project_name.trim().to_string());
+                                    state.new_project_name.clear();
+                                    state.new_project_open = false;
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    state.new_project_open = false;
+                                }
+                            });
+                            ui.label(
+                                egui::RichText::new(if server_mode == "cloud" {
+                                    "Creates a cloud project on your Cloud Agent."
+                                } else {
+                                    "Creates a project in the connected server workspace."
+                                })
+                                .font(regular_font(10.0))
+                                .color(TEXT_MUTED()),
+                            );
+                        });
+                    ui.add_space(6.0);
+                }
                 if projects.is_empty() {
-                    ui.label(egui::RichText::new("No projects yet. Add a folder.").font(regular_font(11.5)).color(TEXT_MUTED()));
+                    ui.label(
+                        egui::RichText::new(if server_mode == "cloud" {
+                            "No projects yet. Create one with + New or add a laptop folder with + Laptop."
+                        } else {
+                            "No projects yet. Create one with + New or add a folder with + Folder."
+                        })
+                        .font(regular_font(11.5))
+                        .color(TEXT_MUTED()),
+                    );
                 } else {
                     egui::ScrollArea::vertical().id_salt("code_projects_scroll").max_height(150.0).show(ui, |ui| {
                         for p in projects {
@@ -1421,6 +1490,8 @@ pub fn show_coding_view(
                             let mut label = if !p.name.is_empty() { p.name.clone() } else { p.path.clone() };
                             if p.local_pc {
                                 label.push_str(if p.online.unwrap_or(true) { " · Laptop" } else { " · Laptop offline" });
+                            } else if server_mode == "cloud" {
+                                label.push_str(" · Cloud");
                             }
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
                             if sel {
@@ -1431,7 +1502,13 @@ pub fn show_coding_view(
                             if resp.hovered() {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
-                            let dot_col = if sel { TEXT_PRIMARY() } else { TEXT_FAINT() };
+                            let dot_col = if sel {
+                                TEXT_PRIMARY()
+                            } else if p.local_pc {
+                                if p.online.unwrap_or(true) { ACCENT_BLUE() } else { ACCENT_RED() }
+                            } else {
+                                TEXT_FAINT()
+                            };
                             ui.painter().circle_filled(pos2(r.min.x + 10.0, r.center().y), 2.8, dot_col);
                             let max_chars = ((r.width() - 48.0) / 6.5).max(12.0) as usize;
                             let clip: String = if label.chars().count() > max_chars {
@@ -1446,12 +1523,19 @@ pub fn show_coding_view(
                                 if sel { medium_font(11.5) } else { regular_font(11.5) },
                                 if sel { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
                             );
-                            if resp.clicked() {
+                            if resp.on_hover_text(&p.path).clicked() {
                                 state.selected_project_path = Some(p.path.clone());
                                 action.select_project = Some(p.path.clone());
                             }
                         }
                     });
+                }
+                if server_mode == "cloud" {
+                    ui.label(
+                        egui::RichText::new("Cloud projects run on the server. Laptop projects are shared from this PC through Local Link for your Cloud Agent.")
+                            .font(regular_font(9.5))
+                            .color(TEXT_MUTED()),
+                    );
                 }
 
                 ui.add_space(12.0);
@@ -1546,7 +1630,13 @@ pub fn show_coding_view(
                 pos2(center_rect.min.x, header_rect.max.y),
                 pos2(center_rect.max.x, header_rect.max.y + laptop_notice_h),
             );
-            let timeline_rect = Rect::from_min_max(pos2(center_rect.min.x, laptop_notice_rect.max.y), pos2(center_rect.max.x, composer_rect.min.y));
+            let show_folder_tags = active_run.is_some() && laptop_project.is_none();
+            let folder_tag_h = if show_folder_tags { 38.0 } else { 0.0 };
+            let folder_tag_rect = Rect::from_min_max(
+                pos2(center_rect.min.x, composer_rect.min.y - folder_tag_h),
+                pos2(center_rect.max.x, composer_rect.min.y),
+            );
+            let timeline_rect = Rect::from_min_max(pos2(center_rect.min.x, laptop_notice_rect.max.y), pos2(center_rect.max.x, folder_tag_rect.min.y));
 
             // Compact Header bar (zero overlap at 1280px with drawer open).
             ui.painter().line_segment(
@@ -1694,13 +1784,99 @@ pub fn show_coding_view(
                     "Laptop project on {device} ({}). Cloud coding runs execute on the server — ask your Cloud Agent in Chat to work on this folder on your PC through Local Link.",
                     if online { "online" } else { "offline" }
                 );
-                ui.painter().text(
-                    pos2(laptop_notice_rect.min.x + 16.0, laptop_notice_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    notice,
-                    regular_font(11.0),
-                    TEXT_SECONDARY(),
-                );
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(laptop_notice_rect.shrink2(vec2(14.0, 4.0))), |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(notice).font(regular_font(11.0)).color(TEXT_SECONDARY())).truncate());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("Open Cloud Agent Chat").font(regular_font(10.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                                        .fill(ACCENT_WHITE_BTN())
+                                        .corner_radius(CornerRadius::same(6)),
+                                )
+                                .clicked()
+                            {
+                                action.open_cloud_chat = true;
+                            }
+                        });
+                    });
+                });
+            }
+
+            // Tagged folders strip (Web parity): folders tagged to the active run,
+            // with read-only / can edit state, allow/revoke writes, untag, and + Tag Folder.
+            if show_folder_tags {
+                if let Some(run) = active_run {
+                    ui.painter().rect_filled(folder_tag_rect, CornerRadius::ZERO, BG_CARD());
+                    ui.painter().line_segment(
+                        [pos2(folder_tag_rect.min.x, folder_tag_rect.min.y + 0.5), pos2(folder_tag_rect.max.x, folder_tag_rect.min.y + 0.5)],
+                        Stroke::new(1.0, BORDER_HAIRLINE()),
+                    );
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(folder_tag_rect.shrink2(vec2(12.0, 5.0))), |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(egui::RichText::new("TAGGED FOLDERS").font(bold_font(9.5)).color(TEXT_FAINT()));
+                            if run.tagged_folders.is_empty() {
+                                ui.label(egui::RichText::new("None — tag a server folder to let this run read or edit it too.").font(regular_font(10.0)).color(TEXT_MUTED()));
+                            }
+                            for folder in &run.tagged_folders {
+                                let can_write = run.writable_folders.iter().any(|f| f == folder);
+                                let base = folder
+                                    .split(|c| c == '\\' || c == '/')
+                                    .filter(|s| !s.is_empty())
+                                    .last()
+                                    .unwrap_or(folder.as_str());
+                                egui::Frame::NONE
+                                    .fill(BG_ELEVATED())
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(egui::Margin::symmetric(6, 2))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            ui.label(egui::RichText::new(base).font(mono_font(10.0)).color(TEXT_PRIMARY()))
+                                                .on_hover_text(folder);
+                                            ui.label(
+                                                egui::RichText::new(if can_write { "Can edit" } else { "Read only" })
+                                                    .font(regular_font(9.5))
+                                                    .color(if can_write { ACCENT_GREEN() } else { TEXT_MUTED() }),
+                                            );
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        egui::RichText::new(if can_write { "Revoke writes" } else { "Allow writes" })
+                                                            .font(regular_font(9.5))
+                                                            .color(ACCENT_BLUE()),
+                                                    )
+                                                    .frame(false),
+                                                )
+                                                .clicked()
+                                            {
+                                                action.set_folder_writable = Some((folder.clone(), !can_write));
+                                            }
+                                            if ui
+                                                .add(egui::Button::new(egui::RichText::new("×").font(regular_font(11.0)).color(TEXT_MUTED())).frame(false))
+                                                .on_hover_text("Remove this folder tag")
+                                                .clicked()
+                                            {
+                                                action.untag_folder = Some(folder.clone());
+                                            }
+                                        });
+                                    });
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui
+                                    .add(egui::Button::new(egui::RichText::new("+ Tag Folder").font(regular_font(10.5)).color(TEXT_SECONDARY())).frame(false))
+                                    .on_hover_text("Let this run read (and optionally edit) another folder on the server")
+                                    .clicked()
+                                {
+                                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                        action.tag_folder = Some(folder.to_string_lossy().to_string());
+                                    }
+                                }
+                            });
+                        });
+                    });
+                }
             }
 
             // Smart auto-scroll timeline.

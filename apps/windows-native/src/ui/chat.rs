@@ -907,9 +907,9 @@ pub fn show_chat(
                         // Workspace Folders.
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("FOLDERS").font(bold_font(10.0)).color(TEXT_FAINT()));
+                            ui.label(egui::RichText::new("TAGGED FOLDERS").font(bold_font(10.0)).color(TEXT_FAINT()));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add(egui::Button::new(egui::RichText::new("+ Add").font(regular_font(10.5)).color(ACCENT_BLUE())).frame(false)).clicked() {
+                                if ui.add(egui::Button::new(egui::RichText::new("+ Tag").font(regular_font(10.5)).color(ACCENT_BLUE())).frame(false)).on_hover_text("Tag a folder to this chat (laptop folders are shared through Local Link)").clicked() {
                                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                                         action.add_folder = Some(dir.to_string_lossy().to_string());
                                     }
@@ -917,7 +917,7 @@ pub fn show_chat(
                             });
                         });
                         if folders.is_empty() {
-                            ui.label(egui::RichText::new("No linked folders.").font(regular_font(11.0)).color(TEXT_MUTED()));
+                            ui.label(egui::RichText::new("No tagged folders. Use + Tag to give this chat access to a folder.").font(regular_font(11.0)).color(TEXT_MUTED()));
                         } else {
                             for f in folders {
                                 ui.horizontal(|ui| {

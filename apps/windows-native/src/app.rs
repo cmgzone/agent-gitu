@@ -617,6 +617,8 @@ impl PikpamApp {
             project_path: Some("C:/workspace/pikpam-app".into()),
             branch: Some("feat/streaming".into()),
             model: Some("claude-sonnet-4-5".into()),
+            tagged_folders: vec!["C:/workspace/pikpam-app/src".into()],
+            writable_folders: vec![],
             usage: Some(crate::models::RunUsage {
                 cost_usd: Some(0.0412),
                 input_tokens: Some(12400),
@@ -2022,8 +2024,17 @@ impl PikpamApp {
                         }
                     }
                 }
-                AppEvent::ProjectAdded(Ok(())) => {
-                    self.show_toast("Project added", "Project saved on the connected server.", false);
+                AppEvent::ProjectAdded(Ok(project)) => {
+                    self.show_toast("Project added", format!("{} is ready.", project.name), false);
+                    self.secondary_state.selected_project = Some(project.path.clone());
+                    if self.active_tab == RailTab::Code {
+                        self.coding_state.selected_project_path = Some(project.path.clone());
+                        self.git_diff.clear();
+                        self.git_status = None;
+                        if !project.local_pc {
+                            self.refresh_git_status(project.path.clone());
+                        }
+                    }
                     if let Some(c) = self.gitu_client.clone() {
                         let tx = self.tx.clone();
                         let ctx = self.egui_ctx.clone();
@@ -2034,6 +2045,23 @@ impl PikpamApp {
                     }
                 }
                 AppEvent::ProjectAdded(Err(e)) => self.show_toast("Add project failed", e, true),
+                AppEvent::RunFoldersUpdated { run_id, result } => match result {
+                    Ok(folders) => {
+                        if let Some(detail) = self
+                            .active_run_detail
+                            .as_mut()
+                            .filter(|r| r.run_id == run_id)
+                        {
+                            detail.tagged_folders = folders.folders.clone();
+                            detail.writable_folders = folders.writable_folders.clone();
+                        }
+                        if let Some(run) = self.runs.iter_mut().find(|r| r.run_id == run_id) {
+                            run.tagged_folders = folders.folders;
+                            run.writable_folders = folders.writable_folders;
+                        }
+                    }
+                    Err(e) => self.show_toast("Folder tag failed", e, true),
+                },
                 AppEvent::FileSaved(Ok(path)) => self.show_toast("File saved", format!("Updated {path}"), false),
                 AppEvent::FileSaved(Err(e)) => self.show_toast("Save failed", e, true),
 
@@ -3725,6 +3753,7 @@ impl eframe::App for PikpamApp {
                                 checkpoints,
                                 self.models_catalog.as_ref(),
                                 &self.session.server_url,
+                                &self.session.server_mode,
                                 time,
                             );
                             for (key, src) in ca.fetch_images {
@@ -3776,12 +3805,58 @@ impl eframe::App for PikpamApp {
                                     });
                                 }
                             }
+                            if let Some(name) = ca.create_project {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let _ = tx.send(AppEvent::ProjectAdded(c.create_project(&name).await));
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
                             if let Some(p) = ca.select_project {
                                 self.git_diff.clear();
                                 if self.projects.iter().any(|proj| proj.local_pc && proj.path == p) {
                                     self.git_status = None;
                                 } else {
                                     self.refresh_git_status(p);
+                                }
+                            }
+                            if ca.open_cloud_chat {
+                                self.active_tab = RailTab::Chat;
+                            }
+                            if let Some(folder) = ca.tag_folder {
+                                if let (Some(c), Some(rid)) = (self.gitu_client.clone(), self.coding_state.active_run_id.clone()) {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = c.tag_run_folder(&rid, &folder).await;
+                                        let _ = tx.send(AppEvent::RunFoldersUpdated { run_id: rid, result: res });
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some(folder) = ca.untag_folder {
+                                if let (Some(c), Some(rid)) = (self.gitu_client.clone(), self.coding_state.active_run_id.clone()) {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = c.untag_run_folder(&rid, &folder).await;
+                                        let _ = tx.send(AppEvent::RunFoldersUpdated { run_id: rid, result: res });
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some((folder, writable)) = ca.set_folder_writable {
+                                if let (Some(c), Some(rid)) = (self.gitu_client.clone(), self.coding_state.active_run_id.clone()) {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = c.set_run_folder_writable(&rid, &folder, writable).await;
+                                        let _ = tx.send(AppEvent::RunFoldersUpdated { run_id: rid, result: res });
+                                        ctx_c.request_repaint();
+                                    });
                                 }
                             }
                             if let Some(rid) = ca.select_run {
@@ -4998,7 +5073,7 @@ impl PikpamApp {
                 let tx = self.tx.clone();
                 let ctx = self.egui_ctx.clone();
                 self.rt.spawn(async move {
-                    let r = c.create_project(&name).await.map(|_| ());
+                    let r = c.create_project(&name).await;
                     let _ = tx.send(AppEvent::ProjectAdded(r));
                     ctx.request_repaint();
                 });
@@ -5160,7 +5235,7 @@ impl PikpamApp {
                 self.rt.spawn(async move {
                     let res = c.add_project_on_peer(&folder, Some(&peer_id)).await;
                     let (message, ok) = match res {
-                        Ok(()) => (format!("Laptop folder added as project: {folder}"), true),
+                        Ok(_) => (format!("Laptop folder added as project: {folder}"), true),
                         Err(e) => (e, false),
                     };
                     let _ = tx.send(AppEvent::LocalLinkActionDone { message, ok });

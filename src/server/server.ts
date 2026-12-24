@@ -14742,6 +14742,13 @@ export class GituServer {
         }
         this.sendJson(res, 200, { folders: session.taggedFolders, writableFolders: session.writableFolders });
       } catch (error) {
+        const laptop = findLocalPcProject(selected);
+        if (laptop) {
+          this.sendJson(res, 400, {
+            error: `"${laptop.name}" is on your linked laptop (${laptop.deviceName ?? laptop.peerId}). The Cloud coding runtime can only tag folders on the cloud server: ask your Cloud Agent in Chat to work on this laptop project through Local Link, or connect this app to the local Agent Gitu server on that PC.`,
+          });
+          return;
+        }
         this.sendJson(res, 400, { error: (error as Error).message });
       }
       return;

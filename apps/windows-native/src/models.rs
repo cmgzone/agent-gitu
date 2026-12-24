@@ -1225,6 +1225,8 @@ pub struct Run {
     pub model: Option<String>,
     pub mode: Option<String>,
     pub error: Option<String>,
+    pub tagged_folders: Vec<String>,
+    pub writable_folders: Vec<String>,
     pub pending_approvals: Vec<PendingApproval>,
     pub pending_plan_review: Option<PendingPlanReview>,
     pub pending_questions: Option<PendingQuestions>,
@@ -1271,6 +1273,13 @@ pub struct EventPage {
     pub more: bool,
     pub native_frames: Vec<RunFrame>,
     pub frame_cursor: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RunFoldersResponse {
+    pub folders: Vec<String>,
+    pub writable_folders: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2411,6 +2420,8 @@ mod tests {
                 "status": "running",
                 "projectPath": "C:/repo",
                 "branch": "main",
+                "taggedFolders": ["C:/repo/docs"],
+                "writableFolders": ["C:/repo/docs"],
                 "pendingApprovals": [{ "id": "ap1", "tool": "shell", "why": "run tests", "summary": "cargo test" }],
                 "pendingPlanReview": {
                     "id": "pr1",
@@ -2435,6 +2446,8 @@ mod tests {
         assert_eq!(page.session.pending_approvals.len(), 1);
         assert_eq!(page.session.pending_plan_review.unwrap().steps.len(), 1);
         assert_eq!(page.session.pending_questions.unwrap().questions[0].options.len(), 2);
+        assert_eq!(page.session.tagged_folders, vec!["C:/repo/docs".to_string()]);
+        assert_eq!(page.session.writable_folders, vec!["C:/repo/docs".to_string()]);
         assert_eq!(page.events.len(), 1);
 
         let raw_git = r#"{

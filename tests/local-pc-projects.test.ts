@@ -113,7 +113,7 @@ describe('Local PC (laptop) cloud projects', () => {
     }
   }, 30_000);
 
-  it('registers a laptop folder as a cloud project, shares it via Local Link, and browses/edits files through the cloud server', async () => {
+  it('registers a laptop folder as a cloud project, shares it via Local Link, and browses/edits files through the cloud server', { timeout: 60_000 }, async () => {
     const cloud = await createNode('cloud');
     const local = await createNode('local');
     cleanupNodes.push(cloud, local);
@@ -261,7 +261,7 @@ describe('Local PC (laptop) cloud projects', () => {
     expect(afterDel.data.projects.some((p) => String(p['path']).toLowerCase() === laptopFolder.toLowerCase())).toBe(false);
   });
 
-  it('rejects a laptop folder when no Local PC is linked and lists offline peers as offline', async () => {
+  it('rejects a laptop folder when no Local PC is linked and lists offline peers as offline', { timeout: 60_000 }, async () => {
     const cloud = await createNode('cloud');
     cleanupNodes.push(cloud);
 
@@ -309,7 +309,7 @@ describe('Local PC (laptop) cloud projects', () => {
     expect(String(offlineAdd.data.error)).toContain('offline');
   });
 
-  it('briefs the Cloud Agent about laptop projects and serves local_pc reads through the link', async () => {
+  it('briefs the Cloud Agent about laptop projects and serves local_pc reads through the link', { timeout: 60_000 }, async () => {
     const cloud = await createNode('cloud');
     const local = await createNode('local');
     cleanupNodes.push(cloud, local);

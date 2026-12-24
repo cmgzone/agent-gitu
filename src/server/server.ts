@@ -176,7 +176,7 @@ import { UniversalCapabilityRegistry } from '../connections/runtime/universal-re
 import type { ModelContextAttachment } from '../context/model-context.js';
 import type { CompletionReport, ProjectIdentity, ProjectLock, RiskTier, ToolResult } from '../types.js';
 import { nowIso, sha256, shortId } from '../util.js';
-import { createProject, ensureGituHome, gituHomeRoot, isDriveRoot, listProjects, loadWorkspaceSettings, projectsDir, registerProjectFolder, resolveHostDesktopSettings, sanitizeCustomProviders, setWorkspaceFileLimit, unregisterProjectFolder, updateWorkspaceSettings, workspaceFileLimit } from '../workspace/home.js';
+import { createProject, ensureGituHome, findLocalPcProject, gituHomeRoot, isDriveRoot, isForeignAbsolutePath, listLocalPcProjects, listProjects, loadWorkspaceSettings, projectsDir, registerLocalPcProject, registerProjectFolder, resolveHostDesktopSettings, sanitizeCustomProviders, setWorkspaceFileLimit, unregisterProjectFolder, updateWorkspaceSettings, workspaceFileLimit } from '../workspace/home.js';
 import { INBOX_HTML, UI_HTML } from './ui.js';
 import { credentialChatInput } from './credential-chat.js';
 import { coworkActivityView } from './cowork-activity.js';
@@ -186,7 +186,7 @@ import QRCode from 'qrcode';
 import { LocalLinkHub } from '../peer/local-link-hub.js';
 import { LocalLinkClient } from '../peer/local-link-client.js';
 import { LocalLinkExecutor } from '../peer/local-link-executor.js';
-import { validateCloudLinkUrl, type LocalLinkRpcResult } from '../peer/local-link-protocol.js';
+import { validateCloudLinkUrl, type LocalLinkPeerStatus, type LocalLinkRpcResult } from '../peer/local-link-protocol.js';
 
 const PIK_OAUTH_STATE_COOKIE = 'pik_oauth_state';
 
@@ -1108,11 +1108,14 @@ export class GituServer {
           .listAgents()
           .map((a) => ({ id: a.id, name: a.name, ...(a.tagline ? { tagline: a.tagline } : {}) })),
       askLocalAgent: (params) => this.askLocalAgentFromLink(params),
+      desktopRpc: (action, params, signal) => this.hostDesktop.linkRpc(action, params, signal),
+      screenControlSupported: () => this.hostDesktop.supported,
       ...(config.localLinkOpenUrl ? { openUrlImpl: config.localLinkOpenUrl } : {}),
     });
     this.localLinkClient = new LocalLinkClient({
       settingsDir: linkSettingsDir,
       executor: linkExecutor,
+      screenControlSupported: () => this.hostDesktop.supported,
       listAgents: () =>
         this.cowork()
           .listAgents()
@@ -7365,6 +7368,7 @@ export class GituServer {
             return started;
           },
           localLink: this.localLinkHub.asBridge(),
+          localPcProjects: () => this.linkedLaptopProjects(),
           computerSwitch: (a) => this.createCoworkComputerSwitch(a.id),
           signal: abort.signal,
           onWorking: (agent) => {
@@ -7570,6 +7574,7 @@ export class GituServer {
             return started;
           },
           localLink: this.localLinkHub.asBridge(),
+          localPcProjects: () => this.linkedLaptopProjects(),
           computerSwitch: this.createCoworkComputerSwitch(agent.id),
           signal: abort.signal,
           onProgress: (progress) => {
@@ -7983,6 +7988,108 @@ export class GituServer {
       if (validated) return validated.origin;
     }
     return null;
+  }
+
+  /** Path containment that works for Windows laptop paths even when this server runs on Linux. */
+  private localPcPathWithin(root: string, candidate: string): boolean {
+    const norm = (value: string): string => String(value ?? '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+    const fold = (value: string): string => (/^[a-zA-Z]:\//.test(value) ? value.toLowerCase() : value);
+    const r = fold(norm(root));
+    const c = fold(norm(candidate));
+    return r.length > 0 && (c === r || c.startsWith(`${r}/`));
+  }
+
+  private linkedLaptopProjects(): Array<{ name: string; path: string; peerId: string; deviceName?: string; online: boolean }> {
+    const peers = this.localLinkHub.status().peers;
+    return listLocalPcProjects().map((entry) => {
+      const peer = peers.find((p) => p.id === entry.peerId);
+      return {
+        name: entry.name,
+        path: entry.path,
+        peerId: entry.peerId,
+        ...(peer?.deviceName ?? entry.deviceName ? { deviceName: peer?.deviceName ?? entry.deviceName } : {}),
+        online: Boolean(peer?.online),
+      };
+    });
+  }
+
+  /** Register a folder that lives on a linked Local PC as a project, sharing it over Local Link when needed. */
+  private registerLaptopProject(rawPath: string, name: string | undefined, peerHint?: string): Record<string, unknown> {
+    const trimmed = String(rawPath ?? '').trim();
+    if (!trimmed || trimmed.includes('\0')) throw new Error('Choose a folder on your laptop.');
+    const absolute = /^[a-zA-Z]:[\\/]/.test(trimmed) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(trimmed) || nodePath.isAbsolute(trimmed) || trimmed.startsWith('/');
+    if (!absolute) throw new Error('Choose an absolute folder path from your laptop.');
+
+    const peers = this.localLinkHub.status().peers;
+    const onlinePeers = peers.filter((p) => p.online);
+    const hint = peerHint?.trim();
+    let targetPeer: LocalLinkPeerStatus | undefined;
+    if (hint) {
+      targetPeer = peers.find((p) => p.id === hint) ?? peers.find((p) => p.deviceName.toLowerCase() === hint.toLowerCase());
+      if (!targetPeer) throw new Error(`No linked Local PC matched "${hint}".`);
+      if (!targetPeer.online) throw new Error(`Local PC "${targetPeer.deviceName}" is offline. Open Agent Gitu on that PC so it reconnects, then try again.`);
+    }
+    const isSharedBy = (peer: LocalLinkPeerStatus): boolean => (peer.sharedFolders ?? []).some((root) => this.localPcPathWithin(root, trimmed));
+    if (!targetPeer) {
+      if (onlinePeers.length === 0) {
+        if (peers.length === 0) {
+          throw new Error('This folder is not on the cloud server and no Local PC is linked. Pair this PC with the Cloud Agent from the Agent Gitu desktop app (or local server) first, or create a cloud project.');
+        }
+        throw new Error(`This folder is not on the cloud server and the linked Local PC (${peers.map((p) => p.deviceName).join(', ')}) is offline. Open Agent Gitu on that PC so it reconnects, then try again.`);
+      }
+      targetPeer = onlinePeers.find(isSharedBy) ?? onlinePeers[0]!;
+    }
+    if (!isSharedBy(targetPeer)) {
+      const updated = this.localLinkHub.updatePeerPolicy(targetPeer.id, {}, trimmed);
+      if (!updated.ok) throw new Error(updated.error ?? `Could not share "${trimmed}" with Local PC "${targetPeer.deviceName}".`);
+    }
+    const project = registerLocalPcProject(trimmed, targetPeer.id, targetPeer.deviceName, name);
+    this.publishComputers();
+    return { ...project, online: true };
+  }
+
+  /** Serve the file browser for a laptop project by proxying to its Local PC peer. */
+  private async handleLaptopProjectFiles(
+    res: http.ServerResponse,
+    project: { path: string; name: string; peerId: string; deviceName?: string },
+    method: string,
+    body: Record<string, unknown>,
+    relative: string,
+  ): Promise<void> {
+    try {
+      const cleanRel = String(relative ?? '').trim();
+      if (cleanRel && (/^[\\/]/.test(cleanRel) || /^[a-zA-Z]:/.test(cleanRel))) {
+        throw new Error('Choose a relative project path.');
+      }
+      const root = project.path;
+      const target = cleanRel ? `${root.replace(/[\\/]+$/, '')}/${cleanRel.replace(/^[\\/]+/, '')}` : root;
+      if (method === 'PUT') {
+        if (body['approved'] !== true) {
+          this.sendJson(res, 403, { error: 'Confirm this file write first.' });
+          return;
+        }
+        const content = typeof body['content'] === 'string' ? body['content'] : '';
+        if (Buffer.byteLength(content) > 1_000_000) throw new Error('Text files must be smaller than 1 MB.');
+        const revision = typeof body['revision'] === 'string' ? body['revision'] : undefined;
+        const result = await this.localLinkHub.request(
+          'browse_files',
+          { root, path: target, mode: 'write', content, ...(revision ? { revision } : {}) },
+          { peer: project.peerId, timeoutMs: 25_000 },
+        );
+        if (!result.ok) throw new Error(result.error ?? result.output ?? 'Could not save the file on the Local PC.');
+        this.sendJson(res, 200, result.data ?? { ok: true });
+        return;
+      }
+      const result = await this.localLinkHub.request(
+        'browse_files',
+        { root, path: target, mode: 'read' },
+        { peer: project.peerId, timeoutMs: 25_000 },
+      );
+      if (!result.ok) throw new Error(result.error ?? result.output ?? 'Could not read files from the Local PC.');
+      this.sendJson(res, 200, result.data ?? {});
+    } catch (error) {
+      this.sendJson(res, 400, { error: (error as Error).message });
+    }
   }
 
   private async handleLocalLinkRoutes(
@@ -9176,9 +9283,24 @@ export class GituServer {
         try {
           const requested = String(body['path'] ?? '').trim();
           if (!requested) throw new Error('Folder path is required');
-          const resolved = nodePath.resolve(requested);
-          if (!existsSync(resolved) || !statSync(resolved).isDirectory()) throw new Error(`Folder not found: ${resolved}`);
-          const folder = store.addFolder({ conversationId: convId, path: resolved, label: typeof body['label'] === 'string' ? body['label'] : undefined });
+          let resolved: string;
+          let defaultLabel: string | undefined;
+          const linkedLaptop = findLocalPcProject(requested);
+          if (linkedLaptop) {
+            resolved = linkedLaptop.path;
+            defaultLabel = `${linkedLaptop.name} · ${linkedLaptop.deviceName ?? 'Laptop'}`;
+          } else {
+            resolved = nodePath.resolve(requested);
+            if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
+              // Not on this server: allow a folder on a linked Local PC (laptop),
+              // sharing it over Local Link when needed.
+              const created = this.registerLaptopProject(requested, undefined);
+              resolved = String(created['path'] ?? requested);
+              defaultLabel = `${String(created['name'] ?? 'Laptop folder')} · ${String(created['deviceName'] ?? 'Laptop')}`;
+            }
+          }
+          const explicitLabel = typeof body['label'] === 'string' && body['label'].trim() ? body['label'] : undefined;
+          const folder = store.addFolder({ conversationId: convId, path: resolved, label: explicitLabel ?? defaultLabel });
           this.publishCowork(convId);
           this.sendJson(res, 200, { ok: true, folder });
         } catch (err) {
@@ -12779,10 +12901,27 @@ export class GituServer {
     if (method === 'GET' && path === '/api/projects') {
       try {
         const sessionList = [...this.sessions.values()];
-        const projects = listProjects().map((project) => ({
+        const projects: Array<Record<string, unknown>> = listProjects().map((project) => ({
           ...project,
           ...inspectProjectPreview(project.path, sessionList, project.name),
         }));
+        const known = new Set(projects.map((project) => String(project['path'] ?? '').toLowerCase()));
+        for (const entry of listLocalPcProjects()) {
+          const key = entry.path.toLowerCase();
+          if (known.has(key)) continue;
+          known.add(key);
+          const peer = this.localLinkHub.status().peers.find((p) => p.id === entry.peerId);
+          const deviceName = peer?.deviceName ?? entry.deviceName;
+          projects.push({
+            path: entry.path,
+            name: entry.name,
+            external: true,
+            localPc: true,
+            peerId: entry.peerId,
+            ...(deviceName ? { deviceName } : {}),
+            online: Boolean(peer?.online),
+          });
+        }
         this.sendJson(res, 200, { projects });
       } catch {
         this.sendJson(res, 503, { error: 'Could not load projects. Check the workspace folder location.' });
@@ -12849,10 +12988,23 @@ export class GituServer {
       try {
         const localPath = typeof body['path'] === 'string' ? body['path'].trim() : '';
         const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
-        const created = localPath
-          ? registerProjectFolder(localPath, name || undefined)
-          : createProject(name);
-        this.sendJson(res, 200, created);
+        const peerHint = typeof body['peerId'] === 'string' && body['peerId'].trim() ? body['peerId'].trim() : undefined;
+        if (!localPath) {
+          this.sendJson(res, 200, createProject(name));
+          return;
+        }
+        // An explicit peerId targets a linked Local PC (laptop) folder.
+        if (peerHint) {
+          this.sendJson(res, 200, this.registerLaptopProject(localPath, name || undefined, peerHint));
+          return;
+        }
+        // A folder that exists on this server is an ordinary local project.
+        if (existsSync(localPath)) {
+          this.sendJson(res, 200, registerProjectFolder(localPath, name || undefined));
+          return;
+        }
+        // Otherwise it must be a folder shared by a linked Local PC (laptop).
+        this.sendJson(res, 200, this.registerLaptopProject(localPath, name || undefined));
       } catch (err) {
         this.sendJson(res, 400, { error: (err as Error).message });
       }
@@ -12861,7 +13013,12 @@ export class GituServer {
 
     if (method === 'DELETE' && path === '/api/projects') {
       const body = await this.readBody(req);
-      const projectPath = typeof body['path'] === 'string' && body['path'] ? nodePath.resolve(String(body['path'])) : undefined;
+      const rawProjectPath = typeof body['path'] === 'string' ? body['path'].trim() : '';
+      const projectPath = rawProjectPath
+        ? isForeignAbsolutePath(rawProjectPath) && process.platform !== 'win32'
+          ? rawProjectPath
+          : nodePath.resolve(rawProjectPath)
+        : undefined;
       const name = typeof body['name'] === 'string' && body['name'] ? String(body['name']) : undefined;
       if (!projectPath && !name) {
         this.sendJson(res, 400, { error: 'path or name is required' });
@@ -14386,6 +14543,15 @@ export class GituServer {
       const autoLearn = body['autoLearn'] !== false;
       const effort = body['effort'] === 'low' || body['effort'] === 'medium' || body['effort'] === 'high' || body['effort'] === 'max' ? body['effort'] : undefined;
       const projectPath = typeof body['projectPath'] === 'string' && body['projectPath'].trim() ? body['projectPath'].trim() : undefined;
+      if (projectPath) {
+        const laptopProject = findLocalPcProject(projectPath);
+        if (laptopProject) {
+          this.sendJson(res, 400, {
+            error: `"${laptopProject.name}" is on your linked laptop (${laptopProject.deviceName ?? laptopProject.peerId}). The Cloud coding runtime can only execute on the cloud server: ask your Cloud Agent in Chat to work on this laptop project through Local Link, or connect this app to the local Agent Gitu server on that PC to run the coding agent there.`,
+          });
+          return;
+        }
+      }
       const review = mode === 'agent' ? body['review'] === true : body['review'] !== false;
       // Workspace default, overridable per request by the composer toggle. A
       // caller that sends nothing gets persistent autonomy — the fix must apply
@@ -14706,6 +14872,12 @@ export class GituServer {
       try {
         const body = method === 'PUT' ? await this.readBody(req) : {};
         const requestedRoot = String(body['root'] ?? url.searchParams.get('root') ?? '').trim() || this.projectRoot() || this.config.cwd;
+        const laptopProject = findLocalPcProject(requestedRoot);
+        if (laptopProject) {
+          const relative = String(body['path'] ?? url.searchParams.get('path') ?? '');
+          await this.handleLaptopProjectFiles(res, laptopProject, method, body, relative);
+          return;
+        }
         const root = realpathSync(nodePath.resolve(requestedRoot));
         const knownRoots = [this.config.cwd, this.projectRoot(), ...[...this.sessions.values()].flatMap(session => [session.projectPath, session.worktreePath])]
           .filter((item): item is string => Boolean(item))

@@ -1,7 +1,9 @@
 import { exec, execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -92,6 +94,14 @@ export interface LocalLinkExecutorDeps {
     signal?: AbortSignal;
   }) => Promise<LocalLinkRpcResult>;
   openUrlImpl?: (url: string) => Promise<void>;
+  /** Runs desktop_* actions on this PC (Windows host desktop worker). */
+  desktopRpc?: (
+    action: LocalLinkAction,
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<LocalLinkRpcResult>;
+  /** Whether this PC can handle desktop_* screen control actions. */
+  screenControlSupported?: () => boolean;
 }
 
 function foldPath(value: string): string {
@@ -433,6 +443,87 @@ export class LocalLinkExecutor {
           };
         }
 
+        case 'browse_files': {
+          // Mirrors the /api/mobile/files browser for linked laptop projects:
+          // lists a folder, reads a text file with its revision, or saves one.
+          const mode = params['mode'] === 'write' ? 'write' : 'read';
+          const rawRoot = typeof params['root'] === 'string' ? params['root'].trim() : '';
+          const rawPath = typeof params['path'] === 'string' ? params['path'].trim() : '';
+          const rootSafe = this.resolveSafePath(rawRoot || rawPath, false);
+          const projectRoot = rootSafe.path;
+          const target = rawPath ? this.resolveSafePath(rawPath, mode === 'write').path : projectRoot;
+          const rel = path.relative(projectRoot, target).replace(/\\/g, '/');
+          if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) {
+            return { ok: false, error: 'File is outside the selected laptop project folder.' };
+          }
+          if (mode === 'write') {
+            if (!policy.allowWrites) {
+              return { ok: false, error: 'Writing local files is disabled on this PC (allowWrites = false).' };
+            }
+            const content = typeof params['content'] === 'string' ? params['content'] : '';
+            if (Buffer.byteLength(content) > 1_000_000) {
+              return { ok: false, error: 'Text files must be smaller than 1 MB.' };
+            }
+            if (typeof params['revision'] === 'string' && params['revision'] && existsSync(target)) {
+              const old = readFileSync(target);
+              const oldHash = createHash('sha256').update(old.toString('utf8')).digest('hex');
+              if (oldHash !== params['revision']) {
+                return { ok: false, error: 'This file changed. Reload it before saving your edits.' };
+              }
+            }
+            mkdirSync(path.dirname(target), { recursive: true });
+            writeFileSync(target, content, 'utf8');
+            const revision = createHash('sha256').update(content).digest('hex');
+            return {
+              ok: true,
+              output: `Saved ${rel || target}`,
+              data: { ok: true, root: projectRoot, path: rel, revision },
+            };
+          }
+          if (!policy.allowReadFiles) {
+            return { ok: false, error: 'Reading local files is disabled on this PC (allowReadFiles = false).' };
+          }
+          if (!existsSync(target)) {
+            return { ok: false, error: `Path not found on this PC: ${rawPath || projectRoot}` };
+          }
+          const st = statSync(target);
+          const writable = Boolean(policy.allowWrites);
+          if (st.isDirectory()) {
+            const entries = readdirSync(target, { withFileTypes: true })
+              .filter((entry) => !entry.name.startsWith('.'))
+              .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
+              .map((entry) => {
+                const entryPath = path.join(target, entry.name);
+                const entryRel = path.relative(projectRoot, entryPath).replace(/\\/g, '/');
+                return { name: entry.name, path: entryRel, directory: entry.isDirectory() };
+              });
+            return {
+              ok: true,
+              output: `${entries.length} entries in ${rel || projectRoot}`,
+              data: { root: projectRoot, path: rel, writable, entries },
+            };
+          }
+          if (st.size > 1_000_000) {
+            return { ok: false, error: 'Preview supports text files smaller than 1 MB.' };
+          }
+          const bytes = readFileSync(target);
+          if (bytes.includes(0)) {
+            return { ok: false, error: 'This file is not a text document.' };
+          }
+          const content = bytes.toString('utf8');
+          return {
+            ok: true,
+            output: `Read ${rel || path.basename(target)}`,
+            data: {
+              root: projectRoot,
+              path: rel,
+              writable,
+              content,
+              revision: createHash('sha256').update(content).digest('hex'),
+            },
+          };
+        }
+
         case 'open_url': {
           if (!policy.allowOpenUrl) {
             return { ok: false, error: 'Opening URLs is disabled on this PC (allowOpenUrl = false).' };
@@ -534,6 +625,23 @@ export class LocalLinkExecutor {
             hopCount,
             ...(meta.signal ? { signal: meta.signal } : {}),
           });
+        }
+
+        case 'desktop_ping':
+        case 'desktop_capture':
+        case 'desktop_list_windows':
+        case 'desktop_focus_window':
+        case 'desktop_ui_tree':
+        case 'desktop_click_element':
+        case 'desktop_input':
+        case 'desktop_cursor': {
+          if (!policy.allowScreenControl) {
+            return { ok: false, error: 'Screen control is disabled on this PC (allowScreenControl = false).' };
+          }
+          if (!this.deps.desktopRpc || this.deps.screenControlSupported?.() === false) {
+            return { ok: false, error: 'Screen control is not available on this PC. Run Agent Gitu on Windows to allow it.' };
+          }
+          return await this.deps.desktopRpc(action, params, meta.signal);
         }
 
         default: {

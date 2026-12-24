@@ -68,8 +68,6 @@ impl ChatState {
 #[derive(Debug, Default)]
 pub struct ChatAction {
     pub toggle_sidebar: bool,
-    pub select_conv_id: Option<String>,
-    pub close_tab_conv_id: Option<String>,
     pub select_thread_id: Option<String>,
     pub create_thread: Option<String>,
     pub open_new_chat: bool,
@@ -129,6 +127,20 @@ fn encode_attachments(paths: &[PathBuf]) -> Vec<(String, String, String)> {
     out
 }
 
+/// Open request cards the user has not acted on yet.
+/// App-connection cards stay visible until the server settles or hides them:
+/// the workspace-wide connected-app list has no teammate assignments, so an
+/// account connected elsewhere must not drop this teammate's card.
+fn visible_request_cards<'a>(
+    requests: &'a [TeamRequest],
+    dismissed_request_ids: &HashSet<String>,
+) -> Vec<&'a TeamRequest> {
+    requests
+        .iter()
+        .filter(|r| r.is_open() && !dismissed_request_ids.contains(&r.id))
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_chat(
     ctx: &egui::Context,
@@ -138,7 +150,6 @@ pub fn show_chat(
     agent_computers: &HashMap<String, AgentComputerStatus>,
     server_url: &str,
     sidebar_open: bool,
-    open_tabs: &[String],
     conversations: &[TeamConversation],
     agents: &[Teammate],
     active_conv_id: Option<&str>,
@@ -184,29 +195,8 @@ pub fn show_chat(
     let comp_running = active_comp_status.is_some_and(|s| s.state.eq_ignore_ascii_case("running"));
     let comp_handoff = active_comp_status.is_some_and(|s| s.handoff.is_some());
 
-    // Hide any request card once used/answered/dismissed or once its app is live-connected.
-    let visible_reqs: Vec<&TeamRequest> = requests
-        .iter()
-        .filter(|r| {
-            if !r.is_open() || dismissed_request_ids.contains(&r.id) {
-                return false;
-            }
-            if let Some(app) = &r.app_connection {
-                let svc_slug = app.service.to_ascii_lowercase();
-                let live_connected = connected_apps.is_some_and(|ca| {
-                    ca.accounts.iter().any(|a| {
-                        a.toolkit.eq_ignore_ascii_case(&svc_slug)
-                            && (a.status.eq_ignore_ascii_case("active")
-                                || a.status.eq_ignore_ascii_case("connected"))
-                    })
-                });
-                if live_connected {
-                    return false;
-                }
-            }
-            true
-        })
-        .collect();
+    // Hide any request card once used/answered/dismissed.
+    let visible_reqs = visible_request_cards(requests, dismissed_request_ids);
     let open_req_count = visible_reqs.len();
     let mut model_btn_anchor = pos2(80.0, 620.0);
     let mut model_btn_rect = Rect::NOTHING;
@@ -256,47 +246,6 @@ pub fn show_chat(
                             action.toggle_sidebar = true;
                         }
                         ui.add_space(4.0);
-                    }
-
-                    for tab_id in open_tabs {
-                        let Some(conv) = conversations.iter().find(|c| &c.id == tab_id) else {
-                            continue;
-                        };
-                        let tab_agent = conv.member_ids.first().and_then(|aid| agents.iter().find(|a| &a.id == aid));
-                        let selected = active_conv_id == Some(conv.id.as_str());
-                        let tab_title: String = if !conv.title.trim().is_empty() {
-                            conv.title.clone()
-                        } else {
-                            tab_agent.map(|a| a.name.clone()).unwrap_or_else(|| "Chat".into())
-                        }
-                        .chars()
-                        .take(18)
-                        .collect();
-
-                        let (tr, tresp) = ui.allocate_exact_size(vec2(134.0, 28.0), Sense::click());
-                        let bg = if selected { BG_ELEVATED() } else if tresp.hovered() { crate::theme::hover_tint() } else { Color32::TRANSPARENT };
-                        ui.painter().rect_filled(tr, CornerRadius::same(8), bg);
-
-                        let av_r = Rect::from_center_size(pos2(tr.min.x + 15.0, tr.center().y), vec2(17.0, 17.0));
-                        paint_agent_avatar(ui.ctx(), ui.painter(), av_r, tab_agent, AvatarExpression::Idle, time, 0.0);
-                        ui.painter().text(
-                            pos2(tr.min.x + 30.0, tr.center().y),
-                            Align2::LEFT_CENTER,
-                            &tab_title,
-                            if selected { medium_font(12.0) } else { regular_font(12.0) },
-                            if selected { TEXT_PRIMARY() } else { TEXT_MUTED() },
-                        );
-                        if tresp.clicked() {
-                            action.select_conv_id = Some(conv.id.clone());
-                        }
-                        if tresp.hovered() && open_tabs.len() > 1 {
-                            let xr = Rect::from_center_size(pos2(tr.max.x - 12.0, tr.center().y), vec2(16.0, 16.0));
-                            let xresp = ui.interact(xr, Id::new(("close_tab", tab_id)), Sense::click());
-                            paint_close(ui.painter(), xr.center(), 8.5, TEXT_MUTED());
-                            if xresp.clicked() {
-                                action.close_tab_conv_id = Some(conv.id.clone());
-                            }
-                        }
                     }
 
                     let (pr, presp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
@@ -1830,5 +1779,43 @@ fn truncate_model(s: &str) -> String {
         format!("{}...", s.chars().take(18).collect::<String>())
     } else {
         s.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::visible_request_cards;
+    use crate::models::{TeamAppSuggestion, TeamRequest};
+    use std::collections::HashSet;
+
+    fn app_card(id: &str, service: &str, status: &str) -> TeamRequest {
+        TeamRequest {
+            id: id.into(),
+            agent_id: "a1".into(),
+            kind: "recommendation".into(),
+            title: format!("Connect {service}"),
+            app_connection: Some(TeamAppSuggestion {
+                service: service.into(),
+                name: service.into(),
+                reason: "test".into(),
+                ..Default::default()
+            }),
+            status: status.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn keeps_open_app_connection_cards_visible() {
+        let reqs = vec![
+            app_card("r1", "google_calendar", "open"),
+            app_card("r2", "github", "accepted"),
+            app_card("r3", "gmail", "open"),
+        ];
+        let mut dismissed = HashSet::new();
+        dismissed.insert("r3".to_string());
+        let visible = visible_request_cards(&reqs, &dismissed);
+        let ids: Vec<&str> = visible.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["r1"]);
     }
 }

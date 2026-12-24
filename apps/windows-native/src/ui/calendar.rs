@@ -12,6 +12,7 @@ use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Key, Pos2, Rect, Sense,
     Stroke, StrokeKind, TextEdit,
 };
+use chrono::{Datelike, TimeZone};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -60,6 +61,7 @@ pub struct CalendarState {
     pub new_time: String,
     pub new_days: Vec<i32>,
     pub new_every: String,
+    pub form_error: Option<String>,
 }
 
 impl Default for CalendarState {
@@ -82,6 +84,7 @@ impl Default for CalendarState {
             new_time: "09:00".to_string(),
             new_days: vec![1, 3, 5],
             new_every: "1h".to_string(),
+            form_error: None,
         }
     }
 }
@@ -188,15 +191,50 @@ pub fn parse_iso_date(raw: &str) -> Option<(i32, u32, u32)> {
 }
 
 fn parse_iso_epoch_secs(raw: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(raw.trim())
+        .ok()
+        .map(|dt| dt.timestamp())
+}
+
+/// Parse a wall-clock time like "9:05" or "09:05" into (hour, minute).
+pub fn parse_hhmm(raw: &str) -> Option<(u32, u32)> {
     let s = raw.trim();
-    if s.len() < 19 {
+    let (h, m) = s.split_once(':')?;
+    if h.is_empty() || h.len() > 2 || m.len() != 2 {
         return None;
     }
-    let (y, m, d) = parse_iso_date(&s[0..10])?;
-    let hh: i64 = s[11..13].parse().ok()?;
-    let mm: i64 = s[14..16].parse().ok()?;
-    let ss: i64 = s[17..19].parse().ok()?;
-    Some(days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60 + ss)
+    let hh: u32 = h.parse().ok()?;
+    let mm: u32 = m.parse().ok()?;
+    if hh > 23 || mm > 59 {
+        return None;
+    }
+    Some((hh, mm))
+}
+
+pub fn format_at_time(hh: u32, mm: u32) -> String {
+    format!("{hh:02}:{mm:02}")
+}
+
+/// Convert a local calendar date and wall-clock time into a UTC ISO-8601 timestamp.
+/// The server stores one-time schedules as UTC instants, so local time must be shifted.
+pub fn local_datetime_to_utc_iso(date: &str, time: &str) -> Option<String> {
+    let (y, m, d) = parse_iso_date(date)?;
+    let (hh, mm) = parse_hhmm(time)?;
+    let naive = chrono::NaiveDate::from_ymd_opt(y, m, d)?.and_hms_opt(hh, mm, 0)?;
+    let local = chrono::Local.from_local_datetime(&naive).earliest()?;
+    Some(local.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+
+/// Parse a UTC ISO timestamp from the server into local wall-clock time.
+fn parse_iso_local(raw: &str) -> Option<chrono::NaiveDateTime> {
+    chrono::DateTime::parse_from_rfc3339(raw.trim())
+        .ok()
+        .map(|dt| dt.with_timezone(&chrono::Local).naive_local())
+}
+
+fn local_date_matches(dt: &chrono::NaiveDateTime, ymd: (i32, u32, u32)) -> bool {
+    let date = dt.date();
+    (date.year() as i32, date.month(), date.day()) == ymd
 }
 
 pub fn format_relative_countdown(iso: Option<&str>, now_secs: i64) -> String {
@@ -224,10 +262,8 @@ pub fn format_relative_countdown(iso: Option<&str>, now_secs: i64) -> String {
 
 pub fn format_cadence_summary(item: &ScheduleItem) -> String {
     if item.source == "followup" || item.recurrence == "once" {
-        if let Some(ref ra) = item.run_at.as_ref().or(item.next_run_at.as_ref()) {
-            if ra.len() >= 16 {
-                return format!("Once · {} {}", &ra[5..10], &ra[11..16]);
-            }
+        if let Some(dt) = item.run_at.as_deref().or(item.next_run_at.as_deref()).and_then(parse_iso_local) {
+            return format!("Once · {} {}", dt.format("%m-%d"), dt.format("%H:%M"));
         }
         return "One-time".to_string();
     }
@@ -269,10 +305,8 @@ fn item_time_label(item: &ScheduleItem) -> String {
     if let Some(t) = item.at_time.as_deref().filter(|s| !s.is_empty()) {
         return t.to_string();
     }
-    if let Some(ref r) = item.run_at.as_ref().or(item.next_run_at.as_ref()) {
-        if r.len() >= 16 {
-            return r[11..16].to_string();
-        }
+    if let Some(dt) = item.run_at.as_deref().or(item.next_run_at.as_deref()).and_then(parse_iso_local) {
+        return dt.format("%H:%M").to_string();
     }
     if !item.every.is_empty() {
         item.every.clone()
@@ -293,10 +327,10 @@ fn item_hour(item: &ScheduleItem) -> u32 {
 pub fn matches_calendar_date(item: &ScheduleItem, ymd: (i32, u32, u32), today: (i32, u32, u32)) -> bool {
     let dow = weekday_from_ymd(ymd.0, ymd.1, ymd.2);
     if item.source == "followup" || item.recurrence == "once" {
-        let Some(ref r) = item.run_at.as_ref().or(item.next_run_at.as_ref()) else {
+        let Some(dt) = item.run_at.as_deref().or(item.next_run_at.as_deref()).and_then(parse_iso_local) else {
             return false;
         };
-        return parse_iso_date(r) == Some(ymd);
+        return local_date_matches(&dt, ymd);
     }
     match item.recurrence.as_str() {
         "daily" => true,
@@ -319,8 +353,8 @@ pub fn matches_calendar_date(item: &ScheduleItem, ymd: (i32, u32, u32), today: (
             if is_subday_or_daily && !lower.is_empty() {
                 return days_from_civil(ymd.0, ymd.1, ymd.2) >= days_from_civil(today.0, today.1, today.2);
             }
-            if let Some(ref nr) = item.next_run_at {
-                return parse_iso_date(nr) == Some(ymd);
+            if let Some(dt) = item.next_run_at.as_deref().and_then(parse_iso_local) {
+                return local_date_matches(&dt, ymd);
             }
             false
         }
@@ -932,7 +966,8 @@ pub fn show_calendar_view(
             .resizable(false)
             .order(egui::Order::Foreground)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .fixed_size(vec2(440.0, 0.0))
+            .min_width(440.0)
+            .max_width(440.0)
             .frame(
                 egui::Frame::NONE
                     .fill(BG_CARD())
@@ -974,8 +1009,11 @@ pub fn show_calendar_view(
                             .clicked()
                         {
                             state.new_source = id.to_string();
+                            state.form_error = None;
                             if id == "followup" {
                                 state.new_recurrence = "once".to_string();
+                            } else if state.new_recurrence == "once" {
+                                state.new_recurrence = "weekdays".to_string();
                             }
                         }
                     }
@@ -1001,7 +1039,7 @@ pub fn show_calendar_view(
                         .map(|a| a.name.as_str())
                         .unwrap_or("Select teammate");
                     egui::ComboBox::from_id_salt("cal_new_agent_combo")
-                        .width(f32::INFINITY)
+                        .width(ui.available_width())
                         .selected_text(sel_name)
                         .show_ui(ui, |ui| {
                             for a in agents {
@@ -1094,6 +1132,11 @@ pub fn show_calendar_view(
                     }
                 }
 
+                if let Some(err) = state.form_error.as_deref() {
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(err).font(regular_font(11.0)).color(ACCENT_RED()));
+                }
+
                 ui.add_space(14.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let can_save = !state.new_goal.trim().is_empty();
@@ -1113,32 +1156,54 @@ pub fn show_calendar_view(
                             state.new_recurrence.clone()
                         };
                         let t_str = state.new_time.trim();
-                        let time_opt = (!t_str.is_empty()).then(|| t_str.chars().take(5).collect::<String>());
-                        let run_at = if effective_rec == "once" {
-                            let d = if parse_iso_date(&state.new_date).is_some() {
-                                state.new_date.trim().chars().take(10).collect::<String>()
-                            } else {
-                                format_iso_date(state.selected_date.0, state.selected_date.1, state.selected_date.2)
-                            };
-                            let tm = time_opt.clone().unwrap_or_else(|| "09:00".to_string());
-                            Some(format!("{d}T{tm}:00.000Z"))
+                        let time_opt = if t_str.is_empty() {
+                            Some("09:00".to_string())
                         } else {
-                            None
+                            parse_hhmm(t_str).map(|(h, m)| format_at_time(h, m))
                         };
-                        action.create_schedule = Some(CreateScheduleRequest {
-                            source: state.new_source.clone(),
-                            title: state.new_title.trim().to_string(),
-                            goal: state.new_goal.trim().to_string(),
-                            every: (effective_rec == "interval").then(|| state.new_every.trim().to_string()),
-                            at_time: matches!(effective_rec.as_str(), "daily" | "weekdays" | "weekly").then_some(time_opt).flatten(),
-                            days_of_week: (effective_rec == "weekly").then(|| {
-                                if state.new_days.is_empty() { vec![1] } else { state.new_days.clone() }
-                            }),
-                            run_at,
-                            agent_id: (state.new_source != "cron" && !state.new_agent_id.is_empty()).then(|| state.new_agent_id.clone()),
-                            recurrence: effective_rec,
-                        });
-                        close_modal = true;
+                        let needs_time = matches!(effective_rec.as_str(), "once" | "daily" | "weekdays" | "weekly");
+                        let mut form_err: Option<String> = None;
+                        let mut run_at: Option<String> = None;
+                        if needs_time && time_opt.is_none() {
+                            form_err = Some("Enter the time as HH:MM (for example 09:00).".to_string());
+                        }
+                        if form_err.is_none() && effective_rec == "once" {
+                            let date_raw = if state.new_date.trim().is_empty() {
+                                format_iso_date(state.selected_date.0, state.selected_date.1, state.selected_date.2)
+                            } else {
+                                state.new_date.trim().to_string()
+                            };
+                            if parse_iso_date(&date_raw).is_none() {
+                                form_err = Some("Enter the date as YYYY-MM-DD (for example 2026-12-25).".to_string());
+                            } else {
+                                let tm = time_opt.as_deref().unwrap_or("09:00");
+                                match local_datetime_to_utc_iso(&date_raw, tm) {
+                                    Some(iso) => run_at = Some(iso),
+                                    None => {
+                                        form_err = Some("That date and time does not exist in your local time zone. Pick another time.".to_string())
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(msg) = form_err {
+                            state.form_error = Some(msg);
+                        } else {
+                            state.form_error = None;
+                            action.create_schedule = Some(CreateScheduleRequest {
+                                source: state.new_source.clone(),
+                                title: state.new_title.trim().to_string(),
+                                goal: state.new_goal.trim().to_string(),
+                                every: (effective_rec == "interval").then(|| state.new_every.trim().to_string()),
+                                at_time: matches!(effective_rec.as_str(), "daily" | "weekdays" | "weekly").then(|| time_opt.clone()).flatten(),
+                                days_of_week: (effective_rec == "weekly").then(|| {
+                                    if state.new_days.is_empty() { vec![1] } else { state.new_days.clone() }
+                                }),
+                                run_at,
+                                agent_id: (state.new_source != "cron" && !state.new_agent_id.is_empty()).then(|| state.new_agent_id.clone()),
+                                recurrence: effective_rec,
+                            });
+                            close_modal = true;
+                        }
                     }
                     if ui
                         .add(
@@ -1155,6 +1220,7 @@ pub fn show_calendar_view(
             });
         if close_modal {
             state.create_open = false;
+            state.form_error = None;
         }
     }
 
@@ -1293,13 +1359,38 @@ mod tests {
         assert!(matches_calendar_date(&weekly, mon, today));
         assert!(!matches_calendar_date(&weekly, sat, today));
 
-        let once = ScheduleItem { source: "followup".into(), recurrence: "once".into(), run_at: Some("2026-12-26T10:00:00Z".into()), ..Default::default() };
+        let once_iso = local_datetime_to_utc_iso("2026-12-26", "10:00").expect("local datetime");
+        let once = ScheduleItem { source: "followup".into(), recurrence: "once".into(), run_at: Some(once_iso.clone()), ..Default::default() };
         assert!(matches_calendar_date(&once, sat, today));
         assert!(!matches_calendar_date(&once, today, today));
+        assert_eq!(format_cadence_summary(&once), "Once · 12-26 10:00");
+        assert_eq!(item_time_label(&once), "10:00");
 
         let interval = ScheduleItem { recurrence: "interval".into(), every: "1h".into(), ..Default::default() };
         assert!(matches_calendar_date(&interval, today, today));
         assert!(matches_calendar_date(&interval, mon, today));
         assert!(!matches_calendar_date(&interval, (2026, 12, 22), today));
+    }
+
+    #[test]
+    fn parses_schedule_time_inputs() {
+        assert_eq!(parse_hhmm("09:00"), Some((9, 0)));
+        assert_eq!(parse_hhmm("9:05"), Some((9, 5)));
+        assert_eq!(parse_hhmm("23:59"), Some((23, 59)));
+        assert_eq!(parse_hhmm("24:00"), None);
+        assert_eq!(parse_hhmm("09:60"), None);
+        assert_eq!(parse_hhmm("0900"), None);
+        assert_eq!(parse_hhmm(""), None);
+        assert_eq!(format_at_time(9, 5), "09:05");
+    }
+
+    #[test]
+    fn local_datetime_round_trips_through_utc_iso() {
+        let iso = local_datetime_to_utc_iso("2026-12-26", "10:30").expect("valid local datetime");
+        assert!(iso.ends_with('Z'));
+        let local = parse_iso_local(&iso).unwrap();
+        assert_eq!(local.format("%Y-%m-%d %H:%M").to_string(), "2026-12-26 10:30");
+        assert!(local_datetime_to_utc_iso("2026-02-30", "10:00").is_none());
+        assert!(local_datetime_to_utc_iso("2026-12-26", "25:00").is_none());
     }
 }

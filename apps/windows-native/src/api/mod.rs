@@ -205,6 +205,10 @@ pub enum AppEvent {
     },
     LocalLinkStatusLoaded(Result<LocalLinkStatusResponse, String>),
     LocalLinkPairCode(Result<LocalLinkPairCodeResponse, String>),
+    LocalLinkActionDone {
+        message: String,
+        ok: bool,
+    },
     HostDesktopSettingsLoaded(Result<HostDesktopSettingsResponse, String>),
     UsageLoaded(Result<UsageSummaryResponse, String>),
     RunsLoaded(Result<Vec<Run>, String>),

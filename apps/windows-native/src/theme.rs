@@ -1,6 +1,6 @@
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke, TextStyle, Visuals};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, RwLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemeMode {
@@ -8,6 +8,9 @@ pub enum ThemeMode {
     Dark,
     Light,
     System,
+    Midnight,
+    Warm,
+    Forest,
 }
 
 impl ThemeMode {
@@ -15,6 +18,9 @@ impl ThemeMode {
         match s.trim().to_ascii_lowercase().as_str() {
             "light" => Self::Light,
             "system" => Self::System,
+            "midnight" | "midnight-blue" | "navy" => Self::Midnight,
+            "warm" | "sepia" | "paper" => Self::Warm,
+            "forest" | "pine" | "evergreen" => Self::Forest,
             _ => Self::Dark,
         }
     }
@@ -24,6 +30,18 @@ impl ThemeMode {
             Self::Dark => "dark",
             Self::Light => "light",
             Self::System => "system",
+            Self::Midnight => "midnight",
+            Self::Warm => "warm",
+            Self::Forest => "forest",
+        }
+    }
+
+    /// Base light/dark mode understood by the Web UI / server preferences.
+    pub fn server_theme(&self) -> &'static str {
+        match self {
+            Self::Light | Self::Warm => "light",
+            Self::Dark | Self::Midnight | Self::Forest => "dark",
+            Self::System => "system",
         }
     }
 }
@@ -32,11 +50,6 @@ static IS_LIGHT: AtomicBool = AtomicBool::new(false);
 
 pub fn is_light_mode() -> bool {
     IS_LIGHT.load(Ordering::Relaxed)
-}
-
-#[cfg(test)]
-pub fn set_light_mode_flag(light: bool) {
-    IS_LIGHT.store(light, Ordering::Relaxed);
 }
 
 #[cfg(windows)]
@@ -71,170 +84,574 @@ pub fn detect_windows_light_theme() -> bool {
     false
 }
 
-// Dynamic dark/light surface, border, and ink system (matching src/server/ui-theme.ts).
+#[cfg(test)]
+pub fn set_light_mode_flag(light: bool) {
+    set_active_palette(Palette::base(light));
+}
+
+// ---------------------------------------------------------------------------
+// Color Palettes (Curated Appearance Themes)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+pub(crate) struct Palette {
+    light: bool,
+    bg_app: Color32,
+    bg_rail: Color32,
+    bg_sidebar: Color32,
+    bg_chrome: Color32,
+    bg_card: Color32,
+    bg_node: Color32,
+    bg_node_header: Color32,
+    bg_elevated: Color32,
+    bg_hover: Color32,
+    bg_input: Color32,
+    bg_island: Color32,
+    bg_agent_bubble: Color32,
+    border_agent_bubble: Color32,
+    border_hairline: Color32,
+    border_subtle: Color32,
+    border_strong: Color32,
+    border_island: Color32,
+    text_primary: Color32,
+    text_secondary: Color32,
+    text_muted: Color32,
+    text_faint: Color32,
+    brand_lavender: Color32,
+    brand_lavender_light: Color32,
+    brand_lavender_deep: Color32,
+    accent_white_btn: Color32,
+    accent_white_btn_hover: Color32,
+    accent_white_btn_text: Color32,
+    accent_amber: Color32,
+    port_teal: Color32,
+    accent_green: Color32,
+    accent_red: Color32,
+    accent_purple: Color32,
+    hover_tint: Color32,
+    card_highlight_bg: Color32,
+    modal_scrim: Color32,
+    shadow_color: Color32,
+}
+
+impl Palette {
+    fn base(light: bool) -> Self {
+        if light {
+            Self {
+                light: true,
+                bg_app: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                bg_rail: Color32::from_rgb(0xEE, 0xF0, 0xF4),
+                bg_sidebar: Color32::from_rgb(0xF7, 0xF8, 0xFA),
+                bg_chrome: Color32::from_rgb(0xF7, 0xF8, 0xFA),
+                bg_card: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                bg_node: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                bg_node_header: Color32::from_rgb(0xF3, 0xF5, 0xF8),
+                bg_elevated: Color32::from_rgb(0xEE, 0xF1, 0xF6),
+                bg_hover: Color32::from_rgb(0xE4, 0xE8, 0xF0),
+                bg_input: Color32::from_rgb(0xF3, 0xF5, 0xF8),
+                bg_island: Color32::from_rgb(0xEA, 0xED, 0xF2),
+                bg_agent_bubble: Color32::from_rgb(0xF4, 0xF5, 0xF8),
+                border_agent_bubble: Color32::from_rgba_unmultiplied(15, 23, 42, 20),
+                border_hairline: Color32::from_rgba_unmultiplied(15, 23, 42, 22),
+                border_subtle: Color32::from_rgba_unmultiplied(15, 23, 42, 36),
+                border_strong: Color32::from_rgba_unmultiplied(15, 23, 42, 58),
+                border_island: Color32::from_rgba_unmultiplied(15, 23, 42, 28),
+                text_primary: Color32::from_rgb(0x09, 0x09, 0x0B),
+                text_secondary: Color32::from_rgb(0x3F, 0x3F, 0x46),
+                text_muted: Color32::from_rgb(0x52, 0x52, 0x5B),
+                text_faint: Color32::from_rgb(0x71, 0x71, 0x7A),
+                brand_lavender: Color32::from_rgb(0x7C, 0x3A, 0xED),
+                brand_lavender_light: Color32::from_rgb(0x6D, 0x28, 0xD9),
+                brand_lavender_deep: Color32::from_rgb(0x5B, 0x21, 0xB6),
+                accent_white_btn: Color32::from_rgb(0x11, 0x11, 0x14),
+                accent_white_btn_hover: Color32::from_rgb(0x27, 0x27, 0x2A),
+                accent_white_btn_text: Color32::WHITE,
+                accent_amber: Color32::from_rgb(0xB4, 0x53, 0x09),
+                port_teal: Color32::from_rgb(0x0F, 0x76, 0x6E),
+                accent_green: Color32::from_rgb(0x15, 0x80, 0x3D),
+                accent_red: Color32::from_rgb(0xB9, 0x1C, 0x1C),
+                accent_purple: Color32::from_rgb(0x6D, 0x28, 0xD9),
+                hover_tint: Color32::from_rgba_unmultiplied(0, 0, 0, 14),
+                card_highlight_bg: Color32::from_rgb(0xF0, 0xF4, 0xFF),
+                modal_scrim: Color32::from_rgba_unmultiplied(15, 23, 42, 96),
+                shadow_color: Color32::from_rgba_unmultiplied(15, 23, 42, 36),
+            }
+        } else {
+            Self {
+                light: false,
+                bg_app: Color32::from_rgb(0x0E, 0x0E, 0x10),
+                bg_rail: Color32::from_rgb(0x0B, 0x0B, 0x0D),
+                bg_sidebar: Color32::from_rgb(0x12, 0x12, 0x15),
+                bg_chrome: Color32::from_rgb(0x0E, 0x0E, 0x10),
+                bg_card: Color32::from_rgb(0x16, 0x16, 0x19),
+                bg_node: Color32::from_rgb(0x16, 0x16, 0x19),
+                bg_node_header: Color32::from_rgb(0x12, 0x12, 0x15),
+                bg_elevated: Color32::from_rgb(0x1E, 0x1E, 0x22),
+                bg_hover: Color32::from_rgb(0x25, 0x25, 0x2B),
+                bg_input: Color32::from_rgb(0x11, 0x11, 0x14),
+                bg_island: Color32::from_rgb(0x06, 0x06, 0x08),
+                bg_agent_bubble: Color32::from_rgb(0x13, 0x13, 0x16),
+                border_agent_bubble: Color32::from_rgba_premultiplied(12, 12, 12, 12),
+                border_hairline: Color32::from_rgba_premultiplied(16, 16, 16, 16),
+                border_subtle: Color32::from_rgba_premultiplied(24, 24, 24, 24),
+                border_strong: Color32::from_rgba_premultiplied(40, 40, 40, 40),
+                border_island: Color32::from_rgba_premultiplied(20, 20, 20, 20),
+                text_primary: Color32::from_rgb(0xF3, 0xF3, 0xF5),
+                text_secondary: Color32::from_rgb(0xB4, 0xB4, 0xBC),
+                text_muted: Color32::from_rgb(0x7C, 0x7C, 0x86),
+                text_faint: Color32::from_rgb(0x52, 0x52, 0x5C),
+                brand_lavender: Color32::from_rgb(0xD8, 0xB4, 0xFE),
+                brand_lavender_light: Color32::from_rgb(0xE9, 0xD5, 0xFF),
+                brand_lavender_deep: Color32::from_rgb(0xC0, 0x84, 0xFC),
+                accent_white_btn: Color32::from_rgb(0xF4, 0xF4, 0xF6),
+                accent_white_btn_hover: Color32::from_rgb(0xE4, 0xE4, 0xEA),
+                accent_white_btn_text: Color32::from_rgb(0x11, 0x11, 0x13),
+                accent_amber: Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                port_teal: Color32::from_rgb(0x4D, 0x7C, 0x8A),
+                accent_green: Color32::from_rgb(0x34, 0xD3, 0x99),
+                accent_red: Color32::from_rgb(0xEF, 0x44, 0x44),
+                accent_purple: Color32::from_rgb(0xA7, 0x8B, 0xFA),
+                hover_tint: Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+                card_highlight_bg: Color32::from_rgb(0x19, 0x19, 0x1F),
+                modal_scrim: Color32::from_rgba_unmultiplied(0, 0, 0, 155),
+                shadow_color: Color32::from_rgba_unmultiplied(0, 0, 0, 185),
+            }
+        }
+    }
+
+    fn midnight() -> Self {
+        Self {
+            light: false,
+            bg_app: Color32::from_rgb(0x07, 0x0B, 0x16),
+            bg_rail: Color32::from_rgb(0x05, 0x08, 0x11),
+            bg_sidebar: Color32::from_rgb(0x0B, 0x12, 0x24),
+            bg_chrome: Color32::from_rgb(0x07, 0x0B, 0x16),
+            bg_card: Color32::from_rgb(0x0F, 0x17, 0x2A),
+            bg_node: Color32::from_rgb(0x0F, 0x17, 0x2A),
+            bg_node_header: Color32::from_rgb(0x0B, 0x12, 0x24),
+            bg_elevated: Color32::from_rgb(0x16, 0x20, 0x36),
+            bg_hover: Color32::from_rgb(0x1E, 0x2C, 0x48),
+            bg_input: Color32::from_rgb(0x0A, 0x10, 0x20),
+            bg_island: Color32::from_rgb(0x04, 0x07, 0x0F),
+            bg_agent_bubble: Color32::from_rgb(0x0C, 0x14, 0x28),
+            border_agent_bubble: Color32::from_rgba_premultiplied(12, 16, 26, 12),
+            border_hairline: Color32::from_rgba_premultiplied(18, 24, 38, 18),
+            border_subtle: Color32::from_rgba_premultiplied(26, 34, 54, 26),
+            border_strong: Color32::from_rgba_premultiplied(44, 56, 86, 48),
+            border_island: Color32::from_rgba_premultiplied(14, 20, 34, 14),
+            text_primary: Color32::from_rgb(0xEE, 0xF3, 0xFF),
+            text_secondary: Color32::from_rgb(0xBC, 0xC9, 0xE2),
+            text_muted: Color32::from_rgb(0x86, 0x97, 0xB6),
+            text_faint: Color32::from_rgb(0x5E, 0x6F, 0x8E),
+            brand_lavender: Color32::from_rgb(0xBC, 0xD2, 0xFF),
+            brand_lavender_light: Color32::from_rgb(0xD9, 0xE6, 0xFF),
+            brand_lavender_deep: Color32::from_rgb(0x8F, 0xB2, 0xFF),
+            accent_white_btn: Color32::from_rgb(0xEA, 0xF1, 0xFF),
+            accent_white_btn_hover: Color32::from_rgb(0xD2, 0xE0, 0xFF),
+            accent_white_btn_text: Color32::from_rgb(0x08, 0x10, 0x20),
+            accent_amber: Color32::from_rgb(0xF5, 0xB7, 0x4A),
+            port_teal: Color32::from_rgb(0x4D, 0xC6, 0xD9),
+            accent_green: Color32::from_rgb(0x45, 0xD6, 0xA3),
+            accent_red: Color32::from_rgb(0xFF, 0x6B, 0x7A),
+            accent_purple: Color32::from_rgb(0xB3, 0x9C, 0xFF),
+            hover_tint: Color32::from_rgba_unmultiplied(170, 200, 255, 22),
+            card_highlight_bg: Color32::from_rgb(0x14, 0x22, 0x42),
+            modal_scrim: Color32::from_rgba_unmultiplied(2, 5, 12, 170),
+            shadow_color: Color32::from_rgba_unmultiplied(0, 0, 0, 200),
+        }
+    }
+
+    fn warm() -> Self {
+        let border = |a: u8| Color32::from_rgba_unmultiplied(66, 46, 24, a);
+        Self {
+            light: true,
+            bg_app: Color32::from_rgb(0xF7, 0xF2, 0xE8),
+            bg_rail: Color32::from_rgb(0xEE, 0xE3, 0xD1),
+            bg_sidebar: Color32::from_rgb(0xFF, 0xFB, 0xF2),
+            bg_chrome: Color32::from_rgb(0xEE, 0xE3, 0xD1),
+            bg_card: Color32::from_rgb(0xFF, 0xFD, 0xF8),
+            bg_node: Color32::from_rgb(0xFF, 0xFD, 0xF8),
+            bg_node_header: Color32::from_rgb(0xF4, 0xEB, 0xDB),
+            bg_elevated: Color32::from_rgb(0xF0, 0xE5, 0xD2),
+            bg_hover: Color32::from_rgb(0xE6, 0xD7, 0xBE),
+            bg_input: Color32::from_rgb(0xF5, 0xED, 0xDF),
+            bg_island: Color32::from_rgb(0xE8, 0xDC, 0xC6),
+            bg_agent_bubble: Color32::from_rgb(0xF5, 0xEE, 0xE1),
+            border_agent_bubble: border(20),
+            border_hairline: border(22),
+            border_subtle: border(36),
+            border_strong: border(58),
+            border_island: border(28),
+            text_primary: Color32::from_rgb(0x2A, 0x21, 0x18),
+            text_secondary: Color32::from_rgb(0x4E, 0x41, 0x33),
+            text_muted: Color32::from_rgb(0x6E, 0x5E, 0x4A),
+            text_faint: Color32::from_rgb(0x8A, 0x79, 0x62),
+            brand_lavender: Color32::from_rgb(0xA2, 0x4E, 0x1E),
+            brand_lavender_light: Color32::from_rgb(0xB9, 0x5C, 0x27),
+            brand_lavender_deep: Color32::from_rgb(0x80, 0x3B, 0x12),
+            accent_white_btn: Color32::from_rgb(0x2A, 0x21, 0x18),
+            accent_white_btn_hover: Color32::from_rgb(0x42, 0x35, 0x28),
+            accent_white_btn_text: Color32::from_rgb(0xFF, 0xFA, 0xF1),
+            accent_amber: Color32::from_rgb(0xA1, 0x48, 0x0A),
+            port_teal: Color32::from_rgb(0x0F, 0x76, 0x6E),
+            accent_green: Color32::from_rgb(0x2F, 0x7D, 0x46),
+            accent_red: Color32::from_rgb(0xB3, 0x26, 0x1E),
+            accent_purple: Color32::from_rgb(0x7A, 0x3E, 0x9D),
+            hover_tint: Color32::from_rgba_unmultiplied(60, 42, 20, 14),
+            card_highlight_bg: Color32::from_rgb(0xFA, 0xEB, 0xD0),
+            modal_scrim: Color32::from_rgba_unmultiplied(30, 20, 10, 96),
+            shadow_color: Color32::from_rgba_unmultiplied(60, 42, 20, 40),
+        }
+    }
+
+    fn forest() -> Self {
+        let border = |r: u8, g: u8, b: u8, a: u8| Color32::from_rgba_premultiplied(r, g, b, a);
+        Self {
+            light: false,
+            bg_app: Color32::from_rgb(0x07, 0x11, 0x0C),
+            bg_rail: Color32::from_rgb(0x05, 0x0C, 0x08),
+            bg_sidebar: Color32::from_rgb(0x0B, 0x18, 0x12),
+            bg_chrome: Color32::from_rgb(0x07, 0x11, 0x0C),
+            bg_card: Color32::from_rgb(0x0F, 0x1F, 0x18),
+            bg_node: Color32::from_rgb(0x0F, 0x1F, 0x18),
+            bg_node_header: Color32::from_rgb(0x0B, 0x18, 0x12),
+            bg_elevated: Color32::from_rgb(0x15, 0x2B, 0x20),
+            bg_hover: Color32::from_rgb(0x1D, 0x3B, 0x2C),
+            bg_input: Color32::from_rgb(0x09, 0x15, 0x0F),
+            bg_island: Color32::from_rgb(0x03, 0x09, 0x06),
+            bg_agent_bubble: Color32::from_rgb(0x0C, 0x1B, 0x14),
+            border_agent_bubble: border(14, 24, 18, 14),
+            border_hairline: border(20, 32, 25, 20),
+            border_subtle: border(28, 42, 33, 28),
+            border_strong: border(46, 66, 52, 50),
+            border_island: border(16, 28, 20, 16),
+            text_primary: Color32::from_rgb(0xEA, 0xF5, 0xEE),
+            text_secondary: Color32::from_rgb(0xB8, 0xCE, 0xC1),
+            text_muted: Color32::from_rgb(0x88, 0x9F, 0x92),
+            text_faint: Color32::from_rgb(0x60, 0x78, 0x6B),
+            brand_lavender: Color32::from_rgb(0xB4, 0xEA, 0xC7),
+            brand_lavender_light: Color32::from_rgb(0xD4, 0xF5, 0xDF),
+            brand_lavender_deep: Color32::from_rgb(0x7F, 0xD6, 0x9F),
+            accent_white_btn: Color32::from_rgb(0xEE, 0xF8, 0xF1),
+            accent_white_btn_hover: Color32::from_rgb(0xD6, 0xEB, 0xDC),
+            accent_white_btn_text: Color32::from_rgb(0x07, 0x11, 0x0C),
+            accent_amber: Color32::from_rgb(0xF2, 0xB8, 0x4B),
+            port_teal: Color32::from_rgb(0x4F, 0xD1, 0xC5),
+            accent_green: Color32::from_rgb(0x4A, 0xDE, 0x80),
+            accent_red: Color32::from_rgb(0xF8, 0x71, 0x71),
+            accent_purple: Color32::from_rgb(0xA7, 0x8B, 0xFA),
+            hover_tint: Color32::from_rgba_unmultiplied(190, 255, 215, 20),
+            card_highlight_bg: Color32::from_rgb(0x13, 0x2A, 0x20),
+            modal_scrim: Color32::from_rgba_unmultiplied(0, 6, 3, 165),
+            shadow_color: Color32::from_rgba_unmultiplied(0, 0, 0, 195),
+        }
+    }
+}
+
+impl ThemeMode {
+    pub fn palette(&self) -> Palette {
+        match self {
+            Self::Light => Palette::base(true),
+            Self::Dark => Palette::base(false),
+            Self::System => Palette::base(detect_windows_light_theme()),
+            Self::Midnight => Palette::midnight(),
+            Self::Warm => Palette::warm(),
+            Self::Forest => Palette::forest(),
+        }
+    }
+}
+
+static ACTIVE_PALETTE: RwLock<Option<Palette>> = RwLock::new(None);
+
+fn set_active_palette(p: Palette) {
+    IS_LIGHT.store(p.light, Ordering::Relaxed);
+    if let Ok(mut guard) = ACTIVE_PALETTE.write() {
+        *guard = Some(p);
+    }
+}
+
+fn palette() -> Palette {
+    if let Ok(guard) = ACTIVE_PALETTE.read() {
+        if let Some(p) = *guard {
+            return p;
+        }
+    }
+    Palette::base(IS_LIGHT.load(Ordering::Relaxed))
+}
+
+// ---------------------------------------------------------------------------
+// Accent Color
+// ---------------------------------------------------------------------------
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AccentColor {
+    #[default]
+    Blue,
+    Violet,
+    Emerald,
+    Amber,
+    Rose,
+}
+
+impl AccentColor {
+    pub const ALL: [AccentColor; 5] = [
+        AccentColor::Blue,
+        AccentColor::Violet,
+        AccentColor::Emerald,
+        AccentColor::Amber,
+        AccentColor::Rose,
+    ];
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "violet" | "purple" => Self::Violet,
+            "emerald" | "green" => Self::Emerald,
+            "amber" | "orange" => Self::Amber,
+            "rose" | "pink" => Self::Rose,
+            _ => Self::Blue,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Blue => "blue",
+            Self::Violet => "violet",
+            Self::Emerald => "emerald",
+            Self::Amber => "amber",
+            Self::Rose => "rose",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Blue => "Blue",
+            Self::Violet => "Violet",
+            Self::Emerald => "Emerald",
+            Self::Amber => "Amber",
+            Self::Rose => "Rose",
+        }
+    }
+
+    pub fn color(&self, light: bool) -> Color32 {
+        match (self, light) {
+            (Self::Blue, true) => Color32::from_rgb(0x00, 0x57, 0xD8),
+            (Self::Blue, false) => Color32::from_rgb(0x5E, 0x8B, 0xFF),
+            (Self::Violet, true) => Color32::from_rgb(0x6D, 0x28, 0xD9),
+            (Self::Violet, false) => Color32::from_rgb(0xA7, 0x8B, 0xFA),
+            (Self::Emerald, true) => Color32::from_rgb(0x0F, 0x76, 0x4E),
+            (Self::Emerald, false) => Color32::from_rgb(0x34, 0xD3, 0x99),
+            (Self::Amber, true) => Color32::from_rgb(0xB4, 0x53, 0x0A),
+            (Self::Amber, false) => Color32::from_rgb(0xF5, 0x9E, 0x0B),
+            (Self::Rose, true) => Color32::from_rgb(0xBE, 0x18, 0x5D),
+            (Self::Rose, false) => Color32::from_rgb(0xFB, 0x71, 0x85),
+        }
+    }
+}
+
+static ACCENT_CHOICE: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_accent_color(raw: &str) -> AccentColor {
+    let accent = AccentColor::parse(raw);
+    ACCENT_CHOICE.store(accent as u8, Ordering::Relaxed);
+    accent
+}
+
+pub fn current_accent_color() -> AccentColor {
+    match ACCENT_CHOICE.load(Ordering::Relaxed) {
+        1 => AccentColor::Violet,
+        2 => AccentColor::Emerald,
+        3 => AccentColor::Amber,
+        4 => AccentColor::Rose,
+        _ => AccentColor::Blue,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interface Scale
+// ---------------------------------------------------------------------------
+
+pub const UI_SCALES: &[(&str, &str, &str)] = &[
+    ("compact", "Compact", "90%"),
+    ("default", "Default", "100%"),
+    ("large", "Large", "110%"),
+    ("xlarge", "Extra large", "120%"),
+];
+
+pub fn normalize_ui_scale(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "compact" | "small" | "90" | "90%" => "compact",
+        "large" | "110" | "110%" => "large",
+        "xlarge" | "xl" | "extra-large" | "120" | "120%" => "xlarge",
+        _ => "default",
+    }
+}
+
+pub fn ui_scale_factor(scale: &str) -> f32 {
+    match normalize_ui_scale(scale) {
+        "compact" => 0.9,
+        "large" => 1.1,
+        "xlarge" => 1.2,
+        _ => 1.0,
+    }
+}
+
+pub fn apply_ui_scale(ctx: &egui::Context, scale: &str) {
+    ctx.set_zoom_factor(ui_scale_factor(scale));
+}
+
+// Dynamic appearance palette, border, and ink system.
 #[allow(non_snake_case)]
 pub fn BG_APP() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0xF7, 0xF8, 0xFA) } else { Color32::from_rgb(0x0E, 0x0E, 0x10) }
+    palette().bg_app
 }
 #[allow(non_snake_case)]
 pub fn BG_RAIL() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0xEE, 0xF0, 0xF4) } else { Color32::from_rgb(0x0B, 0x0B, 0x0D) }
+    palette().bg_rail
 }
 #[allow(non_snake_case)]
 pub fn BG_SIDEBAR() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0xFF, 0xFF, 0xFF) } else { Color32::from_rgb(0x12, 0x12, 0x15) }
+    palette().bg_sidebar
 }
 #[allow(non_snake_case)]
 pub fn BG_CHROME() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0xEE, 0xF0, 0xF4) } else { Color32::from_rgb(0x0E, 0x0E, 0x10) }
+    palette().bg_chrome
 }
 #[allow(non_snake_case)]
 pub fn BG_CARD() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0xFF, 0xFF, 0xFF) } else { Color32::from_rgb(0x16, 0x16, 0x19) }
+    palette().bg_card
 }
 #[allow(non_snake_case)]
 pub fn BG_NODE() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0xFF, 0xFF, 0xFF) } else { Color32::from_rgb(0x16, 0x16, 0x19) }
+    palette().bg_node
 }
 #[allow(non_snake_case)]
 pub fn BG_NODE_HEADER() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0xF3, 0xF5, 0xF8) } else { Color32::from_rgb(0x12, 0x12, 0x15) }
+    palette().bg_node_header
 }
 #[allow(non_snake_case)]
 pub fn BG_ELEVATED() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0xEE, 0xF1, 0xF6) } else { Color32::from_rgb(0x1E, 0x1E, 0x22) }
+    palette().bg_elevated
 }
 #[allow(non_snake_case)]
 pub fn BG_HOVER() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0xE4, 0xE8, 0xF0) } else { Color32::from_rgb(0x25, 0x25, 0x2B) }
+    palette().bg_hover
 }
 #[allow(non_snake_case)]
 pub fn BG_INPUT() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0xF3, 0xF5, 0xF8) } else { Color32::from_rgb(0x11, 0x11, 0x14) }
+    palette().bg_input
 }
 #[allow(dead_code, non_snake_case)]
 pub fn BG_ISLAND() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0xEA, 0xED, 0xF2) } else { Color32::from_rgb(0x06, 0x06, 0x08) }
+    palette().bg_island
 }
 
 // Soft, almost-faded colorless bubble surface for Cowork agent replies.
 #[allow(non_snake_case)]
 pub fn BG_AGENT_BUBBLE() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0xF4, 0xF5, 0xF8) } else { Color32::from_rgb(0x13, 0x13, 0x16) }
+    palette().bg_agent_bubble
 }
 #[allow(non_snake_case)]
 pub fn BORDER_AGENT_BUBBLE() -> Color32 {
-    if is_light_mode() { Color32::from_rgba_unmultiplied(15, 23, 42, 20) } else { Color32::from_rgba_premultiplied(12, 12, 12, 12) }
+    palette().border_agent_bubble
 }
 
 // Hairline borders: subtle white in dark mode, soft slate in light mode.
 #[allow(non_snake_case)]
 pub fn BORDER_HAIRLINE() -> Color32 {
-    if is_light_mode() { Color32::from_rgba_unmultiplied(15, 23, 42, 22) } else { Color32::from_rgba_premultiplied(16, 16, 16, 16) }
+    palette().border_hairline
 }
 #[allow(non_snake_case)]
 pub fn BORDER_SUBTLE() -> Color32 {
-    if is_light_mode() { Color32::from_rgba_unmultiplied(15, 23, 42, 36) } else { Color32::from_rgba_premultiplied(24, 24, 24, 24) }
+    palette().border_subtle
 }
 #[allow(non_snake_case)]
 pub fn BORDER_STRONG() -> Color32 {
-    if is_light_mode() { Color32::from_rgba_unmultiplied(15, 23, 42, 58) } else { Color32::from_rgba_premultiplied(40, 40, 40, 40) }
+    palette().border_strong
 }
 #[allow(dead_code, non_snake_case)]
 pub fn BORDER_ISLAND() -> Color32 {
-    if is_light_mode() { Color32::from_rgba_unmultiplied(15, 23, 42, 28) } else { Color32::from_rgba_premultiplied(20, 20, 20, 20) }
+    palette().border_island
 }
 
 #[allow(non_snake_case)]
 pub fn TEXT_PRIMARY() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0x09, 0x09, 0x0B) } else { Color32::from_rgb(0xF3, 0xF3, 0xF5) }
+    palette().text_primary
 }
 #[allow(non_snake_case)]
 pub fn TEXT_SECONDARY() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0x3F, 0x3F, 0x46) } else { Color32::from_rgb(0xB4, 0xB4, 0xBC) }
+    palette().text_secondary
 }
 #[allow(non_snake_case)]
 pub fn TEXT_MUTED() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0x52, 0x52, 0x5B) } else { Color32::from_rgb(0x7C, 0x7C, 0x86) }
+    palette().text_muted
 }
 #[allow(non_snake_case)]
 pub fn TEXT_FAINT() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0x71, 0x71, 0x7A) } else { Color32::from_rgb(0x52, 0x52, 0x5C) }
+    palette().text_faint
 }
 
 #[allow(non_snake_case)]
 pub fn BRAND_LAVENDER() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0x7C, 0x3A, 0xED) } else { Color32::from_rgb(0xD8, 0xB4, 0xFE) }
+    palette().brand_lavender
 }
 #[allow(dead_code, non_snake_case)]
 pub fn BRAND_LAVENDER_LIGHT() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0x6D, 0x28, 0xD9) } else { Color32::from_rgb(0xE9, 0xD5, 0xFF) }
+    palette().brand_lavender_light
 }
 #[allow(dead_code, non_snake_case)]
 pub fn BRAND_LAVENDER_DEEP() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0x5B, 0x21, 0xB6) } else { Color32::from_rgb(0xC0, 0x84, 0xFC) }
+    palette().brand_lavender_deep
 }
 
 #[allow(non_snake_case)]
 pub fn ACCENT_WHITE_BTN() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0x11, 0x11, 0x14) } else { Color32::from_rgb(0xF4, 0xF4, 0xF6) }
+    palette().accent_white_btn
 }
 #[allow(dead_code, non_snake_case)]
 pub fn ACCENT_WHITE_BTN_HOVER() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0x27, 0x27, 0x2A) } else { Color32::from_rgb(0xE4, 0xE4, 0xEA) }
+    palette().accent_white_btn_hover
 }
 #[allow(non_snake_case)]
 pub fn ACCENT_WHITE_BTN_TEXT() -> Color32 {
-    if is_light_mode() { Color32::WHITE } else { Color32::from_rgb(0x11, 0x11, 0x13) }
+    palette().accent_white_btn_text
 }
 
 #[allow(non_snake_case)]
 pub fn ACCENT_AMBER() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0xB4, 0x53, 0x09) } else { Color32::from_rgb(0xF5, 0x9E, 0x0B) }
+    palette().accent_amber
 }
 #[allow(non_snake_case)]
 pub fn ACCENT_BLUE() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0x00, 0x57, 0xD8) } else { Color32::from_rgb(0x5E, 0x8B, 0xFF) }
+    current_accent_color().color(palette().light)
 }
 #[allow(non_snake_case)]
 pub fn PORT_TEAL() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0x0F, 0x76, 0x6E) } else { Color32::from_rgb(0x4D, 0x7C, 0x8A) }
+    palette().port_teal
 }
 #[allow(non_snake_case)]
 pub fn ACCENT_GREEN() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0x15, 0x80, 0x3D) } else { Color32::from_rgb(0x34, 0xD3, 0x99) }
+    palette().accent_green
 }
 #[allow(non_snake_case)]
 pub fn ACCENT_RED() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0xB9, 0x1C, 0x1C) } else { Color32::from_rgb(0xEF, 0x44, 0x44) }
+    palette().accent_red
 }
 #[allow(non_snake_case)]
 pub fn ACCENT_PURPLE() -> Color32 {
-    if is_light_mode() { Color32::from_rgb(0x6D, 0x28, 0xD9) } else { Color32::from_rgb(0xA7, 0x8B, 0xFA) }
+    palette().accent_purple
 }
 
 pub fn hover_tint() -> Color32 {
-    if is_light_mode() {
-        with_alpha(Color32::BLACK, 14)
-    } else {
-        with_alpha(Color32::WHITE, 14)
-    }
+    palette().hover_tint
 }
 
 pub fn card_highlight_bg() -> Color32 {
-    if is_light_mode() {
-        Color32::from_rgb(0xF0, 0xF4, 0xFF)
-    } else {
-        Color32::from_rgb(0x19, 0x19, 0x1F)
-    }
+    palette().card_highlight_bg
 }
 
 pub fn modal_scrim() -> Color32 {
-    if is_light_mode() {
-        Color32::from_rgba_unmultiplied(15, 23, 42, 96)
-    } else {
-        Color32::from_black_alpha(155)
-    }
+    palette().modal_scrim
 }
 
 pub fn popover_shadow() -> egui::epaint::Shadow {
@@ -242,11 +659,7 @@ pub fn popover_shadow() -> egui::epaint::Shadow {
         offset: [0, 10],
         blur: 28,
         spread: 0,
-        color: if is_light_mode() {
-            Color32::from_rgba_unmultiplied(15, 23, 42, 36)
-        } else {
-            Color32::from_black_alpha(185)
-        },
+        color: palette().shadow_color,
     }
 }
 
@@ -633,12 +1046,9 @@ pub fn configure_style_and_fonts(ctx: &egui::Context) {
 }
 
 pub fn apply_theme_mode(ctx: &egui::Context, mode: ThemeMode) -> bool {
-    let light = match mode {
-        ThemeMode::Light => true,
-        ThemeMode::Dark => false,
-        ThemeMode::System => detect_windows_light_theme(),
-    };
-    IS_LIGHT.store(light, Ordering::Relaxed);
+    let palette = mode.palette();
+    let light = palette.light;
+    set_active_palette(palette);
 
     ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
     ctx.options_mut(|o| {
@@ -673,20 +1083,12 @@ pub fn apply_theme_mode(ctx: &egui::Context, mode: ThemeMode) -> bool {
     visuals.selection.stroke = Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 165));
 
     let inactive_bg = if light {
-        Color32::from_rgb(0xFF, 0xFF, 0xFF)
+        BG_CARD()
     } else {
-        Color32::from_rgb(0x1B, 0x1B, 0x1F)
+        BG_ELEVATED()
     };
-    let active_bg = if light {
-        Color32::from_rgb(0xDC, 0xE2, 0xEC)
-    } else {
-        Color32::from_rgb(0x2C, 0x2C, 0x33)
-    };
-    let open_bg = if light {
-        Color32::from_rgb(0xE8, 0xEC, 0xF3)
-    } else {
-        Color32::from_rgb(0x22, 0x22, 0x27)
-    };
+    let active_bg = BG_HOVER();
+    let open_bg = BG_ELEVATED();
 
     visuals.widgets.noninteractive.bg_fill = BG_CARD();
     visuals.widgets.noninteractive.weak_bg_fill = BG_CARD();
@@ -751,7 +1153,72 @@ pub fn apply_theme_mode(ctx: &egui::Context, mode: ThemeMode) -> bool {
     light
 }
 
-/// Renders the 3 Web UI-style Appearance preview cards (`Light`, `Dark`, `System`).
+fn paint_theme_preview(painter: &egui::Painter, r: egui::Rect, mode: ThemeMode) {
+    let p = mode.palette();
+    let accent = current_accent_color().color(p.light);
+    painter.rect_filled(r, CornerRadius::same(5), p.bg_app);
+    let top_h = (r.height() * 0.16).clamp(5.0, 9.0);
+    let top = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), top_h));
+    painter.rect_filled(
+        top,
+        CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 },
+        p.bg_chrome,
+    );
+    let side = egui::Rect::from_min_max(
+        egui::pos2(r.min.x, r.min.y + top_h),
+        egui::pos2((r.min.x + r.width() * 0.30).min(r.max.x), r.max.y),
+    );
+    painter.rect_filled(
+        side,
+        CornerRadius { nw: 0, ne: 0, sw: 5, se: 0 },
+        p.bg_sidebar,
+    );
+    if r.width() > 46.0 {
+        let tx = side.max.x + 6.0;
+        let w1 = (r.max.x - tx - 7.0).max(8.0);
+        let content_top = r.min.y + top_h + 5.0;
+        let card = egui::Rect::from_min_size(
+            egui::pos2(tx, content_top),
+            egui::vec2(w1, (r.max.y - content_top - 5.0).max(8.0)),
+        );
+        painter.rect_filled(card, CornerRadius::same(4), p.bg_card);
+        painter.rect_stroke(
+            card,
+            CornerRadius::same(4),
+            Stroke::new(0.7, p.border_hairline),
+            egui::StrokeKind::Inside,
+        );
+        if card.width() > 16.0 {
+            let inner_w = (w1 - 10.0).max(6.0);
+            painter.rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(card.min.x + 5.0, card.min.y + 5.0),
+                    egui::vec2(inner_w * 0.58, 4.5),
+                ),
+                CornerRadius::same(2),
+                p.text_primary,
+            );
+            painter.rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(card.min.x + 5.0, card.min.y + 13.0),
+                    egui::vec2(inner_w * 0.82, 3.0),
+                ),
+                CornerRadius::same(2),
+                with_alpha(p.text_secondary, 160),
+            );
+            painter.rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(card.min.x + 5.0, card.max.y - 12.0),
+                    egui::vec2((inner_w * 0.45).clamp(10.0, 32.0), 7.0),
+                ),
+                CornerRadius::same(4),
+                accent,
+            );
+        }
+    }
+}
+
+/// Renders appearance preview cards (Light, Dark, System + curated palettes).
 /// Returns `Some(mode)` when the user clicks a card.
 pub fn paint_appearance_picker(
     ui: &mut egui::Ui,
@@ -760,23 +1227,36 @@ pub fn paint_appearance_picker(
 ) -> Option<String> {
     let mut picked = None;
     let cur = ThemeMode::parse(current_theme).as_str();
-    let avail = ui.available_width().max(320.0);
+    let avail = ui.available_width().max(300.0);
     let gap = 12.0;
-    let card_w = ((avail - gap * 2.0) / 3.0).clamp(110.0, 220.0);
-    let card_h = 104.0;
+    let cols = if avail >= 540.0 {
+        3.0
+    } else if avail >= 360.0 {
+        2.0
+    } else {
+        1.0
+    };
+    let card_w = ((avail - gap * (cols - 1.0)) / cols).clamp(110.0, 200.0);
+    let card_h = 98.0;
 
     let options = [
         ("light", "Light", "Clean bright workspace"),
-        ("dark", "Dark", "Low-glare dark workspace"),
-        ("system", "System", "Match Windows setting"),
+        ("dark", "Dark", "Low-glare charcoal workspace"),
+        ("system", "System", "Match your Windows setting"),
+        ("midnight", "Midnight", "Deep navy focus palette"),
+        ("warm", "Warm", "Soft paper with terracotta ink"),
+        ("forest", "Forest", "Calm pine-green workspace"),
     ];
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        for (mode, label, _sub) in options {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+        for (mode, label, subtitle) in options {
             let selected = cur == mode;
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::click());
-            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::empty());
+            let resp = ui
+                .interact(rect, egui::Id::new((id_salt, mode)), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(subtitle);
             let bg = if selected {
                 card_highlight_bg()
             } else if resp.hovered() {
@@ -796,33 +1276,19 @@ pub fn paint_appearance_picker(
 
             // Mini preview window inside the card.
             let prev = egui::Rect::from_min_max(
-                egui::pos2(rect.min.x + 10.0, rect.min.y + 10.0),
-                egui::pos2(rect.max.x - 10.0, rect.max.y - 32.0),
+                egui::pos2(rect.min.x + 9.0, rect.min.y + 9.0),
+                egui::pos2(rect.max.x - 9.0, rect.max.y - 30.0),
             );
-            let draw_half = |r: egui::Rect, light_side: bool| {
-                let win_bg = if light_side { Color32::from_rgb(0xF7, 0xF8, 0xFA) } else { Color32::from_rgb(0x0E, 0x0E, 0x10) };
-                let bar_bg = if light_side { Color32::from_rgb(0xE8, 0xEC, 0xF3) } else { Color32::from_rgb(0x16, 0x16, 0x1A) };
-                let line_col = if light_side { Color32::from_rgb(0xC5, 0xCC, 0xD8) } else { Color32::from_rgb(0x36, 0x36, 0x3E) };
-                let accent = if light_side { Color32::from_rgb(0x00, 0x57, 0xD8) } else { Color32::from_rgb(0x5E, 0x8B, 0xFF) };
-                ui.painter().rect_filled(r, CornerRadius::same(5), win_bg);
-                let side = egui::Rect::from_min_max(r.min, egui::pos2((r.min.x + r.width() * 0.30).min(r.max.x), r.max.y));
-                ui.painter().rect_filled(side, CornerRadius::same(4), bar_bg);
-                if r.width() > 36.0 {
-                    let tx = side.max.x + 7.0;
-                    let w1 = (r.max.x - tx - 8.0).max(8.0);
-                    ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(tx, r.min.y + 11.0), egui::vec2(w1 * 0.65, 5.0)), CornerRadius::same(2), line_col);
-                    ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(tx, r.min.y + 21.0), egui::vec2(w1 * 0.90, 4.0)), CornerRadius::same(2), with_alpha(line_col, 150));
-                    ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(tx, r.max.y - 16.0), egui::vec2((w1 * 0.45).max(10.0), 8.0)), CornerRadius::same(4), accent);
-                }
-            };
-            match mode {
-                "light" => draw_half(prev, true),
-                "dark" => draw_half(prev, false),
-                _ => {
-                    let mid = prev.center().x;
-                    draw_half(egui::Rect::from_min_max(prev.min, egui::pos2(mid, prev.max.y)), true);
-                    draw_half(egui::Rect::from_min_max(egui::pos2(mid, prev.min.y), prev.max), false);
-                }
+            if mode == "system" {
+                let mid = prev.center().x;
+                let left = egui::Rect::from_min_max(prev.min, egui::pos2(mid, prev.max.y));
+                let right = egui::Rect::from_min_max(egui::pos2(mid, prev.min.y), prev.max);
+                let left_painter = ui.painter().with_clip_rect(left);
+                paint_theme_preview(&left_painter, prev, ThemeMode::Light);
+                let right_painter = ui.painter().with_clip_rect(right);
+                paint_theme_preview(&right_painter, prev, ThemeMode::Dark);
+            } else {
+                paint_theme_preview(ui.painter(), prev, ThemeMode::parse(mode));
             }
             ui.painter().rect_stroke(prev, CornerRadius::same(6), Stroke::new(1.0, BORDER_HAIRLINE()), egui::StrokeKind::Inside);
 
@@ -840,9 +1306,124 @@ pub fn paint_appearance_picker(
                 ui.painter().circle_filled(cc, 7.5, ACCENT_BLUE());
                 crate::ui::icons::paint_check(ui.painter(), cc, 9.0, Color32::WHITE);
             }
-            let _ = ui.interact(rect, egui::Id::new((id_salt, mode)), egui::Sense::hover());
             if resp.clicked() {
                 picked = Some(mode.to_string());
+            }
+        }
+    });
+    picked
+}
+
+/// Renders the Accent Color swatch selector. Returns `Some(accent)` when picked.
+pub fn paint_accent_picker(
+    ui: &mut egui::Ui,
+    current_accent: &str,
+    id_salt: &str,
+) -> Option<String> {
+    let mut picked = None;
+    let cur = AccentColor::parse(current_accent);
+    let light = is_light_mode();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+        for accent in AccentColor::ALL {
+            let selected = accent == cur;
+            let swatch = accent.color(light);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(112.0, 34.0), egui::Sense::empty());
+            let resp = ui
+                .interact(rect, egui::Id::new((id_salt, accent.as_str())), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let bg = if selected {
+                card_highlight_bg()
+            } else if resp.hovered() {
+                BG_HOVER()
+            } else {
+                BG_CARD()
+            };
+            let stroke = if selected {
+                Stroke::new(1.5, swatch)
+            } else if resp.hovered() {
+                Stroke::new(1.0, BORDER_STRONG())
+            } else {
+                Stroke::new(1.0, BORDER_SUBTLE())
+            };
+            ui.painter().rect_filled(rect, CornerRadius::same(10), bg);
+            ui.painter().rect_stroke(rect, CornerRadius::same(10), stroke, egui::StrokeKind::Inside);
+            let dot_c = egui::pos2(rect.min.x + 17.0, rect.center().y);
+            ui.painter().circle_filled(dot_c, 6.5, swatch);
+            if selected {
+                ui.painter().circle_stroke(dot_c, 9.0, Stroke::new(1.5, with_alpha(swatch, 160)));
+            }
+            ui.painter().text(
+                egui::pos2(rect.min.x + 32.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                accent.label(),
+                if selected { bold_font(11.5) } else { medium_font(11.5) },
+                if selected { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
+            );
+            if resp.clicked() {
+                picked = Some(accent.as_str().to_string());
+            }
+        }
+    });
+    picked
+}
+
+/// Renders interface scale options (90% / 100% / 110% / 120%).
+pub fn paint_scale_picker(
+    ui: &mut egui::Ui,
+    current_scale: &str,
+    id_salt: &str,
+) -> Option<String> {
+    let mut picked = None;
+    let cur = normalize_ui_scale(current_scale);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+        for (id, label, pct) in UI_SCALES {
+            let selected = cur == *id;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(124.0, 34.0), egui::Sense::empty());
+            let resp = ui
+                .interact(rect, egui::Id::new((id_salt, *id)), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let bg = if selected {
+                card_highlight_bg()
+            } else if resp.hovered() {
+                BG_HOVER()
+            } else {
+                BG_CARD()
+            };
+            let stroke = if selected {
+                Stroke::new(1.5, ACCENT_BLUE())
+            } else if resp.hovered() {
+                Stroke::new(1.0, BORDER_STRONG())
+            } else {
+                Stroke::new(1.0, BORDER_SUBTLE())
+            };
+            ui.painter().rect_filled(rect, CornerRadius::same(10), bg);
+            ui.painter().rect_stroke(rect, CornerRadius::same(10), stroke, egui::StrokeKind::Inside);
+            ui.painter().text(
+                egui::pos2(rect.min.x + 12.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                *label,
+                if selected { bold_font(11.5) } else { medium_font(11.5) },
+                if selected { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
+            );
+            ui.painter().text(
+                egui::pos2(rect.max.x - 10.0, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                *pct,
+                if selected { medium_font(10.5) } else { regular_font(10.5) },
+                if selected { TEXT_PRIMARY() } else { TEXT_MUTED() },
+            );
+            if selected {
+                // Small accent underline marks the active scale.
+                let ur = egui::Rect::from_min_size(
+                    egui::pos2(rect.min.x + 12.0, rect.max.y - 5.0),
+                    egui::vec2(rect.width() - 24.0, 2.0),
+                );
+                ui.painter().rect_filled(ur, CornerRadius::same(1), ACCENT_BLUE());
+            }
+            if resp.clicked() {
+                picked = Some((*id).to_string());
             }
         }
     });
@@ -1053,7 +1634,14 @@ mod tests {
     fn theme_mode_switches_palette_contrast_correctly() {
         assert_eq!(ThemeMode::parse("light"), ThemeMode::Light);
         assert_eq!(ThemeMode::parse("SYSTEM"), ThemeMode::System);
+        assert_eq!(ThemeMode::parse("midnight"), ThemeMode::Midnight);
+        assert_eq!(ThemeMode::parse("WARM"), ThemeMode::Warm);
+        assert_eq!(ThemeMode::parse("forest"), ThemeMode::Forest);
         assert_eq!(ThemeMode::parse("unknown"), ThemeMode::Dark);
+        assert_eq!(ThemeMode::Midnight.server_theme(), "dark");
+        assert_eq!(ThemeMode::Warm.server_theme(), "light");
+        assert_eq!(ThemeMode::Forest.server_theme(), "dark");
+        assert_eq!(ThemeMode::System.server_theme(), "system");
 
         set_light_mode_flag(false);
         let dark_bg = BG_APP();
@@ -1073,5 +1661,36 @@ mod tests {
 
         // Restore default dark flag for parallel tests.
         set_light_mode_flag(false);
+    }
+
+    #[test]
+    fn curated_palettes_keep_readable_contrast_and_accents_parse() {
+        let midnight = ThemeMode::Midnight.palette();
+        assert!(!midnight.light);
+        assert!(color_luminance(midnight.bg_app) < 0.03);
+        assert!(color_luminance(midnight.text_primary) > 0.80);
+        assert!(color_luminance(midnight.accent_white_btn) > 0.80);
+
+        let warm = ThemeMode::Warm.palette();
+        assert!(warm.light);
+        assert!(color_luminance(warm.bg_app) > 0.80);
+        assert!(color_luminance(warm.text_primary) < 0.05);
+        assert!(color_luminance(warm.accent_white_btn) < 0.05);
+
+        let forest = ThemeMode::Forest.palette();
+        assert!(!forest.light);
+        assert!(color_luminance(forest.bg_app) < 0.03);
+        assert!(color_luminance(forest.text_primary) > 0.80);
+
+        assert_eq!(AccentColor::parse("rose"), AccentColor::Rose);
+        assert_eq!(AccentColor::parse("EMERALD"), AccentColor::Emerald);
+        assert_eq!(AccentColor::parse("unknown"), AccentColor::Blue);
+        assert!(color_luminance(AccentColor::Emerald.color(true)) < color_luminance(AccentColor::Emerald.color(false)));
+
+        assert_eq!(normalize_ui_scale("Compact"), "compact");
+        assert_eq!(normalize_ui_scale("xl"), "xlarge");
+        assert_eq!(normalize_ui_scale("bogus"), "default");
+        assert!((ui_scale_factor("large") - 1.1).abs() < f32::EPSILON);
+        assert!((ui_scale_factor("unknown") - 1.0).abs() < f32::EPSILON);
     }
 }

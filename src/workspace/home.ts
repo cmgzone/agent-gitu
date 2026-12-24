@@ -191,6 +191,9 @@ export interface WorkspaceSettings {
 export interface RegisteredProjectEntry {
   path: string;
   name?: string;
+  /** Linked Local PC peer id when the folder lives on the user's laptop. */
+  peerId?: string;
+  deviceName?: string;
 }
 
 export interface CustomProjectMarkerRule {
@@ -414,8 +417,41 @@ export function loadWorkspaceSettings(): WorkspaceSettings {
   };
 }
 
+/** Windows drive/UNC paths are absolute even when this server runs on Linux. */
+export function isForeignAbsolutePath(value: string): boolean {
+  const raw = String(value ?? '');
+  return /^[a-zA-Z]:[\\/]/.test(raw) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(raw);
+}
+
+function isDriveRootAnyPlatform(value: string): boolean {
+  const raw = String(value ?? '').trim();
+  if (/^[a-zA-Z]:[\\/]?$/.test(raw)) return true;
+  if (raw === '/' || raw === '\\') return true;
+  return isDriveRoot(raw);
+}
+
+function isAbsoluteAnyPlatform(value: string): boolean {
+  const raw = String(value ?? '').trim();
+  return path.isAbsolute(raw) || isForeignAbsolutePath(raw);
+}
+
+function cleanLocalPcPath(value: string): string {
+  const trimmed = String(value ?? '').trim();
+  if (!trimmed || trimmed.includes('\0') || !isAbsoluteAnyPlatform(trimmed)) return '';
+  let cleaned = trimmed;
+  while (cleaned.length > 1 && /[\\/]$/.test(cleaned) && !/^[a-zA-Z]:[\\/]$/.test(cleaned)) {
+    cleaned = cleaned.slice(0, -1);
+  }
+  return cleaned;
+}
+
 function projectPathKey(p: string): string {
-  const normalized = path.resolve(p).replace(/[\\/]+$/, '');
+  const raw = String(p ?? '').trim();
+  if (!raw) return '';
+  if (isForeignAbsolutePath(raw)) {
+    return raw.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  }
+  const normalized = path.resolve(raw).replace(/\\/g, '/').replace(/\/+$/, '');
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
@@ -427,13 +463,27 @@ function sanitizeRegisteredProjects(value: unknown): RegisteredProjectEntry[] | 
     if (!item || typeof item !== 'object') continue;
     const raw = item as Record<string, unknown>;
     const rawPath = typeof raw['path'] === 'string' ? raw['path'].trim() : '';
-    if (!rawPath || !path.isAbsolute(rawPath) || rawPath.includes('\0') || isDriveRoot(rawPath)) continue;
-    const resolved = path.resolve(rawPath);
+    if (!rawPath || rawPath.includes('\0') || isDriveRootAnyPlatform(rawPath)) continue;
+    const rawPeerId = typeof raw['peerId'] === 'string' ? raw['peerId'].replace(/[\r\n\t\0]/g, ' ').trim().slice(0, 120) : '';
+    let resolved: string;
+    if (rawPeerId) {
+      resolved = cleanLocalPcPath(rawPath);
+      if (!resolved) continue;
+    } else {
+      if (!path.isAbsolute(rawPath)) continue;
+      resolved = path.resolve(rawPath);
+    }
     const key = projectPathKey(resolved);
     if (seen.has(key)) continue;
     seen.add(key);
     const rawName = typeof raw['name'] === 'string' ? raw['name'].replace(/[\r\n\t\0]/g, ' ').trim().slice(0, 120) : '';
-    out.push(rawName ? { path: resolved, name: rawName } : { path: resolved });
+    const rawDevice = typeof raw['deviceName'] === 'string' ? raw['deviceName'].replace(/[\r\n\t\0]/g, ' ').trim().slice(0, 64) : '';
+    out.push({
+      path: resolved,
+      ...(rawName ? { name: rawName } : {}),
+      ...(rawPeerId ? { peerId: rawPeerId } : {}),
+      ...(rawPeerId && rawDevice ? { deviceName: rawDevice } : {}),
+    });
     if (out.length >= 200) break;
   }
   return out.length > 0 ? out : undefined;
@@ -586,6 +636,62 @@ export function registerProjectFolder(folderPath: string, name?: string): { path
   return { path: resolved, name: path.basename(resolved) };
 }
 
+/** Register a folder that lives on a linked Local PC (laptop) as a project. */
+export function registerLocalPcProject(
+  folderPath: string,
+  peerId: string,
+  deviceName?: string,
+  name?: string,
+): { path: string; name: string; external: true; localPc: true; peerId: string; deviceName?: string } {
+  const raw = String(folderPath ?? '').trim();
+  if (!raw || raw.includes('\0')) throw new Error('A laptop folder path is required.');
+  const resolved = cleanLocalPcPath(raw);
+  if (!resolved) throw new Error('Choose an absolute folder path from the linked PC.');
+  if (isDriveRootAnyPlatform(resolved)) throw new Error('Choose a project folder inside a drive rather than a drive root.');
+  const cleanPeer = String(peerId ?? '').replace(/[\r\n\t\0]/g, ' ').trim().slice(0, 120);
+  if (!cleanPeer) throw new Error('Choose a linked Local PC for this folder.');
+  const cleanDevice = typeof deviceName === 'string' ? deviceName.replace(/[\r\n\t\0]/g, ' ').trim().slice(0, 64) : '';
+  const cleanName = typeof name === 'string' ? name.replace(/[\r\n\t\0]/g, ' ').trim().slice(0, 120) : '';
+  const baseName = resolved.split(/[\\/]/).filter(Boolean).pop() || resolved;
+  const displayName = cleanName || baseName;
+  const current = loadWorkspaceSettings().registeredProjects ?? [];
+  const key = projectPathKey(resolved);
+  const filtered = current.filter((entry) => projectPathKey(entry.path) !== key);
+  filtered.push({
+    path: resolved,
+    name: displayName,
+    peerId: cleanPeer,
+    ...(cleanDevice ? { deviceName: cleanDevice } : {}),
+  });
+  updateWorkspaceSettings({ registeredProjects: filtered });
+  return {
+    path: resolved,
+    name: displayName,
+    external: true,
+    localPc: true,
+    peerId: cleanPeer,
+    ...(cleanDevice ? { deviceName: cleanDevice } : {}),
+  };
+}
+
+/** Local PC project entries, regardless of whether the peer is online. */
+export function listLocalPcProjects(): Array<{ path: string; name: string; peerId: string; deviceName?: string }> {
+  return (loadWorkspaceSettings().registeredProjects ?? [])
+    .filter((entry) => typeof entry.peerId === 'string' && entry.peerId.length > 0)
+    .map((entry) => ({
+      path: entry.path,
+      name: entry.name || entry.path.split(/[\\/]/).filter(Boolean).pop() || entry.path,
+      peerId: entry.peerId!,
+      ...(entry.deviceName ? { deviceName: entry.deviceName } : {}),
+    }));
+}
+
+export function findLocalPcProject(folderPath: string): { path: string; name: string; peerId: string; deviceName?: string } | undefined {
+  const key = projectPathKey(folderPath);
+  if (!key) return undefined;
+  return listLocalPcProjects().find((entry) => projectPathKey(entry.path) === key);
+}
+
 /** Remove an external local folder registration without deleting any files on disk. */
 export function unregisterProjectFolder(folderPath: string): boolean {
   const trimmed = String(folderPath ?? '').trim();
@@ -612,6 +718,8 @@ export function listProjects(): Array<{ path: string; name: string; external?: b
   }
 
   for (const reg of loadWorkspaceSettings().registeredProjects ?? []) {
+    // Linked-PC entries are listed separately through listLocalPcProjects().
+    if (reg.peerId) continue;
     const key = projectPathKey(reg.path);
     if (seen.has(key)) continue;
     try {

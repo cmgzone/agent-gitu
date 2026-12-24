@@ -185,6 +185,8 @@ export interface CoworkRunnerDeps {
   onBackgroundSubAgentSettled?: (instance: SubAgentInstance, result: ToolResult) => void;
   /** Direct Cloud-to-Local PC link bridge when a Local PC is paired. */
   localLink?: LocalLinkBridge;
+  /** Folders on the user's linked laptop that the owner added as projects. */
+  localPcProjects?: () => Array<{ name: string; path: string; deviceName?: string; online?: boolean }>;
   /** Discover and switch between available computers (host, private, cloud, local_pc) mid-task. */
   computerSwitch?: CoworkComputerSwitchBridge | ((agent: CoworkAgent) => CoworkComputerSwitchBridge);
 }
@@ -476,12 +478,26 @@ function systemPrompt(agent: CoworkAgent, conversation: CoworkConversation, memb
   }
   const selectedProject = selectedHostProjectPrompt(agent);
   if (selectedProject) parts.push(selectedProject);
+  const localPcProjectList = deps?.localPcProjects?.() ?? [];
+  const localPcProjectKeys = localPcProjectList.map((project) => project.path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase());
+  const isLocalPcFolder = (folderPath: string): boolean => {
+    const key = folderPath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    return localPcProjectKeys.some((root) => key === root || key.startsWith(`${root}/`));
+  };
   const folders = conversation.folders ?? [];
-  if (folders.length > 0) {
+  const serverFolders = folders.filter((folder) => !isLocalPcFolder(folder.path));
+  const laptopFolders = folders.filter((folder) => isLocalPcFolder(folder.path));
+  if (serverFolders.length > 0) {
     parts.push(
       `TAGGED FOLDERS (the team works on these; absolute paths are allowed for file, shell and browse tools):\n` +
-        folders.map((folder) => `- ${folder.label}: ${folder.path}`).join('\n') +
+        serverFolders.map((folder) => `- ${folder.label}: ${folder.path}`).join('\n') +
         `\nTag another folder with folder_manage when the user asks to work somewhere else.`,
+    );
+  }
+  if (laptopFolders.length > 0) {
+    parts.push(
+      `TAGGED LAPTOP FOLDERS (these folders live on the user's linked laptop/PC; use the local_pc tool with their absolute paths, never server workspace tools or gitu_task):\n` +
+        laptopFolders.map((folder) => `- ${folder.label}: ${folder.path}`).join('\n'),
     );
   }
   if (thread) {
@@ -492,6 +508,16 @@ function systemPrompt(agent: CoworkAgent, conversation: CoworkConversation, memb
   const includeLocalLink = Boolean(deps?.localLink?.hasPairedPeer());
   const localLinkSummary = includeLocalLink ? deps?.localLink?.promptSummary() : '';
   if (localLinkSummary) parts.push(localLinkSummary);
+  const localPcProjects = deps?.localPcProjects?.() ?? [];
+  if (localPcProjects.length > 0) {
+    parts.push(
+      'LOCAL PC PROJECTS (the owner added these folders on their linked laptop/PC as projects; work on them with the local_pc tool using the absolute path on that PC, never with server workspace file tools or gitu_task):\n' +
+        localPcProjects
+          .map((project) => `- ${project.name}: ${project.path}${project.deviceName ? ` on ${project.deviceName}` : ''}${project.online === false ? ' (offline)' : ''}`)
+          .join('\n') +
+        '\nUse local_pc {"action":"list_files","path":"..."} / {"action":"read_file","path":"..."} / {"action":"search_files","pattern":"...","path":"..."} to inspect it, local_pc {"action":"write_file","path":"...","content":"..."} or {"action":"drop_file",...} to edit files when writes are allowed, and local_pc {"action":"run_command","command":"..."} to run commands there when allowed. Changes must be saved on the user\'s computer, not in the cloud workspace.',
+    );
+  }
   const subAgentModels = deps?.availableSubAgentModels?.();
   if (subAgentModels) parts.push(subAgentModels);
   const docs = deps?.omitToolDocs ? undefined : coworkToolDocs(agent, Boolean(deps?.browser), { includeLocalLink });

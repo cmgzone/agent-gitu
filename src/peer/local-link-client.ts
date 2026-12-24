@@ -36,6 +36,7 @@ export interface LocalLinkClientDeps {
   executor: LocalLinkExecutor;
   listAgents: () => LocalLinkAgentSummary[];
   fetchImpl?: typeof globalThis.fetch;
+  screenControlSupported?: () => boolean;
 }
 
 function sanitizeDeviceName(raw: unknown, fallback: string): string {
@@ -323,6 +324,9 @@ export class LocalLinkClient {
       policy: this.getPolicy(),
       sharedFolders: this.deps.executor.sharedFolders(),
       agents: this.deps.listAgents().slice(0, 32),
+      ...(typeof this.deps.screenControlSupported === 'function'
+        ? { screenControlSupported: this.deps.screenControlSupported() }
+        : {}),
     };
   }
 

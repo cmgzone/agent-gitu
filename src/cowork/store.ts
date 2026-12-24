@@ -15,6 +15,23 @@ import {
 } from '../cron/calendar-schedule.js';
 import { DEFAULT_SPACE_ID, SpaceRegistry, spaceDocumentPath, type CoworkSpace } from './spaces.js';
 
+/** Foreign (Windows) absolute paths stay intact when this server runs on another OS. */
+function isForeignTaggedPath(value: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(value);
+}
+function normalizeTaggedFolderPath(value: string): string {
+  const trimmed = value.trim();
+  if (isForeignTaggedPath(trimmed)) return trimmed.replace(/[\\/]+$/, '') || trimmed;
+  return path.resolve(trimmed);
+}
+function taggedFolderKey(value: string): string {
+  return normalizeTaggedFolderPath(String(value ?? '')).replace(/\\/g, '/').toLowerCase();
+}
+function taggedFolderLabel(value: string): string {
+  const segments = value.split(/[\\/]/).filter(Boolean);
+  return segments[segments.length - 1] || value;
+}
+
 /**
  * Cowork mode: a small team of named agent profiles the user chats with
  * directly (DMs) and assemblies into group chats. Everything persists in one
@@ -1268,10 +1285,11 @@ export class CoworkStore {
     if (input.agentId && !data.agents.some((agent) => agent.id === input.agentId)) throw new Error('Tagging agent not found');
     const requestedPath = String(input.path ?? '').trim();
     if (!requestedPath) throw new Error('Folder path is required');
-    const folderPath = path.resolve(requestedPath);
-    const existing = (conversation.folders ?? []).find((tag) => path.resolve(tag.path).toLowerCase() === folderPath.toLowerCase());
+    const folderPath = normalizeTaggedFolderPath(requestedPath);
+    const folderKey = taggedFolderKey(folderPath);
+    const existing = (conversation.folders ?? []).find((tag) => taggedFolderKey(tag.path) === folderKey);
     if (existing) return existing;
-    const label = (input.label ?? '').trim() || path.basename(folderPath) || folderPath;
+    const label = (input.label ?? '').trim() || taggedFolderLabel(folderPath);
     const tag: CoworkFolderTag = {
       id: `cfd-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
       path: folderPath,

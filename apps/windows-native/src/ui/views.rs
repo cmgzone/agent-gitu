@@ -52,6 +52,11 @@ pub struct SecondaryViewState {
     pub current_file_path: String,
     pub file_editor_buf: String,
     pub file_editor_loaded_key: String,
+    pub new_project_open: bool,
+    pub new_project_name: String,
+    pub local_link_connect_input: String,
+    pub local_link_code_input: String,
+    pub local_link_device_name: String,
 
     pub settings_tab: SettingsSection,
     pub settings_local_url: String,
@@ -96,6 +101,16 @@ pub struct SecondaryAction {
 
     pub browse_files: Option<(String, String)>, // (root, path)
     pub save_file: Option<(String, String, Option<String>, String)>, // root, path, rev, content
+    pub create_project: Option<String>,
+    pub add_project_folder: Option<String>,
+    pub local_link_connect: Option<(String, String, String)>, // input, pair code, device name
+    pub local_link_disconnect: bool,
+    pub local_link_policy_patch: Option<(&'static str, bool)>,
+    pub local_link_add_folder: Option<String>,
+    pub local_link_remove_folder: Option<String>,
+    pub local_link_test_peer: Option<String>,
+    pub local_link_revoke_peer: Option<String>,
+    pub local_link_add_project: Option<(String, String)>, // (peer_id, folder)
 
     pub refresh_cloud: bool,
     pub connect_cloud_vps: Option<String>,
@@ -106,6 +121,8 @@ pub struct SecondaryAction {
     pub save_model: Option<(String, String)>,
     pub set_language: Option<String>,
     pub set_theme: Option<String>,
+    pub set_accent: Option<String>,
+    pub set_ui_scale: Option<String>,
     pub open_setup_wizard: bool,
     pub sign_out: bool,
     pub open_onboarding: bool,
@@ -864,6 +881,7 @@ pub fn show_files_view(
     state: &mut SecondaryViewState,
     projects: &[Project],
     listing: Option<&FileListing>,
+    server_mode: &str,
 ) -> SecondaryAction {
     let mut action = SecondaryAction::default();
     egui::CentralPanel::default()
@@ -875,12 +893,94 @@ pub fn show_files_view(
                     if ui.button("Refresh").clicked() {
                         action.refresh_data = true;
                     }
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("+ New Project").color(ACCENT_WHITE_BTN_TEXT()))
+                                .fill(ACCENT_WHITE_BTN())
+                                .corner_radius(CornerRadius::same(7)),
+                        )
+                        .clicked()
+                    {
+                        state.new_project_open = !state.new_project_open;
+                    }
+                    let add_label = if server_mode == "cloud" { "Add Laptop Folder" } else { "Add Local Folder" };
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new(add_label).color(TEXT_PRIMARY()))
+                                .fill(BG_ELEVATED())
+                                .corner_radius(CornerRadius::same(7)),
+                        )
+                        .clicked()
+                    {
+                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                            action.add_project_folder = Some(folder.to_string_lossy().to_string());
+                        }
+                    }
                 });
             });
+            if server_mode == "cloud" {
+                ui.label(
+                    egui::RichText::new(
+                        "New Project creates a cloud project on your Cloud Agent. Add Laptop Folder shares a folder from this PC over Local Link so your Cloud Agent can work on it on your computer too.",
+                    )
+                    .font(regular_font(11.5))
+                    .color(TEXT_MUTED()),
+                );
+            }
+
+            if state.new_project_open {
+                ui.add_space(10.0);
+                egui::Frame::NONE
+                    .fill(BG_CARD())
+                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("PROJECT NAME").font(bold_font(9.5)).color(TEXT_FAINT()));
+                        ui.add_space(3.0);
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                TextEdit::singleline(&mut state.new_project_name)
+                                    .hint_text("e.g. launch-site")
+                                    .desired_width(260.0),
+                            );
+                            let can_create = !state.new_project_name.trim().is_empty();
+                            if ui
+                                .add_enabled(
+                                    can_create,
+                                    egui::Button::new(egui::RichText::new("Create").color(ACCENT_WHITE_BTN_TEXT()))
+                                        .fill(ACCENT_WHITE_BTN())
+                                        .corner_radius(CornerRadius::same(7)),
+                                )
+                                .clicked()
+                            {
+                                action.create_project = Some(state.new_project_name.trim().to_string());
+                                state.new_project_name.clear();
+                                state.new_project_open = false;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                state.new_project_open = false;
+                            }
+                        });
+                        let where_to = if server_mode == "cloud" {
+                            "Creates the project on your connected Cloud Agent."
+                        } else {
+                            "Creates the project in the connected server workspace."
+                        };
+                        ui.label(egui::RichText::new(where_to).font(regular_font(11.0)).color(TEXT_MUTED()));
+                    });
+            }
             ui.add_space(14.0);
 
             if projects.is_empty() {
-                empty_card(ui, "No projects found on the connected server.");
+                empty_card(
+                    ui,
+                    if server_mode == "cloud" {
+                        "No projects yet. Create a cloud project or add a laptop folder."
+                    } else {
+                        "No projects yet. Create a project or add a local folder."
+                    },
+                );
                 return;
             }
 
@@ -896,11 +996,22 @@ pub fn show_files_view(
                                     .corner_radius(CornerRadius::same(8))
                                     .min_size(vec2(210.0, 34.0)),
                             )
+                            .on_hover_text(&p.path)
                             .clicked()
                         {
                             state.selected_project = Some(p.path.clone());
                             state.current_file_path.clear();
                             action.browse_files = Some((p.path.clone(), String::new()));
+                        }
+                        if p.local_pc {
+                            let online = p.online.unwrap_or(true);
+                            let device = p.device_name.as_deref().unwrap_or("Laptop");
+                            let status = if online { "online" } else { "offline" };
+                            ui.label(
+                                egui::RichText::new(format!("  Laptop · {device} · {status}"))
+                                    .font(regular_font(10.5))
+                                    .color(if online { ACCENT_GREEN() } else { ACCENT_AMBER() }),
+                            );
                         }
                         ui.add_space(4.0);
                     }
@@ -1514,6 +1625,8 @@ pub fn show_settings_view(
     connected: bool,
     language: &str,
     theme_mode: &str,
+    accent_color: &str,
+    ui_scale: &str,
     models: Option<&ModelsCatalogResponse>,
     coding_perms: Option<&CodingPermissions>,
     team_profile: Option<&TeamProfileData>,
@@ -1609,10 +1722,22 @@ pub fn show_settings_view(
                                         ui.add_space(12.0);
 
                                         settings_section(ui, "Appearance", |ui| {
-                                            ui.label(egui::RichText::new("Choose light, dark, or match your Windows system theme.").font(regular_font(12.0)).color(TEXT_MUTED()));
+                                            ui.label(egui::RichText::new("Choose a workspace theme, accent color, and interface size.").font(regular_font(12.0)).color(TEXT_MUTED()));
                                             ui.add_space(8.0);
                                             if let Some(picked) = crate::theme::paint_appearance_picker(ui, theme_mode, "settings_appearance") {
                                                 action.set_theme = Some(picked);
+                                            }
+                                            ui.add_space(14.0);
+                                            ui.label(egui::RichText::new("ACCENT COLOR").font(bold_font(9.5)).color(TEXT_FAINT()));
+                                            ui.add_space(4.0);
+                                            if let Some(picked) = crate::theme::paint_accent_picker(ui, accent_color, "settings_accent") {
+                                                action.set_accent = Some(picked);
+                                            }
+                                            ui.add_space(14.0);
+                                            ui.label(egui::RichText::new("INTERFACE SCALE").font(bold_font(9.5)).color(TEXT_FAINT()));
+                                            ui.add_space(4.0);
+                                            if let Some(picked) = crate::theme::paint_scale_picker(ui, ui_scale, "settings_scale") {
+                                                action.set_ui_scale = Some(picked);
                                             }
                                         });
                                         ui.add_space(12.0);
@@ -1914,21 +2039,125 @@ pub fn show_settings_view(
                                         ui.label(egui::RichText::new("Local Link & Host Desktop").font(bold_font(20.0)).color(TEXT_PRIMARY()));
                                         ui.add_space(12.0);
 
-                                        settings_section(ui, "Local Link Peers", |ui| {
+                                        settings_section(ui, "Use this PC from a Cloud Agent (PC side)", |ui| {
+                                            ui.label(egui::RichText::new("Share folders, run local commands, and let a Cloud Agent use this PC through a direct encrypted link. No port forwarding is needed.").font(regular_font(11.5)).color(TEXT_MUTED()));
+                                            if server_mode == "cloud" {
+                                                ui.label(egui::RichText::new("Built-in Local Link: generate a pair code below, then click “Link this PC” (or paste the code here) to connect this computer directly to your Cloud Agent.").font(regular_font(11.0)).color(TEXT_SECONDARY()));
+                                            }
+                                            ui.add_space(8.0);
                                             if let Some(ll) = local_link {
-                                                ui.label(egui::RichText::new(format!("Client: {} (connected: {})", ll.client.device_name, ll.client.connected)).font(regular_font(12.0)).color(TEXT_SECONDARY()));
+                                                let cl = &ll.client;
+                                                if cl.configured {
+                                                    let state_lbl = if cl.connected { "Connected" } else { "Connecting…" };
+                                                    ui.label(egui::RichText::new(format!("{} · {} · {}", cl.device_name, state_lbl, cl.cloud_url.clone().unwrap_or_default())).font(medium_font(12.5)).color(if cl.connected { ACCENT_GREEN() } else { ACCENT_AMBER() }));
+                                                    if let Some(err) = cl.last_error.as_deref().filter(|s| !s.trim().is_empty()) {
+                                                        ui.label(egui::RichText::new(err).font(regular_font(11.0)).color(ACCENT_RED()));
+                                                    }
+                                                    ui.add_space(6.0);
+                                                    if ui.add(egui::Button::new("Disconnect")).clicked() {
+                                                        action.local_link_disconnect = true;
+                                                    }
+                                                    ui.add_space(8.0);
+                                                    ui.label(egui::RichText::new("PERMISSIONS FOR THE CLOUD AGENT").font(bold_font(9.5)).color(TEXT_FAINT()));
+                                                    let mut p = cl.policy.clone();
+                                                    let mut patch: Option<(&'static str, bool)> = None;
+                                                    if ui.checkbox(&mut p.allow_read_files, "Read files in shared folders").changed() { patch = Some(("allowReadFiles", p.allow_read_files)); }
+                                                    if ui.checkbox(&mut p.allow_writes, "Write files in shared folders").changed() { patch = Some(("allowWrites", p.allow_writes)); }
+                                                    if ui.checkbox(&mut p.allow_commands, "Run local shell commands").changed() { patch = Some(("allowCommands", p.allow_commands)); }
+                                                    if ui.checkbox(&mut p.allow_open_url, "Open web links on this PC").changed() { patch = Some(("allowOpenUrl", p.allow_open_url)); }
+                                                    if ui.checkbox(&mut p.allow_agent_chat, "Talk to local agents").changed() { patch = Some(("allowAgentChat", p.allow_agent_chat)); }
+                                                    if ui.checkbox(&mut p.allow_screen_control, "Full screen, mouse and keyboard control").changed() { patch = Some(("allowScreenControl", p.allow_screen_control)); }
+                                                    if let Some(p) = patch { action.local_link_policy_patch = Some(p); }
+                                                    ui.add_space(8.0);
+                                                    ui.label(egui::RichText::new("SHARED FOLDERS").font(bold_font(9.5)).color(TEXT_FAINT()));
+                                                    ui.label(egui::RichText::new(if server_mode == "cloud" { "Folders listed here are shared with your Cloud Agent. Add folders below." } else { "The workspace and active project are always shared. Add more folders below." }).font(regular_font(11.0)).color(TEXT_MUTED()));
+                                                    for f in &cl.policy.allowed_folders {
+                                                        ui.horizontal(|ui| {
+                                                            ui.label(egui::RichText::new(f).font(mono_font(11.0)).color(TEXT_SECONDARY()));
+                                                            if ui.add(egui::Button::new("Remove")).clicked() {
+                                                                action.local_link_remove_folder = Some(f.clone());
+                                                            }
+                                                        });
+                                                    }
+                                                    if ui.add(egui::Button::new("Add Folder…")).clicked() {
+                                                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                                            action.local_link_add_folder = Some(folder.to_string_lossy().to_string());
+                                                        }
+                                                    }
+                                                } else {
+                                                    ui.label(egui::RichText::new("Paste a link code from your Cloud Agent, or enter its URL and pair code. Run Agent Gitu on this PC (local server or Desktop App) to share this laptop.").font(regular_font(11.5)).color(TEXT_SECONDARY()));
+                                                    ui.add_space(6.0);
+                                                    ui.add(TextEdit::singleline(&mut state.local_link_connect_input).hint_text("gitu-link://… or https://your-cloud-agent").desired_width(f32::INFINITY));
+                                                    ui.add(TextEdit::singleline(&mut state.local_link_code_input).hint_text("Pair code (only for a plain Cloud URL)").desired_width(f32::INFINITY));
+                                                    ui.add(TextEdit::singleline(&mut state.local_link_device_name).hint_text("This PC name (optional)").desired_width(f32::INFINITY));
+                                                    ui.add_space(6.0);
+                                                    let can_connect = !state.local_link_connect_input.trim().is_empty();
+                                                    if ui.add_enabled(can_connect, egui::Button::new(egui::RichText::new("Pair this PC").color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN())).clicked() {
+                                                        action.local_link_connect = Some((
+                                                            state.local_link_connect_input.trim().to_string(),
+                                                            state.local_link_code_input.trim().to_string(),
+                                                            state.local_link_device_name.trim().to_string(),
+                                                        ));
+                                                        state.local_link_connect_input.clear();
+                                                        state.local_link_code_input.clear();
+                                                    }
+                                                }
+                                            } else {
+                                                ui.label(egui::RichText::new("Connect to a server to manage Local PC Link.").font(regular_font(12.0)).color(TEXT_MUTED()));
+                                            }
+                                        });
+                                        ui.add_space(12.0);
+
+                                        settings_section(ui, "Local PCs on this server (Cloud side)", |ui| {
+                                            if let Some(ll) = local_link {
+                                                if ui.add(egui::Button::new(egui::RichText::new("Generate Pair Code").color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN())).clicked() {
+                                                    action.generate_pair_code = true;
+                                                }
+                                                if let Some(pc) = pair_code {
+                                                    ui.label(egui::RichText::new(format!("Pair code: {}", pc.code)).font(mono_font(13.0)).color(ACCENT_GREEN()));
+                                                    ui.add(egui::Label::new(egui::RichText::new(format!("Link code: {}", pc.bundle)).font(mono_font(10.0)).color(TEXT_MUTED())).wrap());
+                                                    if server_mode == "cloud" {
+                                                        if ui.add(egui::Button::new(egui::RichText::new("Link this PC with this code").color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN())).on_hover_text("Pair this Windows app with your Cloud Agent as a Local PC").clicked() {
+                                                            action.local_link_connect = Some((
+                                                                pc.bundle.clone(),
+                                                                String::new(),
+                                                                state.local_link_device_name.trim().to_string(),
+                                                            ));
+                                                        }
+                                                    }
+                                                }
+                                                ui.add_space(6.0);
+                                                if ll.hub.peers.is_empty() {
+                                                    ui.label(egui::RichText::new("No Local PC is linked yet. Pair a PC to let agents work on its folders.").font(regular_font(12.0)).color(TEXT_MUTED()));
+                                                }
                                                 for p in &ll.hub.peers {
-                                                    ui.label(egui::RichText::new(format!("• {} — {}", p.device_name, if p.online { "Online" } else { "Offline" })).font(regular_font(12.0)).color(if p.online { ACCENT_GREEN() } else { TEXT_MUTED() }));
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(egui::RichText::new(format!("• {}", p.device_name)).font(medium_font(12.5)).color(TEXT_PRIMARY()));
+                                                        ui.label(egui::RichText::new(if p.online { "Online" } else { "Offline" }).font(regular_font(11.5)).color(if p.online { ACCENT_GREEN() } else { TEXT_MUTED() }));
+                                                        if p.screen_control_supported == Some(true) {
+                                                            ui.label(egui::RichText::new("· screen control ready").font(regular_font(11.0)).color(TEXT_MUTED()));
+                                                        }
+                                                        if p.online && ui.add(egui::Button::new("Test")).clicked() {
+                                                            action.local_link_test_peer = Some(p.id.clone());
+                                                        }
+                                                        if ui.add(egui::Button::new("Revoke")).clicked() {
+                                                            action.local_link_revoke_peer = Some(p.id.clone());
+                                                        }
+                                                    });
+                                                    if p.shared_folders.is_empty() {
+                                                        ui.label(egui::RichText::new("No shared folders reported by this PC yet.").font(regular_font(11.0)).color(TEXT_MUTED()));
+                                                    }
+                                                    for f in &p.shared_folders {
+                                                        ui.horizontal(|ui| {
+                                                            ui.label(egui::RichText::new(f).font(mono_font(10.5)).color(TEXT_SECONDARY()));
+                                                            if ui.add(egui::Button::new("Add as Project")).on_hover_text("Tag this laptop folder to your Cloud Agent as a project").clicked() {
+                                                                action.local_link_add_project = Some((p.id.clone(), f.clone()));
+                                                            }
+                                                        });
+                                                    }
                                                 }
                                             } else {
                                                 ui.label(egui::RichText::new("Connect to a server to inspect Local Link peers.").font(regular_font(12.0)).color(TEXT_MUTED()));
-                                            }
-                                            ui.add_space(6.0);
-                                            if ui.add(egui::Button::new(egui::RichText::new("Generate Pair Code").color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN())).clicked() {
-                                                action.generate_pair_code = true;
-                                            }
-                                            if let Some(pc) = pair_code {
-                                                ui.label(egui::RichText::new(format!("Pair code: {}", pc.code)).font(mono_font(13.0)).color(ACCENT_GREEN()));
                                             }
                                         });
                                         ui.add_space(12.0);

@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { exec, execFile } = require('node:child_process');
@@ -630,6 +631,72 @@ function createLocalPcBridge(options = {}) {
             throw err;
           }
           return { ok: true, output: `Saved ${safe.path} (${buf.length} bytes)`, data: { path: safe.path, size: buf.length } };
+        }
+
+        case 'browse_files': {
+          // Mirrors /api/mobile/files for laptop projects: list a folder, read a
+          // text file with its revision, or save one.
+          const mode = params.mode === 'write' ? 'write' : 'read';
+          const rawRoot = typeof params.root === 'string' ? params.root.trim() : '';
+          const rawPath = typeof params.path === 'string' ? params.path.trim() : '';
+          const rootSafe = resolveSafePath(rawRoot || rawPath);
+          const projectRoot = rootSafe.path;
+          const targetSafe = rawPath ? resolveSafePath(rawPath) : rootSafe;
+          const target = targetSafe.path;
+          const rel = path.relative(projectRoot, target).replace(/\\/g, '/');
+          if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) {
+            return { ok: false, error: 'File is outside the selected laptop project folder.' };
+          }
+          if (mode === 'write') {
+            if (!policy.allowWrites) {
+              return { ok: false, error: 'Writing local files is disabled on this PC (allowWrites = false).' };
+            }
+            const content = typeof params.content === 'string' ? params.content : '';
+            if (Buffer.byteLength(content) > 1_000_000) {
+              return { ok: false, error: 'Text files must be smaller than 1 MB.' };
+            }
+            if (typeof params.revision === 'string' && params.revision && fs.existsSync(target)) {
+              const oldHash = crypto.createHash('sha256').update(fs.readFileSync(target).toString('utf8')).digest('hex');
+              if (oldHash !== params.revision) {
+                return { ok: false, error: 'This file changed. Reload it before saving your edits.' };
+              }
+            }
+            fs.mkdirSync(path.dirname(target), { recursive: true });
+            fs.writeFileSync(target, content, 'utf8');
+            const revision = crypto.createHash('sha256').update(content).digest('hex');
+            return { ok: true, output: `Saved ${rel || target}`, data: { ok: true, root: projectRoot, path: rel, revision } };
+          }
+          if (!policy.allowReadFiles) {
+            return { ok: false, error: 'Reading local files is disabled on this PC (allowReadFiles = false).' };
+          }
+          if (!fs.existsSync(target)) {
+            return { ok: false, error: `Path not found on this PC: ${rawPath || projectRoot}` };
+          }
+          const st = fs.statSync(target);
+          const writable = Boolean(policy.allowWrites);
+          if (st.isDirectory()) {
+            const entries = fs.readdirSync(target, { withFileTypes: true })
+              .filter((entry) => !entry.name.startsWith('.'))
+              .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
+              .map((entry) => {
+                const entryPath = path.join(target, entry.name);
+                return { name: entry.name, path: path.relative(projectRoot, entryPath).replace(/\\/g, '/'), directory: entry.isDirectory() };
+              });
+            return { ok: true, output: `${entries.length} entries in ${rel || projectRoot}`, data: { root: projectRoot, path: rel, writable, entries } };
+          }
+          if (st.size > 1_000_000) {
+            return { ok: false, error: 'Preview supports text files smaller than 1 MB.' };
+          }
+          const bytes = fs.readFileSync(target);
+          if (bytes.includes(0)) {
+            return { ok: false, error: 'This file is not a text document.' };
+          }
+          const content = bytes.toString('utf8');
+          return {
+            ok: true,
+            output: `Read ${rel || path.basename(target)}`,
+            data: { root: projectRoot, path: rel, writable, content, revision: crypto.createHash('sha256').update(content).digest('hex') },
+          };
         }
 
         case 'open_url': {

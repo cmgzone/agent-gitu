@@ -1418,7 +1418,10 @@ pub fn show_coding_view(
                     egui::ScrollArea::vertical().id_salt("code_projects_scroll").max_height(150.0).show(ui, |ui| {
                         for p in projects {
                             let sel = state.selected_project_path.as_deref() == Some(p.path.as_str());
-                            let label = if !p.name.is_empty() { &p.name } else { &p.path };
+                            let mut label = if !p.name.is_empty() { p.name.clone() } else { p.path.clone() };
+                            if p.local_pc {
+                                label.push_str(if p.online.unwrap_or(true) { " · Laptop" } else { " · Laptop offline" });
+                            }
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
                             if sel {
                                 ui.painter().rect_filled(r, CornerRadius::same(7), BG_ELEVATED());
@@ -1537,7 +1540,13 @@ pub fn show_coding_view(
             model_btn_anchor = pos2(center_rect.min.x + 150.0, center_rect.max.y - composer_h);
             let header_rect = Rect::from_min_max(center_rect.min, pos2(center_rect.max.x, center_rect.min.y + header_h));
             let composer_rect = Rect::from_min_max(pos2(center_rect.min.x, center_rect.max.y - composer_h), center_rect.max);
-            let timeline_rect = Rect::from_min_max(pos2(center_rect.min.x, header_rect.max.y), pos2(center_rect.max.x, composer_rect.min.y));
+            let laptop_project = projects.iter().find(|p| p.path == proj_path && p.local_pc);
+            let laptop_notice_h = if laptop_project.is_some() { 34.0 } else { 0.0 };
+            let laptop_notice_rect = Rect::from_min_max(
+                pos2(center_rect.min.x, header_rect.max.y),
+                pos2(center_rect.max.x, header_rect.max.y + laptop_notice_h),
+            );
+            let timeline_rect = Rect::from_min_max(pos2(center_rect.min.x, laptop_notice_rect.max.y), pos2(center_rect.max.x, composer_rect.min.y));
 
             // Compact Header bar (zero overlap at 1280px with drawer open).
             ui.painter().line_segment(
@@ -1670,6 +1679,29 @@ pub fn show_coding_view(
                     });
                 });
             });
+
+            // Laptop project notice: coding runs execute on the server, so a folder on the
+            // linked laptop is handled by the Cloud Agent through Local Link instead.
+            if let Some(lp) = laptop_project {
+                ui.painter().rect_filled(laptop_notice_rect, CornerRadius::ZERO, with_alpha(ACCENT_AMBER(), 24));
+                ui.painter().line_segment(
+                    [pos2(laptop_notice_rect.min.x, laptop_notice_rect.max.y - 0.5), pos2(laptop_notice_rect.max.x, laptop_notice_rect.max.y - 0.5)],
+                    Stroke::new(1.0, BORDER_HAIRLINE()),
+                );
+                let device = lp.device_name.as_deref().unwrap_or("your laptop");
+                let online = lp.online.unwrap_or(true);
+                let notice = format!(
+                    "Laptop project on {device} ({}). Cloud coding runs execute on the server — ask your Cloud Agent in Chat to work on this folder on your PC through Local Link.",
+                    if online { "online" } else { "offline" }
+                );
+                ui.painter().text(
+                    pos2(laptop_notice_rect.min.x + 16.0, laptop_notice_rect.center().y),
+                    Align2::LEFT_CENTER,
+                    notice,
+                    regular_font(11.0),
+                    TEXT_SECONDARY(),
+                );
+            }
 
             // Smart auto-scroll timeline.
             let content_w = (timeline_rect.width() - 44.0).clamp(260.0, 1320.0);

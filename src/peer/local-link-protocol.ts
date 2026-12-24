@@ -11,6 +11,7 @@ export type LocalLinkAction =
   | 'write_file'
   | 'pull_file'
   | 'drop_file'
+  | 'browse_files'
   | 'open_url'
   | 'run_command'
   | 'ask_local_agent'

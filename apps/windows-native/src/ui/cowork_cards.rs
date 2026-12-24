@@ -133,12 +133,16 @@ fn render_app_connection_card(
     action: &mut CardAction,
 ) {
     let svc_slug = app.service.to_ascii_lowercase();
-    let live_connected = connected_apps.is_some_and(|ca| {
-        ca.accounts.iter().any(|a| {
-            a.toolkit.eq_ignore_ascii_case(&svc_slug)
-                && (a.status.eq_ignore_ascii_case("active") || a.status.eq_ignore_ascii_case("connected"))
-        })
-    });
+    // `accounts` only lists apps assigned to this teammate when the response was
+    // fetched for the same teammate. A workspace-wide response has no assignments.
+    let scoped_to_agent = connected_apps.is_some_and(|ca| ca.agent_id.as_deref() == Some(req.agent_id.as_str()));
+    let live_connected = scoped_to_agent
+        && connected_apps.is_some_and(|ca| {
+            ca.accounts.iter().any(|a| {
+                a.toolkit.eq_ignore_ascii_case(&svc_slug)
+                    && (a.status.eq_ignore_ascii_case("active") || a.status.eq_ignore_ascii_case("connected"))
+            })
+        });
     let available_acc = connected_apps.and_then(|ca| {
         ca.available_accounts.iter().find(|a| a.toolkit.eq_ignore_ascii_case(&svc_slug))
     });

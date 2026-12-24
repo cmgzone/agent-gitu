@@ -921,6 +921,71 @@ export class HostDesktopManager {
     return this.status();
   }
 
+  /** Direct desktop RPC for Direct Local PC Link. Lets a paired Cloud Agent view
+   *  this Windows host and send mouse/keyboard input when the owner enabled
+   *  screen control on the link. */
+  async linkRpc(
+    action: string,
+    params: Record<string, unknown> = {},
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; output?: string; data?: Record<string, unknown>; error?: string }> {
+    if (!this.backend.supported) {
+      return {
+        ok: false,
+        error: `Screen control is not available on this host (host is ${this.backend.platform}).`,
+      };
+    }
+    try {
+      if (this._control === 'user') {
+        return {
+          ok: false,
+          error: `Laptop control is paused (${this._pausedReason || 'user control'}).`,
+        };
+      }
+      let data: unknown;
+      switch (action) {
+        case 'desktop_ping':
+          data = await this.backend.ping(signal);
+          break;
+        case 'desktop_capture':
+          data = await this.backend.capture(params as HostCaptureOptions, signal);
+          break;
+        case 'desktop_list_windows':
+          data = await this.backend.listWindows(signal);
+          break;
+        case 'desktop_focus_window':
+          data = await this.backend.focusWindow(params as { hwnd?: number; title?: string; app?: string }, signal);
+          break;
+        case 'desktop_ui_tree':
+          data = await this.backend.uiTree(
+            params as { hwnd?: number; search?: string; maxDepth?: number; maxNodes?: number; budgetMs?: number },
+            signal,
+          );
+          break;
+        case 'desktop_click_element':
+          data = await this.backend.clickElement(
+            params as { hwnd?: number; automationId?: string; name?: string; controlType?: string; index?: number; preferInvoke?: boolean; smooth?: boolean },
+            signal,
+          );
+          break;
+        case 'desktop_input':
+          if (!this._enabled) {
+            return { ok: false, error: 'Laptop computer control is turned off in Settings.' };
+          }
+          data = await this.backend.input(params, signal);
+          break;
+        case 'desktop_cursor':
+          data = await this.backend.cursor(signal);
+          break;
+        default:
+          return { ok: false, error: `Unsupported desktop action: ${action}` };
+      }
+      return { ok: true, data: (data ?? {}) as Record<string, unknown> };
+    } catch (error) {
+      return { ok: false, error: (error as Error).message || 'Desktop operation failed.' };
+    }
+  }
+
   async setScope(options: { scopeMode: 'screen' | 'window'; hwnd?: number; monitorIndex?: number }): Promise<HostDesktopStatus> {
     if (options.scopeMode === 'window') {
       const { windows } = await this.listWindows();

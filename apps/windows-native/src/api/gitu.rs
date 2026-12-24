@@ -5,8 +5,9 @@ use crate::models::{
     ConversationsResponse, CoworkLearningResponse, CreateConversationResponse, CreateThreadResponse,
     CustomConnectionProfile, CustomConnectionsResponse, ErrorPayload, EventPage, FileListing, GitDiffResponse, GitStatus,
     HealthStatus, HostDesktopSettingsResponse, InboxCreateRoomResponse, InboxMessagesResponse,
-    InboxRoom, InboxStateResponse, InboxWorkspaceResponse, LocalLinkPairCodeResponse,
-    LocalLinkStatusResponse, MailAccountsResponse, MailFoldersResponse, MailMessageDetail,
+    InboxRoom, InboxStateResponse, InboxWorkspaceResponse, LocalLinkActionResultResponse,
+    LocalLinkClientStatus, LocalLinkHub, LocalLinkPairCodeResponse, LocalLinkStatusResponse,
+    LocalLinkTestResponse, MailAccountsResponse, MailFoldersResponse, MailMessageDetail,
     MailMessagesResponse, MailSendResult, McpResponse, ModelSelection, ModelsCatalogResponse,
     PendingSkillsResponse, PersonalVaultItemFull, PersonalVaultListResponse, PersonalVaultRevealResponse, Project, ProjectsResponse,
     RefinePromptResponse, Run, RunCheckpoint, SaveTeammateResponse, SchedulesResponse,
@@ -1267,13 +1268,31 @@ impl GituApiClient {
     // --- Projects, Writable Files & Git ---
 
     pub async fn add_project(&self, path: &str) -> Result<(), String> {
-        self.execute_raw(
+        self.add_project_on_peer(path, None).await
+    }
+
+    /// Add a project folder. Without `peer_id` the server registers a folder on
+    /// its own filesystem, or a folder shared by a linked Local PC (laptop).
+    pub async fn add_project_on_peer(&self, path: &str, peer_id: Option<&str>) -> Result<(), String> {
+        let mut obj = serde_json::Map::new();
+        obj.insert("path".into(), json!(path.trim()));
+        if let Some(pid) = peer_id.filter(|s| !s.trim().is_empty()) {
+            obj.insert("peerId".into(), json!(pid.trim()));
+        }
+        self.execute_raw(Method::POST, "/api/projects", Some(&Value::Object(obj)))
+            .await?;
+        Ok(())
+    }
+
+    /// Create a new project in the connected server workspace (a cloud project
+    /// when the server runs in the cloud).
+    pub async fn create_project(&self, name: &str) -> Result<Project, String> {
+        self.request(
             Method::POST,
             "/api/projects",
-            Some(&json!({ "path": path.trim() })),
+            Some(&json!({ "name": name.trim() })),
         )
-        .await?;
-        Ok(())
+        .await
     }
 
     pub async fn save_file(
@@ -1899,6 +1918,71 @@ impl GituApiClient {
     pub async fn local_link_pair_code(&self) -> Result<LocalLinkPairCodeResponse, String> {
         self.request(Method::POST, "/api/local-link/pair-code", Some(&json!({})))
             .await
+    }
+
+    pub async fn local_link_connect(
+        &self,
+        bundle: Option<&str>,
+        cloud_url: Option<&str>,
+        code: Option<&str>,
+        device_name: Option<&str>,
+    ) -> Result<LocalLinkClientStatus, String> {
+        let mut obj = serde_json::Map::new();
+        if let Some(b) = bundle.filter(|s| !s.trim().is_empty()) {
+            obj.insert("bundle".into(), json!(b.trim()));
+        }
+        if let Some(u) = cloud_url.filter(|s| !s.trim().is_empty()) {
+            obj.insert("cloudUrl".into(), json!(u.trim()));
+        }
+        if let Some(c) = code.filter(|s| !s.trim().is_empty()) {
+            obj.insert("code".into(), json!(c.trim()));
+        }
+        if let Some(d) = device_name.filter(|s| !s.trim().is_empty()) {
+            obj.insert("deviceName".into(), json!(d.trim()));
+        }
+        let res: LocalLinkActionResultResponse = self
+            .request(Method::POST, "/api/local-link/connect", Some(&Value::Object(obj)))
+            .await?;
+        res.client
+            .ok_or_else(|| res.error.unwrap_or_else(|| "Could not pair this PC.".into()))
+    }
+
+    pub async fn local_link_disconnect(&self) -> Result<LocalLinkClientStatus, String> {
+        let res: LocalLinkActionResultResponse = self
+            .request(
+                Method::POST,
+                "/api/local-link/disconnect",
+                Some(&json!({ "clearConfig": true })),
+            )
+            .await?;
+        res.client
+            .ok_or_else(|| res.error.unwrap_or_else(|| "Could not disconnect this PC.".into()))
+    }
+
+    pub async fn local_link_update_policy(&self, patch: Value) -> Result<LocalLinkClientStatus, String> {
+        let res: LocalLinkActionResultResponse = self
+            .request(Method::PATCH, "/api/local-link/policy", Some(&patch))
+            .await?;
+        res.client
+            .ok_or_else(|| res.error.unwrap_or_else(|| "Could not update the link policy.".into()))
+    }
+
+    pub async fn local_link_test(&self, peer_id: &str) -> Result<LocalLinkTestResponse, String> {
+        self.request(
+            Method::POST,
+            "/api/local-link/test",
+            Some(&json!({ "peerId": peer_id })),
+        )
+        .await
+    }
+
+    pub async fn local_link_revoke_peer(&self, peer_id: &str) -> Result<LocalLinkHub, String> {
+        let id = urlencoding_component(peer_id);
+        let res: LocalLinkActionResultResponse = self
+            .request(Method::DELETE, &format!("/api/local-link/peers/{id}"), None)
+            .await?;
+        res.hub
+            .ok_or_else(|| res.error.unwrap_or_else(|| "Could not revoke the link.".into()))
     }
 
     pub async fn host_desktop_settings(&self) -> Result<HostDesktopSettingsResponse, String> {

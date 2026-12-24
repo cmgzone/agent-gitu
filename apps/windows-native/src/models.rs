@@ -193,6 +193,11 @@ pub struct Project {
     pub name: String,
     pub path: String,
     pub external: bool,
+    /// True when the folder lives on a linked Local PC (laptop) instead of the server.
+    pub local_pc: bool,
+    pub peer_id: Option<String>,
+    pub device_name: Option<String>,
+    pub online: Option<bool>,
     pub preview_url: Option<String>,
     pub stack_label: Option<String>,
     pub app_title: Option<String>,
@@ -1671,6 +1676,7 @@ pub struct LocalLinkPeer {
     pub shared_folders: Vec<String>,
     pub policy: LocalLinkPolicy,
     pub last_seen_at: Option<String>,
+    pub screen_control_supported: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1687,6 +1693,7 @@ pub struct LocalLinkClientStatus {
     pub connected: bool,
     pub device_name: String,
     pub cloud_url: Option<String>,
+    pub last_error: Option<String>,
     pub policy: LocalLinkPolicy,
     pub shared_folders: Vec<String>,
 }
@@ -1707,6 +1714,24 @@ pub struct LocalLinkPairCodeResponse {
 pub struct LocalLinkStatusResponse {
     pub hub: LocalLinkHub,
     pub client: LocalLinkClientStatus,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LocalLinkActionResultResponse {
+    pub ok: bool,
+    pub error: Option<String>,
+    pub client: Option<LocalLinkClientStatus>,
+    pub hub: Option<LocalLinkHub>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LocalLinkTestResponse {
+    pub ok: bool,
+    pub latency_ms: Option<i64>,
+    pub output: Option<String>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2137,7 +2162,9 @@ fn default_theme_mode() -> String {
 pub struct AppPrefs {
     pub language: String,
     #[serde(default = "default_theme_mode")]
-    pub theme: String, // "dark" | "light" | "system"
+    pub theme: String, // "dark" | "light" | "system" | "midnight" | "warm" | "forest"
+    pub accent: String,   // "blue" | "violet" | "emerald" | "amber" | "rose"
+    pub ui_scale: String, // "compact" | "default" | "large" | "xlarge"
     pub ai_mode: String, // "free" | "subscription"
     pub telemetry_opt_in: bool,
     pub dismissed_storage_card: bool,
@@ -2154,6 +2181,8 @@ impl Default for AppPrefs {
         Self {
             language: "en".to_string(),
             theme: default_theme_mode(),
+            accent: "blue".to_string(),
+            ui_scale: "default".to_string(),
             ai_mode: "free".to_string(),
             telemetry_opt_in: false,
             dismissed_storage_card: false,

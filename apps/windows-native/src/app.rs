@@ -17,7 +17,10 @@ use crate::models::{
 };
 use crate::storage::{clear_session, load_prefs, load_session, save_prefs, save_session};
 use crate::system::{open_url, query_system_disk_usage, DiskUsage, TrayHandle};
-use crate::theme::{apply_theme_mode, configure_style_and_fonts, is_light_mode, ThemeMode};
+use crate::theme::{
+    apply_theme_mode, apply_ui_scale, configure_style_and_fonts, is_light_mode, normalize_ui_scale,
+    set_accent_color, ThemeMode,
+};
 use crate::ui::agent_editor::{show_agent_editor, template_payload, AgentEditorState, PIKPAM_TEMPLATES};
 use crate::ui::app_logos::{decode_image_or_svg, AppLogoCache};
 use crate::ui::calendar::{show_calendar_view, CalendarState};
@@ -78,7 +81,6 @@ pub struct PikpamApp {
     connecting: bool,
     agents: Vec<Teammate>,
     conversations: Vec<TeamConversation>,
-    open_tabs: Vec<String>,
     active_conv_id: Option<String>,
     active_thread_id: String,
     conv_threads: HashMap<String, Vec<TeamThread>>,
@@ -134,12 +136,14 @@ pub struct PikpamApp {
     chief_decisions: Vec<ChiefDecisionItem>,
     vault: Option<PersonalVaultListResponse>,
     local_link: Option<LocalLinkStatusResponse>,
+    native_local_link: crate::local_link::NativeLocalLink,
     pair_code: Option<LocalLinkPairCodeResponse>,
     host_desktop: Option<HostDesktopSettingsResponse>,
     usage: Option<UsageSummaryResponse>,
     rail_more_open: bool,
     rail_account_open: bool,
     calendar_state: CalendarState,
+    pending_schedule_create: bool,
     schedules_tz: String,
     schedules_items: Vec<ScheduleItem>,
     mail_state: MailViewState,
@@ -183,7 +187,15 @@ impl PikpamApp {
         let (tx, rx) = mpsc::unbounded_channel();
         let tray = TrayHandle::init(tx.clone(), cc.egui_ctx.clone());
 
+        // Native Local Link bridge: lets this Windows app act as the Local PC for a
+        // Cloud Agent (pairing, shared folders, files and commands).
+        let native_local_link = crate::local_link::load();
+        let native_link_rx = native_local_link.subscribe();
+        rt.spawn(native_local_link.clone().run_forever(native_link_rx));
+
         let prefs = load_prefs();
+        set_accent_color(&prefs.accent);
+        apply_ui_scale(&cc.egui_ctx, &prefs.ui_scale);
         apply_theme_mode(&cc.egui_ctx, ThemeMode::parse(&prefs.theme));
         let session = load_session().unwrap_or_default();
         let onboarding = OnboardingState::new(&prefs.language, &prefs.last_local_url);
@@ -258,7 +270,6 @@ impl PikpamApp {
             connecting: false,
             agents: Vec::new(),
             conversations: Vec::new(),
-            open_tabs: Vec::new(),
             active_conv_id: None,
             active_thread_id: "main".to_string(),
             conv_threads: HashMap::new(),
@@ -310,12 +321,14 @@ impl PikpamApp {
             chief_decisions: Vec::new(),
             vault: None,
             local_link: None,
+            native_local_link,
             pair_code: None,
             host_desktop: None,
             usage: None,
             rail_more_open: false,
             rail_account_open: false,
             calendar_state: CalendarState::default(),
+            pending_schedule_create: false,
             schedules_tz: "UTC".to_string(),
             schedules_items: Vec::new(),
             mail_state: MailViewState::default(),
@@ -503,7 +516,6 @@ impl PikpamApp {
             TeamConversation { id: cid.clone(), kind: "dm".into(), title: "Vault".into(), member_ids: vec!["vault".into()], ..Default::default() },
             TeamConversation { id: "prev-pa".into(), kind: "dm".into(), title: "P.A".into(), member_ids: vec!["pa".into()], ..Default::default() },
         ];
-        self.open_tabs = vec!["prev-pa".into(), cid.clone()];
         self.active_conv_id = Some(cid.clone());
         self.waiting_agent_ids = vec!["vault".into()];
         self.conv_messages.insert(cid.clone(), vec![
@@ -593,6 +605,7 @@ impl PikpamApp {
             preview_url: None,
             stack_label: Some("Rust / TS".into()),
             app_title: None,
+            ..Default::default()
         }];
         self.coding_state.selected_project_path = Some("C:/workspace/pikpam-app".into());
         self.coding_state.active_run_id = Some("run-demo-1".into());
@@ -1330,9 +1343,6 @@ impl PikpamApp {
     }
 
     fn select_conversation_thread(&mut self, conv_id: String, thread_id: String) {
-        if !self.open_tabs.contains(&conv_id) {
-            self.open_tabs.push(conv_id.clone());
-        }
         self.active_conv_id = Some(conv_id.clone());
         self.active_thread_id = thread_id.clone();
         self.active_tab = RailTab::Chat;
@@ -1568,6 +1578,14 @@ impl PikpamApp {
     }
 
     fn refresh_git_status(&self, proj_path: String) {
+        // Laptop projects live on the linked PC, so the cloud server cannot run git there.
+        if self
+            .projects
+            .iter()
+            .any(|p| p.local_pc && p.path.eq_ignore_ascii_case(proj_path.trim()))
+        {
+            return;
+        }
         let Some(c) = self.gitu_client.clone() else { return };
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
@@ -2005,7 +2023,7 @@ impl PikpamApp {
                     }
                 }
                 AppEvent::ProjectAdded(Ok(())) => {
-                    self.show_toast("Project added", "Folder registered with server.", false);
+                    self.show_toast("Project added", "Project saved on the connected server.", false);
                     if let Some(c) = self.gitu_client.clone() {
                         let tx = self.tx.clone();
                         let ctx = self.egui_ctx.clone();
@@ -2050,7 +2068,16 @@ impl PikpamApp {
                     self.prefs.saved_workflows = graphs;
                 }
                 AppEvent::ScheduleActionResult { message, ok } => {
-                    self.show_toast(if ok { "Workflow" } else { "Workflow error" }, message, !ok);
+                    if self.pending_schedule_create {
+                        self.pending_schedule_create = false;
+                        if !ok {
+                            // Keep the New Schedule form open so the user can fix the input.
+                            self.calendar_state.create_open = true;
+                        }
+                        self.show_toast(if ok { "Schedule" } else { "Schedule error" }, message, !ok);
+                    } else {
+                        self.show_toast(if ok { "Workflow" } else { "Workflow error" }, message, !ok);
+                    }
                 }
                 AppEvent::InboxStateLoaded(Ok(st)) => {
                     if self.secondary_state.selected_inbox_room_id.is_none() {
@@ -2257,6 +2284,9 @@ impl PikpamApp {
                 }
                 AppEvent::LocalLinkStatusLoaded(Ok(ll)) => self.local_link = Some(ll),
                 AppEvent::LocalLinkPairCode(Ok(pc)) => self.pair_code = Some(pc),
+                AppEvent::LocalLinkActionDone { message, ok } => {
+                    self.show_toast(if ok { "Local Link" } else { "Local Link error" }, message, !ok);
+                }
                 AppEvent::HostDesktopSettingsLoaded(Ok(hd)) => self.host_desktop = Some(hd),
                 AppEvent::UsageLoaded(Ok(u)) => self.usage = Some(u),
                 AppEvent::MailAccountsLoaded(Ok(resp)) => {
@@ -3171,7 +3201,6 @@ impl eframe::App for PikpamApp {
                                 &self.agent_computers,
                                 &self.session.server_url,
                                 self.prefs.sidebar_open,
-                                &self.open_tabs,
                                 &self.conversations,
                                 &self.agents,
                                 cid_opt.as_deref(),
@@ -3194,15 +3223,6 @@ impl eframe::App for PikpamApp {
                             if ca.toggle_sidebar {
                                 self.prefs.sidebar_open = !self.prefs.sidebar_open;
                                 let _ = save_prefs(&self.prefs);
-                            }
-                            if let Some(cid) = ca.select_conv_id {
-                                self.select_conversation(cid);
-                            }
-                            if let Some(close_id) = ca.close_tab_conv_id {
-                                self.open_tabs.retain(|x| x != &close_id);
-                                if self.active_conv_id.as_deref() == Some(close_id.as_str()) {
-                                    self.active_conv_id = self.open_tabs.first().cloned();
-                                }
                             }
                             if let Some(tid) = ca.select_thread_id {
                                 if let Some(cid) = self.active_conv_id.clone() {
@@ -3758,7 +3778,11 @@ impl eframe::App for PikpamApp {
                             }
                             if let Some(p) = ca.select_project {
                                 self.git_diff.clear();
-                                self.refresh_git_status(p);
+                                if self.projects.iter().any(|proj| proj.local_pc && proj.path == p) {
+                                    self.git_status = None;
+                                } else {
+                                    self.refresh_git_status(p);
+                                }
                             }
                             if let Some(rid) = ca.select_run {
                                 self.select_coding_run(rid);
@@ -4200,6 +4224,7 @@ impl eframe::App for PikpamApp {
                             }
                             if let Some(req) = ca.create_schedule {
                                 if let Some(c) = self.gitu_client.clone() {
+                                    self.pending_schedule_create = true;
                                     let tz = self.schedules_tz.clone();
                                     let tx = self.tx.clone();
                                     let ctx_c = ctx.clone();
@@ -4231,6 +4256,7 @@ impl eframe::App for PikpamApp {
                                         ctx_c.request_repaint();
                                     });
                                 } else {
+                                    self.calendar_state.create_open = true;
                                     self.show_toast("Offline", "Connect to a server to create schedules.", true);
                                 }
                             }
@@ -4307,7 +4333,7 @@ impl eframe::App for PikpamApp {
                             self.handle_secondary_action(sa);
                         }
                         RailTab::Files => {
-                            let sa = show_files_view(ctx, &mut self.secondary_state, &self.projects, self.file_listing.as_ref());
+                            let sa = show_files_view(ctx, &mut self.secondary_state, &self.projects, self.file_listing.as_ref(), &self.session.server_mode);
                             self.handle_secondary_action(sa);
                         }
                         RailTab::Cloud => {
@@ -4315,6 +4341,17 @@ impl eframe::App for PikpamApp {
                             self.handle_secondary_action(sa);
                         }
                         RailTab::Settings => {
+                            // On a Cloud Agent the PC side of Local Link is this Windows app's
+                            // native bridge; the hub peers still come from the connected server.
+                            let combined_local_link;
+                            let local_link_view = if crate::local_link::is_cloud_mode(&self.session.server_mode) {
+                                let mut combined = self.local_link.clone().unwrap_or_default();
+                                combined.client = self.native_local_link.client_status();
+                                combined_local_link = combined;
+                                Some(&combined_local_link)
+                            } else {
+                                self.local_link.as_ref()
+                            };
                             let sa = show_settings_view(
                                 ctx,
                                 &mut self.secondary_state,
@@ -4323,6 +4360,8 @@ impl eframe::App for PikpamApp {
                                 self.connected,
                                 &self.prefs.language,
                                 &self.prefs.theme,
+                                &self.prefs.accent,
+                                &self.prefs.ui_scale,
                                 self.models_catalog.as_ref(),
                                 self.coding_perms.as_ref(),
                                 self.team_profile.as_ref(),
@@ -4337,7 +4376,7 @@ impl eframe::App for PikpamApp {
                                 &self.pending_skills,
                                 self.learning.as_ref(),
                                 self.mcp.as_ref(),
-                                self.local_link.as_ref(),
+                                local_link_view,
                                 self.pair_code.as_ref(),
                                 self.host_desktop.as_ref(),
                             );
@@ -4468,11 +4507,27 @@ impl PikpamApp {
         let _ = save_prefs(&self.prefs);
         apply_theme_mode(&self.egui_ctx, parsed);
         if let Some(c) = self.gitu_client.clone() {
-            let t = parsed.as_str().to_string();
+            let t = parsed.server_theme().to_string();
             self.rt.spawn(async move {
                 let _ = c.patch_onboarding_theme(&t).await;
             });
         }
+        self.egui_ctx.request_repaint();
+    }
+
+    fn set_accent(&mut self, accent: &str) {
+        let parsed = set_accent_color(accent);
+        self.prefs.accent = parsed.as_str().to_string();
+        let _ = save_prefs(&self.prefs);
+        apply_theme_mode(&self.egui_ctx, ThemeMode::parse(&self.prefs.theme));
+        self.egui_ctx.request_repaint();
+    }
+
+    fn set_ui_scale(&mut self, scale: &str) {
+        let normalized = normalize_ui_scale(scale);
+        self.prefs.ui_scale = normalized.to_string();
+        let _ = save_prefs(&self.prefs);
+        apply_ui_scale(&self.egui_ctx, normalized);
         self.egui_ctx.request_repaint();
     }
 
@@ -4502,7 +4557,7 @@ impl PikpamApp {
             return;
         };
         let (specs, create_team_chat) = build_wizard_agent_specs(&self.setup_wizard);
-        let theme = self.prefs.theme.clone();
+        let theme = ThemeMode::parse(&self.prefs.theme).server_theme().to_string();
         let mode = self.setup_wizard.start_mode.clone();
         let provider = self.setup_wizard.provider.clone();
         let model = self.setup_wizard.model.clone();
@@ -4938,6 +4993,216 @@ impl PikpamApp {
                 });
             }
         }
+        if let Some(name) = sa.create_project {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let r = c.create_project(&name).await.map(|_| ());
+                    let _ = tx.send(AppEvent::ProjectAdded(r));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(p) = sa.add_project_folder {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = tx.send(AppEvent::ProjectAdded(c.add_project(&p).await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((input, code, device)) = sa.local_link_connect {
+            if crate::local_link::is_cloud_mode(&self.session.server_mode) {
+                let link = self.native_local_link.clone();
+                let client = self.gitu_client.clone();
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (message, ok) = match link.pair_and_connect(&input, &code, &device).await {
+                        Ok(()) => ("This PC is linked to your Cloud Agent.".to_string(), true),
+                        Err(e) => (e, false),
+                    };
+                    let _ = tx.send(AppEvent::LocalLinkActionDone { message, ok });
+                    if let Some(c) = client {
+                        let _ = tx.send(AppEvent::LocalLinkStatusLoaded(c.local_link_status().await));
+                    }
+                    ctx.request_repaint();
+                });
+            } else if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let is_bundle = input.trim().to_ascii_lowercase().starts_with("gitu-link://");
+                    let res = if is_bundle {
+                        c.local_link_connect(Some(&input), None, None, Some(&device)).await
+                    } else {
+                        c.local_link_connect(None, Some(&input), Some(&code), Some(&device)).await
+                    };
+                    let (message, ok) = match res {
+                        Ok(_) => ("This PC is paired. Waiting for the Cloud Agent connection…".to_string(), true),
+                        Err(e) => (e, false),
+                    };
+                    let _ = tx.send(AppEvent::LocalLinkActionDone { message, ok });
+                    let _ = tx.send(AppEvent::LocalLinkStatusLoaded(c.local_link_status().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if sa.local_link_disconnect {
+            if crate::local_link::is_cloud_mode(&self.session.server_mode) {
+                self.native_local_link.disconnect();
+                let _ = self.tx.send(AppEvent::LocalLinkActionDone {
+                    message: "This PC is no longer linked to the Cloud Agent.".to_string(),
+                    ok: true,
+                });
+            } else if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (message, ok) = match c.local_link_disconnect().await {
+                        Ok(_) => ("This PC is no longer linked to the Cloud Agent.".to_string(), true),
+                        Err(e) => (e, false),
+                    };
+                    let _ = tx.send(AppEvent::LocalLinkActionDone { message, ok });
+                    let _ = tx.send(AppEvent::LocalLinkStatusLoaded(c.local_link_status().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((key, value)) = sa.local_link_policy_patch {
+            if crate::local_link::is_cloud_mode(&self.session.server_mode) {
+                self.native_local_link.update_policy_bool(key, value);
+                let _ = self.tx.send(AppEvent::LocalLinkActionDone {
+                    message: "Link permissions updated.".to_string(),
+                    ok: true,
+                });
+            } else if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let mut obj = serde_json::Map::new();
+                    obj.insert(key.to_string(), serde_json::Value::Bool(value));
+                    let (message, ok) = match c.local_link_update_policy(serde_json::Value::Object(obj)).await {
+                        Ok(_) => ("Link permissions updated.".to_string(), true),
+                        Err(e) => (e, false),
+                    };
+                    let _ = tx.send(AppEvent::LocalLinkActionDone { message, ok });
+                    let _ = tx.send(AppEvent::LocalLinkStatusLoaded(c.local_link_status().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(folder) = sa.local_link_add_folder {
+            if crate::local_link::is_cloud_mode(&self.session.server_mode) {
+                self.native_local_link.add_folder(&folder);
+                let _ = self.tx.send(AppEvent::LocalLinkActionDone {
+                    message: format!("Shared folder added: {folder}"),
+                    ok: true,
+                });
+            } else if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let res = async {
+                        let st = c.local_link_status().await?;
+                        let mut folders = st.client.policy.allowed_folders.clone();
+                        if !folders.iter().any(|f| f == &folder) {
+                            folders.push(folder.clone());
+                        }
+                        c.local_link_update_policy(serde_json::json!({ "allowedFolders": folders })).await.map(|_| ())
+                    }
+                    .await;
+                    let (message, ok) = match res {
+                        Ok(()) => (format!("Shared folder added: {folder}"), true),
+                        Err(e) => (e, false),
+                    };
+                    let _ = tx.send(AppEvent::LocalLinkActionDone { message, ok });
+                    let _ = tx.send(AppEvent::LocalLinkStatusLoaded(c.local_link_status().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(folder) = sa.local_link_remove_folder {
+            if crate::local_link::is_cloud_mode(&self.session.server_mode) {
+                self.native_local_link.remove_folder(&folder);
+                let _ = self.tx.send(AppEvent::LocalLinkActionDone {
+                    message: format!("Shared folder removed: {folder}"),
+                    ok: true,
+                });
+            } else if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let res = async {
+                        let st = c.local_link_status().await?;
+                        let mut folders = st.client.policy.allowed_folders.clone();
+                        folders.retain(|f| f != &folder);
+                        c.local_link_update_policy(serde_json::json!({ "allowedFolders": folders })).await.map(|_| ())
+                    }
+                    .await;
+                    let (message, ok) = match res {
+                        Ok(()) => (format!("Shared folder removed: {folder}"), true),
+                        Err(e) => (e, false),
+                    };
+                    let _ = tx.send(AppEvent::LocalLinkActionDone { message, ok });
+                    let _ = tx.send(AppEvent::LocalLinkStatusLoaded(c.local_link_status().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((peer_id, folder)) = sa.local_link_add_project {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let res = c.add_project_on_peer(&folder, Some(&peer_id)).await;
+                    let (message, ok) = match res {
+                        Ok(()) => (format!("Laptop folder added as project: {folder}"), true),
+                        Err(e) => (e, false),
+                    };
+                    let _ = tx.send(AppEvent::LocalLinkActionDone { message, ok });
+                    let _ = tx.send(AppEvent::ProjectsLoaded(c.list_projects().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(peer) = sa.local_link_test_peer {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (message, ok) = match c.local_link_test(&peer).await {
+                        Ok(r) if r.ok => (
+                            r.output.unwrap_or_else(|| format!("Local PC responded in {} ms.", r.latency_ms.unwrap_or(0))),
+                            true,
+                        ),
+                        Ok(r) => (r.error.unwrap_or_else(|| "Local PC test failed.".into()), false),
+                        Err(e) => (e, false),
+                    };
+                    let _ = tx.send(AppEvent::LocalLinkActionDone { message, ok });
+                    let _ = tx.send(AppEvent::LocalLinkStatusLoaded(c.local_link_status().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(peer) = sa.local_link_revoke_peer {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (message, ok) = match c.local_link_revoke_peer(&peer).await {
+                        Ok(_) => ("Local PC link revoked.".to_string(), true),
+                        Err(e) => (e, false),
+                    };
+                    let _ = tx.send(AppEvent::LocalLinkActionDone { message, ok });
+                    let _ = tx.send(AppEvent::LocalLinkStatusLoaded(c.local_link_status().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
         if sa.refresh_cloud && !self.session.pikpam_token.is_empty() {
             self.fetch_pikpam_account(self.session.pikpam_token.clone(), self.session.pikpam_user.clone());
         }
@@ -4989,6 +5254,12 @@ impl PikpamApp {
         if let Some(theme) = sa.set_theme {
             self.set_theme_mode(&theme);
         }
+        if let Some(accent) = sa.set_accent {
+            self.set_accent(&accent);
+        }
+        if let Some(scale) = sa.set_ui_scale {
+            self.set_ui_scale(&scale);
+        }
         if sa.open_setup_wizard {
             self.open_setup_wizard(true);
         }
@@ -5008,7 +5279,6 @@ impl PikpamApp {
             self.connected = false;
             self.agents.clear();
             self.conversations.clear();
-            self.open_tabs.clear();
             self.active_conv_id = None;
             self.screen = AppScreen::Onboarding(OnboardingStep::SignIn);
         }

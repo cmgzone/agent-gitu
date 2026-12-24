@@ -2,7 +2,7 @@ use crate::models::PikpamAccountState;
 use crate::system::open_url;
 use crate::theme::{
     blend, bold_font, medium_font, regular_font, with_alpha, ACCENT_RED, ACCENT_WHITE_BTN,
-    ACCENT_WHITE_BTN_TEXT, BG_APP, BG_CARD, BG_ELEVATED, BG_INPUT, BORDER_SUBTLE, TEXT_FAINT,
+    ACCENT_WHITE_BTN_TEXT, BG_APP, BG_ELEVATED, BORDER_SUBTLE,
     TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::ui::icons::{
@@ -26,14 +26,6 @@ pub const LANGUAGES: &[(&str, &str, &str)] = &[
     ("ja", "JP", "日本語"),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SignInMode {
-    #[default]
-    SignIn,
-    Register,
-    LocalServer,
-}
-
 /// Which connection option is selected on the "Build your AI team" setup step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SetupChoice {
@@ -47,14 +39,9 @@ pub struct OnboardingState {
     pub language_index: usize, // defaults to 2 (English) in ::new()
     pub email: String,
     pub password: String,
-    pub name: String,
-    pub show_password: bool,
-    pub sign_in_mode: SignInMode,
     pub setup_choice: SetupChoice,
     pub local_url: String,
     pub local_access_key: String,
-    pub invite_modal_open: bool,
-    pub invite_code: String,
     pub auth_busy: bool,
     pub auth_error: Option<String>,
     pub splash_status: String,
@@ -105,7 +92,7 @@ pub fn show_onboarding(
     time: f64,
 ) -> OnboardingActions {
     let mut actions = OnboardingActions::default();
-    let background = if step == OnboardingStep::SetupTeam {
+    let background = if matches!(step, OnboardingStep::SetupTeam | OnboardingStep::SignIn) {
         DESIGN_SURFACE
     } else {
         BG_APP()
@@ -116,7 +103,7 @@ pub fn show_onboarding(
         .show(ctx, |ui| {
             match step {
                 OnboardingStep::Language => show_language_step(ui, state, &mut actions),
-                OnboardingStep::SignIn => show_sign_in_step(ui, state, &mut actions),
+                OnboardingStep::SignIn => show_sign_in_step(ui, state, time, &mut actions),
                 OnboardingStep::SetupTeam => {
                     show_setup_team_step(ui, state, account, ai_mode, telemetry_opt_in, time, &mut actions)
                 }
@@ -269,299 +256,176 @@ fn show_language_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &
 // ---------------------------------------------------------------------------
 // Screen 2: Sign in to Pikpam (Image 2)
 // ---------------------------------------------------------------------------
-fn show_sign_in_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &mut OnboardingActions) {
+fn show_sign_in_step(
+    ui: &mut egui::Ui,
+    state: &mut OnboardingState,
+    time: f64,
+    actions: &mut OnboardingActions,
+) {
     let full = ui.max_rect();
     let cx = full.center().x;
-    let cy = full.center().y - 30.0;
+    paint_sign_in_ambient(ui.painter(), full, time);
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
 
-    let form_w = 340.0;
-    let area_rect = Rect::from_center_size(pos2(cx, cy), vec2(form_w, 460.0));
-    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(area_rect), |ui| {
-        ui.vertical_centered(|ui| {
-            // Logo + title row.
-            let (row_rect, _) = ui.allocate_exact_size(vec2(230.0, 64.0), Sense::hover());
-            let logo_rect = Rect::from_center_size(pos2(row_rect.center().x - 66.0, row_rect.center().y), vec2(56.0, 56.0));
-            paint_pikpam_logo(ui.painter(), logo_rect);
-            ui.painter().text(
-                pos2(row_rect.center().x - 22.0, row_rect.center().y),
-                Align2::LEFT_CENTER,
-                "Pikpam",
-                bold_font(32.0),
-                TEXT_PRIMARY(),
-            );
-
-            ui.add_space(18.0);
-            let heading = match state.sign_in_mode {
-                SignInMode::SignIn => "Sign in to Pikpam",
-                SignInMode::Register => "Create Pikpam account",
-                SignInMode::LocalServer => "Connect Local Server",
-            };
-            ui.label(egui::RichText::new(heading).font(bold_font(22.0)).color(TEXT_PRIMARY()));
-            ui.add_space(6.0);
-            let subtitle = match state.sign_in_mode {
-                SignInMode::SignIn => "Use your Pikpam email and password, or continue in your browser.",
-                SignInMode::Register => "Create a free Pikpam account to sync agents and cloud access.",
-                SignInMode::LocalServer => "Connect directly to your local or self-hosted Agent Gitu server.",
-            };
-            ui.label(egui::RichText::new(subtitle).font(regular_font(12.5)).color(TEXT_MUTED()));
-            ui.add_space(16.0);
-
-            // Compact mode tabs.
-            ui.horizontal(|ui| {
-                ui.add_space(28.0);
-                for (mode, label) in [
-                    (SignInMode::SignIn, "Sign in"),
-                    (SignInMode::Register, "Register"),
-                    (SignInMode::LocalServer, "Local"),
-                ] {
-                    let selected = state.sign_in_mode == mode;
-                    let fill = if selected { BG_ELEVATED() } else { Color32::TRANSPARENT };
-                    let col = if selected { TEXT_PRIMARY() } else { TEXT_MUTED() };
-                    if ui
-                        .add(
-                            egui::Button::new(egui::RichText::new(label).font(if selected { bold_font(12.5) } else { regular_font(12.5) }).color(col))
-                                .fill(fill)
-                                .stroke(if selected { Stroke::new(1.0, BORDER_SUBTLE()) } else { Stroke::NONE })
-                                .corner_radius(CornerRadius::same(8))
-                                .min_size(vec2(88.0, 30.0)),
-                        )
-                        .clicked()
-                    {
-                        state.sign_in_mode = mode;
-                        state.auth_error = None;
-                    }
-                }
-            });
-
-            ui.add_space(14.0);
-
-            if state.sign_in_mode == SignInMode::LocalServer {
-                styled_input(ui, &mut state.local_url, "http://127.0.0.1:8321", false, form_w);
-                ui.add_space(8.0);
-            }
-            if state.sign_in_mode == SignInMode::Register {
-                styled_input(ui, &mut state.name, "Your name", false, form_w);
-                ui.add_space(8.0);
-            }
-
-            styled_input(ui, &mut state.email, "you@example.com", false, form_w);
-            ui.add_space(8.0);
-
-            // Password with show/hide toggle.
-            ui.horizontal(|ui| {
-                let edit = TextEdit::singleline(&mut state.password)
-                    .hint_text(egui::RichText::new("Password").color(TEXT_FAINT()))
-                    .password(!state.show_password)
-                    .margin(egui::Margin::symmetric(12, 10))
-                    .desired_width(form_w - 58.0);
-                let resp = ui.add_sized([form_w - 58.0, 40.0], edit);
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    trigger_sign_in_submit(state, actions);
-                }
-                let eye_label = if state.show_password { "Hide" } else { "Show" };
-                if ui
-                    .add(
-                        egui::Button::new(egui::RichText::new(eye_label).font(regular_font(11.5)).color(TEXT_MUTED()))
-                            .fill(BG_INPUT())
-                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-                            .corner_radius(CornerRadius::same(8))
-                            .min_size(vec2(50.0, 40.0)),
-                    )
-                    .clicked()
-                {
-                    state.show_password = !state.show_password;
-                }
-            });
-
-            if state.sign_in_mode == SignInMode::LocalServer {
-                ui.add_space(8.0);
-                styled_input(ui, &mut state.local_access_key, "Access key (optional)", true, form_w);
-                ui.add_space(6.0);
-                if ui
-                    .add_enabled(
-                        !state.auth_busy,
-                        egui::Button::new(egui::RichText::new("Install & run local server").font(medium_font(12.0)).color(TEXT_PRIMARY()))
-                            .fill(BG_CARD())
-                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-                            .corner_radius(CornerRadius::same(8))
-                            .min_size(vec2(form_w, 32.0)),
-                    )
-                    .clicked()
-                {
-                    actions.download_local_server = true;
-                }
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new("Installs the Windows local server from the latest GitHub release and starts it automatically.")
-                        .font(regular_font(11.0))
-                        .color(TEXT_MUTED()),
-                );
-            }
-
-            if let Some(err) = &state.auth_error {
-                ui.add_space(8.0);
-                egui::Frame::NONE
-                    .fill(with_alpha(ACCENT_RED(), 26))
-                    .stroke(Stroke::new(1.0, with_alpha(ACCENT_RED(), 95)))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(egui::Margin::symmetric(12, 8))
-                    .show(ui, |ui| {
-                        ui.set_width(form_w - 24.0);
-                        ui.label(egui::RichText::new(err).font(regular_font(12.0)).color(ACCENT_RED()));
-                    });
-            }
-
-            ui.add_space(12.0);
-
-            let primary_label = if state.auth_busy {
-                "Signing in..."
-            } else {
-                match state.sign_in_mode {
-                    SignInMode::SignIn => "Sign in",
-                    SignInMode::Register => "Create account",
-                    SignInMode::LocalServer => "Connect server",
-                }
-            };
-            let ready = match state.sign_in_mode {
-                SignInMode::LocalServer => !state.local_url.trim().is_empty(),
-                _ => !state.email.trim().is_empty() && !state.password.is_empty(),
-            };
-            let btn_fill = if ready && !state.auth_busy {
-                ACCENT_WHITE_BTN()
-            } else {
-                Color32::from_rgb(0x6E, 0x6E, 0x73)
-            };
-            let btn_fg = ACCENT_WHITE_BTN_TEXT();
-            if ui
-                .add_enabled(
-                    !state.auth_busy && ready,
-                    egui::Button::new(egui::RichText::new(primary_label).font(bold_font(13.5)).color(btn_fg))
-                        .fill(btn_fill)
-                        .corner_radius(CornerRadius::same(8))
-                        .min_size(vec2(form_w, 40.0)),
-                )
-                .clicked()
-            {
-                trigger_sign_in_submit(state, actions);
-            }
-
-            if state.sign_in_mode == SignInMode::SignIn {
-                ui.add_space(10.0);
-                if ui
-                    .add_enabled(
-                        !state.auth_busy,
-                        egui::Button::new(
-                            egui::RichText::new("Continue in Browser (Pikpam OAuth)")
-                                .font(regular_font(12.5))
-                                .color(TEXT_PRIMARY()),
-                        )
-                        .fill(BG_CARD())
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-                        .corner_radius(CornerRadius::same(8))
-                        .min_size(vec2(form_w, 36.0)),
-                    )
-                    .clicked()
-                {
-                    state.auth_error = None;
-                    actions.start_browser_oauth = true;
-                }
-            }
-        });
-    });
-
-    // Bottom bar: left "Invite code", center privacy note, right skip to setup.
-    let bottom_y = full.max.y - 26.0;
-    let inv_rect = Rect::from_min_size(pos2(full.min.x + 20.0, bottom_y - 12.0), vec2(110.0, 24.0));
-    let inv_resp = ui.interact(inv_rect, Id::new("invite_code_btn"), Sense::click());
-    let inv_col = if inv_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() };
-    ui.painter().text(inv_rect.left_center(), Align2::LEFT_CENTER, "Invite code", regular_font(12.0), inv_col);
-    if inv_resp.clicked() {
-        state.invite_modal_open = true;
+    // Top step progress: dots centred, "Step 1 of 3" on the right.
+    let page_w = (full.width() - 64.0).clamp(320.0, 896.0);
+    let content_left = cx - page_w * 0.5;
+    let top_y = full.min.y + 24.0;
+    let dots_w = 28.0 + 8.0 + 8.0 + 8.0 * 2.0;
+    let mut dx = cx - dots_w * 0.5;
+    for active in [true, false, false] {
+        let w = if active { 28.0 } else { 8.0 };
+        let r = Rect::from_min_size(pos2(dx, top_y + 14.0), vec2(w, 8.0));
+        ui.painter().rect_filled(
+            r,
+            CornerRadius::same(4),
+            if active { DESIGN_PRIMARY } else { DESIGN_SURFACE_VARIANT },
+        );
+        dx += w + 8.0;
     }
-
     ui.painter().text(
-        pos2(cx, bottom_y),
-        Align2::CENTER_CENTER,
-        "Your chats and files stay on the computer that runs Pikpam.",
-        regular_font(11.5),
-        TEXT_MUTED(),
-    );
-
-    let skip_rect = Rect::from_min_size(pos2(full.max.x - 130.0, bottom_y - 12.0), vec2(110.0, 24.0));
-    let skip_resp = ui.interact(skip_rect, Id::new("skip_signin_btn"), Sense::click());
-    ui.painter().text(
-        skip_rect.right_center(),
+        pos2(content_left + page_w, top_y + 18.0),
         Align2::RIGHT_CENTER,
-        "Skip for now →",
-        regular_font(11.5),
-        if skip_resp.hovered() { TEXT_PRIMARY() } else { TEXT_FAINT() },
+        "Step 1 of 3",
+        medium_font(12.0),
+        DESIGN_ON_SURFACE_VARIANT,
     );
-    if skip_resp.clicked() {
-        actions.next_step = Some(OnboardingStep::SetupTeam);
-    }
 
-    // Optional invite code modal.
-    if state.invite_modal_open {
-        egui::Window::new("Enter invite code")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(300.0);
-                ui.label(egui::RichText::new("Paste a workspace invite code or URL.").font(regular_font(12.5)).color(TEXT_MUTED()));
-                ui.add_space(8.0);
-                ui.add(TextEdit::singleline(&mut state.invite_code).hint_text("PKP-XXXX-XXXX").desired_width(f32::INFINITY));
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        state.invite_modal_open = false;
+    // Centred elevated card (height remembered from the previous frame so it
+    // stays vertically centred as its content changes).
+    let card_w = (full.width() - 48.0).min(448.0);
+    let h_id = Id::new("sign_in_card_height");
+    let card_h = ui.ctx().data(|d| d.get_temp::<f32>(h_id)).unwrap_or(380.0);
+    let card_top = (full.center().y - card_h * 0.5).max(top_y + 52.0);
+    let card_area = Rect::from_min_size(pos2(cx - card_w * 0.5, card_top), vec2(card_w, card_h.max(200.0)));
+    let wide = full.width() >= 768.0;
+
+    let card = ui.allocate_new_ui(egui::UiBuilder::new().max_rect(card_area), |ui| {
+        egui::Frame::NONE
+            .fill(DESIGN_SURFACE_CONTAINER)
+            .stroke(Stroke::new(1.0, DESIGN_OUTLINE_VARIANT))
+            .corner_radius(CornerRadius::same(24))
+            .inner_margin(egui::Margin::same(32))
+            .show(ui, |ui| {
+                ui.set_width(card_w - 64.0);
+                let inner_w = card_w - 64.0;
+                ui.vertical_centered(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+
+                    // Brand mark: floating mascot logo + "Pikpam".
+                    let (row, _) = ui.allocate_exact_size(vec2(inner_w, 52.0), Sense::hover());
+                    let bob = ((time * std::f64::consts::TAU / 3.6).sin() * 0.5 + 0.5) as f32 * -4.0;
+                    let logo = Rect::from_center_size(
+                        pos2(row.center().x - 50.0, row.center().y + bob),
+                        vec2(48.0, 48.0),
+                    );
+                    paint_pikpam_logo(ui.painter(), logo);
+                    ui.painter().text(
+                        pos2(row.center().x - 14.0, row.center().y),
+                        Align2::LEFT_CENTER,
+                        "Pikpam",
+                        bold_font(22.0),
+                        DESIGN_ON_SURFACE,
+                    );
+                    ui.add_space(24.0);
+
+                    // Headline + subtitle.
+                    ui.label(
+                        egui::RichText::new("Sign in to Pikpam")
+                            .font(bold_font(if wide { 40.0 } else { 30.0 }))
+                            .color(DESIGN_ON_SURFACE),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new("Continue in your browser with your Pikpam account to connect your AI team.")
+                            .font(regular_font(15.0))
+                            .color(DESIGN_ON_SURFACE_VARIANT),
+                    );
+                    ui.add_space(24.0);
+
+                    // Single primary CTA: browser sign-in.
+                    let label = if state.auth_busy { "Waiting for browser..." } else { "Sign in with Pikpam" };
+                    if design_cta(ui, Id::new("sign_in_pikpam_cta"), label, !state.auth_busy, inner_w) {
+                        state.auth_error = None;
+                        actions.start_browser_oauth = true;
                     }
-                    if ui.add(egui::Button::new(egui::RichText::new("Continue").color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN())).clicked() {
-                        state.invite_modal_open = false;
-                        if !state.invite_code.trim().is_empty() {
-                            actions.next_step = Some(OnboardingStep::SetupTeam);
-                        }
+                    if let Some(err) = &state.auth_error {
+                        ui.add_space(12.0);
+                        egui::Frame::NONE
+                            .fill(with_alpha(ACCENT_RED(), 26))
+                            .stroke(Stroke::new(1.0, with_alpha(ACCENT_RED(), 95)))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(egui::Margin::symmetric(12, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(inner_w - 24.0);
+                                ui.label(egui::RichText::new(err).font(regular_font(12.5)).color(ACCENT_RED()));
+                            });
                     }
                 });
-            });
+            })
+            .response
+            .rect
+    });
+    let measured = card.inner.height();
+    if (measured - card_h).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(h_id, measured));
+        ui.ctx().request_repaint();
     }
+
+    // Local privacy footer.
+    ui.painter().text(
+        pos2(cx, full.max.y - 26.0),
+        Align2::CENTER_CENTER,
+        "Your chats and files stay on the computer that runs Pikpam.",
+        regular_font(13.0),
+        DESIGN_ON_SURFACE_VARIANT,
+    );
+}
+/// Full-width cobalt primary button with hover lift, matching the design CTA.
+fn design_cta(ui: &mut egui::Ui, id: Id, label: &str, enabled: bool, width: f32) -> bool {
+    let (slot, _) = ui.allocate_exact_size(vec2(width, 52.0), Sense::hover());
+    let base = Rect::from_center_size(slot.center(), vec2(width, 48.0));
+    let resp = ui.interact(base, id, if enabled { Sense::click() } else { Sense::hover() });
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let lift = ui.ctx().animate_bool_with_time(id.with("lift"), hovered && !pressed, 0.15);
+    let rect = base.translate(vec2(0.0, -2.0 * lift));
+    let fill = if !enabled {
+        with_alpha(DESIGN_COBALT, 110)
+    } else {
+        blend(DESIGN_COBALT, Color32::WHITE, 0.1 * lift)
+    };
+    // Soft shadow.
+    ui.painter().rect_filled(rect.translate(vec2(0.0, 2.0)), CornerRadius::same(12), Color32::from_black_alpha(60));
+    ui.painter().rect_filled(rect, CornerRadius::same(12), fill);
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect.expand(3.0), CornerRadius::same(14), Stroke::new(2.0, DESIGN_COBALT), StrokeKind::Outside);
+    }
+    let fg = DESIGN_ON_PRIMARY;
+    let galley = ui.painter().layout_no_wrap(label.to_string(), bold_font(14.0), fg);
+    let total = galley.size().x + 8.0 + 14.0;
+    let text_pos = pos2(rect.center().x - total * 0.5, rect.center().y - galley.size().y * 0.5);
+    ui.painter().galley(text_pos, galley.clone(), fg);
+    paint_arrow_right(ui.painter(), pos2(text_pos.x + galley.size().x + 8.0 + 7.0, rect.center().y), 7.0, fg);
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    enabled && resp.clicked()
 }
 
-fn trigger_sign_in_submit(state: &mut OnboardingState, actions: &mut OnboardingActions) {
-    state.auth_error = None;
-    match state.sign_in_mode {
-        SignInMode::SignIn => {
-            if !state.email.trim().is_empty() && !state.password.is_empty() {
-                actions.submit_pikpam_login = Some((state.email.trim().to_string(), state.password.clone()));
-            }
-        }
-        SignInMode::Register => {
-            if !state.email.trim().is_empty() && !state.password.is_empty() {
-                actions.submit_pikpam_register = Some((
-                    state.name.trim().to_string(),
-                    state.email.trim().to_string(),
-                    state.password.clone(),
-                ));
-            }
-        }
-        SignInMode::LocalServer => {
-            actions.connect_local_server = Some((
-                state.local_url.trim().to_string(),
-                state.email.trim().to_string(),
-                state.password.clone(),
-                state.local_access_key.trim().to_string(),
-            ));
-        }
-    }
-}
-
-fn styled_input(ui: &mut egui::Ui, value: &mut String, hint: &str, secret: bool, width: f32) {
-    let edit = TextEdit::singleline(value)
-        .hint_text(egui::RichText::new(hint).color(TEXT_FAINT()))
-        .password(secret)
-        .margin(egui::Margin::symmetric(12, 10))
-        .desired_width(width);
-    ui.add_sized([width, 40.0], edit);
+/// Animated ambient splash orbs (primary, emerald, cobalt, violet).
+fn paint_sign_in_ambient(painter: &egui::Painter, full: Rect, time: f64) {
+    let (tw, th) = (full.width(), full.height());
+    let wave = |period: f64| ((time * std::f64::consts::TAU / period).sin() * 0.5 + 0.5) as f32;
+    let orb = |center: egui::Pos2, radius: f32, rgb: (u8, u8, u8), lo: f32, hi: f32, drift: egui::Vec2, scale: f32, period: f64| {
+        let t = wave(period);
+        let alpha = ((lo + (hi - lo) * t) * 255.0) as u8;
+        paint_ambient_glow(painter, center + drift * t, radius * (1.0 + scale * t), rgb, alpha);
+    };
+    orb(pos2(full.center().x, full.min.y + 60.0), 300.0, (255, 107, 44), 0.24, 0.34, vec2(28.0, -18.0), 0.10, 9.0);
+    orb(pos2(full.min.x + tw * 0.18 + 170.0, full.min.y + 240.0), 210.0, (52, 211, 153), 0.20, 0.30, vec2(-24.0, 20.0), 0.08, 11.0);
+    orb(pos2(full.max.x - tw * 0.18 - 170.0, full.min.y + 260.0), 210.0, (96, 165, 250), 0.18, 0.26, vec2(18.0, 22.0), 0.12, 13.0);
+    orb(pos2(full.center().x, full.max.y - th * 0.08), 240.0, (192, 132, 252), 0.20, 0.30, vec2(-24.0, 20.0), 0.08, 11.0);
 }
 
 // ---------------------------------------------------------------------------

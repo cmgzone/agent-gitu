@@ -31,7 +31,7 @@ use crate::ui::computer::{build_demo_computer_frame, register_computer_frame, Co
 use crate::ui::mail::{show_mail_view, MailViewState};
 use crate::ui::onboarding::{show_onboarding, OnboardingState, LANGUAGES};
 use crate::ui::rail::show_rail;
-use crate::ui::sidebar::{show_sidebar, SidebarState};
+use crate::ui::sidebar::{conv_agent_id, show_sidebar, SidebarState};
 use crate::ui::views::{
     show_activity_view, show_agents_view, show_cloud_view, show_files_view,
     show_settings_view, SecondaryViewState,
@@ -1380,7 +1380,39 @@ impl PikpamApp {
         });
     }
 
+    /// Agents strip selection: keep the chat pane on that agent. Opens its most
+    /// recent session, or starts a fresh one if it has none yet.
+    fn select_agent_sessions(&mut self, agent_id: String) {
+        self.sidebar_state.agent_filter = Some(agent_id.clone());
+        let active_is_agent = self
+            .active_conv_id
+            .as_deref()
+            .and_then(|cid| self.conversations.iter().find(|c| c.id == cid))
+            .is_some_and(|c| conv_agent_id(c) == Some(agent_id.as_str()));
+        if active_is_agent {
+            return;
+        }
+        let latest = self
+            .conversations
+            .iter()
+            .filter(|c| conv_agent_id(c) == Some(agent_id.as_str()))
+            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+            .map(|c| c.id.clone());
+        match latest {
+            Some(cid) => self.select_conversation(cid),
+            None => self.start_new_session(Some(agent_id)),
+        }
+    }
+
     fn select_conversation_thread(&mut self, conv_id: String, thread_id: String) {
+        if let Some(aid) = self
+            .conversations
+            .iter()
+            .find(|c| c.id == conv_id)
+            .and_then(conv_agent_id)
+        {
+            self.sidebar_state.agent_filter = Some(aid.to_string());
+        }
         self.active_conv_id = Some(conv_id.clone());
         self.active_thread_id = thread_id.clone();
         self.active_tab = RailTab::Chat;
@@ -3027,6 +3059,9 @@ impl eframe::App for PikpamApp {
                     }
                     if let Some(cid) = sb_act.select_conv_id {
                         self.select_conversation(cid);
+                    }
+                    if let Some(agent_id) = sb_act.select_agent {
+                        self.select_agent_sessions(agent_id);
                     }
                     if let Some(agent_id) = sb_act.new_session_agent {
                         self.start_new_session(Some(agent_id));

@@ -27,6 +27,13 @@ pub struct SidebarAction {
     pub open_mobile_connect: Option<&'static str>, // "iPhone" | "Android"
     pub switch_space: Option<String>,
     pub create_space: Option<String>,
+    /// User picked an agent in the Agents strip: show only its sessions.
+    pub select_agent: Option<String>,
+}
+
+/// The agent that owns a conversation (first member, matching the rest of the app).
+pub fn conv_agent_id(conv: &TeamConversation) -> Option<&str> {
+    conv.member_ids.first().map(String::as_str)
 }
 
 #[derive(Debug, Default)]
@@ -36,6 +43,9 @@ pub struct SidebarState {
     pub new_session_tab: bool,
     pub new_space_name: String,
     pub show_new_space: bool,
+    /// Agent whose sessions are listed. `None` falls back to the active
+    /// conversation's agent, then the first agent.
+    pub agent_filter: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -58,11 +68,18 @@ pub fn show_sidebar(
     time: f64,
 ) -> SidebarAction {
     let mut action = SidebarAction::default();
-    let selected_agent = active_conv_id
-        .and_then(|id| conversations.iter().find(|c| c.id == id))
-        .and_then(|conv| conv.member_ids.first())
-        .and_then(|aid| agents.iter().find(|a| &a.id == aid))
+    let selected_agent = state
+        .agent_filter
+        .as_deref()
+        .and_then(|aid| agents.iter().find(|a| a.id == aid))
+        .or_else(|| {
+            active_conv_id
+                .and_then(|id| conversations.iter().find(|c| c.id == id))
+                .and_then(conv_agent_id)
+                .and_then(|aid| agents.iter().find(|a| a.id == aid))
+        })
         .or_else(|| agents.first());
+    let selected_agent_id = selected_agent.map(|a| a.id.as_str());
 
     egui::SidePanel::left("pikpam_sidebar")
         .resizable(true)
@@ -175,13 +192,13 @@ pub fn show_sidebar(
                 }
             }
 
-            // Filter tabs row: All / New session + right sliders icon.
+            // Filter tabs row: Agents / New session + right sliders icon.
             let tabs_y = search_rect.max.y + 12.0;
             let tabs_rect = Rect::from_min_size(pos2(full.min.x + 12.0, tabs_y), vec2(full.width() - 24.0, 26.0));
             let mut tx = tabs_rect.min.x + 2.0;
-            for (is_new_session, label) in [(false, "All"), (true, "New session")] {
+            for (is_new_session, label) in [(false, "Agents"), (true, "New session")] {
                 let active = state.new_session_tab == is_new_session;
-                let w = if is_new_session { 84.0 } else { 24.0 };
+                let w = if is_new_session { 84.0 } else { 48.0 };
                 let r = Rect::from_min_size(pos2(tx, tabs_rect.min.y), vec2(w, tabs_rect.height()));
                 let resp = ui.interact(r, Id::new(("sb_tab", label)), Sense::click());
                 if resp.hovered() {
@@ -211,17 +228,94 @@ pub fn show_sidebar(
                 Stroke::new(1.0, BORDER_HAIRLINE()),
             );
 
-            // Split conversations into Needs you, New sessions (no messages yet) and Regular.
+            // Per-agent "needs you" counts for the agent strip badges.
+            let mut agent_waiting: HashMap<&str, usize> = HashMap::new();
+            for conv in conversations {
+                if let Some(aid) = conv_agent_id(conv) {
+                    let cnt = open_request_counts.get(&conv.id).copied().unwrap_or(0);
+                    if cnt > 0 {
+                        *agent_waiting.entry(aid).or_default() += cnt;
+                    }
+                }
+            }
+
+            // Agents strip: pick one agent; the list below shows only its sessions.
+            let strip_h = if !state.new_session_tab && !agents.is_empty() { 70.0 } else { 0.0 };
+            if strip_h > 0.0 {
+                let strip_rect = Rect::from_min_size(pos2(full.min.x, tabs_rect.max.y + 2.0), vec2(full.width(), strip_h));
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(strip_rect), |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("sb_agent_strip")
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                ui.add_space(8.0);
+                                for (idx, ag) in agents.iter().enumerate() {
+                                    let is_sel = selected_agent_id == Some(ag.id.as_str());
+                                    let (rect, resp) = ui.allocate_exact_size(vec2(58.0, 64.0), Sense::click());
+                                    let resp = resp.on_hover_text(format!("{} sessions", ag.name));
+                                    if is_sel {
+                                        ui.painter().rect_filled(rect, CornerRadius::same(10), BG_ELEVATED());
+                                    } else if resp.hovered() {
+                                        ui.painter().rect_filled(rect, CornerRadius::same(10), crate::theme::hover_tint());
+                                    }
+                                    if resp.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    let busy = busy_agent_ids.contains(&ag.id);
+                                    let av_rect = Rect::from_center_size(pos2(rect.center().x, rect.min.y + 22.0), vec2(32.0, 32.0));
+                                    paint_agent_avatar(
+                                        ui.ctx(),
+                                        ui.painter(),
+                                        av_rect,
+                                        Some(ag),
+                                        if busy { AvatarExpression::Thinking } else { AvatarExpression::Idle },
+                                        time,
+                                        idx as f64 * 0.6,
+                                    );
+                                    let waiting = agent_waiting.get(ag.id.as_str()).copied().unwrap_or(0)
+                                        + usize::from(waiting_agent_ids.contains(&ag.id) && !agent_waiting.contains_key(ag.id.as_str()));
+                                    if waiting > 0 {
+                                        let bc = pos2(av_rect.max.x, av_rect.min.y + 2.0);
+                                        ui.painter().circle_filled(bc, 7.0, ACCENT_AMBER());
+                                        ui.painter().text(bc, Align2::CENTER_CENTER, waiting.min(9).to_string(), bold_font(9.0), Color32::from_rgb(0x18, 0x18, 0x1B));
+                                    }
+                                    let name_clip: String = ag.name.chars().take(8).collect();
+                                    ui.painter().text(
+                                        pos2(rect.center().x, rect.max.y - 10.0),
+                                        Align2::CENTER_CENTER,
+                                        name_clip,
+                                        if is_sel { bold_font(10.5) } else { regular_font(10.5) },
+                                        if is_sel { TEXT_PRIMARY() } else { TEXT_MUTED() },
+                                    );
+                                    if resp.clicked() {
+                                        state.agent_filter = Some(ag.id.clone());
+                                        action.select_agent = Some(ag.id.clone());
+                                    }
+                                }
+                                ui.add_space(8.0);
+                            });
+                        });
+                });
+                ui.painter().line_segment(
+                    [pos2(full.min.x, strip_rect.max.y), pos2(full.max.x, strip_rect.max.y)],
+                    Stroke::new(1.0, BORDER_HAIRLINE()),
+                );
+            }
+
+            // Split the selected agent's conversations into Needs you, New sessions
+            // (no messages yet) and Regular. Other agents' sessions are hidden.
             let query = state.search.trim().to_ascii_lowercase();
             let mut needs_you = Vec::new();
             let mut new_sessions = Vec::new();
             let mut regular = Vec::new();
 
             for conv in conversations {
-                let agent = conv
-                    .member_ids
-                    .first()
-                    .and_then(|aid| agents.iter().find(|a| &a.id == aid));
+                if selected_agent_id.is_some() && conv_agent_id(conv) != selected_agent_id {
+                    continue;
+                }
+                let agent = conv_agent_id(conv).and_then(|aid| agents.iter().find(|a| a.id == aid));
                 let title = if !conv.title.trim().is_empty() {
                     conv.title.as_str()
                 } else {
@@ -248,7 +342,7 @@ pub fn show_sidebar(
             let show_mobile = !show_storage && !dismissed_mobile;
             let bottom_card_h = if show_storage { 122.0 } else if show_mobile { 164.0 } else { 0.0 };
             let card_margin = 12.0;
-            let list_top = tabs_rect.max.y + 6.0;
+            let list_top = tabs_rect.max.y + strip_h + 6.0;
             let list_bottom = if bottom_card_h > 0.0 {
                 full.max.y - bottom_card_h - card_margin * 2.0
             } else {
@@ -337,6 +431,7 @@ pub fn show_sidebar(
                                 }
                             }
                         } else {
+                        let had_other_sections = !needs_you.is_empty() || !new_sessions.is_empty();
                         if !needs_you.is_empty() {
                             ui.horizontal(|ui| {
                                 ui.add_space(14.0);
@@ -390,13 +485,22 @@ pub fn show_sidebar(
                             ui.add_space(6.0);
                         }
 
-                        if regular.is_empty() && conversations.is_empty() {
+                        if regular.is_empty() && !had_other_sections {
                             ui.add_space(28.0);
                             ui.vertical_centered(|ui| {
-                                ui.label(egui::RichText::new("No conversations yet").font(regular_font(12.5)).color(TEXT_MUTED()));
+                                let empty_label = match selected_agent {
+                                    Some(a) if query.is_empty() => format!("No sessions with {} yet", a.name),
+                                    Some(_) => "No matching sessions".to_string(),
+                                    None => "No conversations yet".to_string(),
+                                };
+                                ui.label(egui::RichText::new(empty_label).font(regular_font(12.5)).color(TEXT_MUTED()));
                                 ui.add_space(6.0);
                                 if ui.button("+ New session").clicked() {
-                                    state.new_session_tab = true;
+                                    if let Some(a) = selected_agent {
+                                        action.new_session_agent = Some(a.id.clone());
+                                    } else {
+                                        state.new_session_tab = true;
+                                    }
                                 }
                             });
                         } else {

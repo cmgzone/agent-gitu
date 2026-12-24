@@ -195,7 +195,17 @@ describe('virtual computer service', () => {
     ]) await expect(a.execute('desktop_input', params)).rejects.toThrow();
     expect(a.capture).not.toHaveBeenCalled();
     await a.execute('desktop_input', { action: 'click', x: 1279, y: 799, button: 3 });
-    expect(a.capture).toHaveBeenLastCalledWith('xdotool', ['mousemove', '--sync', '1279', '799', 'click', '--clearmodifiers', '--repeat', '1', '--delay', '120', '3'], { timeout: 10000 }, expect.any(Function));
+    expect(a.capture).toHaveBeenLastCalledWith('xdotool', ['mousemove', '1279', '799', 'click', '--clearmodifiers', '--repeat', '1', '--delay', '120', '3'], { timeout: 10000 }, expect.any(Function));
+    await a.execute('desktop_input', { action: 'double_click', x: 77, y: 525 });
+    expect(a.capture).toHaveBeenLastCalledWith('xdotool', ['mousemove', '77', '525', 'click', '--clearmodifiers', '--repeat', '2', '--delay', '120', '1'], { timeout: 10000 }, expect.any(Function));
+    await a.execute('desktop_input', { action: 'drag', x: 10, y: 20, endX: 100, endY: 200 });
+    expect(a.capture).toHaveBeenCalledWith('xdotool', ['mousemove', '10', '20', 'mousedown', '1', 'sleep', '0.05', 'mousemove', '100', '200', 'sleep', '0.05', 'mouseup', '1'], { timeout: 10000 }, expect.any(Function));
+    expect(a.capture).toHaveBeenLastCalledWith('xdotool', ['mouseup', '1'], { timeout: 2000 }, expect.any(Function));
+    await a.execute('desktop_input', { action: 'scroll', x: 77, y: 525, delta: 2 });
+    expect(a.capture).toHaveBeenLastCalledWith('xdotool', ['mousemove', '77', '525', 'click', '--repeat', '2', '--delay', '20', '5'], { timeout: 10000 }, expect.any(Function));
+    for (const call of a.capture.mock.calls) {
+      expect(call[1]).not.toContain('--sync');
+    }
     const text = '--file /etc/passwd; $(evil)';
     await a.execute('desktop_input', { action: 'type', text });
     expect(a.capture).toHaveBeenLastCalledWith('xdotool', ['type', '--clearmodifiers', '--delay', '0', '--', text], { timeout: 10000 }, expect.any(Function));

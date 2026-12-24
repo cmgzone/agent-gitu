@@ -476,14 +476,14 @@ class LinuxLocalDesktopWorker {
     if (action === 'move' && x !== null && y !== null) {
       await runXdotool(['mousemove', String(x), String(y)]);
     } else if (action === 'click') {
-      if (x !== null && y !== null) await runXdotool(['mousemove', '--sync', String(x), String(y)]);
+      if (x !== null && y !== null) await runXdotool(['mousemove', String(x), String(y)]);
       const button = options.button === 3 ? '3' : options.button === 2 ? '2' : '1';
       await runXdotool(['click', button]);
     } else if (action === 'double_click') {
-      if (x !== null && y !== null) await runXdotool(['mousemove', '--sync', String(x), String(y)]);
+      if (x !== null && y !== null) await runXdotool(['mousemove', String(x), String(y)]);
       await runXdotool(['click', '--repeat', '2', '--delay', '60', '1']);
     } else if (action === 'right_click') {
-      if (x !== null && y !== null) await runXdotool(['mousemove', '--sync', String(x), String(y)]);
+      if (x !== null && y !== null) await runXdotool(['mousemove', String(x), String(y)]);
       await runXdotool(['click', '3']);
     } else if (action === 'drag') {
       const sx = typeof options.startX === 'number' ? Math.round(options.startX) : x;
@@ -493,9 +493,9 @@ class LinuxLocalDesktopWorker {
       if (sx === null || sy === null || ex === null || ey === null) {
         throw new Error('drag requires start and end coordinates.');
       }
-      await runXdotool(['mousemove', '--sync', String(sx), String(sy), 'mousedown', '1', 'mousemove', '--sync', String(ex), String(ey), 'mouseup', '1']);
+      await runXdotool(['mousemove', String(sx), String(sy), 'mousedown', '1', 'mousemove', String(ex), String(ey), 'mouseup', '1']);
     } else if (action === 'scroll') {
-      if (x !== null && y !== null) await runXdotool(['mousemove', '--sync', String(x), String(y)]);
+      if (x !== null && y !== null) await runXdotool(['mousemove', String(x), String(y)]);
       const delta = typeof options.delta === 'number' ? options.delta : 4;
       const button = delta >= 0 ? '5' : '4';
       const count = Math.max(1, Math.min(24, Math.abs(Math.round(delta))));

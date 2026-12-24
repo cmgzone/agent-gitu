@@ -62,7 +62,7 @@ async function desktopInput(p) {
     if (!Number.isInteger(value) || value < 0 || value >= limit) throw new Error('Desktop coordinates are outside the screen.');
     return String(value);
   };
-  const position = () => ['mousemove', '--sync', coordinate(p.x, 1280), coordinate(p.y, 800)];
+  const position = () => ['mousemove', coordinate(p.x, 1280), coordinate(p.y, 800)];
   let args;
   switch (p.action) {
     case 'launch': {
@@ -85,7 +85,7 @@ async function desktopInput(p) {
       break;
     }
     case 'drag':
-      args = [...position(), 'mousedown', '1', 'sleep', '0.05', 'mousemove', '--sync', coordinate(p.endX, 1280), coordinate(p.endY, 800), 'sleep', '0.05', 'mouseup', '1'];
+      args = [...position(), 'mousedown', '1', 'sleep', '0.05', 'mousemove', coordinate(p.endX, 1280), coordinate(p.endY, 800), 'sleep', '0.05', 'mouseup', '1'];
       break;
     case 'scroll':
       if (!Number.isInteger(p.delta) || p.delta === 0 || Math.abs(p.delta) > 10) throw new Error('Invalid scroll amount.');

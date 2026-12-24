@@ -33,6 +33,7 @@ pub struct ComputerPanelState {
     pub last_input_label: Option<(String, f64)>,
     pub consecutive_errors: u32,
     pub last_status_poll_at: f64,
+    pub last_remote_cursor: Option<(i32, i32)>,
 }
 
 #[derive(Debug, Default)]
@@ -97,6 +98,23 @@ pub fn map_viewport_point_to_remote(
     let x = ((nx * view_w as f32).floor() as i32).clamp(0, view_w - 1);
     let y = ((ny * view_h as f32).floor() as i32).clamp(0, view_h - 1);
     (x, y, view_w, view_h)
+}
+
+fn resolve_remote_pointer_coords(
+    state: &mut ComputerPanelState,
+    x: i32,
+    y: i32,
+    vw: i32,
+    vh: i32,
+    use_host: bool,
+) -> (i32, i32) {
+    let mut rx = x.clamp(0, (vw - 1).max(0));
+    let ry = y.clamp(0, (vh - 1).max(0));
+    if !use_host && state.last_remote_cursor == Some((rx, ry)) && vw > 1 {
+        rx = if rx + 1 < vw { rx + 1 } else { rx - 1 };
+    }
+    state.last_remote_cursor = Some((rx, ry));
+    (rx, ry)
 }
 
 /// Builds a backend-compatible mouse input payload for both Private Desktop (`server.cjs`)
@@ -459,7 +477,8 @@ pub fn show_computer_panel(
                 // 1. Double click (highest priority so it never double-fires with single click)
                 if is_running && click_resp.double_clicked() {
                     if let Some(p) = resolve_pos(&click_resp) {
-                        let (px, py, vw, vh) = map_viewport_point_to_remote(p, draw_rect, img_sz, use_host);
+                        let (raw_px, raw_py, vw, vh) = map_viewport_point_to_remote(p, draw_rect, img_sz, use_host);
+                        let (px, py) = resolve_remote_pointer_coords(state, raw_px, raw_py, vw, vh, use_host);
                         let nx = ((p.x - draw_rect.min.x) / draw_rect.width().max(1.0)).clamp(0.0, 1.0);
                         let ny = ((p.y - draw_rect.min.y) / draw_rect.height().max(1.0)).clamp(0.0, 1.0);
                         state.screen_focused = true;
@@ -475,7 +494,8 @@ pub fn show_computer_panel(
                 // 2. Right click
                 else if is_running && click_resp.secondary_clicked() {
                     if let Some(p) = resolve_pos(&click_resp) {
-                        let (px, py, vw, vh) = map_viewport_point_to_remote(p, draw_rect, img_sz, use_host);
+                        let (raw_px, raw_py, vw, vh) = map_viewport_point_to_remote(p, draw_rect, img_sz, use_host);
+                        let (px, py) = resolve_remote_pointer_coords(state, raw_px, raw_py, vw, vh, use_host);
                         let nx = ((p.x - draw_rect.min.x) / draw_rect.width().max(1.0)).clamp(0.0, 1.0);
                         let ny = ((p.y - draw_rect.min.y) / draw_rect.height().max(1.0)).clamp(0.0, 1.0);
                         state.screen_focused = true;
@@ -491,7 +511,8 @@ pub fn show_computer_panel(
                 // 3. Middle click
                 else if is_running && click_resp.middle_clicked() {
                     if let Some(p) = resolve_pos(&click_resp) {
-                        let (px, py, vw, vh) = map_viewport_point_to_remote(p, draw_rect, img_sz, use_host);
+                        let (raw_px, raw_py, vw, vh) = map_viewport_point_to_remote(p, draw_rect, img_sz, use_host);
+                        let (px, py) = resolve_remote_pointer_coords(state, raw_px, raw_py, vw, vh, use_host);
                         let nx = ((p.x - draw_rect.min.x) / draw_rect.width().max(1.0)).clamp(0.0, 1.0);
                         let ny = ((p.y - draw_rect.min.y) / draw_rect.height().max(1.0)).clamp(0.0, 1.0);
                         state.screen_focused = true;
@@ -507,7 +528,8 @@ pub fn show_computer_panel(
                 // 4. Primary single click
                 else if is_running && click_resp.clicked() {
                     if let Some(p) = resolve_pos(&click_resp) {
-                        let (px, py, vw, vh) = map_viewport_point_to_remote(p, draw_rect, img_sz, use_host);
+                        let (raw_px, raw_py, vw, vh) = map_viewport_point_to_remote(p, draw_rect, img_sz, use_host);
+                        let (px, py) = resolve_remote_pointer_coords(state, raw_px, raw_py, vw, vh, use_host);
                         let nx = ((p.x - draw_rect.min.x) / draw_rect.width().max(1.0)).clamp(0.0, 1.0);
                         let ny = ((p.y - draw_rect.min.y) / draw_rect.height().max(1.0)).clamp(0.0, 1.0);
                         state.screen_focused = true;
@@ -532,7 +554,8 @@ pub fn show_computer_panel(
                             if let Some(end) = resolve_pos(&click_resp) {
                                 let dist = (end - start).length();
                                 if dist < 6.0 {
-                                    let (px, py, vw, vh) = map_viewport_point_to_remote(end, draw_rect, img_sz, use_host);
+                                    let (raw_px, raw_py, vw, vh) = map_viewport_point_to_remote(end, draw_rect, img_sz, use_host);
+                                    let (px, py) = resolve_remote_pointer_coords(state, raw_px, raw_py, vw, vh, use_host);
                                     let nx = ((end.x - draw_rect.min.x) / draw_rect.width().max(1.0)).clamp(0.0, 1.0);
                                     let ny = ((end.y - draw_rect.min.y) / draw_rect.height().max(1.0)).clamp(0.0, 1.0);
                                     state.last_click_feedback = Some((nx, ny, time, false));
@@ -542,8 +565,10 @@ pub fn show_computer_panel(
                                         build_mouse_input_payload("click", px, py, None, Some(1), None, (vw, vh), use_host),
                                     ));
                                 } else {
-                                    let (sx, sy, vw, vh) = map_viewport_point_to_remote(start, draw_rect, img_sz, use_host);
-                                    let (ex, ey, _, _) = map_viewport_point_to_remote(end, draw_rect, img_sz, use_host);
+                                    let (raw_sx, raw_sy, vw, vh) = map_viewport_point_to_remote(start, draw_rect, img_sz, use_host);
+                                    let (sx, sy) = resolve_remote_pointer_coords(state, raw_sx, raw_sy, vw, vh, use_host);
+                                    let (raw_ex, raw_ey, _, _) = map_viewport_point_to_remote(end, draw_rect, img_sz, use_host);
+                                    let (ex, ey) = resolve_remote_pointer_coords(state, raw_ex, raw_ey, vw, vh, use_host);
                                     state.last_input_label = Some((format!("Drag ({sx},{sy}) → ({ex},{ey})"), time));
                                     action.send_input = Some((
                                         agent_id.clone(),
@@ -560,7 +585,8 @@ pub fn show_computer_panel(
                     let scroll_y = ui.input(|i| i.raw_scroll_delta.y);
                     if scroll_y.abs() > 2.0 {
                         if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
-                            let (px, py, vw, vh) = map_viewport_point_to_remote(p, draw_rect, img_sz, use_host);
+                            let (raw_px, raw_py, vw, vh) = map_viewport_point_to_remote(p, draw_rect, img_sz, use_host);
+                            let (px, py) = resolve_remote_pointer_coords(state, raw_px, raw_py, vw, vh, use_host);
                             // egui raw_scroll_delta.y > 0 means scroll UP; remote xdotool delta > 0 means scroll DOWN.
                             let raw_steps = (-scroll_y / 40.0).round() as i32;
                             let delta = if raw_steps == 0 {
@@ -1107,5 +1133,28 @@ mod tests {
         );
         assert!(act.fetch_frame.is_none(), "stopped host desktop must not fetch frames");
         assert!(act.send_input.is_none(), "stopped host desktop must not emit input");
+    }
+
+    #[test]
+    fn private_desktop_avoids_identical_consecutive_coordinates_on_double_click() {
+        let mut state = ComputerPanelState::default();
+        let (x1, y1) = resolve_remote_pointer_coords(&mut state, 77, 525, 1280, 800, false);
+        let (x2, y2) = resolve_remote_pointer_coords(&mut state, 77, 525, 1280, 800, false);
+        assert_eq!((x1, y1), (77, 525));
+        assert_ne!((x1, y1), (x2, y2));
+        assert!((x2 - x1).abs() <= 1 && y2 == y1);
+        assert!((0..1280).contains(&x2) && (0..800).contains(&y2));
+
+        // Right-edge coordinate must step inward rather than overflow.
+        let mut edge = ComputerPanelState::default();
+        let (ex1, ey1) = resolve_remote_pointer_coords(&mut edge, 1279, 799, 1280, 800, false);
+        let (ex2, ey2) = resolve_remote_pointer_coords(&mut edge, 1279, 799, 1280, 800, false);
+        assert_eq!((ex1, ey1), (1279, 799));
+        assert_eq!((ex2, ey2), (1278, 799));
+
+        // Host desktop preserves exact coordinates.
+        let mut host = ComputerPanelState::default();
+        assert_eq!(resolve_remote_pointer_coords(&mut host, 77, 525, 1920, 1080, true), (77, 525));
+        assert_eq!(resolve_remote_pointer_coords(&mut host, 77, 525, 1920, 1080, true), (77, 525));
     }
 }

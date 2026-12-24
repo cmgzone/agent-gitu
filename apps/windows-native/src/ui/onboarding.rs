@@ -1,13 +1,12 @@
 use crate::models::PikpamAccountState;
 use crate::system::open_url;
 use crate::theme::{
-    blend, bold_font, medium_font, paint_status_pill, paint_toggle_switch, regular_font,
-    with_alpha, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT,
-    BG_APP, BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT, BORDER_HAIRLINE,
-    BORDER_SUBTLE, BRAND_LAVENDER, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    blend, bold_font, medium_font, regular_font, with_alpha, ACCENT_RED, ACCENT_WHITE_BTN,
+    ACCENT_WHITE_BTN_TEXT, BG_APP, BG_CARD, BG_ELEVATED, BG_INPUT, BORDER_SUBTLE, TEXT_FAINT,
+    TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::ui::icons::{
-    paint_arrow_left, paint_arrow_right, paint_cpu, paint_globe, paint_key, paint_sparkle,
+    paint_arrow_left, paint_arrow_right, paint_check, paint_cpu, paint_globe,
 };
 use crate::ui::mascots::{paint_pikpam_logo, paint_squiggly_loader, paint_team_lineup};
 use crate::ui::OnboardingStep;
@@ -35,6 +34,14 @@ pub enum SignInMode {
     LocalServer,
 }
 
+/// Which connection option is selected on the "Build your AI team" setup step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SetupChoice {
+    #[default]
+    Cloud,
+    Local,
+}
+
 #[derive(Debug, Default)]
 pub struct OnboardingState {
     pub language_index: usize, // defaults to 2 (English) in ::new()
@@ -43,6 +50,7 @@ pub struct OnboardingState {
     pub name: String,
     pub show_password: bool,
     pub sign_in_mode: SignInMode,
+    pub setup_choice: SetupChoice,
     pub local_url: String,
     pub local_access_key: String,
     pub invite_modal_open: bool,
@@ -97,9 +105,14 @@ pub fn show_onboarding(
     time: f64,
 ) -> OnboardingActions {
     let mut actions = OnboardingActions::default();
+    let background = if step == OnboardingStep::SetupTeam {
+        DESIGN_SURFACE
+    } else {
+        BG_APP()
+    };
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP()))
+        .frame(egui::Frame::NONE.fill(background))
         .show(ctx, |ui| {
             match step {
                 OnboardingStep::Language => show_language_step(ui, state, &mut actions),
@@ -367,7 +380,7 @@ fn show_sign_in_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &m
                 if ui
                     .add_enabled(
                         !state.auth_busy,
-                        egui::Button::new(egui::RichText::new("Download local server").font(medium_font(12.0)).color(TEXT_PRIMARY()))
+                        egui::Button::new(egui::RichText::new("Install & run local server").font(medium_font(12.0)).color(TEXT_PRIMARY()))
                             .fill(BG_CARD())
                             .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                             .corner_radius(CornerRadius::same(8))
@@ -379,7 +392,7 @@ fn show_sign_in_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &m
                 }
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new("Windows server archive from the latest GitHub release.")
+                    egui::RichText::new("Installs the Windows local server from the latest GitHub release and starts it automatically.")
                         .font(regular_font(11.0))
                         .color(TEXT_MUTED()),
                 );
@@ -552,316 +565,567 @@ fn styled_input(ui: &mut egui::Ui, value: &mut String, hint: &str, secret: bool,
 }
 
 // ---------------------------------------------------------------------------
-// Screen 3: Build your AI team. (Image 3)
+// Screen 3: Build your AI team (connect Cloud or Local Server)
 // ---------------------------------------------------------------------------
+
+const DESIGN_PRIMARY: Color32 = Color32::from_rgb(0xFF, 0x6B, 0x2C);
+const DESIGN_ON_PRIMARY: Color32 = Color32::from_rgb(0x11, 0x12, 0x16);
+const DESIGN_SURFACE: Color32 = Color32::from_rgb(0x0E, 0x10, 0x15);
+const DESIGN_SURFACE_LOW: Color32 = Color32::from_rgb(0x15, 0x18, 0x21);
+const DESIGN_SURFACE_CONTAINER: Color32 = Color32::from_rgb(0x1A, 0x1E, 0x29);
+const DESIGN_SURFACE_CONTAINER_HIGH: Color32 = Color32::from_rgb(0x23, 0x28, 0x36);
+const DESIGN_SURFACE_VARIANT: Color32 = Color32::from_rgb(0x2C, 0x32, 0x42);
+const DESIGN_ON_SURFACE: Color32 = Color32::from_rgb(0xF4, 0xF5, 0xF7);
+const DESIGN_ON_SURFACE_VARIANT: Color32 = Color32::from_rgb(0xA1, 0xA8, 0xB8);
+const DESIGN_OUTLINE: Color32 = Color32::from_rgb(0x6B, 0x72, 0x80);
+const DESIGN_OUTLINE_VARIANT: Color32 = Color32::from_rgb(0x2D, 0x33, 0x43);
+const DESIGN_EMERALD: Color32 = Color32::from_rgb(0x34, 0xD3, 0x99);
+const DESIGN_EMERALD_CONTAINER: Color32 = Color32::from_rgb(0x11, 0x32, 0x27);
+const DESIGN_ON_EMERALD_CONTAINER: Color32 = Color32::from_rgb(0x6E, 0xE7, 0xB7);
+const DESIGN_COBALT: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
+const DESIGN_COBALT_CONTAINER: Color32 = Color32::from_rgb(0x16, 0x26, 0x42);
+const DESIGN_ON_COBALT_CONTAINER: Color32 = Color32::from_rgb(0x93, 0xC5, 0xFD);
+
+fn setup_cloud_subtitle(account: Option<&PikpamAccountState>) -> String {
+    if let Some(acc) = account {
+        if let Some(inst) = acc.instances.iter().find(|i| i.is_active()) {
+            return format!("Active: {}", inst.name);
+        }
+        if acc.free_claim.as_ref().is_some_and(|f| f.eligible && !f.claimed) {
+            return "Claim your free Cloud Agent.".to_string();
+        }
+        return "Manage or launch a cloud agent.".to_string();
+    }
+    "Sign in to connect a cloud workspace.".to_string()
+}
+
+fn paint_ambient_glow(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    rgb: (u8, u8, u8),
+    alpha_center: u8,
+) {
+    // Smooth radial gradient (opaque-ish center fading to transparent) for the
+    // ambient splash orbs.
+    let segments = 64u32;
+    let mut mesh = egui::Mesh::default();
+    let center_color = Color32::from_rgba_unmultiplied(rgb.0, rgb.1, rgb.2, alpha_center);
+    let edge_color = Color32::from_rgba_unmultiplied(rgb.0, rgb.1, rgb.2, 0);
+    mesh.colored_vertex(center, center_color);
+    for i in 0..=segments {
+        let angle = i as f32 / segments as f32 * std::f32::consts::TAU;
+        mesh.colored_vertex(
+            center + vec2(angle.cos() * radius, angle.sin() * radius),
+            edge_color,
+        );
+    }
+    for i in 0..segments {
+        mesh.add_triangle(0, 1 + i, 2 + i);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_setup_ambient(painter: &egui::Painter, full: Rect) {
+    let (tw, th) = (full.width(), full.height());
+    paint_ambient_glow(painter, pos2(full.center().x, full.min.y + th * 0.04), 300.0, (255, 107, 44), 66);
+    paint_ambient_glow(painter, pos2(full.min.x + tw * 0.18, full.min.y + th * 0.2), 210.0, (52, 211, 153), 50);
+    paint_ambient_glow(painter, pos2(full.min.x + tw * 0.82, full.min.y + th * 0.22), 210.0, (96, 165, 250), 50);
+    paint_ambient_glow(painter, pos2(full.center().x, full.max.y - th * 0.04), 240.0, (192, 132, 252), 46);
+}
+
+fn paint_setup_toggle(painter: &egui::Painter, rect: Rect, on: bool) {
+    let track = if on { DESIGN_PRIMARY } else { DESIGN_SURFACE_CONTAINER_HIGH };
+    painter.rect_filled(rect, CornerRadius::same(12), track);
+    if !on {
+        painter.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, DESIGN_OUTLINE_VARIANT), StrokeKind::Inside);
+    }
+    let thumb_r = (rect.height() * 0.5 - 3.0).max(4.0);
+    let cx = if on {
+        rect.max.x - thumb_r - 4.0
+    } else {
+        rect.min.x + thumb_r + 4.0
+    };
+    painter.circle_filled(
+        pos2(cx, rect.center().y),
+        thumb_r,
+        if on { DESIGN_ON_PRIMARY } else { DESIGN_ON_SURFACE_VARIANT },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn setup_connection_card(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    title: &str,
+    subtitle: &str,
+    selected: bool,
+    icon_bg: Color32,
+    icon_fg: Color32,
+    badge: Option<(&str, bool)>,
+    cloud_icon: bool,
+    subtitle_color: Color32,
+) -> bool {
+    let resp = ui.interact(rect, Id::new(("setup_conn_card", title)), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let fill = if selected {
+        DESIGN_SURFACE_CONTAINER_HIGH
+    } else if resp.hovered() {
+        Color32::from_rgb(0x1F, 0x24, 0x31)
+    } else {
+        DESIGN_SURFACE_CONTAINER
+    };
+    let border = if selected {
+        DESIGN_PRIMARY
+    } else if resp.hovered() {
+        DESIGN_OUTLINE
+    } else {
+        DESIGN_OUTLINE_VARIANT
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(16), fill);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(16),
+        Stroke::new(if selected { 2.0 } else { 1.0 }, border),
+        StrokeKind::Inside,
+    );
+    if selected {
+        ui.painter().rect_stroke(
+            rect.expand(2.5),
+            CornerRadius::same(18),
+            Stroke::new(2.0, with_alpha(DESIGN_PRIMARY, 80)),
+            StrokeKind::Outside,
+        );
+    }
+
+    // Icon tile.
+    let tile = Rect::from_min_size(pos2(rect.min.x + 20.0, rect.min.y + 20.0), vec2(44.0, 44.0));
+    ui.painter().rect_filled(tile, CornerRadius::same(12), icon_bg);
+    if cloud_icon {
+        paint_globe(ui.painter(), tile.center(), 11.0, icon_fg);
+    } else {
+        paint_cpu(ui.painter(), tile.center(), 11.0, icon_fg);
+    }
+
+    // Selection indicator (check when selected, forward arrow otherwise).
+    let indicator = Rect::from_center_size(pos2(rect.max.x - 34.0, rect.min.y + 32.0), vec2(24.0, 24.0));
+    if selected {
+        ui.painter().circle_filled(indicator.center(), 12.0, DESIGN_PRIMARY);
+        paint_check(ui.painter(), indicator.center(), 7.0, DESIGN_ON_PRIMARY);
+    } else {
+        ui.painter().circle_stroke(indicator.center(), 12.0, Stroke::new(1.0, DESIGN_OUTLINE_VARIANT));
+        paint_arrow_right(ui.painter(), indicator.center(), 6.0, DESIGN_ON_SURFACE_VARIANT);
+    }
+
+    // Status badge to the left of the indicator.
+    if let Some((badge_text, emerald)) = badge {
+        let badge_w = badge_text.chars().count() as f32 * 6.0 + 28.0;
+        let badge_rect = Rect::from_min_size(
+            pos2(indicator.min.x - 8.0 - badge_w, indicator.center().y - 10.0),
+            vec2(badge_w, 20.0),
+        );
+        if emerald {
+            ui.painter().rect_filled(badge_rect, CornerRadius::same(10), DESIGN_EMERALD_CONTAINER);
+            ui.painter().circle_filled(pos2(badge_rect.min.x + 10.0, badge_rect.center().y), 3.0, DESIGN_EMERALD);
+            ui.painter().text(
+                pos2(badge_rect.min.x + 18.0, badge_rect.center().y),
+                Align2::LEFT_CENTER,
+                badge_text,
+                medium_font(10.5),
+                DESIGN_ON_EMERALD_CONTAINER,
+            );
+        } else {
+            ui.painter().rect_filled(badge_rect, CornerRadius::same(6), DESIGN_SURFACE_CONTAINER_HIGH);
+            ui.painter().rect_stroke(
+                badge_rect,
+                CornerRadius::same(6),
+                Stroke::new(1.0, DESIGN_OUTLINE_VARIANT),
+                StrokeKind::Inside,
+            );
+            ui.painter().text(
+                badge_rect.center(),
+                Align2::CENTER_CENTER,
+                badge_text,
+                medium_font(10.5),
+                DESIGN_ON_SURFACE_VARIANT,
+            );
+        }
+    }
+
+    // Title + subtitle.
+    ui.painter().text(
+        pos2(rect.min.x + 20.0, rect.max.y - 48.0),
+        Align2::LEFT_BOTTOM,
+        title,
+        bold_font(16.0),
+        DESIGN_ON_SURFACE,
+    );
+    let max_sub_chars = ((rect.width() - 40.0) / 6.6).max(8.0) as usize;
+    let sub: String = if subtitle.chars().count() > max_sub_chars {
+        format!("{}…", subtitle.chars().take(max_sub_chars.saturating_sub(1)).collect::<String>())
+    } else {
+        subtitle.to_string()
+    };
+    ui.painter().text(
+        pos2(rect.min.x + 20.0, rect.max.y - 24.0),
+        Align2::LEFT_BOTTOM,
+        sub,
+        regular_font(12.0),
+        subtitle_color,
+    );
+
+    resp.clicked()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn show_setup_team_step(
     ui: &mut egui::Ui,
     state: &mut OnboardingState,
     account: Option<&PikpamAccountState>,
-    ai_mode: &str,
+    _ai_mode: &str,
     telemetry_opt_in: bool,
     time: f64,
     actions: &mut OnboardingActions,
 ) {
     let full = ui.max_rect();
     let cx = full.center().x;
+    paint_setup_ambient(ui.painter(), full);
 
-    let lineup_y = full.center().y - 214.0;
+    let compact = full.height() < 700.0;
+    let page_w = (full.width() - 64.0).clamp(540.0, 896.0);
+    let content_left = cx - page_w * 0.5;
 
-    // Subtle top navigation bar: Back button + step pills.
-    let top_y = full.min.y + 26.0;
-    let back_rect = Rect::from_min_size(pos2(full.min.x + 22.0, top_y - 14.0), vec2(74.0, 28.0));
+    // Top navigation: Back button, progress dots, step counter.
+    let top_y = full.min.y + 22.0;
+    let back_rect = Rect::from_min_size(pos2(content_left, top_y), vec2(86.0, 36.0));
     let back_resp = ui.interact(back_rect, Id::new("setup_back_btn"), Sense::click());
+    ui.painter().rect_filled(
+        back_rect,
+        CornerRadius::same(12),
+        if back_resp.hovered() {
+            DESIGN_SURFACE_CONTAINER_HIGH
+        } else {
+            DESIGN_SURFACE_CONTAINER
+        },
+    );
+    ui.painter().rect_stroke(
+        back_rect,
+        CornerRadius::same(12),
+        Stroke::new(
+            1.0,
+            if back_resp.hovered() {
+                DESIGN_OUTLINE
+            } else {
+                DESIGN_OUTLINE_VARIANT
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    paint_arrow_left(
+        ui.painter(),
+        pos2(back_rect.min.x + 16.0, back_rect.center().y),
+        8.0,
+        DESIGN_ON_SURFACE,
+    );
+    ui.painter().text(
+        pos2(back_rect.min.x + 30.0, back_rect.center().y),
+        Align2::LEFT_CENTER,
+        "Back",
+        medium_font(13.0),
+        DESIGN_ON_SURFACE,
+    );
     if back_resp.hovered() {
-        ui.painter().rect_filled(back_rect, CornerRadius::same(7), BG_HOVER());
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let back_col = if back_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() };
-    paint_arrow_left(ui.painter(), pos2(back_rect.min.x + 14.0, back_rect.center().y), 11.0, back_col);
-    ui.painter().text(pos2(back_rect.min.x + 28.0, back_rect.center().y), Align2::LEFT_CENTER, "Back", medium_font(12.0), back_col);
     if back_resp.clicked() {
         actions.next_step = Some(OnboardingStep::SignIn);
     }
 
-    // Centered step indicator dots.
-    let dots_x = cx - 28.0;
-    for i in 0..3 {
-        let active = i == 2;
-        let dr = Rect::from_min_size(pos2(dots_x + i as f32 * 22.0, top_y - 3.0), vec2(if active { 18.0 } else { 8.0 }, 6.0));
+    let dots_w = 8.0 + 8.0 + 28.0 + 8.0 * 2.0;
+    let mut dx = cx - dots_w * 0.5;
+    for active in [false, false, true] {
+        let w = if active { 28.0 } else { 8.0 };
+        let r = Rect::from_min_size(pos2(dx, top_y + 14.0), vec2(w, 8.0));
         ui.painter().rect_filled(
-            dr,
-            CornerRadius::same(3),
-            if active { TEXT_PRIMARY() } else { with_alpha(TEXT_FAINT(), 120) },
+            r,
+            CornerRadius::same(4),
+            if active { DESIGN_PRIMARY } else { DESIGN_SURFACE_VARIANT },
         );
+        dx += w + 8.0;
     }
-
-    // 7-character mascot lineup.
-    paint_team_lineup(ui.ctx(), ui.painter(), pos2(cx, lineup_y), 0.96, time);
-
-    // Hero heading.
     ui.painter().text(
-        pos2(cx, lineup_y + 84.0),
+        pos2(content_left + page_w, top_y + 18.0),
+        Align2::RIGHT_CENTER,
+        "Step 3 of 3",
+        regular_font(12.0),
+        DESIGN_ON_SURFACE_VARIANT,
+    );
+
+    // Mascot cluster + headline.
+    let lineup_scale = if compact { 0.62 } else { 0.78 };
+    let lineup_center = pos2(cx, top_y + 52.0 + 52.0 * lineup_scale + 26.0);
+    paint_team_lineup(ui.ctx(), ui.painter(), lineup_center, lineup_scale, time);
+
+    let headline_y = lineup_center.y + 56.0 * lineup_scale + (if compact { 26.0 } else { 32.0 });
+    ui.painter().text(
+        pos2(cx, headline_y),
         Align2::CENTER_CENTER,
         "Build your AI team.",
-        bold_font(40.0),
-        TEXT_PRIMARY(),
+        bold_font(if compact { 30.0 } else { 38.0 }),
+        DESIGN_ON_SURFACE,
     );
     ui.painter().text(
-        pos2(cx, lineup_y + 124.0),
+        pos2(cx, headline_y + if compact { 24.0 } else { 28.0 }),
         Align2::CENTER_CENTER,
         "Pikpam is free for personal use. Choose how your agents connect.",
         regular_font(13.5),
-        TEXT_MUTED(),
+        DESIGN_ON_SURFACE_VARIANT,
     );
 
-    // Elevated grouped dark rounded card.
-    let card_w = 460.0;
-    let card_top = lineup_y + 154.0;
-    let card_rect = Rect::from_min_size(pos2(cx - card_w * 0.5, card_top), vec2(card_w, 376.0));
+    // Connection option cards.
+    let cards_top = headline_y + if compact { 50.0 } else { 58.0 };
+    let gap = 16.0;
+    let card_w = (page_w - gap) * 0.5;
+    let card_h = if compact { 112.0 } else { 122.0 };
+    let cloud_rect = Rect::from_min_size(pos2(content_left, cards_top), vec2(card_w, card_h));
+    let local_rect = Rect::from_min_size(pos2(content_left + card_w + gap, cards_top), vec2(card_w, card_h));
 
-    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(card_rect), |ui| {
-        egui::Frame::NONE
-            .fill(BG_CARD())
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-            .corner_radius(CornerRadius::same(16))
-            .inner_margin(egui::Margin::same(6))
-            .shadow(egui::epaint::Shadow {
-                offset: [0, 16],
-                blur: 40,
-                spread: 0,
-                color: crate::theme::popover_shadow().color,
-            })
-            .show(ui, |ui| {
-                ui.set_width(card_w - 12.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
+    let cloud_active = account.is_some_and(|a| a.instances.iter().any(|i| i.is_active()));
+    let cloud_sub = setup_cloud_subtitle(account);
+    let cloud_selected = state.setup_choice == SetupChoice::Cloud;
+    let local_selected = state.setup_choice == SetupChoice::Local;
 
-                // Row 1: Connect to Pikpam Cloud.
-                let cloud_active = account.is_some_and(|a| a.instances.iter().any(|i| i.is_active()));
-                let cloud_sub = if let Some(acc) = account {
-                    if let Some(inst) = acc.instances.iter().find(|i| i.is_active()) {
-                        format!("Active: {}", inst.name)
-                    } else if acc.free_claim.as_ref().is_some_and(|f| f.eligible && !f.claimed) {
-                        "Claim your free Cloud Agent.".to_string()
-                    } else {
-                        "Manage or launch a cloud agent.".to_string()
-                    }
-                } else {
-                    "Sign in to connect a cloud workspace.".to_string()
-                };
-                if setup_row(
-                    ui,
-                    "Connect to Pikpam Cloud",
-                    &cloud_sub,
-                    cloud_active,
-                    ACCENT_GREEN(),
-                    SetupRowIcon::Cloud,
-                    if cloud_active { Some("Active") } else { None },
-                    false,
-                ) {
-                    if let Some(acc) = account {
-                        if let Some(inst) = acc.instances.iter().find(|i| i.is_active()) {
-                            actions.connect_cloud_instance = Some(inst.id.clone());
-                        } else if acc.free_claim.as_ref().is_some_and(|f| f.eligible && !f.claimed) {
-                            actions.claim_free_cloud = true;
-                        } else {
-                            actions.next_step = Some(OnboardingStep::Splash);
-                        }
-                    } else {
-                        actions.next_step = Some(OnboardingStep::SignIn);
-                    }
-                }
+    if setup_connection_card(
+        ui,
+        cloud_rect,
+        "Connect to Pikpam Cloud",
+        &cloud_sub,
+        cloud_selected,
+        DESIGN_EMERALD_CONTAINER,
+        DESIGN_ON_EMERALD_CONTAINER,
+        Some((if cloud_active { "Active" } else { "Cloud" }, cloud_active)),
+        true,
+        if cloud_selected && cloud_active {
+            DESIGN_EMERALD
+        } else {
+            DESIGN_ON_SURFACE_VARIANT
+        },
+    ) {
+        state.setup_choice = SetupChoice::Cloud;
+    }
 
-                row_divider(ui);
+    let local_sub = format!("Use {}", state.local_url.trim());
+    if setup_connection_card(
+        ui,
+        local_rect,
+        "Connect to Local Server",
+        &local_sub,
+        local_selected,
+        DESIGN_COBALT_CONTAINER,
+        DESIGN_ON_COBALT_CONTAINER,
+        Some(("Localhost", false)),
+        false,
+        DESIGN_ON_SURFACE_VARIANT,
+    ) {
+        state.setup_choice = SetupChoice::Local;
+    }
 
-                // Row 2: Connect to Local Server.
-                let local_sub = format!("Use {}", state.local_url);
-                if setup_row(
-                    ui,
-                    "Connect to Local Server",
-                    &local_sub,
-                    false,
-                    ACCENT_BLUE(),
-                    SetupRowIcon::Local,
-                    None,
-                    false,
-                ) {
-                    actions.connect_local_server = Some((
-                        state.local_url.clone(),
-                        state.email.clone(),
-                        state.password.clone(),
-                        state.local_access_key.clone(),
-                    ));
-                }
-
-                row_divider(ui);
-
-                // Row 3: Use free models.
-                if setup_row(
-                    ui,
-                    "Use free models",
-                    "No AI subscription needed.",
-                    ai_mode == "free",
-                    BRAND_LAVENDER(),
-                    SetupRowIcon::Free,
-                    Some("Free"),
-                    false,
-                ) {
-                    actions.set_ai_mode = Some("free".to_string());
-                    actions.next_step = Some(OnboardingStep::Splash);
-                }
-
-                row_divider(ui);
-
-                // Row 4: Use my AI subscription.
-                if setup_row(
-                    ui,
-                    "Use my AI subscription",
-                    "ChatGPT, Claude, or Grok",
-                    ai_mode == "subscription",
-                    TEXT_SECONDARY(),
-                    SetupRowIcon::Subscription,
-                    None,
-                    true,
-                ) {
-                    actions.set_ai_mode = Some("subscription".to_string());
-                    actions.next_step = Some(OnboardingStep::Splash);
-                }
-
-                row_divider(ui);
-
-                // Row 5: Telemetry toggle switch row (no broken Unicode checkbox glyphs).
-                let mut tel_val = telemetry_opt_in;
-                let w = ui.available_width();
-                let (chk_rect, chk_resp) = ui.allocate_exact_size(vec2(w, 60.0), Sense::click());
-                if chk_resp.hovered() {
-                    ui.painter().rect_filled(chk_rect, CornerRadius::same(10), crate::theme::hover_tint());
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                ui.painter().text(
-                    pos2(chk_rect.min.x + 14.0, chk_rect.min.y + 21.0),
-                    Align2::LEFT_CENTER,
-                    "Help make Pikpam better",
-                    bold_font(12.8),
-                    TEXT_PRIMARY(),
+    // Local server details when the Local Server card is selected.
+    let mut content_bottom = cards_top + card_h;
+    if local_selected {
+        let extra_y = cards_top + card_h + 10.0;
+        let extra_rect = Rect::from_min_size(pos2(content_left, extra_y), vec2(page_w, 30.0));
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(extra_rect), |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.label(
+                    egui::RichText::new("Local server address")
+                        .font(regular_font(11.0))
+                        .color(DESIGN_ON_SURFACE_VARIANT),
                 );
-                ui.painter().text(
-                    pos2(chk_rect.min.x + 14.0, chk_rect.min.y + 39.0),
-                    Align2::LEFT_CENTER,
-                    "Share usage metrics. Never chats or files.",
-                    regular_font(11.3),
-                    TEXT_MUTED(),
+                let url_w = (page_w - 470.0).clamp(150.0, 240.0);
+                ui.add(
+                    TextEdit::singleline(&mut state.local_url)
+                        .hint_text("http://127.0.0.1:8321")
+                        .desired_width(url_w)
+                        .text_color(DESIGN_ON_SURFACE),
                 );
-                let sw_rect = Rect::from_center_size(pos2(chk_rect.max.x - 32.0, chk_rect.center().y), vec2(38.0, 21.0));
-                let mut sw_ui = ui.new_child(egui::UiBuilder::new().max_rect(sw_rect));
-                let sw_resp = paint_toggle_switch(&mut sw_ui, &mut tel_val, "onboarding_telemetry_toggle");
-                if chk_resp.clicked() || sw_resp.clicked() {
-                    actions.toggle_telemetry = true;
-                }
-            });
-
-        ui.add_space(12.0);
-        ui.vertical_centered(|ui| {
-            ui.horizontal(|ui| {
-                let total_w = 310.0;
-                ui.add_space(((card_w - total_w) * 0.5).max(0.0));
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(egui::RichText::new("By continuing, you accept the").font(regular_font(11.0)).color(TEXT_MUTED()));
-                if ui.link(egui::RichText::new("Terms of Service").font(regular_font(11.0)).color(TEXT_PRIMARY())).clicked() {
-                    open_url("https://pikpam.com/terms");
-                }
-                ui.label(egui::RichText::new("and").font(regular_font(11.0)).color(TEXT_MUTED()));
-                if ui.link(egui::RichText::new("Privacy Policy").font(regular_font(11.0)).color(TEXT_PRIMARY())).clicked() {
-                    open_url("https://pikpam.com/privacy");
+                ui.add(
+                    TextEdit::singleline(&mut state.local_access_key)
+                        .hint_text("Access key (optional)")
+                        .desired_width(140.0)
+                        .text_color(DESIGN_ON_SURFACE),
+                );
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new("Install & run local server")
+                                .font(regular_font(11.0))
+                                .color(DESIGN_COBALT),
+                        )
+                        .frame(false),
+                    )
+                    .on_hover_text("Downloads the Windows local server from GitHub, installs it and starts it")
+                    .clicked()
+                {
+                    actions.download_local_server = true;
                 }
             });
         });
-    });
-}
+        content_bottom = extra_y + 30.0;
+    }
 
-#[derive(Clone, Copy)]
-enum SetupRowIcon {
-    Cloud,
-    Local,
-    Free,
-    Subscription,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn setup_row(
-    ui: &mut egui::Ui,
-    title: &str,
-    subtitle: &str,
-    highlighted: bool,
-    accent: Color32,
-    icon: SetupRowIcon,
-    pill: Option<&str>,
-    show_providers: bool,
-) -> bool {
-    let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 60.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(10), BG_ELEVATED());
+    // Telemetry preference card + primary CTA.
+    let bar_top = content_bottom + if compact { 14.0 } else { 22.0 };
+    let stack_cta = page_w < 720.0;
+    let cta_w = if stack_cta { page_w } else { 250.0 };
+    let bar_h = if stack_cta { 132.0 } else { 80.0 };
+    let tele_w = if stack_cta { page_w } else { page_w - cta_w - 16.0 };
+    let tele_rect = Rect::from_min_size(
+        pos2(content_left, bar_top),
+        vec2(tele_w, if stack_cta { 66.0 } else { bar_h }),
+    );
+    let tele_resp = ui.interact(tele_rect, Id::new("setup_telemetry_card"), Sense::click());
+    if tele_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-
-    // Left 34x34 rounded tinted icon tile.
-    let ir = Rect::from_center_size(pos2(rect.min.x + 29.0, rect.center().y), vec2(34.0, 34.0));
-    ui.painter().rect_filled(ir, CornerRadius::same(9), with_alpha(accent, 28));
-    ui.painter().rect_stroke(ir, CornerRadius::same(9), Stroke::new(1.0, with_alpha(accent, 75)), StrokeKind::Inside);
-    match icon {
-        SetupRowIcon::Cloud => paint_globe(ui.painter(), ir.center(), 15.0, accent),
-        SetupRowIcon::Local => paint_cpu(ui.painter(), ir.center(), 15.0, accent),
-        SetupRowIcon::Free => paint_sparkle(ui.painter(), ir.center(), 15.0, accent),
-        SetupRowIcon::Subscription => paint_key(ui.painter(), ir.center(), 15.0, accent),
+    ui.painter().rect_filled(tele_rect, CornerRadius::same(16), DESIGN_SURFACE_LOW);
+    ui.painter().rect_stroke(
+        tele_rect,
+        CornerRadius::same(16),
+        Stroke::new(
+            1.0,
+            if tele_resp.hovered() {
+                DESIGN_OUTLINE
+            } else {
+                DESIGN_OUTLINE_VARIANT
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    ui.painter().text(
+        pos2(tele_rect.min.x + 18.0, tele_rect.min.y + 27.0),
+        Align2::LEFT_CENTER,
+        "Help make Pikpam better",
+        bold_font(14.0),
+        DESIGN_ON_SURFACE,
+    );
+    ui.painter().text(
+        pos2(tele_rect.min.x + 18.0, tele_rect.min.y + 47.0),
+        Align2::LEFT_CENTER,
+        "Share usage metrics. Never chats or files.",
+        regular_font(12.0),
+        DESIGN_ON_SURFACE_VARIANT,
+    );
+    let toggle_rect = Rect::from_center_size(
+        pos2(tele_rect.max.x - 46.0, tele_rect.min.y + if stack_cta { 33.0 } else { 40.0 }),
+        vec2(44.0, 24.0),
+    );
+    paint_setup_toggle(ui.painter(), toggle_rect, telemetry_opt_in);
+    let toggle_resp = ui.interact(
+        toggle_rect.expand(4.0),
+        Id::new("setup_telemetry_toggle_btn"),
+        Sense::click(),
+    );
+    if toggle_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if tele_resp.clicked() || toggle_resp.clicked() {
+        actions.toggle_telemetry = true;
     }
 
-    ui.painter().text(
-        pos2(ir.max.x + 12.0, rect.min.y + 21.0),
-        Align2::LEFT_CENTER,
-        title,
-        bold_font(13.2),
-        TEXT_PRIMARY(),
+    let cta_rect = if stack_cta {
+        Rect::from_min_size(pos2(content_left, bar_top + 74.0), vec2(page_w, 52.0))
+    } else {
+        Rect::from_min_size(
+            pos2(content_left + page_w - cta_w, bar_top + (bar_h - 52.0) * 0.5),
+            vec2(cta_w, 52.0),
+        )
+    };
+    let cta_resp = ui.interact(cta_rect, Id::new("setup_primary_cta"), Sense::click());
+    if cta_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    ui.painter().rect_filled(
+        cta_rect,
+        CornerRadius::same(12),
+        if cta_resp.hovered() {
+            Color32::from_rgb(0xFF, 0x7D, 0x48)
+        } else {
+            DESIGN_PRIMARY
+        },
     );
+    let cta_label = if local_selected {
+        "Connect to Local Server"
+    } else {
+        "Continue with Pikpam Cloud"
+    };
     ui.painter().text(
-        pos2(ir.max.x + 12.0, rect.min.y + 39.0),
-        Align2::LEFT_CENTER,
-        subtitle,
-        regular_font(11.3),
-        if highlighted { ACCENT_GREEN() } else { TEXT_MUTED() },
+        pos2(cta_rect.center().x - 10.0, cta_rect.center().y),
+        Align2::CENTER_CENTER,
+        cta_label,
+        bold_font(14.5),
+        DESIGN_ON_PRIMARY,
     );
-
-    if let Some(p_txt) = pill {
-        let pr = Rect::from_min_size(pos2(rect.max.x - 86.0, rect.center().y - 10.0), vec2(52.0, 20.0));
-        let mut p_ui = ui.new_child(egui::UiBuilder::new().max_rect(pr).layout(egui::Layout::right_to_left(Align::Center)));
-        paint_status_pill(&mut p_ui, p_txt, accent);
-    } else if show_providers {
-        let mut px = rect.max.x - 36.0;
-        for lbl in ["Grok", "Claude", "OpenAI"] {
-            let pw = (lbl.len() as f32 * 5.2 + 12.0).max(34.0);
-            let pr = Rect::from_min_size(pos2(px - pw, rect.center().y - 9.0), vec2(pw, 18.0));
-            ui.painter().rect_filled(pr, CornerRadius::same(9), BG_INPUT());
-            ui.painter().rect_stroke(pr, CornerRadius::same(9), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
-            ui.painter().text(pr.center(), Align2::CENTER_CENTER, lbl, regular_font(9.2), TEXT_SECONDARY());
-            px -= pw + 4.0;
+    paint_arrow_right(
+        ui.painter(),
+        pos2(cta_rect.max.x - 22.0, cta_rect.center().y),
+        8.0,
+        DESIGN_ON_PRIMARY,
+    );
+    if cta_resp.clicked() {
+        if local_selected {
+            actions.connect_local_server = Some((
+                state.local_url.clone(),
+                state.email.clone(),
+                state.password.clone(),
+                state.local_access_key.clone(),
+            ));
+        } else if let Some(acc) = account {
+            if let Some(inst) = acc.instances.iter().find(|i| i.is_active()) {
+                actions.connect_cloud_instance = Some(inst.id.clone());
+            } else if acc.free_claim.as_ref().is_some_and(|f| f.eligible && !f.claimed) {
+                actions.claim_free_cloud = true;
+            } else {
+                actions.next_step = Some(OnboardingStep::SignIn);
+            }
+        } else {
+            actions.next_step = Some(OnboardingStep::SignIn);
         }
     }
 
-    paint_arrow_right(
-        ui.painter(),
-        pos2(rect.max.x - 18.0, rect.center().y),
-        10.0,
-        if resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() },
-    );
-    resp.clicked()
-}
-
-fn row_divider(ui: &mut egui::Ui) {
-    let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
-    ui.painter().line_segment(
-        [pos2(rect.min.x + 12.0, rect.center().y), pos2(rect.max.x - 12.0, rect.center().y)],
-        Stroke::new(1.0, BORDER_HAIRLINE()),
-    );
+    // Legal footer pinned near the bottom edge.
+    let footer_y = (full.max.y - 24.0).max(bar_top + bar_h + 12.0);
+    let footer_rect = Rect::from_min_size(pos2(content_left, footer_y - 12.0), vec2(page_w, 24.0));
+    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
+        ui.horizontal_centered(|ui| {
+            let content_approx = 340.0;
+            ui.add_space(((page_w - content_approx) * 0.5).max(0.0));
+            ui.label(
+                egui::RichText::new("By continuing, you accept the")
+                    .font(regular_font(12.0))
+                    .color(DESIGN_ON_SURFACE_VARIANT),
+            );
+            if ui
+                .link(egui::RichText::new("Terms of Service").font(regular_font(12.0)).color(DESIGN_ON_SURFACE))
+                .clicked()
+            {
+                open_url("https://pikpam.com/terms");
+            }
+            ui.label(
+                egui::RichText::new("and")
+                    .font(regular_font(12.0))
+                    .color(DESIGN_ON_SURFACE_VARIANT),
+            );
+            if ui
+                .link(egui::RichText::new("Privacy Policy").font(regular_font(12.0)).color(DESIGN_ON_SURFACE))
+                .clicked()
+            {
+                open_url("https://pikpam.com/privacy");
+            }
+        });
+    });
 }
 
 // ---------------------------------------------------------------------------

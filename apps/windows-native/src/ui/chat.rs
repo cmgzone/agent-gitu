@@ -220,7 +220,13 @@ pub fn show_chat(
             let chat_col = Rect::from_min_max(pos2(full.min.x, body_top), pos2(full.max.x - right_panel_w, full.max.y));
             let thread_rect = Rect::from_min_max(chat_col.min, pos2(chat_col.max.x, chat_col.min.y + thread_bar_h));
             let voice_h = voice_state.stage_height();
-            let composer_h = (if state.attachments.is_empty() { 94.0 } else { 124.0 })
+            // Grow the composer with the text: real wrapped rows at the body font,
+            // between 1 and 8 visible rows (longer text scrolls inside the composer).
+            let chat_text_width = (chat_col.width() - 40.0 - 32.0).max(160.0);
+            let chat_rows = crate::ui::wrapped_text_rows(ctx, &state.composer_text, chat_text_width).clamp(1, 8);
+            let pill_h = 48.0 + chat_rows as f32 * 20.0;
+            let composer_h = pill_h + 26.0
+                + if state.attachments.is_empty() { 0.0 } else { 30.0 }
                 + if voice_h > 0.0 { voice_h + 8.0 } else { 0.0 };
             model_btn_anchor = pos2(chat_col.min.x + 56.0, chat_col.max.y - 60.0);
             let composer_rect = Rect::from_min_max(pos2(chat_col.min.x, chat_col.max.y - composer_h), chat_col.max);
@@ -254,7 +260,7 @@ pub fn show_chat(
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     paint_plus(ui.painter(), pr.center(), 11.0, if presp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
-                    if presp.on_hover_text("New chat").clicked() {
+                    if presp.on_hover_text(format!("New session with {agent_name}")).clicked() {
                         action.open_new_chat = true;
                     }
 
@@ -636,7 +642,10 @@ pub fn show_chat(
                 if voice_state.active {
                     let stage_rect = Rect::from_min_max(
                         pos2(composer_rect.min.x + 20.0, composer_rect.min.y + 4.0),
-                        pos2(composer_rect.max.x - 20.0, composer_rect.max.y - if state.attachments.is_empty() { 88.0 } else { 118.0 }),
+                        pos2(
+                            composer_rect.max.x - 20.0,
+                            composer_rect.max.y - pill_h - 12.0 - 8.0 - if state.attachments.is_empty() { 0.0 } else { 30.0 },
+                        ),
                     );
                     let mut va = VoiceAction::default();
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(stage_rect), |ui| {
@@ -683,7 +692,7 @@ pub fn show_chat(
                 }
 
                 let pill_rect = Rect::from_min_max(
-                    pos2(composer_rect.min.x + 20.0, composer_rect.max.y - 80.0),
+                    pos2(composer_rect.min.x + 20.0, composer_rect.max.y - 12.0 - pill_h),
                     pos2(composer_rect.max.x - 20.0, composer_rect.max.y - 12.0),
                 );
                 let composer_focused = ui.memory(|m| m.has_focus(Id::new("chat_composer_input")));
@@ -834,25 +843,30 @@ pub fn show_chat(
                     format!("Message {agent_name}")
                 };
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
-                    let resp = ui.add(
-                        TextEdit::multiline(&mut state.composer_text)
-                            .id(Id::new("chat_composer_input"))
-                            .hint_text(egui::RichText::new(hint).color(TEXT_FAINT()))
-                            .frame(false)
-                            .desired_rows(1)
-                            .desired_width(edit_rect.width()),
-                    );
-                    if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift) {
-                        let msg = state.composer_text.trim_end_matches('\n').trim().to_string();
-                        if !msg.is_empty() || !state.attachments.is_empty() {
-                            let files = encode_attachments(&state.attachments);
-                            action.send_message = Some((msg, files));
-                            state.composer_text.clear();
-                            state.attachments.clear();
-                        } else {
-                            state.composer_text.clear();
-                        }
-                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("chat_composer_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let resp = ui.add(
+                                TextEdit::multiline(&mut state.composer_text)
+                                    .id(Id::new("chat_composer_input"))
+                                    .hint_text(egui::RichText::new(hint).color(TEXT_FAINT()))
+                                    .frame(false)
+                                    .desired_rows(chat_rows)
+                                    .desired_width(edit_rect.width()),
+                            );
+                            if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift) {
+                                let msg = state.composer_text.trim_end_matches('\n').trim().to_string();
+                                if !msg.is_empty() || !state.attachments.is_empty() {
+                                    let files = encode_attachments(&state.attachments);
+                                    action.send_message = Some((msg, files));
+                                    state.composer_text.clear();
+                                    state.attachments.clear();
+                                } else {
+                                    state.composer_text.clear();
+                                }
+                            }
+                        });
                 });
             });
 

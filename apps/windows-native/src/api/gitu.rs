@@ -1950,8 +1950,15 @@ impl GituApiClient {
     }
 
     pub async fn local_link_pair_code(&self) -> Result<LocalLinkPairCodeResponse, String> {
-        self.request(Method::POST, "/api/local-link/pair-code", Some(&json!({})))
-            .await
+        // Send the connected server's origin so the generated bundle uses the real
+        // Cloud Agent URL (e.g. https://… behind a proxy) instead of an inferred one.
+        let base = self.base_url.clone();
+        self.request(
+            Method::POST,
+            "/api/local-link/pair-code",
+            Some(&json!({ "cloudUrl": base })),
+        )
+        .await
     }
 
     pub async fn local_link_connect(

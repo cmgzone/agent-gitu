@@ -20,6 +20,8 @@ pub struct SidebarAction {
     pub toggle_sidebar: bool,
     pub select_conv_id: Option<String>,
     pub open_new_chat_modal: bool,
+    /// Start a fresh session with this agent id.
+    pub new_session_agent: Option<String>,
     pub dismiss_storage_card: bool,
     pub dismiss_mobile_card: bool,
     pub open_mobile_connect: Option<&'static str>, // "iPhone" | "Android"
@@ -30,7 +32,8 @@ pub struct SidebarAction {
 #[derive(Debug, Default)]
 pub struct SidebarState {
     pub search: String,
-    pub filter_unread: bool,
+    /// "New session" tab: pick an agent to start a fresh session.
+    pub new_session_tab: bool,
     pub new_space_name: String,
     pub show_new_space: bool,
 }
@@ -55,6 +58,11 @@ pub fn show_sidebar(
     time: f64,
 ) -> SidebarAction {
     let mut action = SidebarAction::default();
+    let selected_agent = active_conv_id
+        .and_then(|id| conversations.iter().find(|c| c.id == id))
+        .and_then(|conv| conv.member_ids.first())
+        .and_then(|aid| agents.iter().find(|a| &a.id == aid))
+        .or_else(|| agents.first());
 
     egui::SidePanel::left("pikpam_sidebar")
         .resizable(true)
@@ -150,23 +158,30 @@ pub fn show_sidebar(
             paint_filter_funnel(ui.painter(), pos2(search_rect.max.x - 14.0, search_rect.center().y), 11.0, TEXT_FAINT());
 
             let plus_r = Rect::from_center_size(pos2(full.max.x - 24.0, search_rect.center().y), vec2(28.0, 28.0));
-            let plus_resp = ui.interact(plus_r, Id::new("sb_new_chat"), Sense::click()).on_hover_text("New agent or chat");
+            let plus_tip = selected_agent
+                .map(|a| format!("New session with {}", a.name))
+                .unwrap_or_else(|| "New session".to_string());
+            let plus_resp = ui.interact(plus_r, Id::new("sb_new_chat"), Sense::click()).on_hover_text(plus_tip);
             if plus_resp.hovered() {
                 ui.painter().circle_filled(plus_r.center(), 13.0, BG_ELEVATED());
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             paint_plus(ui.painter(), plus_r.center(), 12.0, TEXT_PRIMARY());
             if plus_resp.clicked() {
-                action.open_new_chat_modal = true;
+                if let Some(agent) = selected_agent {
+                    action.new_session_agent = Some(agent.id.clone());
+                } else {
+                    action.open_new_chat_modal = true;
+                }
             }
 
-            // Filter tabs row: All / Unread + right sliders icon.
+            // Filter tabs row: All / New session + right sliders icon.
             let tabs_y = search_rect.max.y + 12.0;
             let tabs_rect = Rect::from_min_size(pos2(full.min.x + 12.0, tabs_y), vec2(full.width() - 24.0, 26.0));
             let mut tx = tabs_rect.min.x + 2.0;
-            for (is_unread, label) in [(false, "All"), (true, "Unread")] {
-                let active = state.filter_unread == is_unread;
-                let w = if is_unread { 46.0 } else { 24.0 };
+            for (is_new_session, label) in [(false, "All"), (true, "New session")] {
+                let active = state.new_session_tab == is_new_session;
+                let w = if is_new_session { 84.0 } else { 24.0 };
                 let r = Rect::from_min_size(pos2(tx, tabs_rect.min.y), vec2(w, tabs_rect.height()));
                 let resp = ui.interact(r, Id::new(("sb_tab", label)), Sense::click());
                 if resp.hovered() {
@@ -186,7 +201,7 @@ pub fn show_sidebar(
                     );
                 }
                 if resp.clicked() {
-                    state.filter_unread = is_unread;
+                    state.new_session_tab = is_new_session;
                 }
                 tx += w + 12.0;
             }
@@ -196,9 +211,10 @@ pub fn show_sidebar(
                 Stroke::new(1.0, BORDER_HAIRLINE()),
             );
 
-            // Split conversations into Needs you and Regular.
+            // Split conversations into Needs you, New sessions (no messages yet) and Regular.
             let query = state.search.trim().to_ascii_lowercase();
             let mut needs_you = Vec::new();
+            let mut new_sessions = Vec::new();
             let mut regular = Vec::new();
 
             for conv in conversations {
@@ -218,11 +234,10 @@ pub fn show_sidebar(
                 let is_waiting = req_cnt > 0
                     || agent.is_some_and(|a| waiting_agent_ids.contains(&a.id));
 
-                if state.filter_unread && !is_waiting {
-                    continue;
-                }
                 if is_waiting {
                     needs_you.push((conv, agent, req_cnt.max(1)));
+                } else if is_new_session_conv(conv, last_message_preview) {
+                    new_sessions.push((conv, agent));
                 } else {
                     regular.push((conv, agent));
                 }
@@ -248,6 +263,80 @@ pub fn show_sidebar(
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.add_space(4.0);
+                        if state.new_session_tab {
+                            // "New session" tab: pick the agent to start a fresh session with.
+                            ui.horizontal(|ui| {
+                                ui.add_space(14.0);
+                                ui.label(egui::RichText::new("Start a new session").font(bold_font(11.5)).color(TEXT_MUTED()));
+                            });
+                            ui.add_space(4.0);
+                            if agents.is_empty() {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(14.0);
+                                    ui.label(egui::RichText::new("No agents yet").font(regular_font(11.5)).color(TEXT_MUTED()));
+                                });
+                            }
+                            for (idx, ag) in agents.iter().enumerate() {
+                                let is_sel = selected_agent.map(|a| a.id == ag.id).unwrap_or(false);
+                                let w = ui.available_width() - 16.0;
+                                ui.horizontal(|ui| {
+                                    ui.add_space(8.0);
+                                    let (rect, resp) = ui.allocate_exact_size(vec2(w, 48.0), Sense::click());
+                                    if is_sel {
+                                        ui.painter().rect_filled(rect, CornerRadius::same(10), BG_ELEVATED());
+                                    } else if resp.hovered() {
+                                        ui.painter().rect_filled(rect, CornerRadius::same(10), crate::theme::hover_tint());
+                                    }
+                                    if resp.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    let av_rect = Rect::from_center_size(pos2(rect.min.x + 24.0, rect.center().y), vec2(30.0, 30.0));
+                                    paint_agent_avatar(ui.ctx(), ui.painter(), av_rect, Some(ag), AvatarExpression::Idle, time, idx as f64 * 0.6);
+                                    let name_clip: String = ag.name.chars().take(18).collect();
+                                    ui.painter().text(
+                                        pos2(rect.min.x + 46.0, rect.min.y + 17.0),
+                                        Align2::LEFT_CENTER,
+                                        name_clip,
+                                        bold_font(12.5),
+                                        TEXT_PRIMARY(),
+                                    );
+                                    ui.painter().text(
+                                        pos2(rect.min.x + 46.0, rect.min.y + 34.0),
+                                        Align2::LEFT_CENTER,
+                                        if is_sel { "Selected agent · new session" } else { "New session" },
+                                        regular_font(10.5),
+                                        if is_sel { crate::theme::ACCENT_BLUE() } else { TEXT_MUTED() },
+                                    );
+                                    if resp.clicked() {
+                                        action.new_session_agent = Some(ag.id.clone());
+                                    }
+                                });
+                            }
+                            if !new_sessions.is_empty() {
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(14.0);
+                                    ui.label(egui::RichText::new("New sessions").font(bold_font(11.5)).color(TEXT_MUTED()));
+                                });
+                                ui.add_space(4.0);
+                                for (idx, (conv, agent)) in new_sessions.into_iter().enumerate() {
+                                    if conv_row(
+                                        ui,
+                                        conv,
+                                        agent,
+                                        active_conv_id == Some(conv.id.as_str()),
+                                        false,
+                                        false,
+                                        activities,
+                                        last_message_preview,
+                                        time,
+                                        idx as f64 * 0.7,
+                                    ) {
+                                        action.select_conv_id = Some(conv.id.clone());
+                                    }
+                                }
+                            }
+                        } else {
                         if !needs_you.is_empty() {
                             ui.horizontal(|ui| {
                                 ui.add_space(14.0);
@@ -276,13 +365,38 @@ pub fn show_sidebar(
                             ui.add_space(6.0);
                         }
 
+                        if !new_sessions.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(14.0);
+                                ui.label(egui::RichText::new("New session").font(bold_font(11.5)).color(TEXT_MUTED()));
+                            });
+                            ui.add_space(4.0);
+                            for (idx, (conv, agent)) in new_sessions.into_iter().enumerate() {
+                                if conv_row(
+                                    ui,
+                                    conv,
+                                    agent,
+                                    active_conv_id == Some(conv.id.as_str()),
+                                    false,
+                                    false,
+                                    activities,
+                                    last_message_preview,
+                                    time,
+                                    idx as f64 * 0.7,
+                                ) {
+                                    action.select_conv_id = Some(conv.id.clone());
+                                }
+                            }
+                            ui.add_space(6.0);
+                        }
+
                         if regular.is_empty() && conversations.is_empty() {
                             ui.add_space(28.0);
                             ui.vertical_centered(|ui| {
                                 ui.label(egui::RichText::new("No conversations yet").font(regular_font(12.5)).color(TEXT_MUTED()));
                                 ui.add_space(6.0);
-                                if ui.button("+ Start a chat").clicked() {
-                                    action.open_new_chat_modal = true;
+                                if ui.button("+ New session").clicked() {
+                                    state.new_session_tab = true;
                                 }
                             });
                         } else {
@@ -303,6 +417,7 @@ pub fn show_sidebar(
                                     action.select_conv_id = Some(conv.id.clone());
                                 }
                             }
+                        }
                         }
                     });
             });
@@ -410,6 +525,23 @@ pub fn show_sidebar(
         });
 
     action
+}
+
+fn is_new_session_conv(
+    conv: &TeamConversation,
+    last_message_preview: &HashMap<String, (String, String)>,
+) -> bool {
+    if let Some(empty) = conv.empty {
+        return empty;
+    }
+    if let Some(count) = conv.message_count {
+        return count == 0;
+    }
+    let title = conv.title.trim();
+    (title.is_empty()
+        || title.eq_ignore_ascii_case("New chat")
+        || title.eq_ignore_ascii_case("New session"))
+        && !last_message_preview.contains_key(&conv.id)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -534,4 +666,33 @@ fn format_short_time(iso: &str) -> String {
         }
     }
     String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conv(title: &str, empty: Option<bool>, count: Option<i64>) -> TeamConversation {
+        TeamConversation {
+            id: "c1".into(),
+            title: title.into(),
+            empty,
+            message_count: count,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn classifies_new_sessions_from_server_flags_or_fallback() {
+        let no_preview: HashMap<String, (String, String)> = HashMap::new();
+        assert!(is_new_session_conv(&conv("New session", Some(true), Some(0)), &no_preview));
+        assert!(!is_new_session_conv(&conv("New session", Some(false), Some(2)), &no_preview));
+        assert!(is_new_session_conv(&conv("New chat", None, None), &no_preview));
+        assert!(is_new_session_conv(&conv("", None, None), &no_preview));
+        assert!(!is_new_session_conv(&conv("Launch plan", None, None), &no_preview));
+
+        let mut with_preview: HashMap<String, (String, String)> = HashMap::new();
+        with_preview.insert("c1".to_string(), ("hello".to_string(), "10:00".to_string()));
+        assert!(!is_new_session_conv(&conv("New chat", None, None), &with_preview));
+    }
 }

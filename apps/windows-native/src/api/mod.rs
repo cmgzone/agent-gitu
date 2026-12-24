@@ -213,6 +213,7 @@ pub enum AppEvent {
         message: String,
         ok: bool,
     },
+    LocalServerReady(Result<String, String>),
     HostDesktopSettingsLoaded(Result<HostDesktopSettingsResponse, String>),
     UsageLoaded(Result<UsageSummaryResponse, String>),
     RunsLoaded(Result<Vec<Run>, String>),

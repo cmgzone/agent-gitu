@@ -2643,8 +2643,11 @@ export class GituServer {
   private coworkConversationView(conversation: CoworkConversation) {
     const telegram = conversation.telegram;
     const discord = conversation.discord;
+    const messageCount = this.cowork().messages(conversation.id).length;
     return {
       ...conversation,
+      messageCount,
+      empty: messageCount === 0,
       ...(telegram
         ? { telegram: { enabled: telegram.enabled, chatId: telegram.chatId, chatTitle: telegram.chatTitle, tokenSaved: Boolean(telegram.token) } }
         : {}),

@@ -1344,6 +1344,42 @@ impl PikpamApp {
         self.select_conversation_thread(conv_id, "main".to_string());
     }
 
+    fn selected_chat_agent_id(&self) -> Option<String> {
+        self.active_conv_id
+            .as_deref()
+            .and_then(|cid| self.conversations.iter().find(|c| c.id == cid))
+            .and_then(|conv| conv.member_ids.first().cloned())
+            .or_else(|| self.agents.first().map(|a| a.id.clone()))
+    }
+
+    /// Start a fresh session (new empty conversation) with the selected agent.
+    fn start_new_session(&mut self, agent_id: Option<String>) {
+        let agent = agent_id
+            .and_then(|aid| self.agents.iter().find(|a| a.id == aid).cloned())
+            .or_else(|| {
+                let id = self.selected_chat_agent_id()?;
+                self.agents.iter().find(|a| a.id == id).cloned()
+            })
+            .or_else(|| self.agents.first().cloned());
+        let Some(agent) = agent else {
+            self.show_toast("No agents yet", "Create an agent before starting a session.", true);
+            return;
+        };
+        let Some(client) = self.gitu_client.clone() else {
+            self.show_toast("Offline", "Connect to a server first to start a live session.", true);
+            return;
+        };
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client
+                .create_conversation("New session", vec![agent.id.clone()], "dm")
+                .await;
+            let _ = tx.send(AppEvent::ConversationCreated(res));
+            ctx.request_repaint();
+        });
+    }
+
     fn select_conversation_thread(&mut self, conv_id: String, thread_id: String) {
         self.active_conv_id = Some(conv_id.clone());
         self.active_thread_id = thread_id.clone();
@@ -1715,6 +1751,7 @@ impl PikpamApp {
                 AppEvent::ConversationCreated(Ok(conv)) => {
                     let id = conv.id.clone();
                     self.conversations.insert(0, conv);
+                    self.sidebar_state.new_session_tab = false;
                     self.select_conversation(id);
                 }
                 AppEvent::AgentSaved(Ok(ag)) => {
@@ -2315,6 +2352,11 @@ impl PikpamApp {
                 AppEvent::LocalLinkActionDone { message, ok } => {
                     self.show_toast(if ok { "Local Link" } else { "Local Link error" }, message, !ok);
                 }
+                AppEvent::LocalServerReady(Ok(url)) => {
+                    self.show_toast("Local server running", format!("Server ready at {url}"), false);
+                    self.connect_local_server(url, String::new(), String::new(), String::new());
+                }
+                AppEvent::LocalServerReady(Err(e)) => self.show_toast("Local server failed", e, true),
                 AppEvent::HostDesktopSettingsLoaded(Ok(hd)) => self.host_desktop = Some(hd),
                 AppEvent::UsageLoaded(Ok(u)) => self.usage = Some(u),
                 AppEvent::MailAccountsLoaded(Ok(resp)) => {
@@ -2986,6 +3028,9 @@ impl eframe::App for PikpamApp {
                     if let Some(cid) = sb_act.select_conv_id {
                         self.select_conversation(cid);
                     }
+                    if let Some(agent_id) = sb_act.new_session_agent {
+                        self.start_new_session(Some(agent_id));
+                    }
                     if sb_act.open_new_chat_modal {
                         self.new_chat_modal_open = true;
                     }
@@ -3269,7 +3314,7 @@ impl eframe::App for PikpamApp {
                                 }
                             }
                             if ca.open_new_chat {
-                                self.new_chat_modal_open = true;
+                                self.start_new_session(None);
                             }
                             if let Some((text, files)) = ca.send_message {
                                 self.send_chat_message(text, files);
@@ -4477,8 +4522,8 @@ impl eframe::App for PikpamApp {
                             self.new_chat_modal_open = false;
                         }
                         if ui.button("Create").clicked() {
-                            let title = if self.new_chat_title.trim().is_empty() { "New chat".to_string() } else { self.new_chat_title.trim().to_string() };
-                            let member_ids: Vec<String> = self.agents.first().map(|a| vec![a.id.clone()]).unwrap_or_default();
+                            let title = if self.new_chat_title.trim().is_empty() { "New session".to_string() } else { self.new_chat_title.trim().to_string() };
+                            let member_ids: Vec<String> = self.selected_chat_agent_id().into_iter().collect();
                             if let Some(client) = self.gitu_client.clone() {
                                 let tx = self.tx.clone();
                                 let ctx_c = ctx.clone();
@@ -4702,16 +4747,12 @@ impl PikpamApp {
     }
 
     fn download_local_server(&mut self) {
-        let client = self
-            .gitu_client
-            .clone()
-            .unwrap_or_else(|| GituApiClient::new("http://127.0.0.1:8321"));
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
-        self.show_toast("Local server", "Finding the latest local server download...", false);
+        self.show_toast("Local server", "Installing the local server from the latest GitHub release…", false);
         self.rt.spawn(async move {
-            let url = client.latest_local_server_download_url().await;
-            let _ = tx.send(AppEvent::OpenExternalUrl(url));
+            let result = crate::local_server::ensure_local_server().await;
+            let _ = tx.send(AppEvent::LocalServerReady(result));
             ctx.request_repaint();
         });
     }
@@ -5091,12 +5132,21 @@ impl PikpamApp {
         }
         if let Some((input, code, device)) = sa.local_link_connect {
             if crate::local_link::is_cloud_mode(&self.session.server_mode) {
+                // Accept a bare pair code in the first field: pair against the connected Cloud Agent URL.
+                let (link_input, link_code) = if !input.contains("://")
+                    && code.trim().is_empty()
+                    && !self.session.server_url.trim().is_empty()
+                {
+                    (self.session.server_url.clone(), input.clone())
+                } else {
+                    (input.clone(), code.clone())
+                };
                 let link = self.native_local_link.clone();
                 let client = self.gitu_client.clone();
                 let tx = self.tx.clone();
                 let ctx = self.egui_ctx.clone();
                 self.rt.spawn(async move {
-                    let (message, ok) = match link.pair_and_connect(&input, &code, &device).await {
+                    let (message, ok) = match link.pair_and_connect(&link_input, &link_code, &device).await {
                         Ok(()) => ("This PC is linked to your Cloud Agent.".to_string(), true),
                         Err(e) => (e, false),
                     };

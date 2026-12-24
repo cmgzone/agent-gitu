@@ -3,6 +3,7 @@
 mod api;
 mod app;
 mod local_link;
+mod local_server;
 mod models;
 mod storage;
 mod system;

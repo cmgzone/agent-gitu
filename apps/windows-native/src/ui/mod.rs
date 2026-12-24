@@ -22,6 +22,26 @@ pub mod voice;
 pub mod wizard;
 pub mod workflows;
 
+use eframe::egui;
+
+/// Count how many wrapped rows `text` occupies at the default body font (14px)
+/// for a given width. Used to grow chat and coding composers as the user types.
+pub fn wrapped_text_rows(ctx: &egui::Context, text: &str, width: f32) -> usize {
+    if text.is_empty() {
+        return 1;
+    }
+    let font_id = egui::FontId::proportional(14.0);
+    let wrap_width = width.max(32.0);
+    let mut rows = 0usize;
+    for line in text.split('\n') {
+        let galley = ctx.fonts(|fonts| {
+            fonts.layout(line.to_string(), font_id.clone(), egui::Color32::WHITE, wrap_width)
+        });
+        rows += galley.rows.len().max(1);
+    }
+    rows.max(1)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RailTab {
     Chat,

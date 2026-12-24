@@ -370,6 +370,8 @@ pub struct TeamConversation {
     pub member_ids: Vec<String>,
     pub chief_id: Option<String>,
     pub updated_at: String,
+    pub message_count: Option<i64>,
+    pub empty: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

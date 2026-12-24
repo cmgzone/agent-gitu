@@ -1770,7 +1770,7 @@ pub fn show_settings_view(
                                                 }
                                                 if ui
                                                     .add(
-                                                        egui::Button::new(egui::RichText::new("Download local server").font(medium_font(12.0)).color(TEXT_PRIMARY()))
+                                                        egui::Button::new(egui::RichText::new("Install & run local server").font(medium_font(12.0)).color(TEXT_PRIMARY()))
                                                             .fill(BG_ELEVATED())
                                                             .corner_radius(CornerRadius::same(8)),
                                                     )
@@ -1778,7 +1778,7 @@ pub fn show_settings_view(
                                                 {
                                                     action.download_local_server = true;
                                                 }
-                                                ui.label(egui::RichText::new("No server yet? Downloads the Windows local server archive.").font(regular_font(11.5)).color(TEXT_MUTED()));
+                                                ui.label(egui::RichText::new("No server yet? Installs the Windows local server from the latest GitHub release and starts it automatically.").font(regular_font(11.5)).color(TEXT_MUTED()));
                                                 if ui.button("Switch workspace / Onboarding").clicked() {
                                                     action.open_onboarding = true;
                                                 }
@@ -2085,7 +2085,7 @@ pub fn show_settings_view(
                                                         }
                                                     }
                                                 } else {
-                                                    ui.label(egui::RichText::new("Paste a link code from your Cloud Agent, or enter its URL and pair code. Run Agent Gitu on this PC (local server or Desktop App) to share this laptop.").font(regular_font(11.5)).color(TEXT_SECONDARY()));
+                                                    ui.label(egui::RichText::new("Paste a link code from your Cloud Agent, or enter its URL and pair code. This PC shares its folders, commands and screen options directly through Local Link.").font(regular_font(11.5)).color(TEXT_SECONDARY()));
                                                     ui.add_space(6.0);
                                                     ui.add(TextEdit::singleline(&mut state.local_link_connect_input).hint_text("gitu-link://… or https://your-cloud-agent").desired_width(f32::INFINITY));
                                                     ui.add(TextEdit::singleline(&mut state.local_link_code_input).hint_text("Pair code (only for a plain Cloud URL)").desired_width(f32::INFINITY));

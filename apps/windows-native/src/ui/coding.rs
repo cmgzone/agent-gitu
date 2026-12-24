@@ -1349,6 +1349,44 @@ pub fn show_coding_view(
     }
 
     let proj_path = state.selected_project_path.clone().unwrap_or_default();
+    let selected_project = projects.iter().find(|p| p.path == proj_path);
+    let project_path_key = proj_path
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    let run_in_selected_project = |run: &Run| -> bool {
+        if let Some(run_path) = run
+            .project_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let run_key = run_path
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .to_ascii_lowercase();
+            return run_key == project_path_key;
+        }
+        match (run.project.as_deref(), selected_project) {
+            (Some(name), Some(project)) => {
+                !name.trim().is_empty() && name.trim() == project.name.trim()
+            }
+            _ => false,
+        }
+    };
+    // Sessions belong to the selected project: runs from other projects are hidden.
+    let active_run = match active_run {
+        Some(run) if run_in_selected_project(run) => Some(run),
+        Some(_) => {
+            state.active_run_id = None;
+            None
+        }
+        None => None,
+    };
+    let project_runs: Vec<&Run> = runs
+        .iter()
+        .filter(|run| run_in_selected_project(run))
+        .collect();
     let is_running = active_run.is_some_and(Run::is_running);
     let mut model_btn_anchor = pos2(300.0, 620.0);
     let mut model_btn_rect = Rect::NOTHING;
@@ -1540,7 +1578,11 @@ pub fn show_coding_view(
 
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("RUNS").font(bold_font(10.0)).color(TEXT_FAINT()));
+                    ui.label(egui::RichText::new("SESSIONS").font(bold_font(10.0)).color(TEXT_FAINT()));
+                    if let Some(project) = selected_project {
+                        let label: String = project.name.chars().take(18).collect();
+                        ui.label(egui::RichText::new(format!("· {label}")).font(regular_font(10.0)).color(TEXT_MUTED()));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add(egui::Button::new(egui::RichText::new("Refresh").font(regular_font(10.5)).color(TEXT_MUTED())).frame(false)).clicked() {
                             action.refresh_runs = true;
@@ -1550,10 +1592,10 @@ pub fn show_coding_view(
                 ui.add_space(4.0);
 
                 egui::ScrollArea::vertical().id_salt("code_runs_scroll").auto_shrink([false, false]).show(ui, |ui| {
-                    if runs.is_empty() {
-                        ui.label(egui::RichText::new("No coding runs yet.").font(regular_font(11.5)).color(TEXT_MUTED()));
+                    if project_runs.is_empty() {
+                        ui.label(egui::RichText::new("No sessions for this project yet.").font(regular_font(11.5)).color(TEXT_MUTED()));
                     } else {
-                        for run in runs {
+                        for run in &project_runs {
                             let sel = state.active_run_id.as_deref() == Some(run.run_id.as_str());
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
                             if sel {
@@ -1568,7 +1610,7 @@ pub fn show_coding_view(
 
                             let (badge_col, badge_txt) = run_status_badge(run);
                             ui.painter().circle_filled(pos2(r.min.x + 11.0, r.min.y + 15.0), 3.2, badge_col);
-                            let max_chars = ((r.width() - 48.0) / 6.5).max(12.0) as usize;
+                            let max_chars = ((r.width() - 74.0) / 6.5).max(10.0) as usize;
                             let title: String = if run.goal.chars().count() > max_chars {
                                 format!("{}…", run.goal.chars().take(max_chars.saturating_sub(1)).collect::<String>())
                             } else {
@@ -1588,15 +1630,25 @@ pub fn show_coding_view(
                                 regular_font(10.0),
                                 TEXT_MUTED(),
                             );
-                            if resp.hovered() {
-                                let xr = Rect::from_center_size(pos2(r.max.x - 14.0, r.min.y + 15.0), vec2(16.0, 16.0));
-                                let xresp = ui.interact(xr, Id::new(("del_run", &run.run_id)), Sense::click()).on_hover_text("Delete run");
-                                paint_close(ui.painter(), xr.center(), 8.0, TEXT_MUTED());
-                                if xresp.clicked() {
-                                    action.delete_run = Some(run.run_id.clone());
-                                }
+
+                            // Delete session: always visible so every session can be removed.
+                            let xr = Rect::from_center_size(pos2(r.max.x - 16.0, r.center().y), vec2(20.0, 20.0));
+                            let xresp = ui
+                                .interact(xr, Id::new(("del_run", &run.run_id)), Sense::click())
+                                .on_hover_text("Delete session");
+                            if xresp.hovered() {
+                                ui.painter().circle_filled(xr.center(), 9.5, BG_ELEVATED());
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
-                            if resp.clicked() {
+                            paint_close(
+                                ui.painter(),
+                                xr.center(),
+                                8.5,
+                                if xresp.hovered() { ACCENT_RED() } else { TEXT_MUTED() },
+                            );
+                            if xresp.clicked() {
+                                action.delete_run = Some(run.run_id.clone());
+                            } else if resp.clicked() {
                                 state.active_run_id = Some(run.run_id.clone());
                                 state.pin_to_bottom = true;
                                 action.select_run = Some(run.run_id.clone());
@@ -1612,14 +1664,11 @@ pub fn show_coding_view(
             // CENTER PANE: Compact Header + Smart-Scroll Timeline + Composer
             // -----------------------------------------------------------------
             let header_h = 44.0_f32;
-            let chars_per_line = ((center_rect.width() - 104.0).max(180.0) / 7.2).max(20.0) as usize;
-            let est_lines: usize = state
-                .composer_text
-                .split('\n')
-                .map(|line| (line.chars().count().max(1) + chars_per_line - 1) / chars_per_line)
-                .sum::<usize>()
-                .clamp(1, 5);
-            let pill_h = 74.0 + (est_lines - 1) as f32 * 18.0;
+            // Grow the composer with the text: real wrapped rows at the body font,
+            // between 1 and 10 visible rows (longer text scrolls inside the composer).
+            let code_text_width = (center_rect.width() - 36.0 - 28.0).max(160.0);
+            let est_lines = crate::ui::wrapped_text_rows(ctx, &state.composer_text, code_text_width).clamp(1, 10);
+            let pill_h = 56.0 + est_lines as f32 * 18.0;
             let composer_h = pill_h + 24.0;
             model_btn_anchor = pos2(center_rect.min.x + 150.0, center_rect.max.y - composer_h);
             let header_rect = Rect::from_min_max(center_rect.min, pos2(center_rect.max.x, center_rect.min.y + header_h));
@@ -1892,13 +1941,13 @@ pub fn show_coding_view(
 
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(timeline_rect), |ui| {
                 ui.set_clip_rect(timeline_rect);
-                let mut scroll_area = egui::ScrollArea::vertical()
+                let scroll_area = egui::ScrollArea::vertical()
                     .id_salt("coding_timeline_scroll")
                     .max_height(timeline_rect.height())
                     .auto_shrink([false, false])
                     .stick_to_bottom(state.pin_to_bottom);
-                if state.jump_to_bottom_now {
-                    scroll_area = scroll_area.vertical_scroll_offset(f32::INFINITY);
+                let jump_to_bottom_now = state.jump_to_bottom_now;
+                if jump_to_bottom_now {
                     state.jump_to_bottom_now = false;
                     state.pin_to_bottom = true;
                 }
@@ -2516,6 +2565,11 @@ pub fn show_coding_view(
                     }
 
                     ui.add_space(26.0);
+                    if jump_to_bottom_now {
+                        // Scroll the end of the timeline into view on the next frame
+                        // instead of forcing an infinite offset (which showed a blank page).
+                        ui.scroll_to_rect(ui.min_rect(), Some(egui::Align::BOTTOM));
+                    }
                 });
 
                 scroll_off_y = scroll_out.state.offset.y;

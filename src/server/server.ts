@@ -11810,7 +11810,8 @@ export class GituServer {
 
     const serverBrowserRoute = path.match(/^\/api\/server-browser(?:\/(?!view$)([\w-]+))?(\/view)?$/);
     if (serverBrowserRoute) {
-      if (!this.appAuth.authenticated(req)) { this.sendJson(res, 401, { error: 'Sign in to view the private browser.' }); return; }
+      const sbAuth = this.appAuth.authenticated(req) || this.mobileAccess.bearer(req) || this.mobileAccess.cookie(req);
+      if (!sbAuth) { this.sendJson(res, 401, { error: 'Sign in to view the private browser.' }); return; }
       if (!this.isSameOrigin(req)) { this.sendJson(res, 403, { error: 'cross-origin request rejected' }); return; }
       try {
         const agentId = serverBrowserRoute[1] ?? 'workspace'; if (agentId !== 'workspace' && !this.cowork().getAgent(agentId)) throw new Error('Agent not found.'); const browser = this.serverBrowser(agentId);

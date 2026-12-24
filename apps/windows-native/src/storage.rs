@@ -1,0 +1,188 @@
+use crate::models::{AppPrefs, StoredSession};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SessionEnvelope {
+    version: u32,
+    encrypted: bool,
+    blob: String,
+}
+
+pub fn app_data_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Pikpam")
+}
+
+fn session_path() -> PathBuf {
+    app_data_dir().join("session.dpapi")
+}
+
+fn prefs_path() -> PathBuf {
+    app_data_dir().join("prefs.json")
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), uuid::Uuid::new_v4().simple()));
+    fs::write(&tmp, bytes)?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn dpapi_encrypt(plain: &[u8]) -> Result<Vec<u8>, String> {
+    use std::ptr;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: plain.len() as u32,
+        pbData: plain.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: ptr::null_mut(),
+    };
+
+    let ok = unsafe {
+        CryptProtectData(
+            &input,
+            ptr::null(),
+            ptr::null(),
+            ptr::null_mut(),
+            ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    };
+    if ok == 0 {
+        return Err("Windows DPAPI CryptProtectData failed".to_string());
+    }
+    let encrypted = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
+    unsafe {
+        LocalFree(output.pbData as _);
+    }
+    Ok(encrypted)
+}
+
+#[cfg(windows)]
+pub fn dpapi_decrypt(cipher: &[u8]) -> Result<Vec<u8>, String> {
+    use std::ptr;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: cipher.len() as u32,
+        pbData: cipher.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: ptr::null_mut(),
+    };
+
+    let ok = unsafe {
+        CryptUnprotectData(
+            &input,
+            ptr::null_mut(),
+            ptr::null(),
+            ptr::null_mut(),
+            ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    };
+    if ok == 0 {
+        return Err("Windows DPAPI CryptUnprotectData failed".to_string());
+    }
+    let plain = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
+    unsafe {
+        LocalFree(output.pbData as _);
+    }
+    Ok(plain)
+}
+
+#[cfg(not(windows))]
+pub fn dpapi_encrypt(plain: &[u8]) -> Result<Vec<u8>, String> {
+    Ok(plain.to_vec())
+}
+
+#[cfg(not(windows))]
+pub fn dpapi_decrypt(cipher: &[u8]) -> Result<Vec<u8>, String> {
+    Ok(cipher.to_vec())
+}
+
+pub fn save_session(session: &StoredSession) -> Result<(), String> {
+    let json = serde_json::to_vec(session).map_err(|e| e.to_string())?;
+    let cipher = dpapi_encrypt(&json)?;
+    let env = SessionEnvelope {
+        version: 1,
+        encrypted: cfg!(windows),
+        blob: BASE64.encode(&cipher),
+    };
+    let data = serde_json::to_vec_pretty(&env).map_err(|e| e.to_string())?;
+    atomic_write(&session_path(), &data).map_err(|e| e.to_string())
+}
+
+pub fn load_session() -> Option<StoredSession> {
+    let path = session_path();
+    let bytes = fs::read(path).ok()?;
+    let env: SessionEnvelope = serde_json::from_slice(&bytes).ok()?;
+    if env.version != 1 {
+        return None;
+    }
+    let raw = BASE64.decode(&env.blob).ok()?;
+    let plain = if env.encrypted {
+        dpapi_decrypt(&raw).ok()?
+    } else {
+        raw
+    };
+    serde_json::from_slice(&plain).ok()
+}
+
+pub fn clear_session() {
+    let _ = fs::remove_file(session_path());
+}
+
+pub fn save_prefs(prefs: &AppPrefs) -> Result<(), String> {
+    let data = serde_json::to_vec_pretty(prefs).map_err(|e| e.to_string())?;
+    atomic_write(&prefs_path(), &data).map_err(|e| e.to_string())
+}
+
+pub fn load_prefs() -> AppPrefs {
+    let path = prefs_path();
+    if let Ok(bytes) = fs::read(path) {
+        if let Ok(prefs) = serde_json::from_slice::<AppPrefs>(&bytes) {
+            return prefs;
+        }
+    }
+    AppPrefs::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dpapi_round_trip() {
+        let secret = b"pikpam_test_jwt_token_1234567890";
+        let encrypted = dpapi_encrypt(secret).expect("encrypt should succeed");
+        #[cfg(windows)]
+        assert_ne!(encrypted.as_slice(), secret);
+        let decrypted = dpapi_decrypt(&encrypted).expect("decrypt should succeed");
+        assert_eq!(decrypted.as_slice(), secret);
+    }
+}

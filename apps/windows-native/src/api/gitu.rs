@@ -1,0 +1,1987 @@
+use crate::api::pikpam::urlencoding_component;
+use crate::models::{
+    AgentMemoryListResponse, AgentsResponse, AuthStatus, CheckpointsResponse, ChiefDecisionsResponse,
+    ChiefSettingsResponse, CodingPermissions, ConnectAppResponse, ConnectedAppsResponse,
+    ConversationsResponse, CoworkLearningResponse, CreateConversationResponse, CreateThreadResponse,
+    CustomConnectionProfile, CustomConnectionsResponse, ErrorPayload, EventPage, FileListing, GitDiffResponse, GitStatus,
+    HealthStatus, HostDesktopSettingsResponse, InboxCreateRoomResponse, InboxMessagesResponse,
+    InboxRoom, InboxStateResponse, InboxWorkspaceResponse, LocalLinkPairCodeResponse,
+    LocalLinkStatusResponse, MailAccountsResponse, MailFoldersResponse, MailMessageDetail,
+    MailMessagesResponse, MailSendResult, McpResponse, ModelSelection, ModelsCatalogResponse,
+    PendingSkillsResponse, PersonalVaultItemFull, PersonalVaultListResponse, PersonalVaultRevealResponse, Project, ProjectsResponse,
+    RefinePromptResponse, Run, RunCheckpoint, SaveTeammateResponse, SchedulesResponse,
+    ServerBrowserActionResponse, ServerBrowserFrameResponse, SkillItem,
+    SkillsResponse, SpacesResponse, StartRunResponse, TeamConversation, TeamProfileData,
+    TeamProfileResponse, TeamThread, TeamView, Teammate, UploadAvatarResponse, UsageSummaryResponse,
+};
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, COOKIE, ORIGIN, SET_COOKIE};
+use reqwest::{redirect, Client, Method};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+pub fn normalize_server_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "http://127.0.0.1:8321".to_string();
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else if trimmed.starts_with("127.0.0.1") || trimmed.starts_with("localhost") {
+        format!("http://{trimmed}")
+    } else {
+        format!("https://{trimmed}")
+    }
+}
+
+#[derive(Clone)]
+pub struct GituApiClient {
+    base_url: String,
+    http: Client,
+    sse_http: Client,
+    asset_http: Client,
+    cookies: Arc<RwLock<HashMap<String, String>>>,
+    access_key: Arc<RwLock<String>>,
+    pikpam_token: Arc<RwLock<String>>,
+}
+
+#[allow(dead_code)]
+impl GituApiClient {
+    pub fn new(raw_base_url: &str) -> Self {
+        let http = Client::builder()
+            .connect_timeout(Duration::from_secs(12))
+            .timeout(Duration::from_secs(30))
+            .redirect(redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| Client::new());
+
+        let sse_http = Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .redirect(redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| Client::new());
+
+        // Separate unauthenticated client for public HTTPS logos/favicons so
+        // CDN redirects resolve cleanly without ever leaking auth headers.
+        let asset_http = Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(15))
+            .user_agent("Pikpam/0.1")
+            .redirect(redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 {
+                    attempt.stop()
+                } else if attempt.url().scheme() == "https"
+                    && attempt.url().username().is_empty()
+                    && attempt.url().password().is_none()
+                {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+            .build()
+            .unwrap_or_else(|_| Client::new());
+
+        Self {
+            base_url: normalize_server_url(raw_base_url),
+            http,
+            sse_http,
+            asset_http,
+            cookies: Arc::new(RwLock::new(HashMap::new())),
+            access_key: Arc::new(RwLock::new(String::new())),
+            pikpam_token: Arc::new(RwLock::new(String::new())),
+        }
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    pub fn sse_http(&self) -> &Client {
+        &self.sse_http
+    }
+
+    pub fn set_access_key(&self, key: &str) {
+        if let Ok(mut guard) = self.access_key.write() {
+            *guard = key.trim().to_string();
+        }
+    }
+
+    pub fn access_key(&self) -> Option<String> {
+        self.access_key
+            .read()
+            .ok()
+            .map(|s| s.clone())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn set_pikpam_token(&self, token: &str) {
+        if let Ok(mut guard) = self.pikpam_token.write() {
+            *guard = token.trim().to_string();
+        }
+    }
+
+    pub fn restore_cookie_header(&self, cookie_header: Option<&str>) {
+        let Some(raw) = cookie_header else { return };
+        if let Ok(mut map) = self.cookies.write() {
+            for part in raw.split(';') {
+                let pair = part.trim();
+                if let Some((k, v)) = pair.split_once('=') {
+                    let k = k.trim();
+                    let v = v.trim();
+                    if !k.is_empty() && !v.is_empty() {
+                        map.insert(k.to_string(), v.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn session_cookie_header(&self) -> Option<String> {
+        let map = self.cookies.read().ok()?;
+        if map.is_empty() {
+            return None;
+        }
+        Some(
+            map.iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    }
+
+    pub fn build_auth_headers(&self) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        if let Ok(val) = HeaderValue::from_str(&self.base_url) {
+            headers.insert(ORIGIN, val);
+        }
+        if let Some(key) = self.access_key() {
+            if let Ok(val) = HeaderValue::from_str(&format!("Bearer {key}")) {
+                headers.insert(AUTHORIZATION, val);
+            }
+        }
+        if let Some(cookie) = self.session_cookie_header() {
+            if let Ok(val) = HeaderValue::from_str(&cookie) {
+                headers.insert(COOKIE, val);
+            }
+        }
+        headers
+    }
+
+    fn absorb_set_cookies(&self, headers: &HeaderMap) {
+        if let Ok(mut jar) = self.cookies.write() {
+            for val in headers.get_all(SET_COOKIE) {
+                let Ok(s) = val.to_str() else { continue };
+                let pair = s.split(';').next().unwrap_or("").trim();
+                if let Some((name, value)) = pair.split_once('=') {
+                    let name = name.trim();
+                    let value = value.trim();
+                    if value.is_empty() || s.to_ascii_lowercase().contains("max-age=0") {
+                        jar.remove(name);
+                    } else {
+                        jar.insert(name.to_string(), value.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    async fn execute_raw(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<String, String> {
+        let url = format!("{}{path}", self.base_url);
+        let mut req = self.http.request(method.clone(), &url).headers(self.build_auth_headers());
+        if path.starts_with("/api/voice/") {
+            if let Ok(tok) = self.pikpam_token.read() {
+                if !tok.is_empty() {
+                    req = req.header("X-Pikpam-Token", tok.as_str());
+                }
+            }
+        }
+        if let Some(b) = body {
+            req = req.json(b);
+        } else if matches!(method, Method::POST | Method::PUT | Method::PATCH) {
+            req = req.json(&json!({}));
+        }
+
+        let res = req
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach server ({}): {e}", self.base_url))?;
+        self.absorb_set_cookies(res.headers());
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+
+        if !status.is_success() {
+            if let Ok(err) = serde_json::from_str::<ErrorPayload>(&text) {
+                if let Some(msg) = err.error.filter(|s| !s.trim().is_empty()) {
+                    return Err(msg);
+                }
+            }
+            if status.as_u16() == 401 && !path.starts_with("/api/auth/") {
+                return Err("Unauthorized. Please sign in again.".to_string());
+            }
+            return Err(format!("Server request failed ({status})."));
+        }
+        Ok(text)
+    }
+
+    async fn request<T: serde::de::DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<T, String> {
+        let raw = self.execute_raw(method, path, body).await?;
+        serde_json::from_str(&raw).map_err(|e| format!("Unexpected response on {path}: {e}"))
+    }
+
+    // --- Health & Auth ---
+
+    pub async fn health(&self) -> Result<HealthStatus, String> {
+        self.request(Method::GET, "/healthz", None).await
+    }
+
+    pub async fn auth_status(&self) -> Result<AuthStatus, String> {
+        self.request(Method::GET, "/api/auth/status", None).await
+    }
+
+    pub async fn connect_with_pikpam_token(
+        &self,
+        pikpam_token: &str,
+        registration_token: Option<&str>,
+    ) -> Result<(), String> {
+        self.set_pikpam_token(pikpam_token);
+        let auth = self.auth_status().await.ok();
+        if auth.as_ref().is_none_or(|a| !a.authenticated) {
+            let start: Value = self
+                .request(
+                    Method::POST,
+                    "/api/auth/pikrouter/start",
+                    Some(&json!({ "redirectPath": "/callback" })),
+                )
+                .await?;
+            let state = start
+                .get("state")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Could not start Pikpam sign-in on this server.".to_string())?;
+            let mut body = serde_json::Map::new();
+            body.insert("token".into(), json!(pikpam_token.trim()));
+            body.insert("state".into(), json!(state));
+            if let Some(rt) = registration_token.map(str::trim).filter(|s| !s.is_empty()) {
+                body.insert("registrationToken".into(), json!(rt));
+            }
+            let _: Value = self
+                .execute_raw(Method::POST, "/api/auth/pikrouter", Some(&Value::Object(body)))
+                .await
+                .map(|_| Value::Null)?;
+        }
+        Ok(())
+    }
+
+    pub async fn connect_with_password(&self, email: &str, password: &str) -> Result<(), String> {
+        let auth = self.auth_status().await?;
+        if auth.required && !auth.configured {
+            return Err("Create your workspace account on the server computer first.".to_string());
+        }
+        if auth.configured && !auth.authenticated {
+            if password.is_empty() {
+                return Err("Enter your workspace password.".to_string());
+            }
+            let mut body = serde_json::Map::new();
+            body.insert("password".into(), json!(password));
+            if !email.trim().is_empty() {
+                body.insert("email".into(), json!(email.trim()));
+            }
+            self.execute_raw(Method::POST, "/api/auth/login", Some(&Value::Object(body)))
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn connect_with_pikpam_credentials(
+        &self,
+        email: &str,
+        password: &str,
+    ) -> Result<(), String> {
+        let auth = self.auth_status().await.ok();
+        if auth.as_ref().is_none_or(|a| !a.authenticated) {
+            let body = json!({
+                "mode": "login",
+                "email": email.trim(),
+                "password": password,
+            });
+            self.execute_raw(Method::POST, "/api/auth/pikrouter", Some(&body))
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn logout(&self) {
+        let _ = self
+            .execute_raw(Method::POST, "/api/auth/logout", Some(&json!({})))
+            .await;
+        if let Ok(mut jar) = self.cookies.write() {
+            jar.clear();
+        }
+    }
+
+    // --- Cowork / Agents / Conversations ---
+
+    pub async fn list_agents_full(&self) -> Result<AgentsResponse, String> {
+        self.request(Method::GET, "/api/cowork/agents", None).await
+    }
+
+    pub async fn list_agents(&self) -> Result<Vec<Teammate>, String> {
+        Ok(self.list_agents_full().await?.agents)
+    }
+
+    pub async fn list_conversations(&self) -> Result<Vec<TeamConversation>, String> {
+        let res: ConversationsResponse = self
+            .request(Method::GET, "/api/cowork/conversations", None)
+            .await?;
+        Ok(res.conversations)
+    }
+
+    pub async fn create_conversation(
+        &self,
+        title: &str,
+        member_ids: Vec<String>,
+        kind: &str,
+    ) -> Result<TeamConversation, String> {
+        let body = json!({
+            "kind": kind,
+            "title": title,
+            "memberIds": member_ids,
+        });
+        let res: CreateConversationResponse = self
+            .request(Method::POST, "/api/cowork/conversations", Some(&body))
+            .await?;
+        Ok(res.conversation)
+    }
+
+    pub async fn create_agent(
+        &self,
+        name: &str,
+        tagline: &str,
+        system_prompt: &str,
+        shape: &str,
+        color: &str,
+    ) -> Result<Teammate, String> {
+        let body = json!({
+            "name": name.trim(),
+            "tagline": tagline.trim(),
+            "systemPrompt": system_prompt.trim(),
+            "avatar": {
+                "shape": shape,
+                "color": color,
+                "kind": "dot",
+            }
+        });
+        let res: SaveTeammateResponse = self
+            .request(Method::POST, "/api/cowork/agents", Some(&body))
+            .await?;
+        Ok(res.agent)
+    }
+
+    pub async fn update_agent(
+        &self,
+        agent_id: &str,
+        patch: &Value,
+    ) -> Result<Teammate, String> {
+        let encoded = urlencoding_component(agent_id);
+        let res: SaveTeammateResponse = self
+            .request(
+                Method::PATCH,
+                &format!("/api/cowork/agents/{encoded}"),
+                Some(patch),
+            )
+            .await?;
+        Ok(res.agent)
+    }
+
+    pub async fn team_chat(&self, conv_id: &str, thread_id: &str) -> Result<TeamView, String> {
+        let encoded = urlencoding_component(conv_id);
+        let thread_param = if thread_id.is_empty() || thread_id == "main" {
+            String::new()
+        } else {
+            format!("&thread={}", urlencoding_component(thread_id))
+        };
+        self.request(
+            Method::GET,
+            &format!("/api/cowork/conversations/{encoded}/messages?rosterRevision=0{thread_param}"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn send_team_message(
+        &self,
+        conv_id: &str,
+        msg_id: &str,
+        text: &str,
+        thread_id: &str,
+    ) -> Result<(), String> {
+        let encoded = urlencoding_component(conv_id);
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".into(), json!(msg_id));
+        obj.insert("text".into(), json!(text));
+        // IMPORTANT: Main conversation thread MUST omit threadId — server validates threadId against sub-threads.
+        if !thread_id.is_empty() && thread_id != "main" {
+            obj.insert("threadId".into(), json!(thread_id));
+        }
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/cowork/conversations/{encoded}/messages"),
+            Some(&Value::Object(obj)),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn stop_team_chat(&self, conv_id: &str) -> Result<(), String> {
+        let encoded = urlencoding_component(conv_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/cowork/conversations/{encoded}/stop"),
+            Some(&json!({})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn resolve_team_request(
+        &self,
+        request_id: &str,
+        action: &str,
+        response: Option<&str>,
+    ) -> Result<(), String> {
+        self.resolve_team_request_full(request_id, action, response, None, None, None, false, None, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn resolve_team_request_full(
+        &self,
+        request_id: &str,
+        action: &str,
+        response: Option<&str>,
+        connection_id: Option<&str>,
+        setup_json: Option<&str>,
+        reviewed_args: Option<Value>,
+        remember_for_chief: bool,
+        chief_pattern: Option<&str>,
+        chief_scope: Option<&str>,
+    ) -> Result<(), String> {
+        let encoded = urlencoding_component(request_id);
+        let mut obj = serde_json::Map::new();
+        obj.insert("action".into(), json!(action));
+        if let Some(r) = response {
+            obj.insert("response".into(), json!(r));
+        }
+        if let Some(cid) = connection_id.filter(|s| !s.trim().is_empty()) {
+            obj.insert("connectionId".into(), json!(cid));
+        }
+        if let Some(setup) = setup_json.filter(|s| !s.trim().is_empty()) {
+            obj.insert("setup".into(), json!(setup));
+        }
+        if let Some(args) = reviewed_args {
+            obj.insert("reviewedArgs".into(), args);
+        }
+        if remember_for_chief {
+            obj.insert("rememberForChief".into(), json!(true));
+            if let Some(pat) = chief_pattern.filter(|s| !s.trim().is_empty()) {
+                obj.insert("chiefPattern".into(), json!(pat.trim()));
+            }
+            if let Some(scope) = chief_scope.filter(|s| !s.trim().is_empty()) {
+                obj.insert("chiefScope".into(), json!(scope));
+            }
+        }
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/cowork/requests/{encoded}"),
+            Some(&Value::Object(obj)),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn save_credential_for_request(
+        &self,
+        request_id: &str,
+        setup_json: &str,
+        token: Option<&str>,
+        values: Option<&HashMap<String, String>>,
+    ) -> Result<String, String> {
+        let encoded = urlencoding_component(request_id);
+        let mut obj = serde_json::Map::new();
+        obj.insert("setup".into(), json!(setup_json));
+        if let Some(vals) = values.filter(|m| !m.is_empty()) {
+            obj.insert("values".into(), json!(vals));
+        } else if let Some(tok) = token {
+            obj.insert("token".into(), json!(tok));
+        }
+        let res: Value = self
+            .request(
+                Method::POST,
+                &format!("/api/cowork/requests/{encoded}/credential-save"),
+                Some(&Value::Object(obj)),
+            )
+            .await?;
+        Ok(res
+            .get("connection")
+            .and_then(|c| c.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    pub async fn save_custom_connection_quick(
+        &self,
+        label: &str,
+        provider: &str,
+        base_url: &str,
+        token: &str,
+        validation_path: &str,
+    ) -> Result<String, String> {
+        let val_path = if validation_path.trim().is_empty() {
+            "/"
+        } else {
+            validation_path.trim()
+        };
+        let body = json!({
+            "label": label.trim(),
+            "provider": if provider.trim().is_empty() { "custom" } else { provider.trim() },
+            "baseUrl": base_url.trim(),
+            "capabilities": ["connection.discover"],
+            "operations": [{
+                "id": "validate",
+                "label": "Test connection",
+                "capability": "connection.discover",
+                "method": "GET",
+                "path": val_path,
+                "risk": "read",
+            }],
+            "token": token.trim(),
+        });
+        let res: Value = self.request(Method::POST, "/api/connections", Some(&body)).await?;
+        Ok(res
+            .get("connection")
+            .and_then(|c| c.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    pub async fn probe_ssh_host_key(
+        &self,
+        request_id: &str,
+        base_url: &str,
+    ) -> Result<String, String> {
+        let encoded = urlencoding_component(request_id);
+        let res: Value = self
+            .request(
+                Method::POST,
+                &format!("/api/cowork/requests/{encoded}/ssh-host-key"),
+                Some(&json!({ "baseUrl": base_url.trim() })),
+            )
+            .await?;
+        res.get("fingerprint")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Could not read SSH server fingerprint.".to_string())
+    }
+
+    pub async fn save_ssh_credential_for_request(
+        &self,
+        request_id: &str,
+        label: &str,
+        base_url: &str,
+        password: &str,
+        host_fingerprint: &str,
+    ) -> Result<String, String> {
+        let encoded = urlencoding_component(request_id);
+        let res: Value = self
+            .request(
+                Method::POST,
+                &format!("/api/cowork/requests/{encoded}/ssh-save"),
+                Some(&json!({
+                    "label": label.trim(),
+                    "baseUrl": base_url.trim(),
+                    "password": password,
+                    "hostFingerprint": host_fingerprint,
+                })),
+            )
+            .await?;
+        Ok(res
+            .get("connection")
+            .and_then(|c| c.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    pub async fn submit_browser_auth_for_request(
+        &self,
+        request_id: &str,
+        setup_json: &str,
+        values: &HashMap<String, String>,
+        terms: &[String],
+    ) -> Result<(), String> {
+        let encoded = urlencoding_component(request_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/cowork/requests/{encoded}/browser-auth"),
+            Some(&json!({
+                "setup": setup_json,
+                "values": values,
+                "terms": terms,
+            })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn retry_team_message(
+        &self,
+        conv_id: &str,
+        msg_id: &str,
+        attempt: i64,
+    ) -> Result<(), String> {
+        let cid = urlencoding_component(conv_id);
+        let mid = urlencoding_component(msg_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/cowork/conversations/{cid}/messages/{mid}/retry"),
+            Some(&json!({ "attempt": attempt })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_team_message(&self, conv_id: &str, msg_id: &str) -> Result<(), String> {
+        let cid = urlencoding_component(conv_id);
+        let mid = urlencoding_component(msg_id);
+        self.execute_raw(
+            Method::DELETE,
+            &format!("/api/cowork/conversations/{cid}/messages/{mid}"),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn add_conversation_folder(&self, conv_id: &str, path: &str) -> Result<(), String> {
+        let cid = urlencoding_component(conv_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/cowork/conversations/{cid}/folders"),
+            Some(&json!({ "path": path.trim() })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn remove_conversation_folder(
+        &self,
+        conv_id: &str,
+        folder_id: &str,
+    ) -> Result<(), String> {
+        let cid = urlencoding_component(conv_id);
+        let fid = urlencoding_component(folder_id);
+        self.execute_raw(
+            Method::DELETE,
+            &format!("/api/cowork/conversations/{cid}/folders/{fid}"),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    // --- Models ---
+
+    pub async fn models_catalog(&self, refresh: bool) -> Result<ModelsCatalogResponse, String> {
+        let path = if refresh {
+            "/api/models?refresh=1"
+        } else {
+            "/api/models"
+        };
+        self.request(Method::GET, path, None).await
+    }
+
+    pub async fn save_model_selection(
+        &self,
+        provider: &str,
+        model: &str,
+    ) -> Result<ModelSelection, String> {
+        let body = json!({
+            "provider": provider,
+            "model": model,
+        });
+        self.request(Method::POST, "/api/model-selection", Some(&body))
+            .await
+    }
+
+    // --- Schedules / Workflows ---
+
+    pub async fn schedules(&self) -> Result<SchedulesResponse, String> {
+        self.request(Method::GET, "/api/schedules", None).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_schedule_full(
+        &self,
+        source: &str,
+        title: &str,
+        goal: &str,
+        recurrence: &str,
+        every: Option<&str>,
+        at_time: Option<&str>,
+        days_of_week: Option<&[i32]>,
+        run_at: Option<&str>,
+        agent_id: Option<&str>,
+        conversation_id: Option<&str>,
+        timezone: Option<&str>,
+    ) -> Result<SchedulesResponse, String> {
+        let mut obj = serde_json::Map::new();
+        obj.insert("source".into(), json!(source));
+        if !title.trim().is_empty() {
+            obj.insert("title".into(), json!(title.trim()));
+        }
+        obj.insert("goal".into(), json!(goal.trim()));
+        obj.insert("recurrence".into(), json!(recurrence));
+        if let Some(ev) = every.filter(|s| !s.trim().is_empty()) {
+            obj.insert("every".into(), json!(ev.trim()));
+        }
+        if let Some(t) = at_time.filter(|s| !s.trim().is_empty()) {
+            obj.insert("atTime".into(), json!(t.trim()));
+        }
+        if let Some(days) = days_of_week.filter(|d| !d.is_empty()) {
+            obj.insert("daysOfWeek".into(), json!(days));
+        }
+        if let Some(ra) = run_at.filter(|s| !s.trim().is_empty()) {
+            obj.insert("runAt".into(), json!(ra.trim()));
+            obj.insert("dueAt".into(), json!(ra.trim()));
+        }
+        if let Some(aid) = agent_id.filter(|s| !s.trim().is_empty()) {
+            obj.insert("agentId".into(), json!(aid));
+        }
+        if let Some(cid) = conversation_id.filter(|s| !s.trim().is_empty()) {
+            obj.insert("conversationId".into(), json!(cid));
+        }
+        if let Some(tz) = timezone.filter(|s| !s.trim().is_empty()) {
+            obj.insert("timezone".into(), json!(tz));
+        }
+        self.request(Method::POST, "/api/schedules", Some(&Value::Object(obj)))
+            .await
+    }
+
+    pub async fn create_schedule(
+        &self,
+        source: &str,
+        title: &str,
+        goal: &str,
+        recurrence: &str,
+        at_time: Option<&str>,
+        agent_id: Option<&str>,
+    ) -> Result<SchedulesResponse, String> {
+        self.create_schedule_full(source, title, goal, recurrence, None, at_time, None, None, agent_id, None, None)
+            .await
+    }
+
+    pub async fn update_schedule(
+        &self,
+        source: &str,
+        source_id: &str,
+        enabled: Option<bool>,
+        goal: Option<&str>,
+        at_time: Option<&str>,
+    ) -> Result<SchedulesResponse, String> {
+        let s = urlencoding_component(source);
+        let sid = urlencoding_component(source_id);
+        let mut obj = serde_json::Map::new();
+        if let Some(en) = enabled {
+            obj.insert("enabled".into(), json!(en));
+        }
+        if let Some(g) = goal.filter(|v| !v.trim().is_empty()) {
+            obj.insert("goal".into(), json!(g.trim()));
+        }
+        if let Some(t) = at_time.filter(|v| !v.trim().is_empty()) {
+            obj.insert("atTime".into(), json!(t.trim()));
+        }
+        self.request(
+            Method::PATCH,
+            &format!("/api/schedules/{s}/{sid}"),
+            Some(&Value::Object(obj)),
+        )
+        .await
+    }
+
+    pub async fn run_schedule_now(
+        &self,
+        source: &str,
+        source_id: &str,
+    ) -> Result<SchedulesResponse, String> {
+        let s = urlencoding_component(source);
+        let sid = urlencoding_component(source_id);
+        self.request(Method::POST, &format!("/api/schedules/{s}/{sid}/run"), None)
+            .await
+    }
+
+    pub async fn delete_schedule(
+        &self,
+        source: &str,
+        source_id: &str,
+    ) -> Result<SchedulesResponse, String> {
+        let s = urlencoding_component(source);
+        let sid = urlencoding_component(source_id);
+        self.request(Method::DELETE, &format!("/api/schedules/{s}/{sid}"), None)
+            .await
+    }
+
+    // --- Shared Inbox ---
+
+    pub async fn inbox_state(&self) -> Result<InboxStateResponse, String> {
+        self.request(Method::GET, "/api/inbox/state", None).await
+    }
+
+    pub async fn inbox_messages(&self, room_id: &str) -> Result<InboxMessagesResponse, String> {
+        let rid = urlencoding_component(room_id);
+        self.request(
+            Method::GET,
+            &format!("/api/inbox/rooms/{rid}/messages"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn send_inbox_message(&self, room_id: &str, text: &str) -> Result<(), String> {
+        let rid = urlencoding_component(room_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/inbox/rooms/{rid}/messages"),
+            Some(&json!({ "text": text })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    // --- Projects, Files, Skills, Apps, Usage, Runs ---
+
+    pub async fn list_projects(&self) -> Result<Vec<Project>, String> {
+        let res: ProjectsResponse = self.request(Method::GET, "/api/projects", None).await?;
+        Ok(res.projects)
+    }
+
+    pub async fn list_files(&self, root: &str, path: &str) -> Result<FileListing, String> {
+        let r = urlencoding_component(root);
+        let p = urlencoding_component(path);
+        self.request(
+            Method::GET,
+            &format!("/api/mobile/files?root={r}&path={p}"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn list_skills(&self) -> Result<Vec<SkillItem>, String> {
+        let res: SkillsResponse = self.request(Method::GET, "/api/skills", None).await?;
+        Ok(res.skills)
+    }
+
+    pub async fn connected_apps(
+        &self,
+        agent_id: &str,
+        search: &str,
+    ) -> Result<ConnectedAppsResponse, String> {
+        self.connected_apps_page(agent_id, search, None).await
+    }
+
+    pub async fn connected_apps_page(
+        &self,
+        agent_id: &str,
+        search: &str,
+        cursor: Option<&str>,
+    ) -> Result<ConnectedAppsResponse, String> {
+        let mut params = Vec::new();
+        if !agent_id.is_empty() {
+            params.push(format!("agentId={}", urlencoding_component(agent_id)));
+        }
+        if !search.is_empty() {
+            params.push(format!("search={}", urlencoding_component(search)));
+        }
+        if let Some(c) = cursor.filter(|s| !s.trim().is_empty()) {
+            params.push(format!("cursor={}", urlencoding_component(c)));
+        }
+        let qs = if params.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", params.join("&"))
+        };
+        self.request(Method::GET, &format!("/api/connected-apps{qs}"), None)
+            .await
+    }
+
+    pub async fn get_usage(&self, refresh: bool) -> Result<UsageSummaryResponse, String> {
+        let path = if refresh { "/api/usage?refresh=true" } else { "/api/usage" };
+        self.request(Method::GET, path, None).await
+    }
+
+    // --- Connected Mailboxes (IMAP/SMTP) ---
+
+    pub async fn mail_accounts(&self) -> Result<MailAccountsResponse, String> {
+        self.request(Method::GET, "/api/connected-apps/mail/accounts", None)
+            .await
+    }
+
+    pub async fn mail_folders(&self, account_id: &str) -> Result<MailFoldersResponse, String> {
+        let aid = urlencoding_component(account_id);
+        self.request(
+            Method::GET,
+            &format!("/api/connected-apps/mail/folders?accountId={aid}"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn mail_messages(
+        &self,
+        account_id: &str,
+        folder: &str,
+        limit: usize,
+        unread_only: bool,
+        query: &str,
+    ) -> Result<MailMessagesResponse, String> {
+        let aid = urlencoding_component(account_id);
+        let fld = urlencoding_component(folder);
+        let mut qs = format!("accountId={aid}&folder={fld}&limit={limit}");
+        if unread_only {
+            qs.push_str("&unreadOnly=true");
+        }
+        if !query.trim().is_empty() {
+            qs.push_str(&format!("&query={}", urlencoding_component(query.trim())));
+        }
+        self.request(Method::GET, &format!("/api/connected-apps/mail/messages?{qs}"), None)
+            .await
+    }
+
+    pub async fn mail_read(
+        &self,
+        account_id: &str,
+        folder: &str,
+        uid: u64,
+    ) -> Result<MailMessageDetail, String> {
+        let aid = urlencoding_component(account_id);
+        let fld = urlencoding_component(folder);
+        self.request(
+            Method::GET,
+            &format!("/api/connected-apps/mail/message?accountId={aid}&folder={fld}&uid={uid}"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn mail_mark(
+        &self,
+        account_id: &str,
+        folder: &str,
+        uid: u64,
+        read: bool,
+    ) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/connected-apps/mail/mark",
+            Some(&json!({
+                "accountId": account_id,
+                "folder": folder,
+                "uid": uid,
+                "read": read,
+            })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn mail_send(
+        &self,
+        account_id: &str,
+        to: &str,
+        cc: Option<&str>,
+        subject: &str,
+        text: &str,
+        in_reply_to: Option<&str>,
+        references: Option<&str>,
+    ) -> Result<MailSendResult, String> {
+        let mut obj = serde_json::Map::new();
+        obj.insert("accountId".into(), json!(account_id));
+        obj.insert("to".into(), json!(to.trim()));
+        if let Some(c) = cc.filter(|s| !s.trim().is_empty()) {
+            obj.insert("cc".into(), json!(c.trim()));
+        }
+        obj.insert("subject".into(), json!(subject));
+        obj.insert("text".into(), json!(text));
+        if let Some(ir) = in_reply_to.filter(|s| !s.trim().is_empty()) {
+            obj.insert("inReplyTo".into(), json!(ir));
+        }
+        if let Some(rf) = references.filter(|s| !s.trim().is_empty()) {
+            obj.insert("references".into(), json!(rf));
+        }
+        self.request(Method::POST, "/api/connected-apps/mail/send", Some(&Value::Object(obj)))
+            .await
+    }
+
+    // --- Coding Agent Server Browser ---
+
+    pub async fn server_browser_screenshot(&self) -> Result<ServerBrowserFrameResponse, String> {
+        self.request(Method::GET, "/api/server-browser", None).await
+    }
+
+    pub async fn server_browser_action(
+        &self,
+        payload: Value,
+    ) -> Result<ServerBrowserActionResponse, String> {
+        self.request(Method::POST, "/api/server-browser", Some(&payload))
+            .await
+    }
+
+    pub async fn list_runs(&self) -> Result<Vec<Run>, String> {
+        self.request(Method::GET, "/api/runs", None).await
+    }
+
+    pub async fn fetch_avatar_bytes(&self, image_url: &str) -> Result<Vec<u8>, String> {
+        if !image_url.starts_with("/api/") {
+            return Err("Only server-relative avatar paths are allowed.".to_string());
+        }
+        let url = format!("{}{image_url}", self.base_url);
+        let res = self
+            .http
+            .get(&url)
+            .headers(self.build_auth_headers())
+            .send()
+            .await
+            .map_err(|e| format!("Failed to fetch avatar: {e}"))?;
+        if !res.status().is_success() {
+            return Err(format!("Avatar request failed ({})", res.status()));
+        }
+        res.bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| format!("Failed to read avatar bytes: {e}"))
+    }
+
+    // --- Full Agent CRUD, Avatar, Prompt Refine & Memory ---
+
+    pub async fn save_teammate_full(&self, payload: &Value) -> Result<Teammate, String> {
+        let res: SaveTeammateResponse = self
+            .request(Method::POST, "/api/cowork/agents", Some(payload))
+            .await?;
+        Ok(res.agent)
+    }
+
+    pub async fn delete_teammate(&self, agent_id: &str) -> Result<(), String> {
+        let encoded = urlencoding_component(agent_id);
+        self.execute_raw(
+            Method::DELETE,
+            &format!("/api/cowork/agents/{encoded}"),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn upload_agent_avatar(
+        &self,
+        agent_id: &str,
+        data_url: &str,
+    ) -> Result<UploadAvatarResponse, String> {
+        let encoded = urlencoding_component(agent_id);
+        self.request(
+            Method::POST,
+            &format!("/api/cowork/agents/{encoded}/avatar"),
+            Some(&json!({ "dataUrl": data_url })),
+        )
+        .await
+    }
+
+    pub async fn delete_agent_avatar(&self, agent_id: &str) -> Result<UploadAvatarResponse, String> {
+        let encoded = urlencoding_component(agent_id);
+        self.request(
+            Method::DELETE,
+            &format!("/api/cowork/agents/{encoded}/avatar"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn refine_prompt(&self, text: &str, kind: &str) -> Result<String, String> {
+        let res: RefinePromptResponse = self
+            .request(
+                Method::POST,
+                "/api/cowork/refine",
+                Some(&json!({ "text": text, "kind": kind })),
+            )
+            .await?;
+        Ok(res.text)
+    }
+
+    pub async fn list_agent_memory(&self, agent_id: &str, query: &str) -> Result<AgentMemoryListResponse, String> {
+        let encoded = urlencoding_component(agent_id);
+        let q = urlencoding_component(query);
+        self.request(
+            Method::GET,
+            &format!("/api/cowork/agents/{encoded}/memory?q={q}"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn add_agent_memory(
+        &self,
+        agent_id: &str,
+        claim: &str,
+        kind: &str,
+    ) -> Result<(), String> {
+        let encoded = urlencoding_component(agent_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/cowork/agents/{encoded}/memory"),
+            Some(&json!({ "claim": claim.trim(), "type": kind })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_agent_memory(&self, agent_id: &str, memory_id: &str) -> Result<(), String> {
+        let aid = urlencoding_component(agent_id);
+        let mid = urlencoding_component(memory_id);
+        self.execute_raw(
+            Method::DELETE,
+            &format!("/api/cowork/agents/{aid}/memory/{mid}"),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    // --- Spaces, Threads & Attachments ---
+
+    pub async fn list_spaces(&self) -> Result<SpacesResponse, String> {
+        self.request(Method::GET, "/api/spaces", None).await
+    }
+
+    pub async fn create_space(&self, name: &str) -> Result<SpacesResponse, String> {
+        self.request(
+            Method::POST,
+            "/api/spaces",
+            Some(&json!({ "name": name.trim() })),
+        )
+        .await
+    }
+
+    pub async fn activate_space(&self, space_id: &str) -> Result<SpacesResponse, String> {
+        let sid = urlencoding_component(space_id);
+        self.request(
+            Method::POST,
+            &format!("/api/spaces/{sid}/activate"),
+            Some(&json!({})),
+        )
+        .await
+    }
+
+    pub async fn create_thread(&self, conv_id: &str, title: &str) -> Result<TeamThread, String> {
+        let cid = urlencoding_component(conv_id);
+        let res: CreateThreadResponse = self
+            .request(
+                Method::POST,
+                &format!("/api/cowork/conversations/{cid}/threads"),
+                Some(&json!({ "title": title.trim() })),
+            )
+            .await?;
+        Ok(res.thread)
+    }
+
+    pub async fn send_team_message_with_files(
+        &self,
+        conv_id: &str,
+        msg_id: &str,
+        text: &str,
+        thread_id: &str,
+        files: Vec<(String, String, String)>, // (name, mime, data_url)
+    ) -> Result<(), String> {
+        let encoded = urlencoding_component(conv_id);
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".into(), json!(msg_id));
+        obj.insert("text".into(), json!(text));
+        if !thread_id.is_empty() && thread_id != "main" {
+            obj.insert("threadId".into(), json!(thread_id));
+        }
+        if !files.is_empty() {
+            let arr: Vec<Value> = files
+                .into_iter()
+                .map(|(name, mime, data_url)| {
+                    json!({
+                        "name": name,
+                        "type": mime,
+                        "dataUrl": data_url,
+                    })
+                })
+                .collect();
+            obj.insert("files".into(), Value::Array(arr));
+        }
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/cowork/conversations/{encoded}/messages"),
+            Some(&Value::Object(obj)),
+        )
+        .await?;
+        Ok(())
+    }
+
+    // --- Projects, Writable Files & Git ---
+
+    pub async fn add_project(&self, path: &str) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/projects",
+            Some(&json!({ "path": path.trim() })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn save_file(
+        &self,
+        root: &str,
+        path: &str,
+        revision: Option<&str>,
+        content: &str,
+    ) -> Result<(), String> {
+        let mut obj = serde_json::Map::new();
+        obj.insert("root".into(), json!(root));
+        obj.insert("path".into(), json!(path));
+        obj.insert("content".into(), json!(content));
+        obj.insert("approved".into(), json!(true));
+        if let Some(rev) = revision.filter(|s| !s.is_empty()) {
+            obj.insert("revision".into(), json!(rev));
+        }
+        self.execute_raw(Method::PUT, "/api/mobile/files", Some(&Value::Object(obj)))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn git_status(&self, project_path: &str) -> Result<GitStatus, String> {
+        let p = urlencoding_component(project_path);
+        self.request(Method::GET, &format!("/api/git?path={p}"), None)
+            .await
+    }
+
+    pub async fn git_diff(&self, project_path: &str, file: Option<&str>) -> Result<String, String> {
+        let mut url = format!("/api/git/diff?path={}", urlencoding_component(project_path));
+        if let Some(f) = file.filter(|s| !s.is_empty()) {
+            url.push_str(&format!("&file={}", urlencoding_component(f)));
+        }
+        let res: GitDiffResponse = self.request(Method::GET, &url, None).await?;
+        Ok(res.diff)
+    }
+
+    pub async fn git_commit(&self, project_path: &str, message: &str) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/git/commit",
+            Some(&json!({ "path": project_path, "message": message.trim() })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn git_push(&self, project_path: &str) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/git/push",
+            Some(&json!({ "path": project_path })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    // --- Coding Agent Runs & Gates ---
+
+    pub async fn run_events(&self, run_id: &str, after: i64, frames_after: i64) -> Result<EventPage, String> {
+        let rid = urlencoding_component(run_id);
+        self.request(
+            Method::GET,
+            &format!("/api/mobile/runs/{rid}/events?after={after}&framesAfter={frames_after}"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn start_run(
+        &self,
+        goal: &str,
+        project_path: &str,
+        mode: &str,
+        provider: Option<&str>,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<String, String> {
+        let mut obj = serde_json::Map::new();
+        obj.insert("goal".into(), json!(goal.trim()));
+        obj.insert("projectPath".into(), json!(project_path));
+        obj.insert("mode".into(), json!(mode));
+        obj.insert("autoApprove".into(), json!(false));
+        obj.insert("review".into(), json!(false));
+        if let Some(p) = provider.filter(|s| !s.is_empty()) {
+            obj.insert("provider".into(), json!(p));
+        }
+        if let Some(m) = model.filter(|s| !s.is_empty()) {
+            obj.insert("model".into(), json!(m));
+        }
+        if let Some(e) = effort.filter(|s| !s.is_empty()) {
+            obj.insert("effort".into(), json!(e));
+        }
+        let res: StartRunResponse = self
+            .request(Method::POST, "/api/runs", Some(&Value::Object(obj)))
+            .await?;
+        Ok(res.run_id)
+    }
+
+    pub async fn send_run_message(
+        &self,
+        run_id: &str,
+        text: &str,
+        mode: Option<&str>,
+        provider: Option<&str>,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), String> {
+        let rid = urlencoding_component(run_id);
+        let mut obj = serde_json::Map::new();
+        obj.insert("text".into(), json!(text.trim()));
+        obj.insert("review".into(), json!(false));
+        if let Some(m) = mode.filter(|s| !s.is_empty()) {
+            obj.insert("mode".into(), json!(m));
+        }
+        if let Some(p) = provider.filter(|s| !s.is_empty()) {
+            obj.insert("provider".into(), json!(p));
+        }
+        if let Some(m) = model.filter(|s| !s.is_empty()) {
+            obj.insert("model".into(), json!(m));
+        }
+        if let Some(e) = effort.filter(|s| !s.is_empty()) {
+            obj.insert("effort".into(), json!(e));
+        }
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/runs/{rid}/message"),
+            Some(&Value::Object(obj)),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn stop_run(&self, run_id: &str) -> Result<(), String> {
+        let rid = urlencoding_component(run_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/runs/{rid}/stop"),
+            Some(&json!({})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_run(&self, run_id: &str) -> Result<(), String> {
+        let rid = urlencoding_component(run_id);
+        self.execute_raw(Method::DELETE, &format!("/api/runs/{rid}"), None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn resolve_approval(&self, approval_id: &str, approved: bool) -> Result<(), String> {
+        let aid = urlencoding_component(approval_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/approvals/{aid}"),
+            Some(&json!({ "approved": approved })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn resolve_plan_review(
+        &self,
+        review_id: &str,
+        approved: bool,
+        note: Option<&str>,
+    ) -> Result<(), String> {
+        let rid = urlencoding_component(review_id);
+        let mut obj = serde_json::Map::new();
+        obj.insert("approved".into(), json!(approved));
+        if let Some(n) = note.filter(|s| !s.trim().is_empty()) {
+            obj.insert("note".into(), json!(n.trim()));
+        }
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/plan-review/{rid}"),
+            Some(&Value::Object(obj)),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn submit_answer(
+        &self,
+        answer_id: &str,
+        answers: Vec<String>,
+    ) -> Result<(), String> {
+        let aid = urlencoding_component(answer_id);
+        let joined = answers
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/answers/{aid}"),
+            Some(&json!({ "answer": joined, "answers": answers })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn run_checkpoints(&self, run_id: &str) -> Result<Vec<RunCheckpoint>, String> {
+        let rid = urlencoding_component(run_id);
+        let res: CheckpointsResponse = self
+            .request(Method::GET, &format!("/api/runs/{rid}/checkpoints"), None)
+            .await?;
+        Ok(res.checkpoints)
+    }
+
+    pub async fn restore_checkpoint(&self, run_id: &str, checkpoint_id: &str) -> Result<(), String> {
+        let rid = urlencoding_component(run_id);
+        let cid = urlencoding_component(checkpoint_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/runs/{rid}/checkpoints/{cid}/restore"),
+            Some(&json!({})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    // --- Shared Inbox Workspace ---
+
+    pub async fn create_inbox_room(
+        &self,
+        title: &str,
+        kind: &str,
+        agent_ids: Vec<String>,
+    ) -> Result<InboxRoom, String> {
+        let res: InboxCreateRoomResponse = self
+            .request(
+                Method::POST,
+                "/api/inbox/rooms",
+                Some(&json!({
+                    "title": title.trim(),
+                    "kind": kind,
+                    "activeAgentIds": agent_ids,
+                    "agentTriggerMode": if kind == "group" { "mention" } else { "auto" },
+                })),
+            )
+            .await?;
+        Ok(res.room)
+    }
+
+    pub async fn inbox_workspace(&self, room_id: &str) -> Result<InboxWorkspaceResponse, String> {
+        let rid = urlencoding_component(room_id);
+        self.request(
+            Method::GET,
+            &format!("/api/inbox/rooms/{rid}/workspace"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn summarize_inbox_room(&self, room_id: &str) -> Result<(), String> {
+        let rid = urlencoding_component(room_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/inbox/rooms/{rid}/summarize"),
+            Some(&json!({})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    // --- Settings Console APIs ---
+
+    pub async fn coding_permissions(&self) -> Result<CodingPermissions, String> {
+        self.request(Method::GET, "/api/coding-permissions", None)
+            .await
+    }
+
+    pub async fn save_coding_permissions(&self, access: &str) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/coding-permissions",
+            Some(&json!({ "access": access })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn chief_settings(&self) -> Result<ChiefSettingsResponse, String> {
+        self.request(Method::GET, "/api/chief/settings", None).await
+    }
+
+    pub async fn save_chief_settings(
+        &self,
+        preset: &str,
+        advisor_enabled: bool,
+    ) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/chief/settings",
+            Some(&json!({ "preset": preset, "advisorEnabled": advisor_enabled })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn add_chief_answer_rule(&self, pattern: &str, answer: &str) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/chief/rules/answers",
+            Some(&json!({ "pattern": pattern.trim(), "answer": answer.trim() })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_chief_answer_rule(&self, rule_id: &str) -> Result<(), String> {
+        let rid = urlencoding_component(rule_id);
+        self.execute_raw(
+            Method::DELETE,
+            &format!("/api/chief/rules/answers/{rid}"),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn add_chief_command_rule(&self, prefix: &str) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/chief/rules/commands",
+            Some(&json!({ "prefix": prefix.trim() })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_chief_command_rule(&self, rule_id: &str) -> Result<(), String> {
+        let rid = urlencoding_component(rule_id);
+        self.execute_raw(
+            Method::DELETE,
+            &format!("/api/chief/rules/commands/{rid}"),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn chief_decisions(&self, limit: usize) -> Result<ChiefDecisionsResponse, String> {
+        self.request(
+            Method::GET,
+            &format!("/api/chief/decisions?limit={limit}"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn revoke_chief_decision(&self, decision_id: &str) -> Result<(), String> {
+        let did = urlencoding_component(decision_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/chief/decisions/{did}/revoke"),
+            Some(&json!({})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn vault_list(&self) -> Result<PersonalVaultListResponse, String> {
+        self.request(Method::GET, "/api/vault/items", None).await
+    }
+
+    pub async fn save_vault_item(&self, payload: &Value) -> Result<(), String> {
+        self.execute_raw(Method::POST, "/api/vault/items", Some(payload))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn vault_reveal(&self, id: &str) -> Result<PersonalVaultItemFull, String> {
+        let eid = urlencoding_component(id);
+        let res: PersonalVaultRevealResponse = self
+            .request(Method::GET, &format!("/api/vault/items/{eid}?reveal=1"), None)
+            .await?;
+        Ok(res.item)
+    }
+
+    pub async fn update_vault_item(&self, id: &str, payload: &Value) -> Result<(), String> {
+        let eid = urlencoding_component(id);
+        self.execute_raw(Method::PUT, &format!("/api/vault/items/{eid}"), Some(payload))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_vault_item(&self, id: &str) -> Result<(), String> {
+        let eid = urlencoding_component(id);
+        self.execute_raw(Method::DELETE, &format!("/api/vault/items/{eid}"), None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn save_vault_policy(&self, policy: &Value) -> Result<(), String> {
+        self.execute_raw(Method::POST, "/api/vault/policy", Some(policy))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_custom_connections(&self) -> Result<CustomConnectionsResponse, String> {
+        self.request(Method::GET, "/api/connections", None).await
+    }
+
+    pub async fn save_custom_connection(
+        &self,
+        payload: &Value,
+    ) -> Result<CustomConnectionProfile, String> {
+        let res: Value = self
+            .request(Method::POST, "/api/connections", Some(payload))
+            .await?;
+        let conn = res
+            .get("connection")
+            .cloned()
+            .ok_or_else(|| "Server did not return the saved connection.".to_string())?;
+        serde_json::from_value(conn)
+            .map_err(|e| format!("Unexpected saved connection response: {e}"))
+    }
+
+    pub async fn test_custom_connection(&self, id: &str) -> Result<String, String> {
+        let eid = urlencoding_component(id);
+        let res: Value = self
+            .request(
+                Method::POST,
+                &format!("/api/connections/{eid}/test"),
+                Some(&json!({})),
+            )
+            .await?;
+        Ok(res
+            .get("message")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| res.get("status").and_then(|v| v.as_str()))
+            .unwrap_or("Connection validated")
+            .to_string())
+    }
+
+    pub async fn delete_custom_connection(&self, id: &str) -> Result<(), String> {
+        let eid = urlencoding_component(id);
+        self.execute_raw(Method::DELETE, &format!("/api/connections/{eid}"), None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn connect_app_with_credentials(
+        &self,
+        service: &str,
+        agent_id: &str,
+        auth_config_id: &str,
+        auth_scheme: &str,
+        fields: &HashMap<String, String>,
+        alias: Option<&str>,
+    ) -> Result<ConnectAppResponse, String> {
+        let mut obj = serde_json::Map::new();
+        obj.insert("agentId".into(), json!(agent_id));
+        obj.insert("service".into(), json!(service));
+        obj.insert("authConfigId".into(), json!(auth_config_id));
+        obj.insert("authScheme".into(), json!(auth_scheme));
+        obj.insert("fields".into(), json!(fields));
+        if let Some(a) = alias.map(str::trim).filter(|s| !s.is_empty()) {
+            obj.insert("alias".into(), json!(a));
+        }
+        self.request(
+            Method::POST,
+            "/api/connected-apps/connect",
+            Some(&Value::Object(obj)),
+        )
+        .await
+    }
+
+    pub async fn revoke_app_permission(&self, permission_id: &str) -> Result<(), String> {
+        let pid = urlencoding_component(permission_id);
+        self.execute_raw(
+            Method::DELETE,
+            &format!("/api/connected-apps/permissions/{pid}"),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn connect_app(
+        &self,
+        service: &str,
+        agent_id: &str,
+        request_id: Option<&str>,
+    ) -> Result<ConnectAppResponse, String> {
+        let mut obj = serde_json::Map::new();
+        obj.insert("agentId".into(), json!(agent_id));
+        obj.insert("service".into(), json!(service));
+        if let Some(rid) = request_id.filter(|s| !s.trim().is_empty()) {
+            obj.insert("requestId".into(), json!(rid));
+        }
+        self.request(
+            Method::POST,
+            "/api/connected-apps/connect",
+            Some(&Value::Object(obj)),
+        )
+        .await
+    }
+
+    pub async fn assign_app_account(&self, agent_id: &str, account_id: &str) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/connected-apps/assign",
+            Some(&json!({ "agentId": agent_id, "accountId": account_id })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn disconnect_app(&self, agent_id: &str, account_id: &str) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/connected-apps/disconnect",
+            Some(&json!({ "agentId": agent_id, "accountId": account_id })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn configure_composio(&self, api_key: &str) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/connected-apps/configure",
+            Some(&json!({ "apiKey": api_key.trim() })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn list_mcp_servers(&self) -> Result<McpResponse, String> {
+        self.request(Method::GET, "/api/mcp", None).await
+    }
+
+    pub async fn add_mcp_server(&self, name: &str, command: &str, args: Vec<String>) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/mcp",
+            Some(&json!({ "name": name.trim(), "command": command.trim(), "args": args })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_mcp_server(&self, name: &str) -> Result<(), String> {
+        let n = urlencoding_component(name);
+        self.execute_raw(Method::DELETE, &format!("/api/mcp/{n}"), None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn get_team_profile(&self) -> Result<TeamProfileData, String> {
+        let res: TeamProfileResponse = self.request(Method::GET, "/api/cowork/profile", None).await?;
+        Ok(res.profile)
+    }
+
+    pub async fn save_team_profile(&self, profile: &TeamProfileData) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/cowork/profile",
+            Some(&json!({
+                "name": profile.name.trim(),
+                "about": profile.about.trim(),
+                "preferences": profile.preferences.trim(),
+            })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn list_pending_skills(&self) -> Result<PendingSkillsResponse, String> {
+        self.request(Method::GET, "/api/cowork/skills/pending", None)
+            .await
+    }
+
+    pub async fn resolve_pending_skill(&self, id: &str, approve: bool) -> Result<(), String> {
+        let eid = urlencoding_component(id);
+        let action = if approve { "approve" } else { "reject" };
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/cowork/skills/pending/{eid}/{action}"),
+            Some(&json!({})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_cowork_learning(&self) -> Result<CoworkLearningResponse, String> {
+        self.request(Method::GET, "/api/cowork/learning", None).await
+    }
+
+    pub async fn save_skill(&self, name: &str, description: &str, instructions: &str) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/skills",
+            Some(&json!({
+                "name": name.trim(),
+                "description": description.trim(),
+                "instructions": instructions.trim(),
+                "scope": "project",
+            })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_skill(&self, name: &str) -> Result<(), String> {
+        let n = urlencoding_component(name);
+        self.execute_raw(Method::DELETE, &format!("/api/skills/{n}"), None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn local_link_status(&self) -> Result<LocalLinkStatusResponse, String> {
+        self.request(Method::GET, "/api/local-link/status", None)
+            .await
+    }
+
+    pub async fn local_link_pair_code(&self) -> Result<LocalLinkPairCodeResponse, String> {
+        self.request(Method::POST, "/api/local-link/pair-code", Some(&json!({})))
+            .await
+    }
+
+    pub async fn host_desktop_settings(&self) -> Result<HostDesktopSettingsResponse, String> {
+        self.request(Method::GET, "/api/host-desktop/settings", None)
+            .await
+    }
+
+    pub async fn save_host_desktop_settings(
+        &self,
+        enabled: bool,
+        auto_open_live_bar: bool,
+        mouse_yield: bool,
+    ) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/host-desktop/settings",
+            Some(&json!({
+                "enabled": enabled,
+                "autoOpenLiveBar": auto_open_live_bar,
+                "mouseYield": mouse_yield,
+            })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    // --- Agent Computer / Live Screen ---
+
+    #[allow(dead_code)]
+    pub async fn get_agent_computer(&self, agent_id: &str) -> Result<crate::models::AgentComputerStatus, String> {
+        let aid = urlencoding_component(agent_id);
+        let resp: crate::models::ComputerActionResponse = self
+            .request(Method::GET, &format!("/api/cowork/agents/{aid}/computer"), None)
+            .await?;
+        resp.computer.ok_or_else(|| resp.error.unwrap_or_else(|| "No computer status returned".into()))
+    }
+
+    pub async fn agent_computer_action(
+        &self,
+        agent_id: &str,
+        body: Value,
+    ) -> Result<crate::models::ComputerActionResponse, String> {
+        let aid = urlencoding_component(agent_id);
+        self.request(Method::POST, &format!("/api/cowork/agents/{aid}/computer"), Some(&body))
+            .await
+    }
+
+    pub async fn agent_computer_screenshot(
+        &self,
+        agent_id: &str,
+    ) -> Result<crate::models::ComputerScreenshotResponse, String> {
+        let aid = urlencoding_component(agent_id);
+        self.request(
+            Method::POST,
+            &format!("/api/cowork/agents/{aid}/computer"),
+            Some(&json!({ "action": "desktop", "format": "jpeg" })),
+        )
+        .await
+    }
+
+    pub async fn fetch_url_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+        const MAX_BYTES: usize = 12 * 1024 * 1024;
+        let resp = if url.starts_with("/api/") {
+            let full_url = format!("{}{url}", self.base_url);
+            self.http
+                .get(&full_url)
+                .headers(self.build_auth_headers())
+                .send()
+                .await
+                .map_err(|e| format!("Failed to fetch asset: {e}"))?
+        } else if url.starts_with("https://") {
+            self.asset_http
+                .get(url)
+                .header(
+                    reqwest::header::ACCEPT,
+                    "image/svg+xml,image/png,image/webp,image/jpeg,image/x-icon,image/*;q=0.8",
+                )
+                .send()
+                .await
+                .map_err(|e| format!("Failed to fetch image: {e}"))?
+        } else if url.starts_with("http://") {
+            self.http
+                .get(url)
+                .send()
+                .await
+                .map_err(|e| format!("Failed to fetch image: {e}"))?
+        } else {
+            return Err("Unsupported image URL scheme.".to_string());
+        };
+        if !resp.status().is_success() {
+            return Err(format!("Image request failed ({})", resp.status()));
+        }
+        if let Some(len) = resp.content_length() {
+            if len as usize > MAX_BYTES {
+                return Err("Image is too large to preview inline.".to_string());
+            }
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("Failed to read image bytes: {e}"))?;
+        if bytes.len() > MAX_BYTES {
+            return Err("Image is too large to preview inline.".to_string());
+        }
+        Ok(bytes.to_vec())
+    }
+}

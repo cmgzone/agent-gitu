@@ -1,0 +1,242 @@
+pub mod gitu;
+pub mod pikpam;
+pub mod sse;
+
+use crate::models::{
+    AgentComputerStatus, AgentMemoryEntry, ChiefDecisionItem, ChiefSettingsResponse,
+    CodingPermissions, ConnectedAppsResponse, CoworkHubSnapshot, CoworkLearningResponse,
+    CoworkSpace, CustomConnectionProfile, EventPage, FileListing, GitStatus,
+    HostDesktopSettingsResponse, InboxMessage, InboxRoom, InboxStateResponse,
+    InboxWorkspaceResponse, LocalLinkPairCodeResponse, LocalLinkStatusResponse,
+    MailAccountsResponse, MailFoldersResponse, MailMessageDetail, MailMessagesResponse,
+    MailSendResult, McpResponse,
+    ModelsCatalogResponse, PendingSkillItem, PersonalVaultItemFull, PersonalVaultListResponse, PikpamAccountState,
+    PikpamCredits, PikpamUser, Project, Run, RunCheckpoint, SchedulesResponse,
+    ServerBrowserState, SkillItem,
+    SpacesResponse, TeamConversation, TeamProfileData, TeamStreamFrame, TeamThread, TeamView,
+    Teammate, UsageSummaryResponse,
+};
+
+#[allow(dead_code)]
+#[derive(Debug)]
+pub enum AppEvent {
+    // Pikpam auth & cloud
+    PikpamAuthResult(Result<(String, Option<PikpamUser>, Option<PikpamCredits>), String>),
+    PikpamAccountLoaded(Result<PikpamAccountState, String>),
+    PikpamFreeClaimResult(Result<String, String>),
+    PikpamOrderResult(Result<(Option<String>, Option<String>), String>),
+
+    // Server connection
+    ServerHealthResult {
+        url: String,
+        result: Result<bool, String>,
+    },
+    ServerConnected {
+        url: String,
+        mode: String,
+        vps_id: Option<String>,
+        cookie_header: Option<String>,
+        access_key: Option<String>,
+        pikpam_token: String,
+    },
+    ServerConnectError(String),
+
+    // Cowork hub & chat
+    HubSnapshot(CoworkHubSnapshot),
+    AgentsLoaded(Result<Vec<Teammate>, String>),
+    ConversationsLoaded(Result<Vec<TeamConversation>, String>),
+    ConversationCreated(Result<TeamConversation, String>),
+    AgentSaved(Result<Teammate, String>),
+    AgentDeleted(Result<String, String>),
+    AgentAvatarUploaded {
+        agent_id: String,
+        result: Result<Option<Teammate>, String>,
+    },
+    RefinePromptResult(Result<String, String>),
+    AgentMemoryLoaded {
+        agent_id: String,
+        result: Result<Vec<AgentMemoryEntry>, String>,
+    },
+    SpacesLoaded(Result<SpacesResponse, String>),
+    SpaceSwitched(Result<CoworkSpace, String>),
+    ThreadCreated {
+        conv_id: String,
+        result: Result<TeamThread, String>,
+    },
+    AvatarBytesLoaded {
+        url: String,
+        bytes: Vec<u8>,
+    },
+    PreviewImageLoaded {
+        url: String,
+        result: Result<Vec<u8>, String>,
+    },
+    CodingImageLoaded {
+        key: String,
+        result: Result<Vec<u8>, String>,
+    },
+    AppLogoLoaded {
+        url: String,
+        result: Result<Vec<u8>, String>,
+    },
+    TeamChatLoaded {
+        conv_id: String,
+        result: Result<TeamView, String>,
+    },
+    TeamFrame {
+        conv_id: String,
+        frame: TeamStreamFrame,
+    },
+    SendMessageResult {
+        conv_id: String,
+        result: Result<(), String>,
+    },
+    ResolveRequestResult {
+        request_id: String,
+        result: Result<(), String>,
+    },
+    AppConnectResult {
+        request_id: Option<String>,
+        url: Option<String>,
+        status: Option<String>,
+        error: Option<String>,
+    },
+    SshHostKeyProbed {
+        request_id: String,
+        result: Result<String, String>,
+    },
+    ComputersUpdated(Vec<AgentComputerStatus>),
+    ComputerFrameLoaded {
+        agent_id: String,
+        status: Option<AgentComputerStatus>,
+        image_bytes: Option<Vec<u8>>,
+        error: Option<String>,
+    },
+    ComputerActionResult {
+        agent_id: String,
+        status: Option<AgentComputerStatus>,
+        message: Option<String>,
+        error: Option<String>,
+    },
+
+    // Coding Agent & Git
+    RunStarted(Result<String, String>),
+    RunEventPage {
+        run_id: String,
+        page: EventPage,
+    },
+    RunActionResult {
+        message: String,
+        ok: bool,
+    },
+    RunCheckpointsLoaded {
+        run_id: String,
+        result: Result<Vec<RunCheckpoint>, String>,
+    },
+    GitStatusLoaded(Result<GitStatus, String>),
+    GitDiffLoaded(Result<String, String>),
+    GitActionResult {
+        message: String,
+        ok: bool,
+    },
+    ProjectAdded(Result<(), String>),
+    FileSaved(Result<String, String>),
+
+    // Models, Schedules, Inbox, Files, Skills, Apps, Usage, Runs
+    ModelsLoaded(Result<ModelsCatalogResponse, String>),
+    ModelSelectionSaved(Result<(String, String), String>),
+    SchedulesLoaded(Result<SchedulesResponse, String>),
+    ScheduleActionResult {
+        message: String,
+        ok: bool,
+    },
+    InboxStateLoaded(Result<InboxStateResponse, String>),
+    InboxMessagesLoaded {
+        room_id: String,
+        result: Result<Vec<InboxMessage>, String>,
+    },
+    InboxWorkspaceLoaded {
+        room_id: String,
+        result: Result<InboxWorkspaceResponse, String>,
+    },
+    InboxRoomCreated(Result<InboxRoom, String>),
+    InboxEvent {
+        room_id: Option<String>,
+    },
+    ProjectsLoaded(Result<Vec<Project>, String>),
+    FilesLoaded(Result<FileListing, String>),
+    SkillsLoaded(Result<Vec<SkillItem>, String>),
+    PendingSkillsLoaded(Result<Vec<PendingSkillItem>, String>),
+    LearningLoaded(Result<CoworkLearningResponse, String>),
+    ConnectedAppsLoaded(Result<ConnectedAppsResponse, String>),
+    ConnectedAppsPageLoaded {
+        append: bool,
+        result: Result<ConnectedAppsResponse, String>,
+    },
+    AppConnectUrl(Result<Option<String>, String>),
+    CustomConnectionsLoaded(Result<Vec<CustomConnectionProfile>, String>),
+    CustomConnectionSaved {
+        result: Result<CustomConnectionProfile, String>,
+        run_test: bool,
+    },
+    CustomConnectionTested {
+        id: String,
+        result: Result<String, String>,
+    },
+    CustomConnectionDeleted {
+        id: String,
+        result: Result<(), String>,
+    },
+    McpLoaded(Result<McpResponse, String>),
+    TeamProfileLoaded(Result<TeamProfileData, String>),
+    CodingPermissionsLoaded(Result<CodingPermissions, String>),
+    ChiefSettingsLoaded(Result<ChiefSettingsResponse, String>),
+    ChiefDecisionsLoaded(Result<Vec<ChiefDecisionItem>, String>),
+    VaultLoaded(Result<PersonalVaultListResponse, String>),
+    VaultItemRevealed {
+        id: String,
+        result: Result<PersonalVaultItemFull, String>,
+    },
+    VaultItemSaved {
+        result: Result<String, String>,
+    },
+    VaultItemDeleted {
+        result: Result<String, String>,
+    },
+    LocalLinkStatusLoaded(Result<LocalLinkStatusResponse, String>),
+    LocalLinkPairCode(Result<LocalLinkPairCodeResponse, String>),
+    HostDesktopSettingsLoaded(Result<HostDesktopSettingsResponse, String>),
+    UsageLoaded(Result<UsageSummaryResponse, String>),
+    RunsLoaded(Result<Vec<Run>, String>),
+
+    // Connected Mailboxes
+    MailAccountsLoaded(Result<MailAccountsResponse, String>),
+    MailFoldersLoaded(Result<MailFoldersResponse, String>),
+    MailMessagesLoaded(Result<MailMessagesResponse, String>),
+    MailDetailLoaded(Result<MailMessageDetail, String>),
+    MailSendResult(Result<MailSendResult, String>),
+
+    // Coding Agent Browser
+    CodingBrowserFrameLoaded {
+        image_bytes: Option<Vec<u8>>,
+        state: Option<ServerBrowserState>,
+        error: Option<String>,
+    },
+    CodingBrowserActionResult {
+        state: Option<ServerBrowserState>,
+        error: Option<String>,
+    },
+
+    // Tray actions
+    TrayOpen,
+    TrayWorkflows,
+    TraySettings,
+    TrayQuit,
+
+    // Toast / notice
+    Toast {
+        title: String,
+        message: String,
+        is_error: bool,
+    },
+}

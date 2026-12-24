@@ -1,0 +1,537 @@
+use crate::models::{AgentActivity, CoworkSpace, TeamConversation, Teammate};
+use crate::system::{open_windows_storage_settings, DiskUsage};
+use crate::theme::{
+    bold_font, regular_font, with_alpha, ACCENT_AMBER, BG_CARD, BG_ELEVATED, BG_INPUT, BG_SIDEBAR,
+    BORDER_HAIRLINE, BORDER_SUBTLE, SIDEBAR_WIDTH, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY,
+};
+use crate::ui::icons::{
+    paint_close, paint_filter_funnel, paint_plus, paint_search, paint_sidebar_toggle, paint_sliders,
+};
+use crate::ui::mascots::{paint_agent_avatar, paint_mobile_promo_mascots};
+use crate::ui::AvatarExpression;
+use eframe::egui::{
+    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Sense, Stroke,
+    TextEdit,
+};
+use std::collections::HashMap;
+
+#[derive(Debug, Default)]
+pub struct SidebarAction {
+    pub toggle_sidebar: bool,
+    pub select_conv_id: Option<String>,
+    pub open_new_chat_modal: bool,
+    pub dismiss_storage_card: bool,
+    pub dismiss_mobile_card: bool,
+    pub open_mobile_connect: Option<&'static str>, // "iPhone" | "Android"
+    pub switch_space: Option<String>,
+    pub create_space: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct SidebarState {
+    pub search: String,
+    pub filter_unread: bool,
+    pub new_space_name: String,
+    pub show_new_space: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn show_sidebar(
+    ctx: &egui::Context,
+    state: &mut SidebarState,
+    agents: &[Teammate],
+    conversations: &[TeamConversation],
+    active_conv_id: Option<&str>,
+    waiting_agent_ids: &[String],
+    busy_agent_ids: &[String],
+    activities: &HashMap<String, AgentActivity>,
+    open_request_counts: &HashMap<String, usize>,
+    last_message_preview: &HashMap<String, (String, String)>,
+    spaces: &[CoworkSpace],
+    active_space_id: Option<&str>,
+    disk: Option<DiskUsage>,
+    dismissed_storage: bool,
+    dismissed_mobile: bool,
+    time: f64,
+) -> SidebarAction {
+    let mut action = SidebarAction::default();
+
+    egui::SidePanel::left("pikpam_sidebar")
+        .resizable(true)
+        .default_width(SIDEBAR_WIDTH)
+        .width_range(200.0..=380.0)
+        .show_separator_line(false)
+        .frame(egui::Frame::NONE.fill(BG_SIDEBAR))
+        .show(ctx, |ui| {
+            let full = ui.max_rect();
+            ui.painter().line_segment(
+                [pos2(full.max.x - 0.5, full.min.y), pos2(full.max.x - 0.5, full.max.y)],
+                Stroke::new(1.0, BORDER_HAIRLINE),
+            );
+
+            // Top bar: Space switcher + collapse toggle (dead back/forward arrows removed).
+            let top_bar = Rect::from_min_size(full.min, vec2(full.width(), 34.0));
+
+            // Compact Space switcher dropdown.
+            if !spaces.is_empty() {
+                let active_label = spaces
+                    .iter()
+                    .find(|s| active_space_id == Some(s.id.as_str()))
+                    .or_else(|| spaces.first())
+                    .map(|s| s.name.as_str())
+                    .unwrap_or("Space");
+                let sp_w = (top_bar.width() - 52.0).clamp(110.0, 260.0);
+                let sp_rect = Rect::from_min_size(pos2(top_bar.min.x + 12.0, top_bar.min.y + 6.0), vec2(sp_w, 22.0));
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(sp_rect), |ui| {
+                    egui::ComboBox::from_id_salt("sb_space_combo")
+                        .width(sp_w - 6.0)
+                        .selected_text(egui::RichText::new(active_label).font(regular_font(11.0)).color(TEXT_PRIMARY))
+                        .show_ui(ui, |ui| {
+                            for sp in spaces {
+                                let sel = active_space_id == Some(sp.id.as_str());
+                                if ui.selectable_label(sel, &sp.name).clicked() {
+                                    action.switch_space = Some(sp.id.clone());
+                                }
+                            }
+                            ui.separator();
+                            if ui.button("+ New space").clicked() {
+                                state.show_new_space = !state.show_new_space;
+                            }
+                        });
+                });
+            }
+            if state.show_new_space {
+                egui::Window::new("Create Space")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::LEFT_TOP, vec2(66.0, 76.0))
+                    .show(ctx, |ui| {
+                        ui.add(TextEdit::singleline(&mut state.new_space_name).hint_text("Space name...").desired_width(180.0));
+                        ui.horizontal(|ui| {
+                            if ui.button("Create").clicked() && !state.new_space_name.trim().is_empty() {
+                                action.create_space = Some(state.new_space_name.trim().to_string());
+                                state.new_space_name.clear();
+                                state.show_new_space = false;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                state.show_new_space = false;
+                            }
+                        });
+                    });
+            }
+
+            let tog_r = Rect::from_center_size(pos2(top_bar.max.x - 20.0, top_bar.center().y), vec2(24.0, 24.0));
+            let tog_resp = ui.interact(tog_r, Id::new("sb_collapse"), Sense::click()).on_hover_text("Collapse sidebar");
+            if tog_resp.hovered() {
+                ui.painter().rect_filled(tog_r, CornerRadius::same(6), with_alpha(Color32::WHITE, 12));
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            paint_sidebar_toggle(ui.painter(), tog_r.center(), 13.0, if tog_resp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED });
+            if tog_resp.clicked() {
+                action.toggle_sidebar = true;
+            }
+
+            // Search bar row with funnel icon + '+' button.
+            let search_y = full.min.y + 38.0;
+            let search_rect = Rect::from_min_size(pos2(full.min.x + 12.0, search_y), vec2(full.width() - 56.0, 32.0));
+            ui.painter().rect_filled(search_rect, CornerRadius::same(16), BG_INPUT);
+            ui.painter().rect_stroke(search_rect, CornerRadius::same(16), Stroke::new(1.0, BORDER_SUBTLE), egui::StrokeKind::Inside);
+            paint_search(ui.painter(), pos2(search_rect.min.x + 16.0, search_rect.center().y), 12.0, TEXT_MUTED);
+
+            let edit_rect = Rect::from_min_max(pos2(search_rect.min.x + 28.0, search_rect.min.y + 4.0), pos2(search_rect.max.x - 26.0, search_rect.max.y - 4.0));
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
+                ui.add(
+                    TextEdit::singleline(&mut state.search)
+                        .hint_text(egui::RichText::new("Search").color(TEXT_FAINT))
+                        .frame(false)
+                        .desired_width(edit_rect.width()),
+                );
+            });
+            paint_filter_funnel(ui.painter(), pos2(search_rect.max.x - 14.0, search_rect.center().y), 11.0, TEXT_FAINT);
+
+            let plus_r = Rect::from_center_size(pos2(full.max.x - 24.0, search_rect.center().y), vec2(28.0, 28.0));
+            let plus_resp = ui.interact(plus_r, Id::new("sb_new_chat"), Sense::click()).on_hover_text("New agent or chat");
+            if plus_resp.hovered() {
+                ui.painter().circle_filled(plus_r.center(), 13.0, BG_ELEVATED);
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            paint_plus(ui.painter(), plus_r.center(), 12.0, TEXT_PRIMARY);
+            if plus_resp.clicked() {
+                action.open_new_chat_modal = true;
+            }
+
+            // Filter tabs row: All / Unread + right sliders icon.
+            let tabs_y = search_rect.max.y + 12.0;
+            let tabs_rect = Rect::from_min_size(pos2(full.min.x + 12.0, tabs_y), vec2(full.width() - 24.0, 26.0));
+            let mut tx = tabs_rect.min.x + 2.0;
+            for (is_unread, label) in [(false, "All"), (true, "Unread")] {
+                let active = state.filter_unread == is_unread;
+                let w = if is_unread { 46.0 } else { 24.0 };
+                let r = Rect::from_min_size(pos2(tx, tabs_rect.min.y), vec2(w, tabs_rect.height()));
+                let resp = ui.interact(r, Id::new(("sb_tab", label)), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                ui.painter().text(
+                    pos2(r.center().x, r.center().y - 2.0),
+                    Align2::CENTER_CENTER,
+                    label,
+                    if active { bold_font(12.5) } else { regular_font(12.5) },
+                    if active { TEXT_PRIMARY } else { TEXT_MUTED },
+                );
+                if active {
+                    ui.painter().line_segment(
+                        [pos2(r.min.x, tabs_rect.max.y - 1.0), pos2(r.max.x, tabs_rect.max.y - 1.0)],
+                        Stroke::new(2.0, TEXT_PRIMARY),
+                    );
+                }
+                if resp.clicked() {
+                    state.filter_unread = is_unread;
+                }
+                tx += w + 12.0;
+            }
+            paint_sliders(ui.painter(), pos2(tabs_rect.max.x - 10.0, tabs_rect.center().y - 2.0), 12.0, TEXT_MUTED);
+            ui.painter().line_segment(
+                [pos2(full.min.x, tabs_rect.max.y), pos2(full.max.x, tabs_rect.max.y)],
+                Stroke::new(1.0, BORDER_HAIRLINE),
+            );
+
+            // Split conversations into Needs you and Regular.
+            let query = state.search.trim().to_ascii_lowercase();
+            let mut needs_you = Vec::new();
+            let mut regular = Vec::new();
+
+            for conv in conversations {
+                let agent = conv
+                    .member_ids
+                    .first()
+                    .and_then(|aid| agents.iter().find(|a| &a.id == aid));
+                let title = if !conv.title.trim().is_empty() {
+                    conv.title.as_str()
+                } else {
+                    agent.map(|a| a.name.as_str()).unwrap_or("Conversation")
+                };
+                if !query.is_empty() && !title.to_ascii_lowercase().contains(&query) {
+                    continue;
+                }
+                let req_cnt = open_request_counts.get(&conv.id).copied().unwrap_or(0);
+                let is_waiting = req_cnt > 0
+                    || agent.is_some_and(|a| waiting_agent_ids.contains(&a.id));
+
+                if state.filter_unread && !is_waiting {
+                    continue;
+                }
+                if is_waiting {
+                    needs_you.push((conv, agent, req_cnt.max(1)));
+                } else {
+                    regular.push((conv, agent));
+                }
+            }
+
+            // Bottom card reservation (exact geometry so cards NEVER clip).
+            let show_storage = !dismissed_storage && disk.is_some_and(|d| d.percent >= 80.0);
+            let show_mobile = !show_storage && !dismissed_mobile;
+            let bottom_card_h = if show_storage { 122.0 } else if show_mobile { 164.0 } else { 0.0 };
+            let card_margin = 12.0;
+            let list_top = tabs_rect.max.y + 6.0;
+            let list_bottom = if bottom_card_h > 0.0 {
+                full.max.y - bottom_card_h - card_margin * 2.0
+            } else {
+                full.max.y - 10.0
+            };
+            let list_rect = Rect::from_min_max(pos2(full.min.x, list_top), pos2(full.max.x, list_bottom.max(list_top + 60.0)));
+
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(list_rect), |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("sb_list_scroll")
+                    .max_height(list_rect.height())
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add_space(4.0);
+                        if !needs_you.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(14.0);
+                                ui.label(egui::RichText::new("Needs you").font(bold_font(11.5)).color(TEXT_MUTED));
+                                let (br, _) = ui.allocate_exact_size(vec2(17.0, 15.0), Sense::hover());
+                                ui.painter().circle_filled(br.center(), 7.5, ACCENT_AMBER);
+                                ui.painter().text(br.center(), Align2::CENTER_CENTER, needs_you.len().to_string(), bold_font(9.5), Color32::from_rgb(0x18, 0x18, 0x1B));
+                            });
+                            ui.add_space(4.0);
+                            for (idx, (conv, agent, _cnt)) in needs_you.into_iter().enumerate() {
+                                if conv_row(
+                                    ui,
+                                    conv,
+                                    agent,
+                                    active_conv_id == Some(conv.id.as_str()),
+                                    true,
+                                    false,
+                                    activities,
+                                    last_message_preview,
+                                    time,
+                                    idx as f64 * 0.7,
+                                ) {
+                                    action.select_conv_id = Some(conv.id.clone());
+                                }
+                            }
+                            ui.add_space(6.0);
+                        }
+
+                        if regular.is_empty() && conversations.is_empty() {
+                            ui.add_space(28.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(egui::RichText::new("No conversations yet").font(regular_font(12.5)).color(TEXT_MUTED));
+                                ui.add_space(6.0);
+                                if ui.button("+ Start a chat").clicked() {
+                                    action.open_new_chat_modal = true;
+                                }
+                            });
+                        } else {
+                            for (idx, (conv, agent)) in regular.into_iter().enumerate() {
+                                let is_busy = agent.is_some_and(|a| busy_agent_ids.contains(&a.id));
+                                if conv_row(
+                                    ui,
+                                    conv,
+                                    agent,
+                                    active_conv_id == Some(conv.id.as_str()),
+                                    false,
+                                    is_busy,
+                                    activities,
+                                    last_message_preview,
+                                    time,
+                                    idx as f64 * 0.9,
+                                ) {
+                                    action.select_conv_id = Some(conv.id.clone());
+                                }
+                            }
+                        }
+                    });
+            });
+
+            // Bottom smart card anchored cleanly to bottom edge with full padding.
+            if show_storage {
+                if let Some(d) = disk {
+                    let card_rect = Rect::from_min_max(
+                        pos2(full.min.x + card_margin, full.max.y - bottom_card_h - card_margin),
+                        pos2(full.max.x - card_margin, full.max.y - card_margin),
+                    );
+                    ui.painter().rect_filled(card_rect, CornerRadius::same(12), BG_CARD);
+                    ui.painter().rect_stroke(card_rect, CornerRadius::same(12), Stroke::new(1.0, BORDER_SUBTLE), egui::StrokeKind::Inside);
+
+                    let gc = pos2(card_rect.min.x + 34.0, card_rect.min.y + 42.0);
+                    ui.painter().circle_stroke(gc, 20.0, Stroke::new(4.2, Color32::from_rgb(0x32, 0x32, 0x38)));
+                    let sweep = (d.percent / 100.0).clamp(0.05, 1.0) * std::f32::consts::TAU;
+                    let steps = 32;
+                    let pts: Vec<Pos2> = (0..=steps)
+                        .map(|i| {
+                            let a = -std::f32::consts::FRAC_PI_2 + (i as f32 / steps as f32) * sweep;
+                            pos2(gc.x + a.cos() * 20.0, gc.y + a.sin() * 20.0)
+                        })
+                        .collect();
+                    for w in pts.windows(2) {
+                        ui.painter().line_segment([w[0], w[1]], Stroke::new(4.2, ACCENT_AMBER));
+                    }
+                    ui.painter().text(gc, Align2::CENTER_CENTER, format!("{}%", d.percent.round() as u32), bold_font(10.5), TEXT_PRIMARY);
+
+                    // Dismiss button.
+                    let xr = Rect::from_center_size(pos2(card_rect.max.x - 16.0, card_rect.min.y + 16.0), vec2(18.0, 18.0));
+                    let xresp = ui.interact(xr, Id::new("storage_close"), Sense::click());
+                    paint_close(ui.painter(), xr.center(), 9.0, if xresp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED });
+                    if xresp.clicked() {
+                        action.dismiss_storage_card = true;
+                    }
+
+                    ui.painter().text(pos2(card_rect.min.x + 66.0, card_rect.min.y + 24.0), Align2::LEFT_CENTER, "Storage almost full", bold_font(12.0), TEXT_PRIMARY);
+                    let txt_rect = Rect::from_min_max(pos2(card_rect.min.x + 66.0, card_rect.min.y + 36.0), pos2(card_rect.max.x - 12.0, card_rect.min.y + 72.0));
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(txt_rect), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("{:.1} GB of {:.1} GB used on this computer.", d.used_gb, d.total_gb))
+                                .font(regular_font(10.5))
+                                .color(TEXT_MUTED),
+                        );
+                    });
+
+                    let btn_rect = Rect::from_min_max(pos2(card_rect.min.x + 12.0, card_rect.max.y - 38.0), pos2(card_rect.max.x - 12.0, card_rect.max.y - 10.0));
+                    let bresp = ui.interact(btn_rect, Id::new("storage_free_btn"), Sense::click());
+                    ui.painter().rect_filled(btn_rect, CornerRadius::same(8), if bresp.hovered() { Color32::from_rgb(0x2E, 0x2E, 0x34) } else { BG_ELEVATED });
+                    ui.painter().rect_stroke(btn_rect, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE), egui::StrokeKind::Inside);
+                    ui.painter().text(btn_rect.center(), Align2::CENTER_CENTER, "Free up space", bold_font(11.5), TEXT_PRIMARY);
+                    if bresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if bresp.clicked() {
+                        open_windows_storage_settings();
+                    }
+                }
+            } else if show_mobile {
+                let card_rect = Rect::from_min_max(
+                    pos2(full.min.x + card_margin, full.max.y - bottom_card_h - card_margin),
+                    pos2(full.max.x - card_margin, full.max.y - card_margin),
+                );
+                ui.painter().rect_filled(card_rect, CornerRadius::same(12), BG_CARD);
+                ui.painter().rect_stroke(card_rect, CornerRadius::same(12), Stroke::new(1.0, BORDER_SUBTLE), egui::StrokeKind::Inside);
+
+                let x_rect = Rect::from_center_size(pos2(card_rect.max.x - 16.0, card_rect.min.y + 16.0), vec2(18.0, 18.0));
+                let x_resp = ui.interact(x_rect, Id::new("mobile_card_close"), Sense::click());
+                paint_close(ui.painter(), x_rect.center(), 9.0, if x_resp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED });
+                if x_resp.clicked() {
+                    action.dismiss_mobile_card = true;
+                }
+
+                let mascot_r = Rect::from_min_size(pos2(card_rect.min.x + 12.0, card_rect.min.y + 14.0), vec2(card_rect.width() - 24.0, 74.0));
+                paint_mobile_promo_mascots(ui.ctx(), ui.painter(), mascot_r, time);
+
+                ui.painter().text(
+                    pos2(card_rect.center().x, card_rect.max.y - 54.0),
+                    Align2::CENTER_CENTER,
+                    "Your agents, in your pocket",
+                    bold_font(12.0),
+                    TEXT_PRIMARY,
+                );
+
+                let btn_gap = 8.0;
+                let bw = (card_rect.width() - 24.0 - btn_gap) * 0.5;
+                for (i, platform) in ["iPhone", "Android"].into_iter().enumerate() {
+                    let br = Rect::from_min_size(
+                        pos2(card_rect.min.x + 12.0 + i as f32 * (bw + btn_gap), card_rect.max.y - 38.0),
+                        vec2(bw, 28.0),
+                    );
+                    let resp = ui.interact(br, Id::new(("mob_btn", platform)), Sense::click());
+                    ui.painter().rect_filled(br, CornerRadius::same(8), if resp.hovered() { crate::theme::BG_HOVER } else { BG_ELEVATED });
+                    ui.painter().rect_stroke(br, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE), egui::StrokeKind::Inside);
+                    ui.painter().text(br.center(), Align2::CENTER_CENTER, platform, bold_font(11.5), TEXT_PRIMARY);
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        action.open_mobile_connect = Some(platform);
+                    }
+                }
+            }
+        });
+
+    action
+}
+
+#[allow(clippy::too_many_arguments)]
+fn conv_row(
+    ui: &mut egui::Ui,
+    conv: &TeamConversation,
+    agent: Option<&Teammate>,
+    selected: bool,
+    waiting: bool,
+    busy: bool,
+    activities: &HashMap<String, AgentActivity>,
+    last_message_preview: &HashMap<String, (String, String)>,
+    time: f64,
+    phase: f64,
+) -> bool {
+    let w = ui.available_width() - 16.0;
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
+        let bg = if selected {
+            crate::theme::BG_ELEVATED
+        } else if resp.hovered() {
+            with_alpha(Color32::WHITE, 8)
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(10), bg);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+
+        let av_rect = Rect::from_center_size(pos2(rect.min.x + 26.0, rect.center().y), vec2(34.0, 34.0));
+        let expr = if busy {
+            AvatarExpression::Thinking
+        } else {
+            AvatarExpression::Idle
+        };
+        paint_agent_avatar(
+            ui.ctx(),
+            ui.painter(),
+            av_rect,
+            agent,
+            expr,
+            time,
+            phase,
+        );
+
+        if waiting {
+            let bc = pos2(av_rect.max.x - 1.0, av_rect.max.y - 1.0);
+            ui.painter().circle_filled(bc, 7.0, ACCENT_AMBER);
+            ui.painter().text(bc, Align2::CENTER_CENTER, "?", bold_font(9.5), Color32::from_rgb(0x18, 0x18, 0x1B));
+        }
+
+        let title = if !conv.title.trim().is_empty() {
+            conv.title.as_str()
+        } else {
+            agent.map(|a| a.name.as_str()).unwrap_or("Conversation")
+        };
+        let (preview, ts) = last_message_preview
+            .get(&conv.id)
+            .cloned()
+            .unwrap_or_else(|| {
+                let p = if waiting {
+                    "Waiting for your answer".to_string()
+                } else if busy {
+                    agent
+                        .and_then(|a| activities.get(&a.id))
+                        .map(|act| act.label())
+                        .unwrap_or_else(|| "Working...".to_string())
+                } else {
+                    "No messages yet".to_string()
+                };
+                let t = format_short_time(&conv.updated_at);
+                (p, t)
+            });
+
+        let text_x = rect.min.x + 52.0;
+        let title_clip: String = title.chars().take(18).collect();
+        ui.painter().text(
+            pos2(text_x, rect.min.y + 19.0),
+            Align2::LEFT_CENTER,
+            title_clip,
+            bold_font(12.5),
+            TEXT_PRIMARY,
+        );
+
+        if waiting {
+            let bc = pos2(rect.max.x - 14.0, rect.min.y + 19.0);
+            ui.painter().circle_filled(bc, 7.0, with_alpha(ACCENT_AMBER, 42));
+            ui.painter().text(bc, Align2::CENTER_CENTER, "?", bold_font(9.5), ACCENT_AMBER);
+        } else if !ts.is_empty() {
+            ui.painter().text(
+                pos2(rect.max.x - 10.0, rect.min.y + 19.0),
+                Align2::RIGHT_CENTER,
+                &ts,
+                regular_font(10.5),
+                TEXT_FAINT,
+            );
+        }
+
+        let prev_clip: String = preview.replace('\n', " ").chars().take(26).collect();
+        ui.painter().text(
+            pos2(text_x, rect.min.y + 37.0),
+            Align2::LEFT_CENTER,
+            prev_clip,
+            regular_font(11.5),
+            if waiting { ACCENT_AMBER } else { TEXT_MUTED },
+        );
+
+        resp.clicked()
+    })
+    .inner
+}
+
+fn format_short_time(iso: &str) -> String {
+    if iso.len() >= 16 {
+        if let Some(t_idx) = iso.find('T') {
+            let rest = &iso[t_idx + 1..];
+            if rest.len() >= 5 {
+                return rest[..5].to_string();
+            }
+        }
+    }
+    String::new()
+}

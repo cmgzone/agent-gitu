@@ -1,0 +1,49 @@
+[package]
+name = "pikpam-windows"
+version = "0.1.0"
+edition = "2021"
+description = "Pikpam native Windows desktop application built with Rust and egui/eframe"
+license = "Apache-2.0"
+
+[[bin]]
+name = "pikpam"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "persistence"] }
+egui_extras = { version = "0.31", features = ["image", "svg", "webp", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+reqwest = { version = "0.12", features = ["json", "stream", "native-tls"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+url = "2"
+base64 = "0.22"
+rand = "0.8"
+rfd = "0.15"
+tray-icon = "0.19"
+open = "5"
+dirs = "5"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Memory",
+] }
+
+[build-dependencies]
+# No hard build dependency so builds work even if rc.exe is absent from PATH.
+# Icon embedding is handled programmatically via ViewportBuilder::with_icon and
+# optionally via rc.exe when available.
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = "symbols"

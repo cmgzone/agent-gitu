@@ -49,3 +49,6 @@ __pycache__/
 
 # Local user credentials
 users.json
+
+# Rust Windows native app build artifacts
+apps/windows-native/target/

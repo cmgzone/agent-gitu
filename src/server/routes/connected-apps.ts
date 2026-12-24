@@ -13,7 +13,7 @@ export interface ConnectedAppsRouteDeps {
   cowork(): CoworkStore;
   appHub: Pick<ConnectionsHub, 'accounts' | 'accountStatusIncomplete'>;
   connectedApps: Pick<ComposioConnections, 'configured' | 'setup' | 'catalog' | 'configure' | 'connect'>;
-  mailConnections: Pick<MailConnections, 'accounts' | 'setup' | 'detect' | 'connect' | 'remove' | 'rediscover' | 'setInboxWatch' | 'check'>;
+  mailConnections: Pick<MailConnections, 'accounts' | 'setup' | 'detect' | 'connect' | 'remove' | 'rediscover' | 'setInboxWatch' | 'check' | 'execute'>;
   mailInboxMonitor?: Pick<MailInboxMonitor, 'statuses' | 'refresh'>;
   readBody(req: IncomingMessage): Promise<Record<string, unknown>>;
   sendJson(res: ServerResponse, status: number, data: unknown): void;
@@ -279,6 +279,104 @@ export async function connectedAppsRoutes(req: IncomingMessage, res: ServerRespo
         return;
       } catch {
         deps.sendJson(res, 400, { error: 'Choose a connected mailbox.' });
+        return;
+      }
+    }
+    const mailAuthOk = () => AppAuth.local(req) || (deps.appAuth.secure(req) && deps.appAuth.authenticated(req));
+    if (path === '/api/connected-apps/mail/accounts' && method === 'GET') {
+      if (!mailAuthOk()) {
+        deps.sendJson(res, 403, { error: 'Mailbox access requires an authenticated HTTPS session.' });
+        return;
+      }
+      try {
+        deps.sendJson(res, 200, { accounts: await deps.mailConnections.accounts(), providers: MAIL_PROVIDERS });
+        return;
+      } catch (error) {
+        deps.sendJson(res, 400, { error: error instanceof Error ? error.message : 'Could not load connected mailboxes.' });
+        return;
+      }
+    }
+    if (path === '/api/connected-apps/mail/folders' && method === 'GET') {
+      if (!mailAuthOk()) {
+        deps.sendJson(res, 403, { error: 'Mailbox access requires an authenticated HTTPS session.' });
+        return;
+      }
+      const accountId = url.searchParams.get('accountId') ?? '';
+      try {
+        deps.sendJson(res, 200, await deps.mailConnections.execute('mail_folders', {}, accountId));
+        return;
+      } catch (error) {
+        deps.sendJson(res, 400, { error: error instanceof Error ? error.message : 'Could not list mailbox folders.' });
+        return;
+      }
+    }
+    if (path === '/api/connected-apps/mail/messages' && method === 'GET') {
+      if (!mailAuthOk()) {
+        deps.sendJson(res, 403, { error: 'Mailbox access requires an authenticated HTTPS session.' });
+        return;
+      }
+      const accountId = url.searchParams.get('accountId') ?? '';
+      const folder = url.searchParams.get('folder') || 'INBOX';
+      const limit = Number(url.searchParams.get('limit') || '30');
+      const unreadOnly = url.searchParams.get('unreadOnly') === 'true';
+      const query = (url.searchParams.get('query') ?? '').trim();
+      try {
+        const result = query
+          ? await deps.mailConnections.execute('mail_search', { folder, query, limit }, accountId)
+          : await deps.mailConnections.execute('mail_list', { folder, limit, unreadOnly }, accountId);
+        deps.sendJson(res, 200, result);
+        return;
+      } catch (error) {
+        deps.sendJson(res, 400, { error: error instanceof Error ? error.message : 'Could not load messages.' });
+        return;
+      }
+    }
+    if (path === '/api/connected-apps/mail/message' && method === 'GET') {
+      if (!mailAuthOk()) {
+        deps.sendJson(res, 403, { error: 'Mailbox access requires an authenticated HTTPS session.' });
+        return;
+      }
+      const accountId = url.searchParams.get('accountId') ?? '';
+      const folder = url.searchParams.get('folder') || 'INBOX';
+      const uid = Number(url.searchParams.get('uid'));
+      try {
+        deps.sendJson(res, 200, await deps.mailConnections.execute('mail_read', { folder, uid }, accountId));
+        return;
+      } catch (error) {
+        deps.sendJson(res, 400, { error: error instanceof Error ? error.message : 'Could not read message.' });
+        return;
+      }
+    }
+    if (path === '/api/connected-apps/mail/mark' && method === 'POST') {
+      if (!mailAuthOk()) {
+        deps.sendJson(res, 403, { error: 'Mailbox access requires an authenticated HTTPS session.' });
+        return;
+      }
+      const body = await deps.readBody(req);
+      const accountId = String(body['accountId'] ?? '');
+      const folder = typeof body['folder'] === 'string' && body['folder'].trim() ? body['folder'] : 'INBOX';
+      const uid = Number(body['uid']);
+      const read = body['read'] !== false;
+      try {
+        deps.sendJson(res, 200, await deps.mailConnections.execute('mail_mark', { folder, uid, read }, accountId));
+        return;
+      } catch (error) {
+        deps.sendJson(res, 400, { error: error instanceof Error ? error.message : 'Could not update message state.' });
+        return;
+      }
+    }
+    if (path === '/api/connected-apps/mail/send' && method === 'POST') {
+      if (!mailAuthOk()) {
+        deps.sendJson(res, 403, { error: 'Mailbox access requires an authenticated HTTPS session.' });
+        return;
+      }
+      const body = await deps.readBody(req);
+      const accountId = String(body['accountId'] ?? '');
+      try {
+        deps.sendJson(res, 200, await deps.mailConnections.execute('mail_send', body, accountId));
+        return;
+      } catch (error) {
+        deps.sendJson(res, 400, { error: error instanceof Error ? error.message : 'Could not send message.' });
         return;
       }
     }

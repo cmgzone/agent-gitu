@@ -1,0 +1,4831 @@
+use crate::api::gitu::{normalize_server_url, GituApiClient};
+use crate::api::pikpam::PikpamClient;
+use crate::api::sse::{spawn_sse_stream, spawn_sse_stream_dynamic};
+use crate::api::AppEvent;
+use crate::models::{
+    AgentActivity, AgentComputerStatus, AgentMemoryEntry, AppPrefs, ChiefDecisionItem,
+    ChiefSettingsResponse, CodingPermissions, ComputersStreamPayload, ConnectedAppsResponse,
+    CoworkLearningResponse, CoworkSpace, CustomConnectionProfile, FileListing, GitStatus,
+    HostDesktopSettingsResponse, InboxMessage, InboxStateResponse, InboxWorkspaceResponse,
+    LocalLinkPairCodeResponse, LocalLinkStatusResponse, MailAccountInfo, MailFolderInfo,
+    MailMessageDetail, MailMessageSummary, McpResponse, ModelsCatalogResponse,
+    PendingSkillItem, PersonalVaultListResponse, PikpamAccountState, PikpamUser, Project, Run,
+    RunCheckpoint, RunEvent, RunFrame, ScheduleItem, SkillItem, StoredSession, TeamArtifact,
+    TeamConversation, TeamFolder,
+    TeamMessage, TeamProfileData, TeamProgress, TeamRequest, TeamThread, TeamWorkItem, Teammate,
+    TeammateAvatar, UsageSummaryResponse, WorkflowGraph,
+};
+use crate::storage::{clear_session, load_prefs, load_session, save_prefs, save_session};
+use crate::system::{open_url, query_system_disk_usage, DiskUsage, TrayHandle};
+use crate::theme::configure_style_and_fonts;
+use crate::ui::agent_editor::{show_agent_editor, template_payload, AgentEditorState, PIKPAM_TEMPLATES};
+use crate::ui::app_logos::{decode_image_or_svg, AppLogoCache};
+use crate::ui::calendar::{show_calendar_view, CalendarState};
+use crate::ui::chat::{show_chat, ChatState};
+use crate::ui::chrome::{handle_frameless_resize, show_floating_toast, show_title_bar, IslandState, ToastNotice};
+use crate::ui::coding::{show_coding_view, CodingBrowserCommand, CodingState};
+use crate::ui::computer::{build_demo_computer_frame, register_computer_frame, ComputerPanelState};
+use crate::ui::mail::{show_mail_view, MailViewState};
+use crate::ui::onboarding::{show_onboarding, OnboardingState, LANGUAGES};
+use crate::ui::rail::show_rail;
+use crate::ui::sidebar::{show_sidebar, SidebarState};
+use crate::ui::views::{
+    show_activity_view, show_agents_view, show_cloud_view, show_files_view, show_inbox_view,
+    show_settings_view, SecondaryViewState,
+};
+use crate::ui::workflows::{show_workflows, WorkflowEditorState};
+use crate::ui::{AppScreen, OnboardingStep, RailTab};
+use eframe::egui::{self, Align2, Id, TextEdit};
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::runtime::Runtime;
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch;
+
+pub struct PikpamApp {
+    rt: Arc<Runtime>,
+    tx: UnboundedSender<AppEvent>,
+    rx: UnboundedReceiver<AppEvent>,
+    _tray: Option<TrayHandle>,
+    egui_ctx: egui::Context,
+
+    // Navigation & screen state
+    screen: AppScreen,
+    active_tab: RailTab,
+    onboarding: OnboardingState,
+    sidebar_state: SidebarState,
+    chat_state: ChatState,
+    computer_state: ComputerPanelState,
+    coding_state: CodingState,
+    agent_editor: AgentEditorState,
+    workflow_state: WorkflowEditorState,
+    secondary_state: SecondaryViewState,
+
+    // Persisted session & prefs
+    prefs: AppPrefs,
+    session: StoredSession,
+    pikpam_client: PikpamClient,
+    gitu_client: Option<GituApiClient>,
+    account: Option<PikpamAccountState>,
+
+    // Live workspace data
+    connected: bool,
+    connecting: bool,
+    agents: Vec<Teammate>,
+    conversations: Vec<TeamConversation>,
+    open_tabs: Vec<String>,
+    active_conv_id: Option<String>,
+    active_thread_id: String,
+    conv_threads: HashMap<String, Vec<TeamThread>>,
+    conv_messages: HashMap<String, Vec<TeamMessage>>,
+    conv_requests: HashMap<String, Vec<TeamRequest>>,
+    conv_progresses: HashMap<String, Vec<TeamProgress>>,
+    conv_work_history: HashMap<String, Vec<TeamWorkItem>>,
+    conv_folders: HashMap<String, Vec<TeamFolder>>,
+    conv_artifacts: HashMap<String, Vec<TeamArtifact>>,
+    conv_busy: HashMap<String, bool>,
+    conv_change_seq: HashMap<String, i64>,
+    conv_after_cursors: HashMap<String, Arc<AtomicI64>>,
+    conv_change_cursors: HashMap<String, Arc<AtomicI64>>,
+    run_after_cursors: HashMap<String, Arc<AtomicI64>>,
+    run_frame_cursors: HashMap<String, Arc<AtomicI64>>,
+    pending_app_auth_links: HashMap<String, String>,
+    dismissed_request_ids: HashSet<String>,
+    agent_computers: HashMap<String, AgentComputerStatus>,
+    ssh_fingerprints: HashMap<String, (String, Result<String, String>)>,
+    busy_agent_ids: Vec<String>,
+    waiting_agent_ids: Vec<String>,
+    agent_activities: HashMap<String, AgentActivity>,
+    spaces: Vec<CoworkSpace>,
+    active_space_id: Option<String>,
+    agent_memories: HashMap<String, Vec<AgentMemoryEntry>>,
+
+    // Coding Agent & Git
+    runs: Vec<Run>,
+    active_run_detail: Option<Run>,
+    run_events: HashMap<String, Vec<RunEvent>>,
+    run_frames: HashMap<String, Vec<RunFrame>>,
+    run_checkpoints: HashMap<String, Vec<RunCheckpoint>>,
+    git_status: Option<GitStatus>,
+    git_diff: String,
+
+    // Models, Inbox, Files, Settings Console
+    models_catalog: Option<ModelsCatalogResponse>,
+    inbox_state: Option<InboxStateResponse>,
+    inbox_messages: HashMap<String, Vec<InboxMessage>>,
+    inbox_workspaces: HashMap<String, InboxWorkspaceResponse>,
+    projects: Vec<Project>,
+    file_listing: Option<FileListing>,
+    skills: Vec<SkillItem>,
+    pending_skills: Vec<PendingSkillItem>,
+    learning: Option<CoworkLearningResponse>,
+    connected_apps: Option<ConnectedAppsResponse>,
+    custom_connections: Vec<CustomConnectionProfile>,
+    app_logos: AppLogoCache,
+    mcp: Option<McpResponse>,
+    team_profile: Option<TeamProfileData>,
+    coding_perms: Option<CodingPermissions>,
+    chief_settings: Option<ChiefSettingsResponse>,
+    chief_decisions: Vec<ChiefDecisionItem>,
+    vault: Option<PersonalVaultListResponse>,
+    local_link: Option<LocalLinkStatusResponse>,
+    pair_code: Option<LocalLinkPairCodeResponse>,
+    host_desktop: Option<HostDesktopSettingsResponse>,
+    usage: Option<UsageSummaryResponse>,
+    rail_more_open: bool,
+    rail_account_open: bool,
+    calendar_state: CalendarState,
+    schedules_tz: String,
+    schedules_items: Vec<ScheduleItem>,
+    mail_state: MailViewState,
+    mail_accounts: Vec<MailAccountInfo>,
+    mail_folders: Vec<MailFolderInfo>,
+    mail_messages: Vec<MailMessageSummary>,
+    mail_detail: Option<MailMessageDetail>,
+
+    // SSE cancellation handles
+    hub_cancel: Option<watch::Sender<bool>>,
+    conv_cancel: Option<watch::Sender<bool>>,
+    inbox_cancel: Option<watch::Sender<bool>>,
+    run_cancel: Option<watch::Sender<bool>>,
+    computers_cancel: Option<watch::Sender<bool>>,
+
+    // UI overlays & system metrics
+    disk_usage: Option<DiskUsage>,
+    toast: Option<ToastNotice>,
+    new_chat_modal_open: bool,
+    new_chat_title: String,
+    mobile_modal_platform: Option<&'static str>,
+    help_modal_open: bool,
+    splash_started_at: Option<f64>,
+}
+
+impl PikpamApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        configure_style_and_fonts(&cc.egui_ctx);
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("Failed to create Tokio runtime"),
+        );
+        let (tx, rx) = mpsc::unbounded_channel();
+        let tray = TrayHandle::init(tx.clone(), cc.egui_ctx.clone());
+
+        let prefs = load_prefs();
+        let session = load_session().unwrap_or_default();
+        let onboarding = OnboardingState::new(&prefs.language, &prefs.last_local_url);
+        let disk_usage = query_system_disk_usage();
+
+        let has_saved_session =
+            !session.server_url.trim().is_empty() || !session.pikpam_token.trim().is_empty();
+        let preview_env = std::env::var("PIKPAM_PREVIEW_SCREEN").ok();
+        let mut agent_editor = AgentEditorState::default();
+        let (start_screen, start_tab) = match preview_env.as_deref() {
+            Some("language") => (AppScreen::Onboarding(OnboardingStep::Language), RailTab::Chat),
+            Some("signin") => (AppScreen::Onboarding(OnboardingStep::SignIn), RailTab::Chat),
+            Some("setup") => (AppScreen::Onboarding(OnboardingStep::SetupTeam), RailTab::Chat),
+            Some("splash") => (AppScreen::Onboarding(OnboardingStep::Splash), RailTab::Chat),
+            Some("code") => (AppScreen::Workspace, RailTab::Code),
+            Some("code_browser") => (AppScreen::Workspace, RailTab::Code),
+            Some("calendar") => (AppScreen::Workspace, RailTab::Calendar),
+            Some("mail") => (AppScreen::Workspace, RailTab::Mail),
+            Some("activity") => (AppScreen::Workspace, RailTab::Activity),
+            Some("workflows") => (AppScreen::Workspace, RailTab::Workflows),
+            Some("agents") => (AppScreen::Workspace, RailTab::Agents),
+            Some("agent_create") => {
+                agent_editor.open_create();
+                (AppScreen::Workspace, RailTab::Agents)
+            }
+            Some("settings") => (AppScreen::Workspace, RailTab::Settings),
+            Some("cloud") => (AppScreen::Workspace, RailTab::Cloud),
+            Some("chat") | Some("chat_rich") | Some("chat_computer") | Some("chat_working") | Some("chat_model") => {
+                (AppScreen::Workspace, RailTab::Chat)
+            }
+            _ => {
+                let s = if prefs.onboarding_completed && has_saved_session {
+                    AppScreen::Onboarding(OnboardingStep::Splash)
+                } else {
+                    AppScreen::Onboarding(OnboardingStep::Language)
+                };
+                (s, RailTab::Chat)
+            }
+        };
+
+        let secondary_state = SecondaryViewState {
+            settings_local_url: if !session.server_url.is_empty() {
+                session.server_url.clone()
+            } else {
+                prefs.last_local_url.clone()
+            },
+            ..Default::default()
+        };
+
+        let mut app = Self {
+            rt,
+            tx,
+            rx,
+            _tray: tray,
+            egui_ctx: cc.egui_ctx.clone(),
+            screen: start_screen,
+            active_tab: start_tab,
+            onboarding,
+            sidebar_state: SidebarState::default(),
+            chat_state: ChatState::new(),
+            computer_state: ComputerPanelState::default(),
+            coding_state: CodingState::default(),
+            agent_editor,
+            workflow_state: WorkflowEditorState::default(),
+            secondary_state,
+            prefs,
+            session,
+            pikpam_client: PikpamClient::default_client(),
+            gitu_client: None,
+            account: None,
+            connected: false,
+            connecting: false,
+            agents: Vec::new(),
+            conversations: Vec::new(),
+            open_tabs: Vec::new(),
+            active_conv_id: None,
+            active_thread_id: "main".to_string(),
+            conv_threads: HashMap::new(),
+            conv_messages: HashMap::new(),
+            conv_requests: HashMap::new(),
+            conv_progresses: HashMap::new(),
+            conv_work_history: HashMap::new(),
+            conv_folders: HashMap::new(),
+            conv_artifacts: HashMap::new(),
+            conv_busy: HashMap::new(),
+            conv_change_seq: HashMap::new(),
+            conv_after_cursors: HashMap::new(),
+            conv_change_cursors: HashMap::new(),
+            run_after_cursors: HashMap::new(),
+            run_frame_cursors: HashMap::new(),
+            pending_app_auth_links: HashMap::new(),
+            dismissed_request_ids: HashSet::new(),
+            agent_computers: HashMap::new(),
+            ssh_fingerprints: HashMap::new(),
+            busy_agent_ids: Vec::new(),
+            waiting_agent_ids: Vec::new(),
+            agent_activities: HashMap::new(),
+            spaces: Vec::new(),
+            active_space_id: None,
+            agent_memories: HashMap::new(),
+            runs: Vec::new(),
+            active_run_detail: None,
+            run_events: HashMap::new(),
+            run_frames: HashMap::new(),
+            run_checkpoints: HashMap::new(),
+            git_status: None,
+            git_diff: String::new(),
+            models_catalog: None,
+            inbox_state: None,
+            inbox_messages: HashMap::new(),
+            inbox_workspaces: HashMap::new(),
+            projects: Vec::new(),
+            file_listing: None,
+            skills: Vec::new(),
+            pending_skills: Vec::new(),
+            learning: None,
+            connected_apps: None,
+            custom_connections: Vec::new(),
+            app_logos: AppLogoCache::new(),
+            mcp: None,
+            team_profile: None,
+            coding_perms: None,
+            chief_settings: None,
+            chief_decisions: Vec::new(),
+            vault: None,
+            local_link: None,
+            pair_code: None,
+            host_desktop: None,
+            usage: None,
+            rail_more_open: false,
+            rail_account_open: false,
+            calendar_state: CalendarState::default(),
+            schedules_tz: "UTC".to_string(),
+            schedules_items: Vec::new(),
+            mail_state: MailViewState::default(),
+            mail_accounts: Vec::new(),
+            mail_folders: Vec::new(),
+            mail_messages: Vec::new(),
+            mail_detail: None,
+            hub_cancel: None,
+            conv_cancel: None,
+            inbox_cancel: None,
+            run_cancel: None,
+            computers_cancel: None,
+            disk_usage,
+            toast: None,
+            new_chat_modal_open: false,
+            new_chat_title: String::new(),
+            mobile_modal_platform: None,
+            help_modal_open: false,
+            splash_started_at: None,
+        };
+
+        if preview_env.is_none() && matches!(app.screen, AppScreen::Onboarding(OnboardingStep::Splash)) {
+            app.start_auto_restore();
+        }
+        if matches!(
+            preview_env.as_deref(),
+            Some("chat_rich") | Some("chat_computer") | Some("chat_working") | Some("chat_model") | Some("agents")
+        ) {
+            app.seed_rich_chat_preview();
+        }
+        if preview_env.as_deref() == Some("chat_working") {
+            app.conv_busy.insert("prev-vault".into(), true);
+            app.busy_agent_ids = vec!["vault".into()];
+            app.conv_progresses.insert(
+                "prev-vault".into(),
+                vec![TeamProgress {
+                    agent_id: Some("vault".into()),
+                    agent_name: "Vault".into(),
+                    phase: Some("responding".into()),
+                    text: Some("Checking ==staging backup checksums== across all buckets.\n- Verified `pg_dump` archive integrity\n- Confirmed SHA-256 matches manifest\n```output chart\n{\"type\":\"bar\"".into()),
+                    ..Default::default()
+                }],
+            );
+        }
+        if preview_env.as_deref() == Some("code") {
+            app.seed_code_preview();
+        }
+        if preview_env.as_deref() == Some("code_browser") {
+            app.seed_code_preview();
+            app.seed_code_browser_preview();
+        }
+        if preview_env.as_deref() == Some("chat_model") {
+            app.chat_state.model_picker_open = true;
+        }
+        if preview_env.as_deref() == Some("cloud") {
+            app.seed_cloud_preview();
+        }
+        if preview_env.as_deref() == Some("calendar") {
+            app.seed_calendar_preview();
+        }
+        if preview_env.as_deref() == Some("mail") {
+            app.seed_mail_preview();
+        }
+        if preview_env.as_deref() == Some("activity") {
+            app.seed_activity_preview();
+        }
+        if preview_env.as_deref() == Some("chat_computer") {
+            app.computer_state.open = true;
+            app.computer_state.agent_id = Some("vault".into());
+            app.agent_computers.insert(
+                "vault".into(),
+                AgentComputerStatus {
+                    agent_id: "vault".into(),
+                    state: "running".into(),
+                    control: Some("shared".into()),
+                    use_host_computer: false,
+                    label: Some("Private Desktop".into()),
+                    ..Default::default()
+                },
+            );
+            let frame_bytes = build_demo_computer_frame("Vault");
+            let _ = register_computer_frame(&cc.egui_ctx, &mut app.computer_state, "vault", &frame_bytes);
+            app.computer_state.last_fetch_at = 1_000_000.0;
+        }
+
+        app
+    }
+
+    fn seed_rich_chat_preview(&mut self) {
+        self.connected = true;
+        self.prefs.sidebar_open = false;
+        self.agents = vec![
+            Teammate {
+                id: "vault".into(),
+                name: "Vault".into(),
+                tagline: "Database & Storage Engineer".into(),
+                avatar: TeammateAvatar { shape: Some("dot-plus".into()), color: Some("#7ccf35".into()), ..Default::default() },
+                ..Default::default()
+            },
+            Teammate {
+                id: "pa".into(),
+                name: "P.A".into(),
+                tagline: "Chief of Staff".into(),
+                chief_of_staff: true,
+                avatar: TeammateAvatar { shape: Some("orb".into()), color: Some("#ff6b57".into()), ..Default::default() },
+                ..Default::default()
+            },
+            Teammate {
+                id: "nova".into(),
+                name: "Nova".into(),
+                tagline: "Deploy".into(),
+                avatar: TeammateAvatar { shape: Some("orb".into()), color: Some("#9c6df2".into()), ..Default::default() },
+                ..Default::default()
+            },
+            Teammate {
+                id: "forge".into(),
+                name: "Forge".into(),
+                tagline: "Code".into(),
+                avatar: TeammateAvatar { shape: Some("orb".into()), color: Some("#3fd68f".into()), ..Default::default() },
+                ..Default::default()
+            },
+            Teammate {
+                id: "clara".into(),
+                name: "Clara".into(),
+                tagline: "Support".into(),
+                avatar: TeammateAvatar { shape: Some("orb".into()), color: Some("#ec4899".into()), ..Default::default() },
+                ..Default::default()
+            },
+            Teammate {
+                id: "scout".into(),
+                name: "Scout".into(),
+                tagline: "Research".into(),
+                avatar: TeammateAvatar { shape: Some("orb".into()), color: Some("#eab308".into()), ..Default::default() },
+                ..Default::default()
+            },
+        ];
+        self.models_catalog = Some(ModelsCatalogResponse {
+            provider: Some("anthropic".into()),
+            model: Some("claude-sonnet-4-5".into()),
+            providers: vec![
+                crate::models::ModelProviderInfo {
+                    id: "anthropic".into(),
+                    label: "Anthropic".into(),
+                    default_model: "claude-sonnet-4-5".into(),
+                    available: true,
+                    usable: true,
+                    models: vec![
+                        crate::models::ModelOption { id: "claude-sonnet-4-5".into(), label: Some("Claude Sonnet 4.5".into()), ..Default::default() },
+                        crate::models::ModelOption { id: "claude-opus-4-5".into(), label: Some("Claude Opus 4.5".into()), ..Default::default() },
+                    ],
+                    ..Default::default()
+                },
+                crate::models::ModelProviderInfo {
+                    id: "openai".into(),
+                    label: "OpenAI".into(),
+                    default_model: "gpt-5.1".into(),
+                    available: true,
+                    usable: true,
+                    models: vec![
+                        crate::models::ModelOption { id: "gpt-5.1".into(), label: Some("GPT-5.1".into()), ..Default::default() },
+                        crate::models::ModelOption { id: "o4-mini".into(), label: Some("o4-mini".into()), ..Default::default() },
+                    ],
+                    ..Default::default()
+                },
+                crate::models::ModelProviderInfo {
+                    id: "deepseek".into(),
+                    label: "DeepSeek".into(),
+                    default_model: "deepseek-v4.1".into(),
+                    available: true,
+                    usable: true,
+                    models: vec![
+                        crate::models::ModelOption { id: "deepseek-v4.1".into(), label: Some("DeepSeek V4.1 Free".into()), ..Default::default() },
+                    ],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        let cid = "prev-vault".to_string();
+        self.conversations = vec![
+            TeamConversation { id: cid.clone(), kind: "dm".into(), title: "Vault".into(), member_ids: vec!["vault".into()], ..Default::default() },
+            TeamConversation { id: "prev-pa".into(), kind: "dm".into(), title: "P.A".into(), member_ids: vec!["pa".into()], ..Default::default() },
+        ];
+        self.open_tabs = vec!["prev-pa".into(), cid.clone()];
+        self.active_conv_id = Some(cid.clone());
+        self.waiting_agent_ids = vec!["vault".into()];
+        self.conv_messages.insert(cid.clone(), vec![
+            TeamMessage {
+                id: "sys-rev".into(),
+                seq: 0,
+                role: "system".into(),
+                text: "AUTOMATIC CODING REVIEW authorized by the owner. Review Main Agent Gitu task run-20261223-d03b23 after completion 2026-12-23T11:04:14.876Z. Goal: hello\nProject: Assigned private workspace\nVerified execution report: {\"taskId\":\"hermes-task-20261223-69d486\",\"goal\":\"hello\",\"tokenTelemetry\":{\"calls\":1,\"inputTokens\":5444,\"outputTokens\":67}}".into(),
+                ts: "2026-12-23T12:49:00Z".into(),
+                ..Default::default()
+            },
+            TeamMessage {
+                id: "m0".into(),
+                seq: 1,
+                role: "user".into(),
+                text: "Hey Vault!".into(),
+                ts: "2026-12-23T12:50:00Z".into(),
+                ..Default::default()
+            },
+            TeamMessage {
+                id: "m1".into(),
+                seq: 2,
+                role: "user".into(),
+                text: "Set up staging database backups and open a PR for the migration script.".into(),
+                ts: "2026-12-23T12:51:00Z".into(),
+                ..Default::default()
+            },
+            TeamMessage {
+                id: "m2".into(),
+                seq: 3,
+                role: "agent".into(),
+                agent_id: Some("vault".into()),
+                agent_name: Some("Vault".into()),
+                text: "I prepared the **backup schedule** with ==zero downtime== and *verified* the `pg_dump` pipeline.\n\n| Region | Retention | Status |\n| --- | --- | --- |\n| EU Central | 30 days | Active |\n| US East | 90 days | Standby |\n\n```output brief\n{\"title\":\"Backup Readiness\",\"summary\":\"Automated daily snapshots are live and checksum-verified.\",\"highlights\":[{\"label\":\"RPO\",\"text\":\"Under 15 minutes via WAL archiving\"},{\"label\":\"Encryption\",\"text\":\"AES-256 client-side key rotation\"}],\"nextStep\":\"Approve the first Sunday restore drill.\"}\n```\n```output chart\n{\"type\":\"line\",\"title\":\"Restore Latency (sec)\",\"labels\":[\"Mon\",\"Tue\",\"Wed\",\"Thu\",\"Fri\"],\"series\":[{\"name\":\"EU\",\"data\":[18,15,14,12,11]}]}\n```\n```output tasks\n{\"title\":\"Migration Checklist\",\"items\":[{\"text\":\"Enable WAL archiving\",\"status\":\"done\"},{\"text\":\"Run dry-run backup\",\"status\":\"in_progress\"},{\"text\":\"Promote staging replica\",\"status\":\"pending\"}]}\n```\n```python\ndef backup_db(target):\n    return run_pg_dump(target, compress=True)\n```\n```output preview\n<html><title>Backup Dashboard</title><body><h1>Live Backup Health</h1><p>All regions healthy and encrypted.</p></body></html>\n```\n```suggestions\n[\"Run dry-run backup\",\"Inspect restore plan\"]\n```".into(),
+                ts: "2026-12-23T12:52:00Z".into(),
+                artifact_ids: Some(vec!["art-report-pdf".into()]),
+                ..Default::default()
+            },
+        ]);
+        self.conv_artifacts.insert(cid.clone(), vec![
+            TeamArtifact {
+                id: "art-report-pdf".into(),
+                name: "Backup_Audit_Report.pdf".into(),
+                mime: "application/pdf".into(),
+                size: 248_320,
+            },
+        ]);
+        self.conv_requests.insert(cid, vec![
+            TeamRequest {
+                id: "rq-gh".into(),
+                agent_id: "vault".into(),
+                kind: "recommendation".into(),
+                title: "Connect GitHub".into(),
+                detail: "Work with repository issues, pull requests, and code.".into(),
+                status: "open".into(),
+                app_connection: Some(crate::models::TeamAppSuggestion {
+                    service: "github".into(),
+                    name: "GitHub".into(),
+                    logo: None,
+                    reason: "Work with repository issues, pull requests, and code.".into(),
+                    resume_work: true,
+                }),
+                ..Default::default()
+            },
+            TeamRequest {
+                id: "rq-q".into(),
+                agent_id: "vault".into(),
+                kind: "question".into(),
+                title: "Which region should store encrypted backups?".into(),
+                detail: "Choose the closest S3 storage region for lower restore latency.".into(),
+                options: vec!["EU Central (Frankfurt)".into(), "US East (Virginia)".into()],
+                recommended: Some("EU Central (Frankfurt)".into()),
+                status: "answered".into(),
+                response: Some("EU Central (Frankfurt)".into()),
+                ..Default::default()
+            },
+        ]);
+    }
+
+    fn seed_code_preview(&mut self) {
+        self.connected = true;
+        self.prefs.sidebar_open = false;
+        self.projects = vec![Project {
+            name: "pikpam-app".into(),
+            path: "C:/workspace/pikpam-app".into(),
+            external: false,
+            preview_url: None,
+            stack_label: Some("Rust / TS".into()),
+            app_title: None,
+        }];
+        self.coding_state.selected_project_path = Some("C:/workspace/pikpam-app".into());
+        self.coding_state.active_run_id = Some("run-demo-1".into());
+        let run = Run {
+            run_id: "run-demo-1".into(),
+            goal: "Fix SSE UTF-8 chunking and live text streaming".into(),
+            status: "running".into(),
+            project: Some("pikpam-app".into()),
+            project_path: Some("C:/workspace/pikpam-app".into()),
+            branch: Some("feat/streaming".into()),
+            model: Some("claude-sonnet-4-5".into()),
+            usage: Some(crate::models::RunUsage {
+                cost_usd: Some(0.0412),
+                input_tokens: Some(12400),
+                output_tokens: Some(1840),
+            }),
+            ..Default::default()
+        };
+        self.runs = vec![run.clone()];
+        self.active_run_detail = Some(run);
+        self.run_events.insert(
+            "run-demo-1".into(),
+            vec![
+                RunEvent { i: 0, t: "2026-12-23T12:00:00Z".into(), text: "user-msg Fix SSE UTF-8 chunking and live text streaming".into(), typed: None },
+                RunEvent { i: 1, t: "2026-12-23T12:00:00Z".into(), text: "activity reasoning".into(), typed: None },
+                RunEvent { i: 2, t: "2026-12-23T12:00:01Z".into(), text: "activity reasoning-delta \"Inspecting SseParser byte buffering across TCP chunk boundaries so split multi-byte UTF-8 sequences never produce replacement characters.\"".into(), typed: None },
+                RunEvent { i: 3, t: "2026-12-23T12:00:03Z".into(), text: "effort medium — native model reasoning".into(), typed: None },
+                RunEvent { i: 4, t: "2026-12-23T12:00:04Z".into(), text: "run read src/api/sse.rs".into(), typed: None },
+                RunEvent { i: 5, t: "2026-12-23T12:00:05Z".into(), text: "ok src/api/sse.rs".into(), typed: None },
+                RunEvent { i: 6, t: "2026-12-23T12:00:05Z".into(), text: "knowledge 2 fact(s) learned from package.json".into(), typed: None },
+                RunEvent { i: 7, t: "2026-12-23T12:00:05Z".into(), text: "checkpoint saved before coding · cp_558396df".into(), typed: None },
+                RunEvent { i: 8, t: "2026-12-23T12:00:05Z".into(), text: "project locked: pikpam-app @ /data/Projects/pikpam-app".into(), typed: None },
+                RunEvent { i: 9, t: "2026-12-23T12:00:05Z".into(), text: "runtime The model provider runs its own agent loop with Gitu guarded tools.".into(), typed: None },
+                RunEvent { i: 10, t: "2026-12-23T12:00:06Z".into(), text: "run edit src/api/sse.rs".into(), typed: None },
+                RunEvent { i: 11, t: "2026-12-23T12:00:09Z".into(), text: "lines src/api/sse.rs +38 -12 lines".into(), typed: None },
+                RunEvent { i: 12, t: "2026-12-23T12:00:09Z".into(), text: "ok src/api/sse.rs".into(), typed: None },
+                RunEvent { i: 13, t: "2026-12-23T12:00:10Z".into(), text: "run cargo test --release".into(), typed: None },
+                RunEvent { i: 14, t: "2026-12-23T12:00:15Z".into(), text: "ok cargo test --release".into(), typed: None },
+                RunEvent { i: 15, t: "2026-12-23T12:00:15Z".into(), text: "out running 29 tests\ntest api::sse::tests::preserves_split_multibyte_utf8_across_chunks ... ok\ntest result: ok. 29 passed; 0 failed".into(), typed: None },
+                RunEvent { i: 16, t: "2026-12-23T12:00:16Z".into(), text: "say Updated `SseParser` to buffer raw bytes until `\\n` so multi-byte UTF-8 glyphs never corrupt across TCP chunks.\n```rust\npub fn push_bytes(&mut self, bytes: &[u8]) -> Vec<SseFrame> {\n    self.byte_buf.extend_from_slice(bytes);\n    self.drain_complete_lines()\n}\n```".into(), typed: None },
+                RunEvent { i: 17, t: "2026-12-23T12:00:17Z".into(), text: "tdelta Now verifying reconnect cursor preservation:\n```rust\nlet path_fn = move || {\n    let a = after_atomic.load(Ordering::Relaxed);".into(), typed: None },
+            ],
+        );
+        self.run_frames.insert(
+            "run-demo-1".into(),
+            vec![
+                RunFrame {
+                    seq: 1,
+                    t: "2026-12-23T12:00:09Z".into(),
+                    typed: Some(json!({
+                        "type": "file_changed",
+                        "path": "src/api/sse.rs",
+                        "added": 38,
+                        "removed": 12,
+                        "diff": [
+                            "@@ -14,6 +14,8 @@ pub struct SseParser {",
+                            "-    buffer: String,",
+                            "+    byte_buf: Vec<u8>,",
+                            "     current_event: String,",
+                            "     data_lines: Vec<String>,",
+                            "+    /// Decode only complete newline-delimited frames."
+                        ]
+                    })),
+                },
+                RunFrame {
+                    seq: 2,
+                    t: "2026-12-23T12:00:15Z".into(),
+                    typed: Some(json!({
+                        "type": "command_finished",
+                        "command": "cargo test --release",
+                        "ok": true,
+                        "exitCode": 0
+                    })),
+                },
+            ],
+        );
+        self.git_status = Some(GitStatus {
+            root: "C:/workspace/pikpam-app".into(),
+            is_repo: true,
+            branch: "gitu/hermes-task-20261223-b55962h".into(),
+            clean: false,
+            changed: vec![
+                crate::models::GitChangedFile { path: "src/api/sse.rs".into(), status: "M".into() },
+                crate::models::GitChangedFile { path: "src/ui/coding.rs".into(), status: "M".into() },
+                crate::models::GitChangedFile { path: "src/ui/a2ui.rs".into(), status: "M".into() },
+            ],
+            ..Default::default()
+        });
+        self.git_diff = "@@ -14,7 +14,9 @@\n-    buffer: String,\n+    byte_buf: Vec<u8>,\n+    /// Preserves split UTF-8 characters".into();
+    }
+
+    fn seed_cloud_preview(&mut self) {
+        self.connected = true;
+        self.session.active_vps_id = Some("vps-pro-1".into());
+        self.account = Some(PikpamAccountState {
+            token: "preview".into(),
+            user: Some(PikpamUser {
+                email: "founder@pikpam.com".into(),
+                name: Some("Alex".into()),
+                ..Default::default()
+            }),
+            credits: Some(crate::models::PikpamCredits {
+                balance: 42.50,
+                available: Some(42.50),
+                currency_formatted: Some("$42.50".into()),
+                bonus_balance: Some(10.0),
+                ..Default::default()
+            }),
+            instances: vec![
+                crate::models::PikpamCloudInstance {
+                    id: "vps-pro-1".into(),
+                    name: "Production Agent".into(),
+                    plan: "Gitu Cloud Pro".into(),
+                    status: "ACTIVE".into(),
+                    domain: Some("prod.pikpam.cloud".into()),
+                    ..Default::default()
+                },
+                crate::models::PikpamCloudInstance {
+                    id: "vps-core-2".into(),
+                    name: "Staging Worker".into(),
+                    plan: "Gitu Cloud Core".into(),
+                    status: "ACTIVE".into(),
+                    domain: Some("staging.pikpam.cloud".into()),
+                    ..Default::default()
+                },
+            ],
+            free_claim: None,
+            plans: vec![
+                crate::models::PikpamCloudPlan {
+                    id: "core".into(),
+                    name: "Gitu Cloud Core".into(),
+                    v_cpus: 4.0,
+                    ram_gb: 6.0,
+                    storage_gb: 80.0,
+                    storage_type: "NVMe".into(),
+                    price_usd: 15.0,
+                    included_credits: 5.0,
+                    is_popular: false,
+                    description: Some("Reliable daily automation".into()),
+                },
+                crate::models::PikpamCloudPlan {
+                    id: "pro".into(),
+                    name: "Gitu Cloud Pro".into(),
+                    v_cpus: 8.0,
+                    ram_gb: 16.0,
+                    storage_gb: 160.0,
+                    storage_type: "NVMe".into(),
+                    price_usd: 29.0,
+                    included_credits: 12.0,
+                    is_popular: true,
+                    description: Some("Best for multi-agent teams".into()),
+                },
+                crate::models::PikpamCloudPlan {
+                    id: "scale".into(),
+                    name: "Gitu Cloud Scale".into(),
+                    v_cpus: 16.0,
+                    ram_gb: 32.0,
+                    storage_gb: 320.0,
+                    storage_type: "NVMe".into(),
+                    price_usd: 59.0,
+                    included_credits: 25.0,
+                    is_popular: false,
+                    description: Some("High-throughput workloads".into()),
+                },
+                crate::models::PikpamCloudPlan {
+                    id: "free".into(),
+                    name: "Free Shared VPS".into(),
+                    v_cpus: 1.0,
+                    ram_gb: 2.0,
+                    storage_gb: 20.0,
+                    storage_type: "SSD".into(),
+                    price_usd: 0.0,
+                    included_credits: 0.0,
+                    is_popular: false,
+                    description: Some("Starter shared sandbox".into()),
+                },
+            ],
+        });
+    }
+
+    fn seed_calendar_preview(&mut self) {
+        self.connected = true;
+        self.seed_rich_chat_preview();
+        let today = crate::ui::calendar::today_ymd();
+        let d_today = crate::ui::calendar::format_iso_date(today.0, today.1, today.2);
+        let d_next = crate::ui::calendar::add_days(today, 2);
+        let d_next_s = crate::ui::calendar::format_iso_date(d_next.0, d_next.1, d_next.2);
+        self.schedules_tz = "UTC".into();
+        self.schedules_items = vec![
+            ScheduleItem {
+                id: "s1".into(),
+                source: "cowork".into(),
+                source_id: "cw1".into(),
+                title: "Morning Executive Brief".into(),
+                goal: "Summarize inbox and metrics".into(),
+                recurrence: "weekdays".into(),
+                at_time: Some("08:30".into()),
+                enabled: true,
+                status: "scheduled".into(),
+                next_run_at: Some(format!("{d_today}T08:30:00Z")),
+                agent_id: Some("pa".into()),
+                agent_name: Some("P.A".into()),
+                ..Default::default()
+            },
+            ScheduleItem {
+                id: "s2".into(),
+                source: "cron".into(),
+                source_id: "cr1".into(),
+                title: "Nightly Backup Verification".into(),
+                goal: "Verify staging backups".into(),
+                recurrence: "daily".into(),
+                at_time: Some("14:00".into()),
+                enabled: true,
+                status: "scheduled".into(),
+                next_run_at: Some(format!("{d_today}T14:00:00Z")),
+                agent_id: Some("vault".into()),
+                agent_name: Some("Vault".into()),
+                ..Default::default()
+            },
+            ScheduleItem {
+                id: "s3".into(),
+                source: "followup".into(),
+                source_id: "fu1".into(),
+                title: "Ship release checklist".into(),
+                goal: "Ping team before cutover".into(),
+                recurrence: "once".into(),
+                run_at: Some(format!("{d_next_s}T17:00:00Z")),
+                next_run_at: Some(format!("{d_next_s}T17:00:00Z")),
+                enabled: true,
+                status: "scheduled".into(),
+                agent_id: Some("nova".into()),
+                agent_name: Some("Nova".into()),
+                ..Default::default()
+            },
+        ];
+    }
+
+    fn seed_mail_preview(&mut self) {
+        self.connected = true;
+        self.mail_accounts = vec![MailAccountInfo {
+            id: "mail-1".into(),
+            label: "Work Gmail".into(),
+            address: "founder@pikpam.com".into(),
+            provider: "gmail".into(),
+            status: "ACTIVE".into(),
+            created_at: "2026-12-01T00:00:00Z".into(),
+            watch_inbox: true,
+        }];
+        self.mail_state.selected_account_id = Some("mail-1".into());
+        self.mail_state.selected_uid = Some(102);
+        self.mail_folders = vec![
+            MailFolderInfo { path: "INBOX".into(), name: "Inbox".into(), ..Default::default() },
+            MailFolderInfo { path: "Sent".into(), name: "Sent".into(), ..Default::default() },
+            MailFolderInfo { path: "Drafts".into(), name: "Drafts".into(), ..Default::default() },
+        ];
+        self.mail_messages = vec![
+            MailMessageSummary {
+                uid: 102,
+                from: "Elena Rostova <elena@acme.io>".into(),
+                to: "founder@pikpam.com".into(),
+                subject: "Pilot deployment timeline".into(),
+                date: "2026-12-23T15:18:00Z".into(),
+                seen: false,
+                ..Default::default()
+            },
+            MailMessageSummary {
+                uid: 101,
+                from: "GitHub <notifications@github.com>".into(),
+                to: "founder@pikpam.com".into(),
+                subject: "[pikpam/core] Release v0.9 green".into(),
+                date: "2026-12-23T11:04:00Z".into(),
+                seen: true,
+                ..Default::default()
+            },
+        ];
+        self.mail_detail = Some(MailMessageDetail {
+            uid: 102,
+            folder: "INBOX".into(),
+            from: "Elena Rostova <elena@acme.io>".into(),
+            to: "founder@pikpam.com".into(),
+            cc: "ops@acme.io".into(),
+            message_id: Some("<msg-102@acme.io>".into()),
+            subject: "Pilot deployment timeline".into(),
+            date: "2026-12-23T15:18:00Z".into(),
+            seen: false,
+            attachments: vec![crate::models::MailAttachmentInfo {
+                filename: "rollout-plan.pdf".into(),
+                size: 184320,
+                content_type: "application/pdf".into(),
+            }],
+            body: "Hi Alex,\n\nThanks for walking our engineering team through Pikpam Desktop yesterday. Everyone loved the Coding Agent timeline and live workspace controls.\n\nCan we confirm Thursday 10:00 UTC for the pilot rollout?\n\nBest,\nElena".into(),
+            ..Default::default()
+        });
+    }
+
+    fn seed_activity_preview(&mut self) {
+        self.connected = true;
+        self.seed_code_preview();
+        self.busy_agent_ids = vec!["vault".into()];
+        self.usage = Some(UsageSummaryResponse {
+            credits: Some(crate::models::UsageCredits {
+                balance: Some(4250.0),
+                available: Some(4250.0),
+                usd_value: Some(42.50),
+                credit_rate: Some("100 Credits = $1.00 USD".into()),
+                lifetime_spent_credits: Some(1180.0),
+                total_usage_calls: Some(342),
+            }),
+            tokens: crate::models::UsageTokens {
+                input_tokens: 482_910,
+                output_tokens: 94_208,
+                cached_tokens: 165_440,
+                messages: 186,
+                sessions: 14,
+                cowork_turns: 47,
+            },
+        });
+    }
+
+    fn seed_code_browser_preview(&mut self) {
+        self.coding_state.drawer_open = true;
+        self.coding_state.drawer_tab = crate::ui::coding::RightDrawerTab::Browser;
+        self.coding_state.right_width = 480.0;
+        self.coding_state.browser.url_input = "http://localhost:3000/dashboard".into();
+        self.coding_state.browser.current_url = "http://localhost:3000/dashboard".into();
+        self.coding_state.browser.control = "user".into();
+        self.coding_state.browser.can_back = true;
+        self.coding_state.browser.last_fetch_at = 1_000_000.0;
+        let png_bytes = build_demo_computer_frame("Coding Browser");
+        if let Ok(decoded) = image::load_from_memory(&png_bytes) {
+            let rgba = decoded.to_rgba8();
+            let size = [rgba.width() as usize, rgba.height() as usize];
+            let img = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+            self.coding_state.browser.frame_size = size;
+            self.coding_state.browser.texture = Some(self.egui_ctx.load_texture(
+                "coding_browser_frame",
+                img,
+                egui::TextureOptions::LINEAR,
+            ));
+        }
+    }
+
+    fn show_toast(&mut self, title: impl Into<String>, subtitle: impl Into<String>, is_error: bool) {
+        self.toast = Some(ToastNotice {
+            title: title.into(),
+            subtitle: subtitle.into(),
+            action_label: None,
+            is_error,
+            created_at: self.egui_ctx.input(|i| i.time),
+        });
+    }
+
+    fn start_auto_restore(&mut self) {
+        self.connecting = true;
+        self.onboarding.splash_error = None;
+        self.onboarding.splash_status = "Opening Pikpam...".to_string();
+        self.splash_started_at = Some(self.egui_ctx.input(|i| i.time));
+
+        if !self.session.pikpam_token.is_empty() {
+            self.fetch_pikpam_account(self.session.pikpam_token.clone(), self.session.pikpam_user.clone());
+        }
+
+        if !self.session.server_url.trim().is_empty() {
+            let url = self.session.server_url.clone();
+            let mode = if self.session.server_mode.is_empty() {
+                "local".to_string()
+            } else {
+                self.session.server_mode.clone()
+            };
+            let vps_id = self.session.active_vps_id.clone();
+            let cookie = self.session.session_cookie.clone();
+            let access_key = self.session.access_key.clone();
+            let tok = self.session.pikpam_token.clone();
+            let tx = self.tx.clone();
+            let ctx = self.egui_ctx.clone();
+
+            self.rt.spawn(async move {
+                let client = GituApiClient::new(&url);
+                if let Some(k) = access_key.as_deref() {
+                    client.set_access_key(k);
+                }
+                client.restore_cookie_header(cookie.as_deref());
+                if !tok.is_empty() {
+                    client.set_pikpam_token(&tok);
+                }
+                match client.auth_status().await {
+                    Ok(auth) => {
+                        if auth.configured && !auth.authenticated {
+                            if !tok.is_empty() {
+                                if let Err(e) = client.connect_with_pikpam_token(&tok, None).await {
+                                    let _ = tx.send(AppEvent::ServerConnectError(e));
+                                    ctx.request_repaint();
+                                    return;
+                                }
+                            } else {
+                                let _ = tx.send(AppEvent::ServerConnectError(
+                                    "Your saved session expired. Please sign in again.".into(),
+                                ));
+                                ctx.request_repaint();
+                                return;
+                            }
+                        }
+                        let _ = tx.send(AppEvent::ServerConnected {
+                            url,
+                            mode,
+                            vps_id,
+                            cookie_header: client.session_cookie_header(),
+                            access_key: client.access_key(),
+                            pikpam_token: tok,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AppEvent::ServerConnectError(e));
+                    }
+                }
+                ctx.request_repaint();
+            });
+        } else {
+            self.connecting = false;
+            self.onboarding.splash_status = "Ready".to_string();
+        }
+    }
+
+    fn fetch_pikpam_account(&self, token: String, fallback_user: Option<PikpamUser>) {
+        let client = self.pikpam_client.clone();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client.fetch_account(&token, fallback_user).await;
+            let _ = tx.send(AppEvent::PikpamAccountLoaded(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn submit_pikpam_login(&mut self, email: String, password: String) {
+        self.onboarding.auth_busy = true;
+        self.onboarding.auth_error = None;
+        let client = self.pikpam_client.clone();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client.login(&email, &password).await.map(|r| (r.token, r.user, None));
+            let _ = tx.send(AppEvent::PikpamAuthResult(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn submit_pikpam_register(&mut self, name: String, email: String, password: String) {
+        self.onboarding.auth_busy = true;
+        self.onboarding.auth_error = None;
+        let client = self.pikpam_client.clone();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client.register(&name, &email, &password).await.map(|r| (r.token, r.user, None));
+            let _ = tx.send(AppEvent::PikpamAuthResult(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_browser_oauth(&mut self) {
+        self.onboarding.auth_busy = true;
+        self.onboarding.auth_error = None;
+        let client = self.pikpam_client.clone();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client.start_browser_oauth().await;
+            let _ = tx.send(AppEvent::PikpamAuthResult(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn connect_cloud_instance(&mut self, vps_id: String) {
+        let token = self.session.pikpam_token.clone();
+        if token.is_empty() {
+            self.show_toast("Sign in required", "Sign in with your Pikpam account first.", true);
+            return;
+        }
+        self.connecting = true;
+        self.screen = AppScreen::Onboarding(OnboardingStep::Splash);
+        self.onboarding.splash_error = None;
+        self.onboarding.splash_status = "Connecting to Pikpam Cloud...".to_string();
+        self.splash_started_at = Some(self.egui_ctx.input(|i| i.time));
+
+        let pik = self.pikpam_client.clone();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let access = match pik.fetch_instance_access(&token, &vps_id).await {
+                Ok(a) => a,
+                Err(e) => {
+                    let _ = tx.send(AppEvent::ServerConnectError(e));
+                    ctx.request_repaint();
+                    return;
+                }
+            };
+            let Some(agent_url) = access.agent_url.filter(|s| !s.trim().is_empty()) else {
+                let msg = access.error.unwrap_or_else(|| "Cloud Agent URL is not ready yet.".into());
+                let _ = tx.send(AppEvent::ServerConnectError(msg));
+                ctx.request_repaint();
+                return;
+            };
+            let client = GituApiClient::new(&agent_url);
+            match client.connect_with_pikpam_token(&token, access.registration_token.as_deref()).await {
+                Ok(()) => {
+                    let _ = tx.send(AppEvent::ServerConnected {
+                        url: normalize_server_url(&agent_url),
+                        mode: "cloud".into(),
+                        vps_id: Some(vps_id),
+                        cookie_header: client.session_cookie_header(),
+                        access_key: client.access_key(),
+                        pikpam_token: token,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::ServerConnectError(e));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn connect_local_server(&mut self, raw_url: String, email: String, password: String, access_key: String) {
+        let url = normalize_server_url(&raw_url);
+        self.prefs.last_local_url = url.clone();
+        let _ = save_prefs(&self.prefs);
+        self.connecting = true;
+        self.screen = AppScreen::Onboarding(OnboardingStep::Splash);
+        self.onboarding.splash_error = None;
+        self.onboarding.splash_status = format!("Connecting to {url}...");
+        self.splash_started_at = Some(self.egui_ctx.input(|i| i.time));
+
+        let tok = self.session.pikpam_token.clone();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let client = GituApiClient::new(&url);
+            if !access_key.trim().is_empty() {
+                client.set_access_key(&access_key);
+            }
+            let auth_res = if !email.is_empty() && !password.is_empty() {
+                client.connect_with_password(&email, &password).await
+            } else if !tok.is_empty() {
+                client.connect_with_pikpam_token(&tok, None).await
+            } else {
+                client.auth_status().await.map(|_| ())
+            };
+            match auth_res {
+                Ok(()) => {
+                    let _ = tx.send(AppEvent::ServerConnected {
+                        url,
+                        mode: "local".into(),
+                        vps_id: None,
+                        cookie_header: client.session_cookie_header(),
+                        access_key: client.access_key(),
+                        pikpam_token: tok,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::ServerConnectError(e));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn stop_all_streams(&mut self) {
+        for handle in [
+            self.hub_cancel.take(),
+            self.conv_cancel.take(),
+            self.inbox_cancel.take(),
+            self.run_cancel.take(),
+            self.computers_cancel.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let _ = handle.send(true);
+        }
+    }
+
+    fn start_workspace_sync(&mut self, client: GituApiClient) {
+        self.stop_all_streams();
+        self.gitu_client = Some(client.clone());
+
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        let c = client.clone();
+        self.rt.spawn(async move {
+            let (agents_r, convs_r, models_r, sched_r, inbox_r, proj_r, skills_r, apps_r, usage_r, runs_r, spaces_r) = tokio::join!(
+                c.list_agents_full(),
+                c.list_conversations(),
+                c.models_catalog(false),
+                c.schedules(),
+                c.inbox_state(),
+                c.list_projects(),
+                c.list_skills(),
+                c.connected_apps("", ""),
+                c.get_usage(false),
+                c.list_runs(),
+                c.list_spaces(),
+            );
+            if let Ok(a) = agents_r {
+                let _ = tx.send(AppEvent::AgentsLoaded(Ok(a.agents)));
+            }
+            let _ = tx.send(AppEvent::ConversationsLoaded(convs_r));
+            let _ = tx.send(AppEvent::ModelsLoaded(models_r));
+            let _ = tx.send(AppEvent::SchedulesLoaded(sched_r));
+            let _ = tx.send(AppEvent::InboxStateLoaded(inbox_r));
+            let _ = tx.send(AppEvent::ProjectsLoaded(proj_r));
+            let _ = tx.send(AppEvent::SkillsLoaded(skills_r));
+            let _ = tx.send(AppEvent::ConnectedAppsLoaded(apps_r));
+            let _ = tx.send(AppEvent::UsageLoaded(usage_r));
+            let _ = tx.send(AppEvent::RunsLoaded(runs_r));
+            let _ = tx.send(AppEvent::SpacesLoaded(spaces_r));
+            ctx.request_repaint();
+        });
+
+        self.load_settings_console_data();
+
+        // Hub SSE stream.
+        let (hub_tx, hub_rx) = watch::channel(false);
+        self.hub_cancel = Some(hub_tx);
+        let tx_hub = self.tx.clone();
+        let ctx_hub = self.egui_ctx.clone();
+        self.rt.spawn({
+            let client = client.clone();
+            async move {
+                spawn_sse_stream(client, "/api/cowork/hub/stream".to_string(), hub_rx, move |frame| {
+                    if let Ok(snap) = serde_json::from_str(&frame.data) {
+                        let _ = tx_hub.send(AppEvent::HubSnapshot(snap));
+                        ctx_hub.request_repaint();
+                    }
+                });
+            }
+        });
+
+        // Inbox SSE stream.
+        let (in_tx, in_rx) = watch::channel(false);
+        self.inbox_cancel = Some(in_tx);
+        let tx_in = self.tx.clone();
+        let ctx_in = self.egui_ctx.clone();
+        let client_in = client.clone();
+        self.rt.spawn(async move {
+            spawn_sse_stream(client_in, "/api/inbox/stream".to_string(), in_rx, move |frame| {
+                let room_id = serde_json::from_str::<serde_json::Value>(&frame.data)
+                    .ok()
+                    .and_then(|v| v.get("roomId").and_then(|r| r.as_str()).map(String::from));
+                let _ = tx_in.send(AppEvent::InboxEvent { room_id });
+                ctx_in.request_repaint();
+            });
+        });
+
+        // Agent Computers SSE stream.
+        let (comp_tx, comp_rx) = watch::channel(false);
+        self.computers_cancel = Some(comp_tx);
+        let tx_comp = self.tx.clone();
+        let ctx_comp = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            spawn_sse_stream(client, "/api/cowork/computers/stream".to_string(), comp_rx, move |frame| {
+                if let Ok(payload) = serde_json::from_str::<ComputersStreamPayload>(&frame.data) {
+                    let _ = tx_comp.send(AppEvent::ComputersUpdated(payload.computers));
+                    ctx_comp.request_repaint();
+                }
+            });
+        });
+    }
+
+    fn request_app_logos(&mut self, urls: Vec<String>) {
+        if urls.is_empty() {
+            return;
+        }
+        let Some(c) = self.gitu_client.clone() else {
+            for u in urls {
+                self.app_logos.mark_failed(&u);
+            }
+            return;
+        };
+        for url in urls {
+            let client = c.clone();
+            let tx = self.tx.clone();
+            let ctx = self.egui_ctx.clone();
+            self.rt.spawn(async move {
+                let res = client.fetch_url_bytes(&url).await;
+                let _ = tx.send(AppEvent::AppLogoLoaded { url, result: res });
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    fn load_settings_console_data(&self) {
+        let Some(c) = self.gitu_client.clone() else { return };
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        let conn_agent_id = if !self.secondary_state.connections.selected_agent_id.is_empty() {
+            self.secondary_state.connections.selected_agent_id.clone()
+        } else {
+            self.agents.first().map(|a| a.id.clone()).unwrap_or_default()
+        };
+        let conn_search = self.secondary_state.connections.search_query.trim().to_string();
+        self.rt.spawn(async move {
+            let (cp, prof, chief, dec, vault, conns, apps, ps, learn, mcp, ll, hd) = tokio::join!(
+                c.coding_permissions(),
+                c.get_team_profile(),
+                c.chief_settings(),
+                c.chief_decisions(30),
+                c.vault_list(),
+                c.list_custom_connections(),
+                c.connected_apps(&conn_agent_id, &conn_search),
+                c.list_pending_skills(),
+                c.get_cowork_learning(),
+                c.list_mcp_servers(),
+                c.local_link_status(),
+                c.host_desktop_settings(),
+            );
+            let _ = tx.send(AppEvent::CodingPermissionsLoaded(cp));
+            let _ = tx.send(AppEvent::TeamProfileLoaded(prof));
+            let _ = tx.send(AppEvent::ChiefSettingsLoaded(chief));
+            let _ = tx.send(AppEvent::ChiefDecisionsLoaded(dec.map(|r| r.decisions)));
+            let _ = tx.send(AppEvent::VaultLoaded(vault));
+            let _ = tx.send(AppEvent::CustomConnectionsLoaded(conns.map(|r| r.connections)));
+            let _ = tx.send(AppEvent::ConnectedAppsLoaded(apps));
+            let _ = tx.send(AppEvent::PendingSkillsLoaded(ps.map(|r| r.pending)));
+            let _ = tx.send(AppEvent::LearningLoaded(learn));
+            let _ = tx.send(AppEvent::McpLoaded(mcp));
+            let _ = tx.send(AppEvent::LocalLinkStatusLoaded(ll));
+            let _ = tx.send(AppEvent::HostDesktopSettingsLoaded(hd));
+            ctx.request_repaint();
+        });
+    }
+
+    fn select_conversation(&mut self, conv_id: String) {
+        self.select_conversation_thread(conv_id, "main".to_string());
+    }
+
+    fn select_conversation_thread(&mut self, conv_id: String, thread_id: String) {
+        if !self.open_tabs.contains(&conv_id) {
+            self.open_tabs.push(conv_id.clone());
+        }
+        self.active_conv_id = Some(conv_id.clone());
+        self.active_thread_id = thread_id.clone();
+        self.active_tab = RailTab::Chat;
+
+        if let Some(c) = self.conv_cancel.take() {
+            let _ = c.send(true);
+        }
+
+        let Some(client) = self.gitu_client.clone() else { return };
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        let cid = conv_id.clone();
+        let tid = thread_id.clone();
+        let client_fetch = client.clone();
+        self.rt.spawn(async move {
+            let res = client_fetch.team_chat(&cid, &tid).await;
+            let _ = tx.send(AppEvent::TeamChatLoaded { conv_id: cid, result: res });
+            ctx.request_repaint();
+        });
+
+        let (c_tx, c_rx) = watch::channel(false);
+        self.conv_cancel = Some(c_tx);
+        let tx_s = self.tx.clone();
+        let ctx_s = self.egui_ctx.clone();
+        let init_after = self.conv_messages.get(&conv_id).and_then(|v| v.last()).map(|m| m.seq).unwrap_or(0);
+        let init_change = self.conv_change_seq.get(&conv_id).copied().unwrap_or(0);
+        let after_atomic = self
+            .conv_after_cursors
+            .entry(conv_id.clone())
+            .or_insert_with(|| Arc::new(AtomicI64::new(init_after)))
+            .clone();
+        after_atomic.store(init_after, Ordering::Relaxed);
+        let change_atomic = self
+            .conv_change_cursors
+            .entry(conv_id.clone())
+            .or_insert_with(|| Arc::new(AtomicI64::new(init_change)))
+            .clone();
+        change_atomic.store(init_change, Ordering::Relaxed);
+
+        let t_param = if thread_id.is_empty() || thread_id == "main" {
+            String::new()
+        } else {
+            format!("&thread={}", crate::api::pikpam::urlencoding_component(&thread_id))
+        };
+        let encoded_cid = crate::api::pikpam::urlencoding_component(&conv_id);
+        let path_fn = move || {
+            let a = after_atomic.load(Ordering::Relaxed);
+            let ch = change_atomic.load(Ordering::Relaxed);
+            format!("/api/cowork/conversations/{encoded_cid}/stream?after={a}&change={ch}&compact=1{t_param}")
+        };
+        self.rt.spawn(async move {
+            spawn_sse_stream_dynamic(client, path_fn, c_rx, move |frame| {
+                if let Ok(parsed) = serde_json::from_str(&frame.data) {
+                    let _ = tx_s.send(AppEvent::TeamFrame {
+                        conv_id: conv_id.clone(),
+                        frame: parsed,
+                    });
+                    ctx_s.request_repaint();
+                }
+            });
+        });
+    }
+
+    fn select_coding_run(&mut self, run_id: String) {
+        self.coding_state.active_run_id = Some(run_id.clone());
+        if self.coding_state.image_textures.len() > 48 {
+            self.coding_state.image_textures.clear();
+            self.coding_state.image_loading.clear();
+            self.coding_state.image_failed.clear();
+            self.coding_state.lightbox = None;
+        }
+        // Sync project selector & Git status to the selected run's project if known.
+        if let Some(proj) = self
+            .runs
+            .iter()
+            .find(|r| r.run_id == run_id)
+            .and_then(|r| r.project_path.clone())
+            .filter(|p| !p.trim().is_empty())
+        {
+            if self.coding_state.selected_project_path.as_deref() != Some(proj.as_str()) {
+                self.coding_state.selected_project_path = Some(proj.clone());
+                self.git_diff.clear();
+                self.refresh_git_status(proj);
+            }
+        }
+        if let Some(c) = self.run_cancel.take() {
+            let _ = c.send(true);
+        }
+        let Some(client) = self.gitu_client.clone() else { return };
+
+        // Fetch checkpoints in parallel. (SSE stream immediately sends initial page.)
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        let rid = run_id.clone();
+        let c_fetch = client.clone();
+        self.rt.spawn(async move {
+            let cps = c_fetch.run_checkpoints(&rid).await;
+            let _ = tx.send(AppEvent::RunCheckpointsLoaded { run_id: rid, result: cps });
+            ctx.request_repaint();
+        });
+
+        let (r_tx, r_rx) = watch::channel(false);
+        self.run_cancel = Some(r_tx);
+        let tx_s = self.tx.clone();
+        let ctx_s = self.egui_ctx.clone();
+        let init_after = self.run_events.get(&run_id).and_then(|v| v.last()).map(|e| e.i).unwrap_or(-1);
+        let after_atomic = self
+            .run_after_cursors
+            .entry(run_id.clone())
+            .or_insert_with(|| Arc::new(AtomicI64::new(init_after)))
+            .clone();
+        after_atomic.store(init_after, Ordering::Relaxed);
+        let frames_atomic = self
+            .run_frame_cursors
+            .entry(run_id.clone())
+            .or_insert_with(|| Arc::new(AtomicI64::new(-1)))
+            .clone();
+        let encoded_rid = crate::api::pikpam::urlencoding_component(&run_id);
+        let path_fn = move || {
+            let a = after_atomic.load(Ordering::Relaxed);
+            let f = frames_atomic.load(Ordering::Relaxed);
+            format!("/api/mobile/runs/{encoded_rid}/stream?after={a}&framesAfter={f}")
+        };
+        let c_more = client.clone();
+        self.rt.spawn(async move {
+            spawn_sse_stream_dynamic(client, path_fn, r_rx, move |frame| {
+                if let Ok(page) = serde_json::from_str::<crate::models::EventPage>(&frame.data) {
+                    let has_more = page.more;
+                    let cur = page.cursor;
+                    let fcur = page.frame_cursor;
+                    let rid_ev = run_id.clone();
+                    let _ = tx_s.send(AppEvent::RunEventPage {
+                        run_id: rid_ev.clone(),
+                        page,
+                    });
+                    ctx_s.request_repaint();
+                    if has_more {
+                        let c2 = c_more.clone();
+                        let tx2 = tx_s.clone();
+                        let ctx2 = ctx_s.clone();
+                        tokio::spawn(async move {
+                            if let Ok(next_page) = c2.run_events(&rid_ev, cur, fcur).await {
+                                let _ = tx2.send(AppEvent::RunEventPage { run_id: rid_ev, page: next_page });
+                                ctx2.request_repaint();
+                            }
+                        });
+                    }
+                }
+            });
+        });
+    }
+
+    fn apply_coding_browser_state(&mut self, st: crate::models::ServerBrowserState) {
+        if !st.control.is_empty() {
+            self.coding_state.browser.control = st.control;
+        }
+        self.coding_state.browser.can_back = st.can_back;
+        self.coding_state.browser.can_forward = st.can_forward;
+        if !st.title.is_empty() {
+            self.coding_state.browser.title = st.title;
+        }
+        if !st.url.is_empty() {
+            self.coding_state.browser.current_url = st.url.clone();
+            let url_focused = self.egui_ctx.memory(|m| m.has_focus(Id::new("coding_browser_url_input")));
+            if !url_focused {
+                self.coding_state.browser.url_input = st.url;
+            }
+        }
+    }
+
+    fn fetch_schedules(&self) {
+        let Some(c) = self.gitu_client.clone() else { return };
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let _ = tx.send(AppEvent::SchedulesLoaded(c.schedules().await));
+            ctx.request_repaint();
+        });
+    }
+
+    fn fetch_usage(&self, refresh: bool) {
+        let Some(c) = self.gitu_client.clone() else { return };
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let _ = tx.send(AppEvent::UsageLoaded(c.get_usage(refresh).await));
+            ctx.request_repaint();
+        });
+    }
+
+    fn fetch_mail_accounts(&self) {
+        let Some(c) = self.gitu_client.clone() else { return };
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let _ = tx.send(AppEvent::MailAccountsLoaded(c.mail_accounts().await));
+            ctx.request_repaint();
+        });
+    }
+
+    fn fetch_mail_folders(&self, account_id: String) {
+        let Some(c) = self.gitu_client.clone() else { return };
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let _ = tx.send(AppEvent::MailFoldersLoaded(c.mail_folders(&account_id).await));
+            ctx.request_repaint();
+        });
+    }
+
+    fn fetch_mail_messages(&mut self, account_id: String, folder: String, unread_only: bool, query: String) {
+        let Some(c) = self.gitu_client.clone() else { return };
+        self.mail_state.loading_messages = true;
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let _ = tx.send(AppEvent::MailMessagesLoaded(
+                c.mail_messages(&account_id, &folder, 30, unread_only, &query).await,
+            ));
+            ctx.request_repaint();
+        });
+    }
+
+    fn fetch_mail_detail(&mut self, account_id: String, folder: String, uid: u64) {
+        let Some(c) = self.gitu_client.clone() else { return };
+        self.mail_state.loading_detail = true;
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let _ = tx.send(AppEvent::MailDetailLoaded(c.mail_read(&account_id, &folder, uid).await));
+            ctx.request_repaint();
+        });
+    }
+
+    fn refresh_git_status(&self, proj_path: String) {
+        let Some(c) = self.gitu_client.clone() else { return };
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let _ = tx.send(AppEvent::GitStatusLoaded(c.git_status(&proj_path).await));
+            ctx.request_repaint();
+        });
+    }
+
+    fn drain_events(&mut self) {
+        while let Ok(ev) = self.rx.try_recv() {
+            match ev {
+                AppEvent::PikpamAuthResult(res) => {
+                    self.onboarding.auth_busy = false;
+                    match res {
+                        Ok((token, user, credits)) => {
+                            self.session.pikpam_token = token.clone();
+                            self.session.pikpam_user = user.clone();
+                            let _ = save_session(&self.session);
+                            self.account = Some(PikpamAccountState {
+                                token: token.clone(),
+                                user: user.clone(),
+                                credits,
+                                ..Default::default()
+                            });
+                            self.fetch_pikpam_account(token, user);
+                            self.screen = AppScreen::Onboarding(OnboardingStep::SetupTeam);
+                            self.show_toast("Signed in", "Your Pikpam account is connected.", false);
+                        }
+                        Err(err) => self.onboarding.auth_error = Some(err),
+                    }
+                }
+                AppEvent::PikpamAccountLoaded(Ok(acc)) => {
+                    if let Some(u) = &acc.user {
+                        self.session.pikpam_user = Some(u.clone());
+                        let _ = save_session(&self.session);
+                    }
+                    self.account = Some(acc);
+                }
+                AppEvent::PikpamFreeClaimResult(res) => match res {
+                    Ok(msg) => {
+                        self.show_toast("Cloud Agent", msg, false);
+                        if !self.session.pikpam_token.is_empty() {
+                            self.fetch_pikpam_account(self.session.pikpam_token.clone(), self.session.pikpam_user.clone());
+                        }
+                    }
+                    Err(e) => self.show_toast("Free claim failed", e, true),
+                },
+                AppEvent::PikpamOrderResult(res) => match res {
+                    Ok((Some(url), _)) => {
+                        open_url(&url);
+                        self.show_toast("Complete checkout", "Finish payment in your browser.", false);
+                    }
+                    Ok((None, _)) => {
+                        self.show_toast("Order submitted", "Your Cloud Agent is being provisioned.", false);
+                    }
+                    Err(e) => self.show_toast("Order failed", e, true),
+                },
+                AppEvent::ServerConnected { url, mode, vps_id, cookie_header, access_key, pikpam_token } => {
+                    self.connecting = false;
+                    self.connected = true;
+                    self.onboarding.auth_busy = false;
+                    self.onboarding.splash_error = None;
+                    self.prefs.onboarding_completed = true;
+                    let _ = save_prefs(&self.prefs);
+
+                    self.session.server_url = url.clone();
+                    self.session.server_mode = mode;
+                    self.session.active_vps_id = vps_id;
+                    self.session.session_cookie = cookie_header.clone();
+                    self.session.access_key = access_key.clone();
+                    if !pikpam_token.is_empty() {
+                        self.session.pikpam_token = pikpam_token.clone();
+                    }
+                    let _ = save_session(&self.session);
+                    self.secondary_state.settings_local_url = url.clone();
+
+                    let client = GituApiClient::new(&url);
+                    if let Some(k) = access_key.as_deref() {
+                        client.set_access_key(k);
+                    }
+                    client.restore_cookie_header(cookie_header.as_deref());
+                    if !pikpam_token.is_empty() {
+                        client.set_pikpam_token(&pikpam_token);
+                    }
+                    self.start_workspace_sync(client);
+                    self.screen = AppScreen::Workspace;
+                }
+                AppEvent::ServerConnectError(err) => {
+                    self.connecting = false;
+                    self.connected = false;
+                    self.onboarding.auth_busy = false;
+                    if matches!(self.screen, AppScreen::Onboarding(OnboardingStep::Splash)) {
+                        self.onboarding.splash_error = Some(err);
+                    } else {
+                        self.onboarding.auth_error = Some(err.clone());
+                        self.show_toast("Connection failed", err, true);
+                    }
+                }
+                AppEvent::HubSnapshot(snap) => {
+                    self.agents = snap.agents;
+                    self.prefetch_custom_avatars();
+                    self.conversations = snap.conversations;
+                    self.busy_agent_ids = snap.busy_agent_ids;
+                    self.waiting_agent_ids = snap.waiting_agent_ids;
+                    self.agent_activities = snap.agent_activities;
+                    if self.active_conv_id.is_none() {
+                        if let Some(first) = self.conversations.first().map(|c| c.id.clone()) {
+                            self.select_conversation(first);
+                        }
+                    }
+                }
+                AppEvent::AgentsLoaded(Ok(list)) => {
+                    self.agents = list;
+                    self.prefetch_custom_avatars();
+                }
+                AppEvent::ConversationsLoaded(Ok(list)) => {
+                    self.conversations = list;
+                    if self.active_conv_id.is_none() {
+                        if let Some(first) = self.conversations.first().map(|c| c.id.clone()) {
+                            self.select_conversation(first);
+                        }
+                    }
+                }
+                AppEvent::ConversationCreated(Ok(conv)) => {
+                    let id = conv.id.clone();
+                    self.conversations.insert(0, conv);
+                    self.select_conversation(id);
+                }
+                AppEvent::AgentSaved(Ok(ag)) => {
+                    self.show_toast("Agent saved", format!("{} is ready.", ag.name), false);
+                    if let Some(existing) = self.agents.iter_mut().find(|a| a.id == ag.id) {
+                        *existing = ag;
+                    } else {
+                        self.agents.push(ag);
+                    }
+                    self.agent_editor.open = false;
+                    self.prefetch_custom_avatars();
+                }
+                AppEvent::AgentSaved(Err(e)) => self.show_toast("Agent save failed", e, true),
+                AppEvent::AgentDeleted(Ok(id)) => {
+                    self.agents.retain(|a| a.id != id);
+                    self.agent_editor.open = false;
+                    self.show_toast("Agent deleted", "Teammate removed from workspace.", false);
+                }
+                AppEvent::AgentDeleted(Err(e)) => self.show_toast("Delete failed", e, true),
+                AppEvent::AgentAvatarUploaded { result: Ok(Some(ag)), .. } => {
+                    if let Some(existing) = self.agents.iter_mut().find(|a| a.id == ag.id) {
+                        *existing = ag;
+                    }
+                    self.prefetch_custom_avatars();
+                    self.show_toast("Avatar updated", "Custom portrait saved.", false);
+                }
+                AppEvent::AgentAvatarUploaded { result: Err(e), .. } => self.show_toast("Avatar upload failed", e, true),
+                AppEvent::RefinePromptResult(res) => {
+                    self.agent_editor.refining = false;
+                    match res {
+                        Ok(refined) => self.agent_editor.system_prompt = refined,
+                        Err(e) => self.show_toast("Refine failed", e, true),
+                    }
+                }
+                AppEvent::AgentMemoryLoaded { agent_id, result: Ok(entries) } => {
+                    self.agent_memories.insert(agent_id, entries);
+                }
+                AppEvent::SpacesLoaded(Ok(sp)) => {
+                    self.spaces = sp.spaces;
+                    self.active_space_id = sp.active_space_id.or_else(|| sp.space.map(|s| s.id));
+                }
+                AppEvent::SpaceSwitched(Ok(sp)) => {
+                    self.active_space_id = Some(sp.id);
+                    self.show_toast("Space switched", format!("Now in {}.", sp.name), false);
+                    if let Some(c) = self.gitu_client.clone() {
+                        self.start_workspace_sync(c);
+                    }
+                }
+                AppEvent::ThreadCreated { conv_id, result: Ok(th) } => {
+                    let tid = th.id.clone();
+                    self.conv_threads.entry(conv_id.clone()).or_default().push(th);
+                    self.select_conversation_thread(conv_id, tid);
+                }
+                AppEvent::AvatarBytesLoaded { url, bytes } => {
+                    crate::ui::mascots::register_custom_avatar_texture(&self.egui_ctx, url, &bytes);
+                }
+                AppEvent::PreviewImageLoaded { url, result } => {
+                    self.chat_state.image_loading.remove(&url);
+                    match result {
+                        Ok(bytes) => {
+                            if let Ok(color_img) = decode_image_or_svg(&bytes) {
+                                let size = color_img.size;
+                                let tex = self.egui_ctx.load_texture(
+                                    format!("preview_img_{url}"),
+                                    color_img,
+                                    egui::TextureOptions::LINEAR,
+                                );
+                                self.chat_state.image_textures.insert(url, (tex, size));
+                            } else {
+                                self.chat_state.image_failed.insert(url);
+                            }
+                        }
+                        Err(_) => {
+                            self.chat_state.image_failed.insert(url);
+                        }
+                    }
+                }
+                AppEvent::CodingImageLoaded { key, result } => {
+                    self.coding_state.image_loading.remove(&key);
+                    match result {
+                        Ok(bytes) => {
+                            if let Ok(color_img) = decode_image_or_svg(&bytes) {
+                                if self.coding_state.image_textures.len() >= 48 {
+                                    self.coding_state.image_textures.clear();
+                                    self.coding_state.image_failed.clear();
+                                    if self
+                                        .coding_state
+                                        .lightbox
+                                        .as_ref()
+                                        .is_some_and(|(lk, _)| lk != &key)
+                                    {
+                                        self.coding_state.lightbox = None;
+                                    }
+                                }
+                                let size = color_img.size;
+                                let tex = self.egui_ctx.load_texture(
+                                    format!("coding_img_{key}"),
+                                    color_img,
+                                    egui::TextureOptions::LINEAR,
+                                );
+                                self.coding_state.image_textures.insert(key, (tex, size));
+                            } else {
+                                self.coding_state.image_failed.insert(key);
+                            }
+                        }
+                        Err(_) => {
+                            self.coding_state.image_failed.insert(key);
+                        }
+                    }
+                }
+                AppEvent::AppLogoLoaded { url, result } => {
+                    self.app_logos.ingest_bytes(&self.egui_ctx, url, result);
+                }
+                AppEvent::TeamChatLoaded { conv_id, result: Ok(view) } => {
+                    if let Some(last_seq) = view.messages.last().map(|m| m.seq) {
+                        if let Some(a) = self.conv_after_cursors.get(&conv_id) {
+                            a.fetch_max(last_seq, Ordering::Relaxed);
+                        }
+                    }
+                    let progs = if !view.progresses.is_empty() {
+                        view.progresses
+                    } else {
+                        view.progress.into_iter().collect()
+                    };
+                    self.conv_threads.insert(conv_id.clone(), view.threads);
+                    self.conv_messages.insert(conv_id.clone(), view.messages);
+                    self.conv_requests.insert(conv_id.clone(), view.requests);
+                    self.conv_progresses.insert(conv_id.clone(), progs);
+                    self.conv_work_history.insert(conv_id.clone(), view.work_history);
+                    self.conv_folders.insert(conv_id.clone(), view.folders);
+                    self.conv_artifacts.insert(conv_id.clone(), view.artifacts);
+                    self.conv_busy.insert(conv_id, view.busy);
+                }
+                AppEvent::TeamFrame { conv_id, frame } => {
+                    let progs = if !frame.progresses.is_empty() {
+                        frame.progresses
+                    } else {
+                        frame.progress.into_iter().collect()
+                    };
+                    self.conv_progresses.insert(conv_id.clone(), progs);
+                    self.conv_busy.insert(conv_id.clone(), frame.busy);
+
+                    // progress_only frames only carry live streaming text & busy state —
+                    // NEVER wipe requests, change_seq, work_history, folders, or artifacts!
+                    if !frame.progress_only {
+                        let msgs = self.conv_messages.entry(conv_id.clone()).or_default();
+                        for m in frame.messages {
+                            if let Some(existing) = msgs.iter_mut().find(|x| x.id == m.id) {
+                                *existing = m;
+                            } else {
+                                msgs.push(m);
+                            }
+                        }
+                        for upd in frame.message_updates {
+                            if let Some(existing) = msgs.iter_mut().find(|x| x.id == upd.id) {
+                                *existing = upd;
+                            } else {
+                                msgs.push(upd);
+                            }
+                        }
+                        if !frame.removed_message_ids.is_empty() {
+                            msgs.retain(|m| !frame.removed_message_ids.contains(&m.id));
+                        }
+                        msgs.sort_by_key(|m| m.seq);
+                        if let Some(last_seq) = msgs.last().map(|m| m.seq) {
+                            if let Some(a) = self.conv_after_cursors.get(&conv_id) {
+                                a.fetch_max(last_seq, Ordering::Relaxed);
+                            }
+                        }
+                        self.conv_change_seq.insert(conv_id.clone(), frame.message_change_seq);
+                        if let Some(ch) = self.conv_change_cursors.get(&conv_id) {
+                            ch.fetch_max(frame.message_change_seq, Ordering::Relaxed);
+                        }
+                        self.conv_threads.insert(conv_id.clone(), frame.threads);
+                        self.conv_requests.insert(conv_id.clone(), frame.requests);
+                        self.conv_work_history.insert(conv_id.clone(), frame.work_history);
+                        self.conv_folders.insert(conv_id.clone(), frame.folders);
+                        self.conv_artifacts.insert(conv_id.clone(), frame.artifacts);
+                    }
+                }
+                AppEvent::SendMessageResult { result: Err(e), .. } => self.show_toast("Send failed", e, true),
+                AppEvent::ResolveRequestResult { request_id, result: Err(e) } => {
+                    self.dismissed_request_ids.remove(&request_id);
+                    self.show_toast("Action failed", e, true);
+                }
+                AppEvent::ResolveRequestResult { result: Ok(()), .. } => {}
+                AppEvent::AppConnectResult { request_id, url, status, error } => {
+                    if let Some(err) = error {
+                        self.show_toast("App connect failed", err, true);
+                    } else if let Some(u) = url.filter(|s| !s.is_empty()) {
+                        if let Some(rid) = request_id {
+                            self.pending_app_auth_links.insert(rid, u.clone());
+                        }
+                        open_url(&u);
+                        self.show_toast("Complete sign-in", "Finish connecting in your browser, then return here.", false);
+                    } else if let Some(st) = status {
+                        self.show_toast("Connected app", format!("Status: {st}"), false);
+                    }
+                    if let Some(c) = self.gitu_client.clone() {
+                        let tx = self.tx.clone();
+                        let ctx = self.egui_ctx.clone();
+                        self.rt.spawn(async move {
+                            let _ = tx.send(AppEvent::ConnectedAppsLoaded(c.connected_apps("", "").await));
+                            ctx.request_repaint();
+                        });
+                    }
+                }
+                AppEvent::SshHostKeyProbed { request_id, result } => {
+                    let prev_addr = self.ssh_fingerprints.get(&request_id).map(|(a, _)| a.clone()).unwrap_or_default();
+                    self.ssh_fingerprints.insert(request_id, (prev_addr, result));
+                }
+                AppEvent::ComputersUpdated(list) => {
+                    for st in list {
+                        self.agent_computers.insert(st.agent_id.clone(), st);
+                    }
+                }
+                AppEvent::ComputerFrameLoaded { agent_id, status, image_bytes, error } => {
+                    self.computer_state.in_flight = false;
+                    if let Some(st) = status {
+                        self.agent_computers.insert(agent_id.clone(), st);
+                    }
+                    if let Some(bytes) = image_bytes {
+                        if let Err(e) = register_computer_frame(&self.egui_ctx, &mut self.computer_state, &agent_id, &bytes) {
+                            self.computer_state.consecutive_errors = self.computer_state.consecutive_errors.saturating_add(1);
+                            self.computer_state.last_error = Some(e);
+                        }
+                    } else if let Some(err) = error {
+                        self.computer_state.consecutive_errors = self.computer_state.consecutive_errors.saturating_add(1);
+                        let has_tex = self.computer_state.textures.contains_key(&agent_id);
+                        if !has_tex || self.computer_state.consecutive_errors >= 2 {
+                            self.computer_state.last_error = Some(err);
+                        }
+                    }
+                }
+                AppEvent::ComputerActionResult { agent_id, status, message, error } => {
+                    if let Some(st) = status {
+                        self.agent_computers.insert(agent_id, st);
+                    }
+                    if let Some(err) = error {
+                        self.computer_state.last_error = Some(err.clone());
+                        self.show_toast("Computer error", err, true);
+                    } else if let Some(msg) = message {
+                        self.computer_state.last_error = None;
+                        self.show_toast("Computer", msg, false);
+                    }
+                }
+
+                // Coding Agent & Git
+                AppEvent::RunStarted(Ok(run_id)) => {
+                    self.select_coding_run(run_id);
+                    if let Some(c) = self.gitu_client.clone() {
+                        let tx = self.tx.clone();
+                        let ctx = self.egui_ctx.clone();
+                        self.rt.spawn(async move {
+                            let _ = tx.send(AppEvent::RunsLoaded(c.list_runs().await));
+                            ctx.request_repaint();
+                        });
+                    }
+                }
+                AppEvent::RunStarted(Err(e)) => self.show_toast("Coding run failed", e, true),
+                AppEvent::RunEventPage { run_id, page } => {
+                    if self.coding_state.active_run_id.as_deref() == Some(run_id.as_str()) {
+                        self.active_run_detail = Some(page.session.clone());
+                    }
+                    if let Some(existing) = self.runs.iter_mut().find(|r| r.run_id == run_id) {
+                        *existing = page.session;
+                    } else {
+                        self.runs.insert(0, page.session);
+                    }
+                    if let Some(a) = self.run_after_cursors.get(&run_id) {
+                        a.fetch_max(page.cursor, Ordering::Relaxed);
+                    }
+                    if let Some(fc) = self.run_frame_cursors.get(&run_id) {
+                        fc.fetch_max(page.frame_cursor, Ordering::Relaxed);
+                    }
+                    let buf = self.run_events.entry(run_id.clone()).or_default();
+                    for ev in page.events {
+                        if let Some(existing) = buf.iter_mut().find(|x| x.i == ev.i) {
+                            *existing = ev;
+                        } else {
+                            buf.push(ev);
+                        }
+                    }
+                    buf.sort_by_key(|e| e.i);
+                    if !page.native_frames.is_empty() {
+                        let fbuf = self.run_frames.entry(run_id).or_default();
+                        for fr in page.native_frames {
+                            if !fbuf.iter().any(|x| x.seq == fr.seq && x.t == fr.t) {
+                                fbuf.push(fr);
+                            }
+                        }
+                    }
+                }
+                AppEvent::RunActionResult { message, ok } => {
+                    self.show_toast(if ok { "Coding Agent" } else { "Run error" }, message, !ok);
+                }
+                AppEvent::RunCheckpointsLoaded { run_id, result: Ok(cps) } => {
+                    self.run_checkpoints.insert(run_id, cps);
+                }
+                AppEvent::GitStatusLoaded(Ok(gs)) => self.git_status = Some(gs),
+                AppEvent::GitDiffLoaded(Ok(diff)) => self.git_diff = diff,
+                AppEvent::GitActionResult { message, ok } => {
+                    self.show_toast(if ok { "Git" } else { "Git error" }, message, !ok);
+                    if ok {
+                        if let Some(p) = self.coding_state.selected_project_path.clone() {
+                            self.refresh_git_status(p);
+                        }
+                    }
+                }
+                AppEvent::ProjectAdded(Ok(())) => {
+                    self.show_toast("Project added", "Folder registered with server.", false);
+                    if let Some(c) = self.gitu_client.clone() {
+                        let tx = self.tx.clone();
+                        let ctx = self.egui_ctx.clone();
+                        self.rt.spawn(async move {
+                            let _ = tx.send(AppEvent::ProjectsLoaded(c.list_projects().await));
+                            ctx.request_repaint();
+                        });
+                    }
+                }
+                AppEvent::ProjectAdded(Err(e)) => self.show_toast("Add project failed", e, true),
+                AppEvent::FileSaved(Ok(path)) => self.show_toast("File saved", format!("Updated {path}"), false),
+                AppEvent::FileSaved(Err(e)) => self.show_toast("Save failed", e, true),
+
+                AppEvent::ModelsLoaded(Ok(cat)) => self.models_catalog = Some(cat),
+                AppEvent::ModelSelectionSaved(Ok((_, model))) => {
+                    self.show_toast("Model updated", format!("Now using {model}."), false);
+                    if let Some(c) = self.gitu_client.clone() {
+                        let tx = self.tx.clone();
+                        let ctx = self.egui_ctx.clone();
+                        self.rt.spawn(async move {
+                            let _ = tx.send(AppEvent::ModelsLoaded(c.models_catalog(false).await));
+                            ctx.request_repaint();
+                        });
+                    }
+                }
+                AppEvent::SchedulesLoaded(Ok(resp)) => {
+                    self.schedules_tz = resp.timezone.clone();
+                    self.schedules_items = resp.items.clone();
+                    let default_model = self
+                        .models_catalog
+                        .as_ref()
+                        .and_then(|m| m.effective_model())
+                        .unwrap_or_else(|| "OpenCode/DeepSeek...".into());
+                    let mut graphs: Vec<WorkflowGraph> = resp
+                        .items
+                        .iter()
+                        .map(|s| WorkflowGraph::from_schedule(s, &default_model))
+                        .collect();
+                    if graphs.is_empty() {
+                        graphs.push(WorkflowGraph::default_morning_brief());
+                    }
+                    self.prefs.saved_workflows = graphs;
+                }
+                AppEvent::ScheduleActionResult { message, ok } => {
+                    self.show_toast(if ok { "Workflow" } else { "Workflow error" }, message, !ok);
+                }
+                AppEvent::InboxStateLoaded(Ok(st)) => {
+                    if self.secondary_state.selected_inbox_room_id.is_none() {
+                        if let Some(first) = st.rooms.first().map(|r| r.id.clone()) {
+                            self.secondary_state.selected_inbox_room_id = Some(first.clone());
+                            self.load_inbox_messages(first);
+                        }
+                    }
+                    self.inbox_state = Some(st);
+                }
+                AppEvent::InboxMessagesLoaded { room_id, result: Ok(msgs) } => {
+                    self.inbox_messages.insert(room_id, msgs);
+                }
+                AppEvent::InboxWorkspaceLoaded { room_id, result: Ok(ws) } => {
+                    self.inbox_workspaces.insert(room_id, ws);
+                }
+                AppEvent::InboxRoomCreated(Ok(room)) => {
+                    let rid = room.id.clone();
+                    if let Some(st) = self.inbox_state.as_mut() {
+                        st.rooms.insert(0, room);
+                    }
+                    self.secondary_state.selected_inbox_room_id = Some(rid.clone());
+                    self.load_inbox_messages(rid);
+                }
+                AppEvent::InboxEvent { room_id } => {
+                    if let Some(rid) = room_id.or_else(|| self.secondary_state.selected_inbox_room_id.clone()) {
+                        self.load_inbox_messages(rid);
+                    }
+                }
+                AppEvent::ProjectsLoaded(Ok(list)) => {
+                    if self.coding_state.selected_project_path.is_none() {
+                        if let Some(first) = list.first() {
+                            self.coding_state.selected_project_path = Some(first.path.clone());
+                            self.refresh_git_status(first.path.clone());
+                        }
+                    }
+                    self.projects = list;
+                }
+                AppEvent::FilesLoaded(Ok(listing)) => self.file_listing = Some(listing),
+                AppEvent::SkillsLoaded(Ok(list)) => self.skills = list,
+                AppEvent::PendingSkillsLoaded(Ok(list)) => self.pending_skills = list,
+                AppEvent::LearningLoaded(Ok(l)) => self.learning = Some(l),
+                AppEvent::ConnectedAppsLoaded(Ok(apps)) => {
+                    self.app_logos.remember_service_logos(&apps.services);
+                    self.secondary_state.connections.loading_more = false;
+                    self.connected_apps = Some(apps);
+                }
+                AppEvent::ConnectedAppsPageLoaded { append, result } => {
+                    self.secondary_state.connections.loading_more = false;
+                    match result {
+                        Ok(apps) => {
+                            self.app_logos.remember_service_logos(&apps.services);
+                            if append {
+                                if let Some(existing) = self.connected_apps.as_mut() {
+                                    for svc in apps.services {
+                                        if !existing.services.iter().any(|s| s.slug.eq_ignore_ascii_case(&svc.slug)) {
+                                            existing.services.push(svc);
+                                        }
+                                    }
+                                    existing.cursor = apps.cursor;
+                                    existing.accounts = apps.accounts;
+                                    existing.available_accounts = apps.available_accounts;
+                                    existing.app_permissions = apps.app_permissions;
+                                } else {
+                                    self.connected_apps = Some(apps);
+                                }
+                            } else {
+                                self.connected_apps = Some(apps);
+                            }
+                        }
+                        Err(e) => self.show_toast("Connections", e, true),
+                    }
+                }
+                AppEvent::AppConnectUrl(Ok(Some(url))) => open_url(&url),
+                AppEvent::AppConnectUrl(Err(e)) => self.show_toast("Connection failed", e, true),
+                AppEvent::CustomConnectionsLoaded(Ok(list)) => self.custom_connections = list,
+                AppEvent::CustomConnectionSaved { result, run_test } => {
+                    match result {
+                        Ok(profile) => {
+                            let id = profile.id.clone();
+                            let modal = &mut self.secondary_state.connections.custom_modal;
+                            modal.saving = false;
+                            modal.editing_id = Some(id.clone());
+                            modal.editing_profile = Some(profile);
+                            modal.token.clear();
+                            if run_test {
+                                modal.testing = true;
+                                modal.status_is_error = false;
+                                modal.status_text = Some("Checking access to the service…".to_string());
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx = self.egui_ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let test_res = c.test_custom_connection(&id).await;
+                                        let list_res = c.list_custom_connections().await.map(|r| r.connections);
+                                        let _ = tx.send(AppEvent::CustomConnectionsLoaded(list_res));
+                                        let _ = tx.send(AppEvent::CustomConnectionTested { id, result: test_res });
+                                        ctx.request_repaint();
+                                    });
+                                }
+                            } else {
+                                modal.open = false;
+                                self.show_toast("Connection saved", "Your custom connection has been saved.", false);
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx = self.egui_ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let _ = tx.send(AppEvent::CustomConnectionsLoaded(c.list_custom_connections().await.map(|r| r.connections)));
+                                        ctx.request_repaint();
+                                    });
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let modal = &mut self.secondary_state.connections.custom_modal;
+                            modal.saving = false;
+                            modal.testing = false;
+                            modal.status_is_error = true;
+                            modal.status_text = Some(e);
+                        }
+                    }
+                }
+                AppEvent::CustomConnectionTested { id, result } => {
+                    self.secondary_state.connections.testing_conn_ids.remove(&id);
+                    let in_modal = self.secondary_state.connections.custom_modal.open
+                        && self.secondary_state.connections.custom_modal.editing_id.as_deref() == Some(id.as_str());
+                    match result {
+                        Ok(msg) => {
+                            if in_modal {
+                                self.secondary_state.connections.custom_modal.open = false;
+                                self.secondary_state.connections.custom_modal.testing = false;
+                                self.secondary_state.connections.custom_modal.saved_awaiting_retry = false;
+                                self.show_toast("Connection saved and checked", msg, false);
+                            } else {
+                                self.show_toast("Connection validated", msg, false);
+                            }
+                        }
+                        Err(e) => {
+                            if in_modal {
+                                let modal = &mut self.secondary_state.connections.custom_modal;
+                                modal.testing = false;
+                                modal.saved_awaiting_retry = true;
+                                modal.status_is_error = true;
+                                modal.status_text = Some(e);
+                            } else {
+                                self.show_toast("Connection test failed", e, true);
+                            }
+                        }
+                    }
+                }
+                AppEvent::CustomConnectionDeleted { result, .. } => {
+                    self.secondary_state.connections.deleting_conn = None;
+                    match result {
+                        Ok(()) => self.show_toast("Connection removed", "Custom API connection deleted.", false),
+                        Err(e) => self.show_toast("Remove failed", e, true),
+                    }
+                }
+                AppEvent::McpLoaded(Ok(m)) => self.mcp = Some(m),
+                AppEvent::TeamProfileLoaded(Ok(p)) => {
+                    self.secondary_state.profile_loaded = false;
+                    self.team_profile = Some(p);
+                }
+                AppEvent::CodingPermissionsLoaded(Ok(cp)) => self.coding_perms = Some(cp),
+                AppEvent::ChiefSettingsLoaded(Ok(cs)) => self.chief_settings = Some(cs),
+                AppEvent::ChiefDecisionsLoaded(Ok(cd)) => self.chief_decisions = cd,
+                AppEvent::VaultLoaded(Ok(v)) => self.vault = Some(v),
+                AppEvent::VaultItemRevealed { id, result } => {
+                    let ed = &mut self.secondary_state.vault.editor;
+                    if ed.open && ed.editing_meta.as_ref().is_some_and(|m| m.id == id) {
+                        match result {
+                            Ok(full) => ed.apply_revealed(&full),
+                            Err(e) => {
+                                ed.revealing = false;
+                                ed.form_error = Some(e);
+                            }
+                        }
+                    }
+                }
+                AppEvent::VaultItemSaved { result } => {
+                    let ed = &mut self.secondary_state.vault.editor;
+                    ed.saving = false;
+                    match result {
+                        Ok(msg) => {
+                            ed.open = false;
+                            ed.form_error = None;
+                            self.show_toast("Personal Vault", msg, false);
+                        }
+                        Err(e) => {
+                            ed.form_error = Some(e);
+                        }
+                    }
+                }
+                AppEvent::VaultItemDeleted { result } => {
+                    self.secondary_state.vault.deleting_busy = false;
+                    self.secondary_state.vault.deleting_item = None;
+                    match result {
+                        Ok(msg) => self.show_toast("Personal Vault", msg, false),
+                        Err(e) => self.show_toast("Delete failed", e, true),
+                    }
+                }
+                AppEvent::LocalLinkStatusLoaded(Ok(ll)) => self.local_link = Some(ll),
+                AppEvent::LocalLinkPairCode(Ok(pc)) => self.pair_code = Some(pc),
+                AppEvent::HostDesktopSettingsLoaded(Ok(hd)) => self.host_desktop = Some(hd),
+                AppEvent::UsageLoaded(Ok(u)) => self.usage = Some(u),
+                AppEvent::MailAccountsLoaded(Ok(resp)) => {
+                    self.mail_state.error = None;
+                    let had_acc = self.mail_state.selected_account_id.clone();
+                    self.mail_accounts = resp.accounts;
+                    let target = had_acc
+                        .filter(|id| self.mail_accounts.iter().any(|a| &a.id == id))
+                        .or_else(|| self.mail_accounts.first().map(|a| a.id.clone()));
+                    self.mail_state.selected_account_id = target.clone();
+                    if let Some(aid) = target {
+                        self.fetch_mail_folders(aid.clone());
+                        self.fetch_mail_messages(
+                            aid,
+                            self.mail_state.selected_folder.clone(),
+                            self.mail_state.unread_only,
+                            self.mail_state.search_query.clone(),
+                        );
+                    }
+                }
+                AppEvent::MailAccountsLoaded(Err(e)) => {
+                    self.mail_state.error = Some(e);
+                }
+                AppEvent::MailFoldersLoaded(Ok(resp)) => {
+                    self.mail_folders = resp.folders;
+                }
+                AppEvent::MailMessagesLoaded(Ok(resp)) => {
+                    self.mail_state.loading_messages = false;
+                    self.mail_state.error = None;
+                    self.mail_messages = resp.messages;
+                }
+                AppEvent::MailMessagesLoaded(Err(e)) => {
+                    self.mail_state.loading_messages = false;
+                    self.mail_state.error = Some(e);
+                }
+                AppEvent::MailDetailLoaded(Ok(d)) => {
+                    self.mail_state.loading_detail = false;
+                    self.mail_detail = Some(d);
+                }
+                AppEvent::MailDetailLoaded(Err(e)) => {
+                    self.mail_state.loading_detail = false;
+                    self.mail_state.error = Some(e);
+                }
+                AppEvent::MailSendResult(Ok(res)) => {
+                    self.mail_state.sending = false;
+                    if res.sent == Some(false) {
+                        self.show_toast("Mail rejected", res.warning.unwrap_or_else(|| "Server rejected the message.".into()), true);
+                    } else {
+                        self.mail_state.reply_text.clear();
+                        self.mail_state.reply_cc.clear();
+                        self.mail_state.compose_to.clear();
+                        self.mail_state.compose_cc.clear();
+                        self.mail_state.compose_subject.clear();
+                        self.mail_state.compose_body.clear();
+                        self.show_toast("Email sent", res.warning.unwrap_or_else(|| "Your message was delivered.".into()), false);
+                        if let Some(aid) = self.mail_state.selected_account_id.clone() {
+                            self.fetch_mail_messages(
+                                aid,
+                                self.mail_state.selected_folder.clone(),
+                                self.mail_state.unread_only,
+                                self.mail_state.search_query.clone(),
+                            );
+                        }
+                    }
+                }
+                AppEvent::MailSendResult(Err(e)) => {
+                    self.mail_state.sending = false;
+                    self.show_toast("Send failed", e, true);
+                }
+                AppEvent::CodingBrowserFrameLoaded { image_bytes, state, error } => {
+                    self.coding_state.browser.in_flight = false;
+                    if let Some(st) = state {
+                        self.apply_coding_browser_state(st);
+                    }
+                    if let Some(bytes) = image_bytes {
+                        if let Ok(decoded) = image::load_from_memory(&bytes) {
+                            let rgba = decoded.to_rgba8();
+                            let size = [rgba.width() as usize, rgba.height() as usize];
+                            let color_img = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                            self.coding_state.browser.frame_size = size;
+                            self.coding_state.browser.texture = Some(self.egui_ctx.load_texture(
+                                "coding_browser_frame",
+                                color_img,
+                                egui::TextureOptions::LINEAR,
+                            ));
+                        }
+                        self.coding_state.browser.consecutive_errors = 0;
+                        self.coding_state.browser.last_error = None;
+                    } else if let Some(err) = error {
+                        self.coding_state.browser.consecutive_errors = self.coding_state.browser.consecutive_errors.saturating_add(1);
+                        let short: String = err.chars().take(180).collect();
+                        self.coding_state.browser.last_error = Some(short);
+                    }
+                }
+                AppEvent::CodingBrowserActionResult { state, error } => {
+                    if let Some(st) = state {
+                        self.apply_coding_browser_state(st);
+                    }
+                    if let Some(err) = error {
+                        self.show_toast("Browser error", err, true);
+                    }
+                }
+                AppEvent::RunsLoaded(Ok(r)) => {
+                    if self.coding_state.active_run_id.is_none() {
+                        if let Some(first) = r.first() {
+                            self.active_run_detail = Some(first.clone());
+                        }
+                    }
+                    self.runs = r;
+                }
+                AppEvent::TrayOpen => {
+                    self.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    self.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                AppEvent::TrayWorkflows => {
+                    self.screen = AppScreen::Workspace;
+                    self.active_tab = RailTab::Workflows;
+                    self.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                AppEvent::TraySettings => {
+                    self.screen = AppScreen::Workspace;
+                    self.active_tab = RailTab::Settings;
+                    self.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                AppEvent::TrayQuit => {
+                    self.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                AppEvent::Toast { title, message, is_error } => self.show_toast(title, message, is_error),
+                _ => {}
+            }
+        }
+    }
+
+    fn prefetch_custom_avatars(&self) {
+        let Some(client) = self.gitu_client.clone() else { return };
+        for ag in &self.agents {
+            let Some(url) = ag.avatar.image_url.clone().filter(|u| u.starts_with("/api/")) else {
+                continue;
+            };
+            if crate::ui::mascots::has_custom_avatar_texture(&url) {
+                continue;
+            }
+            let c = client.clone();
+            let tx = self.tx.clone();
+            let ctx = self.egui_ctx.clone();
+            self.rt.spawn(async move {
+                if let Ok(bytes) = c.fetch_avatar_bytes(&url).await {
+                    let _ = tx.send(AppEvent::AvatarBytesLoaded { url, bytes });
+                    ctx.request_repaint();
+                }
+            });
+        }
+    }
+
+    fn load_inbox_messages(&self, room_id: String) {
+        let Some(client) = self.gitu_client.clone() else { return };
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client.inbox_messages(&room_id).await.map(|r| r.messages);
+            let _ = tx.send(AppEvent::InboxMessagesLoaded { room_id, result: res });
+            ctx.request_repaint();
+        });
+    }
+
+    fn build_island_state(&self) -> IslandState {
+        if let Some(conv_id) = self
+            .conv_requests
+            .iter()
+            .find(|(_, reqs)| reqs.iter().any(|r| r.is_open()))
+            .map(|(cid, _)| cid.clone())
+        {
+            let conv = self.conversations.iter().find(|c| c.id == conv_id);
+            let agent = conv.and_then(|c| c.member_ids.first()).and_then(|aid| self.agents.iter().find(|a| &a.id == aid));
+            let open_cnt = self.conv_requests.get(&conv_id).map(|v| v.iter().filter(|r| r.is_open()).count()).unwrap_or(1);
+            return IslandState {
+                active_agent: agent.cloned(),
+                active_agent_name: Some(agent.map(|a| a.name.clone()).or_else(|| conv.map(|c| c.title.clone())).unwrap_or_else(|| "Agent".into())),
+                active_agent_color: agent.and_then(|a| a.avatar.color.clone()),
+                active_agent_shape: agent.and_then(|a| a.avatar.shape.clone()),
+                active_conv_id: Some(conv_id),
+                open_questions: open_cnt,
+                busy: false,
+                status_text: String::new(),
+            };
+        }
+
+        if let Some(conv_id) = self.active_conv_id.clone() {
+            if self.conv_busy.get(&conv_id).copied().unwrap_or(false) {
+                let conv = self.conversations.iter().find(|c| c.id == conv_id);
+                let agent = conv.and_then(|c| c.member_ids.first()).and_then(|aid| self.agents.iter().find(|a| &a.id == aid));
+                return IslandState {
+                    active_agent: agent.cloned(),
+                    active_agent_name: Some(agent.map(|a| a.name.clone()).unwrap_or_else(|| "Agent".into())),
+                    active_agent_color: agent.and_then(|a| a.avatar.color.clone()),
+                    active_agent_shape: agent.and_then(|a| a.avatar.shape.clone()),
+                    active_conv_id: Some(conv_id),
+                    open_questions: 0,
+                    busy: true,
+                    status_text: String::new(),
+                };
+            }
+        }
+
+        IslandState::default()
+    }
+
+    fn create_all_pikpam_specialists(&mut self) {
+        let Some(client) = self.gitu_client.clone() else {
+            self.show_toast("Offline", "Connect to a server first to deploy the 10-agent team.", true);
+            return;
+        };
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.show_toast("Deploying team", "Creating all 10 official Pikpam specialists...", false);
+        self.rt.spawn(async move {
+            let mut created = 0;
+            for tpl in PIKPAM_TEMPLATES {
+                if let Ok(ag) = client.save_teammate_full(&template_payload(tpl)).await {
+                    let _ = tx.send(AppEvent::AgentSaved(Ok(ag)));
+                    created += 1;
+                }
+            }
+            let _ = tx.send(AppEvent::Toast {
+                title: "Team deployed".into(),
+                message: format!("Created {created} of {} Pikpam specialists.", PIKPAM_TEMPLATES.len()),
+                is_error: false,
+            });
+            ctx.request_repaint();
+        });
+    }
+}
+
+impl eframe::App for PikpamApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain_events();
+        let time = ctx.input(|i| i.time);
+
+        if let Some(t) = &self.toast {
+            if !t.is_error && time - t.created_at > 6.0 {
+                self.toast = None;
+            }
+        }
+
+        let is_splash_preview = matches!(std::env::var("PIKPAM_PREVIEW_SCREEN").as_deref(), Ok("splash"));
+        if !is_splash_preview && matches!(self.screen, AppScreen::Onboarding(OnboardingStep::Splash)) && !self.connecting && self.onboarding.splash_error.is_none() {
+            let started = *self.splash_started_at.get_or_insert(time);
+            if time - started >= 1.6 {
+                self.prefs.onboarding_completed = true;
+                let _ = save_prefs(&self.prefs);
+                self.screen = AppScreen::Workspace;
+                self.splash_started_at = None;
+            }
+        }
+
+        ctx.request_repaint_after(Duration::from_millis(33));
+
+        handle_frameless_resize(ctx);
+        let island = self.build_island_state();
+        let chrome_action = show_title_bar(ctx, &island, self.connected, self.connecting, time);
+        if let Some(cid) = chrome_action.clicked_island_conv {
+            self.screen = AppScreen::Workspace;
+            self.select_conversation(cid);
+        }
+
+        match self.screen {
+            AppScreen::Onboarding(step) => {
+                let oa = show_onboarding(
+                    ctx,
+                    step,
+                    &mut self.onboarding,
+                    self.account.as_ref(),
+                    &self.prefs.ai_mode,
+                    self.prefs.telemetry_opt_in,
+                    time,
+                );
+                if let Some((email, pass)) = oa.submit_pikpam_login {
+                    self.submit_pikpam_login(email, pass);
+                }
+                if let Some((name, email, pass)) = oa.submit_pikpam_register {
+                    self.submit_pikpam_register(name, email, pass);
+                }
+                if oa.start_browser_oauth {
+                    self.start_browser_oauth();
+                }
+                if let Some(vps_id) = oa.connect_cloud_instance {
+                    self.connect_cloud_instance(vps_id);
+                }
+                if oa.claim_free_cloud {
+                    let tok = self.session.pikpam_token.clone();
+                    let pik = self.pikpam_client.clone();
+                    let tx = self.tx.clone();
+                    let ctx_c = ctx.clone();
+                    self.rt.spawn(async move {
+                        let _ = tx.send(AppEvent::PikpamFreeClaimResult(pik.claim_free_cloud(&tok, None).await));
+                        ctx_c.request_repaint();
+                    });
+                }
+                if let Some((url, email, pass, key)) = oa.connect_local_server {
+                    self.connect_local_server(url, email, pass, key);
+                }
+                if let Some(mode) = oa.set_ai_mode {
+                    self.prefs.ai_mode = mode;
+                    let _ = save_prefs(&self.prefs);
+                }
+                if oa.toggle_telemetry {
+                    self.prefs.telemetry_opt_in = !self.prefs.telemetry_opt_in;
+                    let _ = save_prefs(&self.prefs);
+                }
+                if oa.retry_splash {
+                    self.start_auto_restore();
+                }
+                if let Some(next) = oa.next_step {
+                    if step == OnboardingStep::Language {
+                        if let Some((code, _, _)) = LANGUAGES.get(self.onboarding.language_index) {
+                            self.prefs.language = (*code).to_string();
+                            let _ = save_prefs(&self.prefs);
+                        }
+                    }
+                    if next == OnboardingStep::Splash {
+                        self.splash_started_at = Some(time);
+                        self.onboarding.splash_error = None;
+                        self.onboarding.splash_status = "Opening Pikpam...".to_string();
+                    }
+                    self.screen = AppScreen::Onboarding(next);
+                }
+            }
+
+            AppScreen::Workspace => {
+                let credits_opt = self
+                    .usage
+                    .as_ref()
+                    .and_then(|u| u.credits.as_ref())
+                    .and_then(|c| c.available.or(c.balance))
+                    .or_else(|| self.account.as_ref().and_then(|a| a.credits.as_ref()).map(|c| c.effective_balance()));
+                let credits_str = credits_opt
+                    .map(|v| format!("{}", v.round() as i64))
+                    .unwrap_or_else(|| "—".to_string());
+                let (usage_ratio, usage_tooltip) = if let Some(u) = &self.usage {
+                    let tok_total = u.tokens.input_tokens.saturating_add(u.tokens.output_tokens);
+                    if let Some(c) = &u.credits {
+                        let avail = c.available.or(c.balance).unwrap_or(0.0).max(0.0);
+                        let spent = c.lifetime_spent_credits.unwrap_or(0.0).max(0.0);
+                        let ratio = if avail + spent > 0.0 {
+                            (spent / (avail + spent)) as f32
+                        } else {
+                            (tok_total as f32 / 1_000_000.0).clamp(0.0, 1.0)
+                        };
+                        (
+                            ratio.clamp(0.0, 1.0),
+                            format!(
+                                "Usage · {} credits left · {} spent · {} tokens",
+                                avail.round() as i64,
+                                spent.round() as i64,
+                                tok_total
+                            ),
+                        )
+                    } else {
+                        let ratio = (tok_total as f32 / 1_000_000.0).clamp(0.0, 1.0);
+                        (ratio, format!("Usage · {tok_total} tokens · {} runs", u.tokens.sessions))
+                    }
+                } else {
+                    (0.0, "Usage & Activity (no usage loaded yet)".to_string())
+                };
+                let acc_user = self.session.pikpam_user.as_ref();
+                let user_init = acc_user.map(|u| u.initial()).unwrap_or_else(|| "P".to_string());
+                let acc_name = acc_user
+                    .and_then(|u| u.name.as_deref())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Pikpam User");
+                let acc_email = acc_user.map(|u| u.email.as_str()).unwrap_or("");
+
+                let rail_act = show_rail(
+                    ctx,
+                    self.active_tab,
+                    usage_ratio,
+                    &usage_tooltip,
+                    &credits_str,
+                    &user_init,
+                    acc_name,
+                    acc_email,
+                    &self.session.server_url,
+                    self.connected,
+                    &mut self.rail_more_open,
+                    &mut self.rail_account_open,
+                );
+                if let Some(t) = rail_act.selected_tab {
+                    self.agent_editor.open = false;
+                    self.active_tab = t;
+                    if t == RailTab::Code {
+                        if let Some(p) = self.coding_state.selected_project_path.clone() {
+                            self.refresh_git_status(p);
+                        }
+                    } else if t == RailTab::Calendar {
+                        self.fetch_schedules();
+                    } else if t == RailTab::Mail {
+                        self.fetch_mail_accounts();
+                    } else if t == RailTab::Activity {
+                        self.fetch_usage(true);
+                    } else if t == RailTab::Settings {
+                        self.load_settings_console_data();
+                    }
+                }
+                if rail_act.open_workspace_switcher {
+                    self.screen = AppScreen::Onboarding(OnboardingStep::SetupTeam);
+                }
+                if rail_act.open_help {
+                    self.help_modal_open = true;
+                }
+
+                let open_req_counts: HashMap<String, usize> = self
+                    .conv_requests
+                    .iter()
+                    .map(|(cid, list)| (cid.clone(), list.iter().filter(|r| r.is_open()).count()))
+                    .collect();
+
+                if self.active_tab == RailTab::Chat && self.prefs.sidebar_open {
+                    let mut previews = HashMap::new();
+                    for (cid, msgs) in &self.conv_messages {
+                        if let Some(last) = msgs.iter().rev().find(|m| !m.is_voice_only()) {
+                            let ts = if last.ts.len() >= 16 {
+                                last.ts.find('T').map(|i| last.ts[i + 1..i + 6].to_string()).unwrap_or_default()
+                            } else {
+                                String::new()
+                            };
+                            previews.insert(cid.clone(), (last.text.clone(), ts));
+                        }
+                    }
+                    let sb_act = show_sidebar(
+                        ctx,
+                        &mut self.sidebar_state,
+                        &self.agents,
+                        &self.conversations,
+                        self.active_conv_id.as_deref(),
+                        &self.waiting_agent_ids,
+                        &self.busy_agent_ids,
+                        &self.agent_activities,
+                        &open_req_counts,
+                        &previews,
+                        &self.spaces,
+                        self.active_space_id.as_deref(),
+                        self.disk_usage,
+                        self.prefs.dismissed_storage_card,
+                        self.prefs.dismissed_mobile_card,
+                        time,
+                    );
+                    if sb_act.toggle_sidebar {
+                        self.prefs.sidebar_open = false;
+                        let _ = save_prefs(&self.prefs);
+                    }
+                    if let Some(cid) = sb_act.select_conv_id {
+                        self.select_conversation(cid);
+                    }
+                    if sb_act.open_new_chat_modal {
+                        self.new_chat_modal_open = true;
+                    }
+                    if sb_act.dismiss_storage_card {
+                        self.prefs.dismissed_storage_card = true;
+                        let _ = save_prefs(&self.prefs);
+                    }
+                    if sb_act.dismiss_mobile_card {
+                        self.prefs.dismissed_mobile_card = true;
+                        let _ = save_prefs(&self.prefs);
+                    }
+                    if let Some(plat) = sb_act.open_mobile_connect {
+                        self.mobile_modal_platform = Some(plat);
+                    }
+                    if let Some(sid) = sb_act.switch_space {
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx_c = ctx.clone();
+                            self.rt.spawn(async move {
+                                if let Ok(resp) = c.activate_space(&sid).await {
+                                    if let Some(sp) = resp.space {
+                                        let _ = tx.send(AppEvent::SpaceSwitched(Ok(sp)));
+                                    }
+                                    ctx_c.request_repaint();
+                                }
+                            });
+                        }
+                    }
+                    if let Some(name) = sb_act.create_space {
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx_c = ctx.clone();
+                            self.rt.spawn(async move {
+                                let _ = tx.send(AppEvent::SpacesLoaded(c.create_space(&name).await));
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    }
+                }
+
+                // If full Agent Editor is open, render it inside the central workspace.
+                if self.agent_editor.open {
+                    let mem = self
+                        .agent_editor
+                        .editing_id
+                        .as_ref()
+                        .and_then(|id| self.agent_memories.get(id))
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let ea = show_agent_editor(
+                        ctx,
+                        &mut self.agent_editor,
+                        &self.skills,
+                        self.models_catalog.as_ref(),
+                        mem,
+                        self.connected_apps.as_ref(),
+                        &mut self.app_logos,
+                        time,
+                    );
+                    self.request_app_logos(ea.fetch_logo_urls);
+                    if ea.close {
+                        self.agent_editor.open = false;
+                    }
+                    if let Some(payload) = ea.save {
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx_c = ctx.clone();
+                            self.rt.spawn(async move {
+                                let _ = tx.send(AppEvent::AgentSaved(c.save_teammate_full(&payload).await));
+                                ctx_c.request_repaint();
+                            });
+                        } else {
+                            self.show_toast("Offline", "Connect to a server to save agents.", true);
+                        }
+                    }
+                    if ea.create_all_team {
+                        self.create_all_pikpam_specialists();
+                    }
+                    if let Some(id) = ea.delete_agent {
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx_c = ctx.clone();
+                            self.rt.spawn(async move {
+                                let r = c.delete_teammate(&id).await.map(|()| id);
+                                let _ = tx.send(AppEvent::AgentDeleted(r));
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    }
+                    if let Some((aid, data_url)) = ea.upload_avatar {
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx_c = ctx.clone();
+                            self.rt.spawn(async move {
+                                let r = c.upload_agent_avatar(&aid, &data_url).await.map(|u| u.agent);
+                                let _ = tx.send(AppEvent::AgentAvatarUploaded { agent_id: aid, result: r });
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    }
+                    if let Some(aid) = ea.remove_avatar {
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx_c = ctx.clone();
+                            self.rt.spawn(async move {
+                                let r = c.delete_agent_avatar(&aid).await.map(|u| u.agent);
+                                let _ = tx.send(AppEvent::AgentAvatarUploaded { agent_id: aid, result: r });
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    }
+                    if let Some(text) = ea.refine_prompt {
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx_c = ctx.clone();
+                            self.rt.spawn(async move {
+                                let _ = tx.send(AppEvent::RefinePromptResult(c.refine_prompt(&text, "instruction").await));
+                                ctx_c.request_repaint();
+                            });
+                        } else {
+                            self.agent_editor.refining = false;
+                            self.show_toast("Offline", "Connect to a server to refine prompts with AI.", true);
+                        }
+                    }
+                    if let Some(aid) = ea.load_memory {
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx_c = ctx.clone();
+                            self.rt.spawn(async move {
+                                let r = c.list_agent_memory(&aid, "").await.map(|m| m.entries);
+                                let _ = tx.send(AppEvent::AgentMemoryLoaded { agent_id: aid, result: r });
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    }
+                    if let Some((aid, claim, kind)) = ea.add_memory {
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx_c = ctx.clone();
+                            self.rt.spawn(async move {
+                                let _ = c.add_agent_memory(&aid, &claim, &kind).await;
+                                let r = c.list_agent_memory(&aid, "").await.map(|m| m.entries);
+                                let _ = tx.send(AppEvent::AgentMemoryLoaded { agent_id: aid, result: r });
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    }
+                    if let Some((aid, mid)) = ea.delete_memory {
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx_c = ctx.clone();
+                            self.rt.spawn(async move {
+                                let _ = c.delete_agent_memory(&aid, &mid).await;
+                                let r = c.list_agent_memory(&aid, "").await.map(|m| m.entries);
+                                let _ = tx.send(AppEvent::AgentMemoryLoaded { agent_id: aid, result: r });
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    }
+                    if let Some((toolkit, aid)) = ea.connect_app {
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx_c = ctx.clone();
+                            self.rt.spawn(async move {
+                                let r = c.connect_app(&toolkit, &aid, None).await.map(|res| res.url.or(res.redirect_url));
+                                let _ = tx.send(AppEvent::AppConnectUrl(r));
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    }
+                } else {
+                    match self.active_tab {
+                        RailTab::Chat => {
+                            let cid_opt = self.active_conv_id.clone();
+                            let threads = cid_opt.as_ref().and_then(|id| self.conv_threads.get(id)).map(Vec::as_slice).unwrap_or(&[]);
+                            let msgs = cid_opt.as_ref().and_then(|id| self.conv_messages.get(id)).map(Vec::as_slice).unwrap_or(&[]);
+                            let reqs = cid_opt.as_ref().and_then(|id| self.conv_requests.get(id)).map(Vec::as_slice).unwrap_or(&[]);
+                            let progs = cid_opt.as_ref().and_then(|id| self.conv_progresses.get(id)).map(Vec::as_slice).unwrap_or(&[]);
+                            let work = cid_opt.as_ref().and_then(|id| self.conv_work_history.get(id)).map(Vec::as_slice).unwrap_or(&[]);
+                            let folders = cid_opt.as_ref().and_then(|id| self.conv_folders.get(id)).map(Vec::as_slice).unwrap_or(&[]);
+                            let artifacts = cid_opt.as_ref().and_then(|id| self.conv_artifacts.get(id)).map(Vec::as_slice).unwrap_or(&[]);
+                            let busy = cid_opt.as_ref().and_then(|id| self.conv_busy.get(id)).copied().unwrap_or(false);
+
+                            let ca = show_chat(
+                                ctx,
+                                &mut self.chat_state,
+                                &mut self.computer_state,
+                                &self.agent_computers,
+                                &self.session.server_url,
+                                self.prefs.sidebar_open,
+                                &self.open_tabs,
+                                &self.conversations,
+                                &self.agents,
+                                cid_opt.as_deref(),
+                                threads,
+                                &self.active_thread_id,
+                                msgs,
+                                reqs,
+                                progs,
+                                work,
+                                folders,
+                                artifacts,
+                                busy,
+                                self.models_catalog.as_ref(),
+                                self.connected_apps.as_ref(),
+                                &self.pending_app_auth_links,
+                                &self.dismissed_request_ids,
+                                &self.ssh_fingerprints,
+                                time,
+                            );
+                            if ca.toggle_sidebar {
+                                self.prefs.sidebar_open = !self.prefs.sidebar_open;
+                                let _ = save_prefs(&self.prefs);
+                            }
+                            if let Some(cid) = ca.select_conv_id {
+                                self.select_conversation(cid);
+                            }
+                            if let Some(close_id) = ca.close_tab_conv_id {
+                                self.open_tabs.retain(|x| x != &close_id);
+                                if self.active_conv_id.as_deref() == Some(close_id.as_str()) {
+                                    self.active_conv_id = self.open_tabs.first().cloned();
+                                }
+                            }
+                            if let Some(tid) = ca.select_thread_id {
+                                if let Some(cid) = self.active_conv_id.clone() {
+                                    self.select_conversation_thread(cid, tid);
+                                }
+                            }
+                            if let Some(title) = ca.create_thread {
+                                if let (Some(c), Some(cid)) = (self.gitu_client.clone(), self.active_conv_id.clone()) {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let r = c.create_thread(&cid, &title).await;
+                                        let _ = tx.send(AppEvent::ThreadCreated { conv_id: cid, result: r });
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if ca.open_new_chat {
+                                self.new_chat_modal_open = true;
+                            }
+                            if let Some((text, files)) = ca.send_message {
+                                self.send_chat_message(text, files);
+                            }
+                            if ca.stop_generation {
+                                if let (Some(client), Some(cid)) = (self.gitu_client.clone(), self.active_conv_id.clone()) {
+                                    self.rt.spawn(async move {
+                                        let _ = client.stop_team_chat(&cid).await;
+                                    });
+                                }
+                            }
+                            if let Some((mid, attempt)) = ca.retry_message {
+                                if let (Some(c), Some(cid)) = (self.gitu_client.clone(), self.active_conv_id.clone()) {
+                                    self.rt.spawn(async move {
+                                        let _ = c.retry_team_message(&cid, &mid, attempt).await;
+                                    });
+                                }
+                            }
+                            if let Some(mid) = ca.delete_message {
+                                if let Some(cid) = self.active_conv_id.clone() {
+                                    if let Some(list) = self.conv_messages.get_mut(&cid) {
+                                        list.retain(|m| m.id != mid);
+                                    }
+                                    if let Some(c) = self.gitu_client.clone() {
+                                        self.rt.spawn(async move {
+                                            let _ = c.delete_team_message(&cid, &mid).await;
+                                        });
+                                    }
+                                }
+                            }
+                            if let Some(run_id) = ca.open_coding_run {
+                                self.active_tab = RailTab::Code;
+                                self.select_coding_run(run_id);
+                            }
+                            if let Some(aid) = ca.open_edit_agent {
+                                if let Some(ag) = self.agents.iter().find(|a| a.id == aid).cloned() {
+                                    self.active_tab = RailTab::Agents;
+                                    self.agent_editor.open_edit(&ag);
+                                }
+                            }
+                            if let Some(path) = ca.add_folder {
+                                if let (Some(c), Some(cid)) = (self.gitu_client.clone(), self.active_conv_id.clone()) {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let _ = c.add_conversation_folder(&cid, &path).await;
+                                        if let Ok(v) = c.team_chat(&cid, "main").await {
+                                            let _ = tx.send(AppEvent::TeamChatLoaded { conv_id: cid, result: Ok(v) });
+                                            ctx_c.request_repaint();
+                                        }
+                                    });
+                                }
+                            }
+                            if let Some(fid) = ca.remove_folder {
+                                if let (Some(c), Some(cid)) = (self.gitu_client.clone(), self.active_conv_id.clone()) {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let _ = c.remove_conversation_folder(&cid, &fid).await;
+                                        if let Ok(v) = c.team_chat(&cid, "main").await {
+                                            let _ = tx.send(AppEvent::TeamChatLoaded { conv_id: cid, result: Ok(v) });
+                                            ctx_c.request_repaint();
+                                        }
+                                    });
+                                }
+                            }
+                            if let Some(aid) = ca.open_artifact {
+                                if !self.session.server_url.is_empty() {
+                                    let enc = crate::api::pikpam::urlencoding_component(&aid);
+                                    open_url(&format!("{}/api/cowork/artifacts/{enc}/preview", self.session.server_url.trim_end_matches('/')));
+                                }
+                            }
+                            if let Some(url) = ca.open_url {
+                                if url.starts_with("http://") || url.starts_with("https://") {
+                                    open_url(&url);
+                                } else if url.starts_with("/api/") && !self.session.server_url.is_empty() {
+                                    open_url(&format!("{}{url}", self.session.server_url.trim_end_matches('/')));
+                                }
+                            }
+                            if let Some((title, html)) = ca.open_html_preview {
+                                let dir = std::env::temp_dir().join("pikpam-previews");
+                                let _ = std::fs::create_dir_all(&dir);
+                                let safe_name: String = title
+                                    .chars()
+                                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                                    .take(36)
+                                    .collect();
+                                let file = dir.join(format!("{}_{}.html", safe_name, uuid::Uuid::new_v4().simple()));
+                                if std::fs::write(&file, html.as_bytes()).is_ok() {
+                                    open_url(&format!("file:///{}", file.to_string_lossy().replace('\\', "/")));
+                                }
+                            }
+                            for url in ca.fetch_image_urls {
+                                if let Some(b64_part) = url.strip_prefix("data:image/").and_then(|s| s.split_once(";base64,")).map(|(_, b)| b) {
+                                    use base64::Engine as _;
+                                    let res = base64::engine::general_purpose::STANDARD
+                                        .decode(b64_part.trim())
+                                        .map_err(|e| e.to_string());
+                                    let _ = self.tx.send(AppEvent::PreviewImageLoaded { url, result: res });
+                                    ctx.request_repaint();
+                                } else if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = c.fetch_url_bytes(&url).await;
+                                        let _ = tx.send(AppEvent::PreviewImageLoaded { url, result: res });
+                                        ctx_c.request_repaint();
+                                    });
+                                } else {
+                                    self.chat_state.image_loading.remove(&url);
+                                    self.chat_state.image_failed.insert(url);
+                                }
+                            }
+                            if let Some(card_act) = ca.card_action {
+                                if let Some((req_id, act, resp, reviewed_args, rem_chief, chief_pat, chief_scope)) = card_act.resolve_request {
+                                    self.dismissed_request_ids.insert(req_id.clone());
+                                    if let Some(client) = self.gitu_client.clone() {
+                                        let tx = self.tx.clone();
+                                        let ctx_c = ctx.clone();
+                                        let rid_ev = req_id.clone();
+                                        self.rt.spawn(async move {
+                                            let r = client.resolve_team_request_full(&req_id, &act, resp.as_deref(), None, None, reviewed_args, rem_chief, chief_pat.as_deref(), chief_scope.as_deref()).await;
+                                            let _ = tx.send(AppEvent::ResolveRequestResult { request_id: rid_ev, result: r });
+                                            ctx_c.request_repaint();
+                                        });
+                                    }
+                                }
+                                if let Some((aid, service, req_id)) = card_act.connect_app {
+                                    if let Some(c) = self.gitu_client.clone() {
+                                        let tx = self.tx.clone();
+                                        let ctx_c = ctx.clone();
+                                        self.rt.spawn(async move {
+                                            match c.connect_app(&service, &aid, Some(&req_id)).await {
+                                                Ok(res) => {
+                                                    let _ = tx.send(AppEvent::AppConnectResult {
+                                                        request_id: Some(req_id),
+                                                        url: res.url.or(res.redirect_url),
+                                                        status: res.status,
+                                                        error: None,
+                                                    });
+                                                }
+                                                Err(e) => {
+                                                    let _ = tx.send(AppEvent::AppConnectResult {
+                                                        request_id: Some(req_id),
+                                                        url: None,
+                                                        status: None,
+                                                        error: Some(e),
+                                                    });
+                                                }
+                                            }
+                                            ctx_c.request_repaint();
+                                        });
+                                    }
+                                }
+                                if let Some((aid, acc_id, req_id)) = card_act.assign_existing_app {
+                                    self.dismissed_request_ids.insert(req_id.clone());
+                                    if let Some(c) = self.gitu_client.clone() {
+                                        let tx = self.tx.clone();
+                                        let ctx_c = ctx.clone();
+                                        let rid_ev = req_id.clone();
+                                        self.rt.spawn(async move {
+                                            match c.assign_app_account(&aid, &acc_id).await {
+                                                Ok(()) => {
+                                                    let _ = c.resolve_team_request(&req_id, "accept", Some("Connected")).await;
+                                                    let _ = tx.send(AppEvent::ConnectedAppsLoaded(c.connected_apps("", "").await));
+                                                }
+                                                Err(e) => {
+                                                    let _ = tx.send(AppEvent::ResolveRequestResult { request_id: rid_ev, result: Err(e) });
+                                                }
+                                            }
+                                            ctx_c.request_repaint();
+                                        });
+                                    }
+                                }
+                                if let Some(aid) = card_act.open_manage_apps {
+                                    if let Some(ag) = self.agents.iter().find(|a| a.id == aid).cloned() {
+                                        self.active_tab = RailTab::Agents;
+                                        self.agent_editor.open_edit(&ag);
+                                        self.agent_editor.active_tab = crate::ui::agent_editor::EditorTab::ConnectedApps;
+                                    }
+                                }
+                                if card_act.open_local_link_settings {
+                                    self.active_tab = RailTab::Settings;
+                                    self.secondary_state.settings_tab = crate::ui::views::SettingsSection::LocalLinkHost;
+                                    self.load_settings_console_data();
+                                }
+                                if let Some((req_id, label, prov, url, tok, vp, setup_json, values)) = card_act.submit_credential {
+                                    self.dismissed_request_ids.insert(req_id.clone());
+                                    if let Some(c) = self.gitu_client.clone() {
+                                        let tx = self.tx.clone();
+                                        let ctx_c = ctx.clone();
+                                        let rid_ev = req_id.clone();
+                                        self.rt.spawn(async move {
+                                            let save_r = if let Some(ref setup) = setup_json {
+                                                c.save_credential_for_request(&req_id, setup, Some(&tok), values.as_ref()).await
+                                            } else {
+                                                c.save_custom_connection_quick(&label, &prov, &url, &tok, &vp).await
+                                            };
+                                            match save_r {
+                                                Ok(conn_id) => {
+                                                    let r = c.resolve_team_request_full(&req_id, "provide", Some("Connected"), Some(&conn_id), setup_json.as_deref(), None, false, None, None).await;
+                                                    let _ = tx.send(AppEvent::ResolveRequestResult { request_id: rid_ev, result: r });
+                                                }
+                                                Err(e) => {
+                                                    let _ = tx.send(AppEvent::ResolveRequestResult { request_id: rid_ev, result: Err(e) });
+                                                }
+                                            }
+                                            ctx_c.request_repaint();
+                                        });
+                                    }
+                                }
+                                if let Some((req_id, base_url)) = card_act.probe_ssh_host_key {
+                                    self.ssh_fingerprints.insert(req_id.clone(), (base_url.clone(), Err("Checking server key...".into())));
+                                    if let Some(c) = self.gitu_client.clone() {
+                                        let tx = self.tx.clone();
+                                        let ctx_c = ctx.clone();
+                                        self.rt.spawn(async move {
+                                            let res = c.probe_ssh_host_key(&req_id, &base_url).await;
+                                            let _ = tx.send(AppEvent::SshHostKeyProbed { request_id: req_id, result: res });
+                                            ctx_c.request_repaint();
+                                        });
+                                    }
+                                }
+                                if let Some((req_id, label, base_url, pw, fp)) = card_act.submit_ssh_credential {
+                                    self.dismissed_request_ids.insert(req_id.clone());
+                                    if let Some(c) = self.gitu_client.clone() {
+                                        let tx = self.tx.clone();
+                                        let ctx_c = ctx.clone();
+                                        let rid_ev = req_id.clone();
+                                        self.rt.spawn(async move {
+                                            match c.save_ssh_credential_for_request(&req_id, &label, &base_url, &pw, &fp).await {
+                                                Ok(conn_id) => {
+                                                    let r = c.resolve_team_request_full(&req_id, "provide", Some("Connected"), Some(&conn_id), None, None, false, None, None).await;
+                                                    let _ = tx.send(AppEvent::ResolveRequestResult { request_id: rid_ev, result: r });
+                                                }
+                                                Err(e) => {
+                                                    let _ = tx.send(AppEvent::ResolveRequestResult { request_id: rid_ev, result: Err(e) });
+                                                }
+                                            }
+                                            ctx_c.request_repaint();
+                                        });
+                                    }
+                                }
+                                if let Some((req_id, setup_json, values, terms)) = card_act.submit_browser_auth {
+                                    self.dismissed_request_ids.insert(req_id.clone());
+                                    if let Some(c) = self.gitu_client.clone() {
+                                        let tx = self.tx.clone();
+                                        let ctx_c = ctx.clone();
+                                        let rid_ev = req_id.clone();
+                                        self.rt.spawn(async move {
+                                            let r = c.submit_browser_auth_for_request(&req_id, &setup_json, &values, &terms).await;
+                                            let _ = tx.send(AppEvent::ResolveRequestResult { request_id: rid_ev, result: r });
+                                            ctx_c.request_repaint();
+                                        });
+                                    }
+                                }
+                            }
+                            if let Some(comp_act) = ca.computer_action {
+                                if let Some(aid) = comp_act.open_in_browser.map(|(a, h)| (a, h)) {
+                                    let (agent_id, use_host) = aid;
+                                    if !self.session.server_url.is_empty() {
+                                        let base = self.session.server_url.trim_end_matches('/');
+                                        let enc = crate::api::pikpam::urlencoding_component(&agent_id);
+                                        let url = if use_host {
+                                            format!("{base}/api/host-desktop/view?agentId={enc}")
+                                        } else {
+                                            format!("{base}/api/cowork/agents/{enc}/computer/view")
+                                        };
+                                        open_url(&url);
+                                    } else {
+                                        self.show_toast("Offline", "Connect to a server to open the full desktop.", true);
+                                    }
+                                }
+                                let simple_act = comp_act
+                                    .start
+                                    .map(|a| (a, "start", "Starting computer..."))
+                                    .or_else(|| comp_act.stop.map(|a| (a, "stop", "Computer stopped.")))
+                                    .or_else(|| comp_act.use_private.map(|a| (a, "use-private", "Switched to private desktop.")))
+                                    .or_else(|| comp_act.take_control.map(|a| (a, "take-control", "You now have control.")))
+                                    .or_else(|| comp_act.return_control.map(|a| (a, "return-control", "Returned control to agent.")));
+                                if let Some((aid, act_name, ok_msg)) = simple_act {
+                                    if let Some(c) = self.gitu_client.clone() {
+                                        let tx = self.tx.clone();
+                                        let ctx_c = ctx.clone();
+                                        let aid_ev = aid.clone();
+                                        let msg = ok_msg.to_string();
+                                        let should_refresh = matches!(act_name, "start" | "take-control" | "return-control");
+                                        self.rt.spawn(async move {
+                                            match c.agent_computer_action(&aid, json!({ "action": act_name })).await {
+                                                Ok(resp) => {
+                                                    let is_now_running = resp
+                                                        .computer
+                                                        .as_ref()
+                                                        .is_some_and(|s| s.state.eq_ignore_ascii_case("running"));
+                                                    let _ = tx.send(AppEvent::ComputerActionResult {
+                                                        agent_id: aid_ev.clone(),
+                                                        status: resp.computer,
+                                                        message: Some(msg),
+                                                        error: resp.error,
+                                                    });
+                                                    if should_refresh && is_now_running {
+                                                        tokio::time::sleep(Duration::from_millis(180)).await;
+                                                        if let Ok(shot) = c.agent_computer_screenshot(&aid_ev).await {
+                                                            use base64::Engine as _;
+                                                            let b64 = shot.image_base64.or(shot.png_base64);
+                                                            let bytes = b64.and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok());
+                                                            let _ = tx.send(AppEvent::ComputerFrameLoaded {
+                                                                agent_id: aid_ev,
+                                                                status: shot.computer,
+                                                                image_bytes: bytes,
+                                                                error: shot.error,
+                                                            });
+                                                        }
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    let _ = tx.send(AppEvent::ComputerActionResult {
+                                                        agent_id: aid_ev,
+                                                        status: None,
+                                                        message: None,
+                                                        error: Some(e),
+                                                    });
+                                                }
+                                            }
+                                            ctx_c.request_repaint();
+                                        });
+                                    } else {
+                                        self.show_toast("Offline", "Connect to a server to control the computer.", true);
+                                    }
+                                }
+                                if let Some((aid, input_val)) = comp_act.send_input {
+                                    if let Some(c) = self.gitu_client.clone() {
+                                        let tx = self.tx.clone();
+                                        let ctx_c = ctx.clone();
+                                        self.rt.spawn(async move {
+                                            match c.agent_computer_action(&aid, json!({ "action": "input", "input": input_val })).await {
+                                                Ok(resp) => {
+                                                    if resp.error.is_some() || resp.ok == Some(false) {
+                                                        let _ = tx.send(AppEvent::ComputerActionResult {
+                                                            agent_id: aid.clone(),
+                                                            status: resp.computer,
+                                                            message: None,
+                                                            error: Some(resp.error.unwrap_or_else(|| "Computer input was rejected.".into())),
+                                                        });
+                                                    } else {
+                                                        tokio::time::sleep(Duration::from_millis(120)).await;
+                                                        if let Ok(shot) = c.agent_computer_screenshot(&aid).await {
+                                                            use base64::Engine as _;
+                                                            let b64 = shot.image_base64.or(shot.png_base64);
+                                                            let bytes = b64.and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok());
+                                                            let _ = tx.send(AppEvent::ComputerFrameLoaded {
+                                                                agent_id: aid,
+                                                                status: shot.computer,
+                                                                image_bytes: bytes,
+                                                                error: shot.error,
+                                                            });
+                                                        }
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    let _ = tx.send(AppEvent::ComputerActionResult {
+                                                        agent_id: aid,
+                                                        status: None,
+                                                        message: None,
+                                                        error: Some(e),
+                                                    });
+                                                }
+                                            }
+                                            ctx_c.request_repaint();
+                                        });
+                                    }
+                                }
+                                if let Some(aid) = comp_act.fetch_frame {
+                                    if let Some(c) = self.gitu_client.clone() {
+                                        let tx = self.tx.clone();
+                                        let ctx_c = ctx.clone();
+                                        self.rt.spawn(async move {
+                                            use base64::Engine as _;
+                                            match c.agent_computer_screenshot(&aid).await {
+                                                Ok(resp) => {
+                                                    let b64 = resp.image_base64.or(resp.png_base64);
+                                                    let bytes = b64.and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok());
+                                                    let _ = tx.send(AppEvent::ComputerFrameLoaded {
+                                                        agent_id: aid,
+                                                        status: resp.computer,
+                                                        image_bytes: bytes,
+                                                        error: resp.error,
+                                                    });
+                                                }
+                                                Err(e) => {
+                                                    let _ = tx.send(AppEvent::ComputerFrameLoaded {
+                                                        agent_id: aid,
+                                                        status: None,
+                                                        image_bytes: None,
+                                                        error: Some(e),
+                                                    });
+                                                }
+                                            }
+                                            ctx_c.request_repaint();
+                                        });
+                                    } else {
+                                        self.computer_state.in_flight = false;
+                                    }
+                                }
+                                if let Some(aid) = comp_act.poll_status {
+                                    if let Some(c) = self.gitu_client.clone() {
+                                        let tx = self.tx.clone();
+                                        let ctx_c = ctx.clone();
+                                        self.rt.spawn(async move {
+                                            if let Ok(st) = c.get_agent_computer(&aid).await {
+                                                let _ = tx.send(AppEvent::ComputersUpdated(vec![st]));
+                                                ctx_c.request_repaint();
+                                            }
+                                        });
+                                    }
+                                }
+                            }
+                            if let Some((prov, model)) = ca.save_model {
+                                if let Some(client) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let r = client.save_model_selection(&prov, &model).await.map(|_| (prov, model));
+                                        let _ = tx.send(AppEvent::ModelSelectionSaved(r));
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                        }
+                        RailTab::Code => {
+                            let active_run = self.coding_state.active_run_id.as_ref().and_then(|rid| {
+                                self.active_run_detail
+                                    .as_ref()
+                                    .filter(|r| &r.run_id == rid)
+                                    .or_else(|| self.runs.iter().find(|r| &r.run_id == rid))
+                            });
+                            let events = self
+                                .coding_state
+                                .active_run_id
+                                .as_ref()
+                                .and_then(|id| self.run_events.get(id))
+                                .map(Vec::as_slice)
+                                .unwrap_or(&[]);
+                            let frames = self
+                                .coding_state
+                                .active_run_id
+                                .as_ref()
+                                .and_then(|id| self.run_frames.get(id))
+                                .map(Vec::as_slice)
+                                .unwrap_or(&[]);
+                            let checkpoints = self
+                                .coding_state
+                                .active_run_id
+                                .as_ref()
+                                .and_then(|id| self.run_checkpoints.get(id))
+                                .map(Vec::as_slice)
+                                .unwrap_or(&[]);
+                            let ca = show_coding_view(
+                                ctx,
+                                &mut self.coding_state,
+                                &self.projects,
+                                &self.runs,
+                                active_run,
+                                events,
+                                frames,
+                                self.git_status.as_ref(),
+                                &self.git_diff,
+                                checkpoints,
+                                self.models_catalog.as_ref(),
+                                &self.session.server_url,
+                                time,
+                            );
+                            for (key, src) in ca.fetch_images {
+                                if let Some(b64_part) = src
+                                    .strip_prefix("data:image/")
+                                    .and_then(|s| s.split_once(";base64,"))
+                                    .map(|(_, b)| b.to_string())
+                                {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn_blocking(move || {
+                                        use base64::Engine as _;
+                                        let compact: String = b64_part
+                                            .chars()
+                                            .filter(|c| !c.is_ascii_whitespace())
+                                            .collect();
+                                        let res = base64::engine::general_purpose::STANDARD
+                                            .decode(&compact)
+                                            .map_err(|e| e.to_string());
+                                        let _ = tx.send(AppEvent::CodingImageLoaded {
+                                            key,
+                                            result: res,
+                                        });
+                                        ctx_c.request_repaint();
+                                    });
+                                } else if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = c.fetch_url_bytes(&src).await;
+                                        let _ = tx.send(AppEvent::CodingImageLoaded {
+                                            key,
+                                            result: res,
+                                        });
+                                        ctx_c.request_repaint();
+                                    });
+                                } else {
+                                    self.coding_state.image_loading.remove(&key);
+                                    self.coding_state.image_failed.insert(key);
+                                }
+                            }
+                            if let Some(p) = ca.add_project_path {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let _ = tx.send(AppEvent::ProjectAdded(c.add_project(&p).await));
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some(p) = ca.select_project {
+                                self.git_diff.clear();
+                                self.refresh_git_status(p);
+                            }
+                            if let Some(rid) = ca.select_run {
+                                self.select_coding_run(rid);
+                            }
+                            if ca.new_run_mode {
+                                if let Some(cancel) = self.run_cancel.take() {
+                                    let _ = cancel.send(true);
+                                }
+                                self.active_run_detail = None;
+                            }
+                            if let Some(rid) = ca.delete_run {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    self.runs.retain(|r| r.run_id != rid);
+                                    if self.coding_state.active_run_id.as_deref() == Some(rid.as_str()) {
+                                        if let Some(cancel) = self.run_cancel.take() {
+                                            let _ = cancel.send(true);
+                                        }
+                                        self.coding_state.active_run_id = None;
+                                        self.active_run_detail = None;
+                                    }
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        if let Err(e) = c.delete_run(&rid).await {
+                                            let _ = tx.send(AppEvent::RunActionResult { message: e, ok: false });
+                                            ctx_c.request_repaint();
+                                        }
+                                    });
+                                }
+                            }
+                            if let Some((goal, proj, mode, prov, model, eff)) = ca.start_run {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let r = c.start_run(&goal, &proj, &mode, prov.as_deref(), model.as_deref(), Some(&eff)).await;
+                                        let _ = tx.send(AppEvent::RunStarted(r));
+                                        ctx_c.request_repaint();
+                                    });
+                                } else {
+                                    self.show_toast("Offline", "Connect to a server to start coding runs.", true);
+                                }
+                            }
+                            if let Some((rid, text, mode, prov, model, eff)) = ca.send_run_msg {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = c.send_run_message(&rid, &text, Some(&mode), prov.as_deref(), model.as_deref(), Some(&eff)).await;
+                                        if let Err(e) = res {
+                                            let _ = tx.send(AppEvent::RunActionResult { message: e, ok: false });
+                                        }
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some(rid) = ca.stop_run {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        match c.stop_run(&rid).await {
+                                            Ok(()) => {
+                                                let _ = tx.send(AppEvent::RunActionResult { message: "Run stopped.".into(), ok: true });
+                                            }
+                                            Err(e) => {
+                                                let _ = tx.send(AppEvent::RunActionResult { message: e, ok: false });
+                                            }
+                                        }
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some((aid, ok)) = ca.resolve_approval {
+                                if let Some(det) = self.active_run_detail.as_mut() {
+                                    det.pending_approvals.retain(|a| a.id != aid);
+                                }
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        if let Err(e) = c.resolve_approval(&aid, ok).await {
+                                            let _ = tx.send(AppEvent::RunActionResult { message: e, ok: false });
+                                            ctx_c.request_repaint();
+                                        }
+                                    });
+                                }
+                            }
+                            if let Some((rid, ok, note)) = ca.resolve_plan_review {
+                                if let Some(det) = self.active_run_detail.as_mut() {
+                                    if det.pending_plan_review.as_ref().is_some_and(|p| p.id == rid) {
+                                        det.pending_plan_review = None;
+                                    }
+                                }
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        if let Err(e) = c.resolve_plan_review(&rid, ok, note.as_deref()).await {
+                                            let _ = tx.send(AppEvent::RunActionResult { message: e, ok: false });
+                                            ctx_c.request_repaint();
+                                        }
+                                    });
+                                }
+                            }
+                            if let Some((aid, ans)) = ca.submit_answers {
+                                if let Some(det) = self.active_run_detail.as_mut() {
+                                    if det.pending_questions.as_ref().is_some_and(|p| p.id == aid) {
+                                        det.pending_questions = None;
+                                    }
+                                }
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        if let Err(e) = c.submit_answer(&aid, ans).await {
+                                            let _ = tx.send(AppEvent::RunActionResult { message: e, ok: false });
+                                            ctx_c.request_repaint();
+                                        }
+                                    });
+                                }
+                            }
+                            if let Some(p) = ca.refresh_git {
+                                self.refresh_git_status(p);
+                            }
+                            if let Some((p, f)) = ca.request_diff {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let _ = tx.send(AppEvent::GitDiffLoaded(c.git_diff(&p, f.as_deref()).await));
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some((p, msg)) = ca.git_commit {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let (ok, message) = match c.git_commit(&p, &msg).await {
+                                            Ok(()) => (true, "Changes committed.".into()),
+                                            Err(e) => (false, e),
+                                        };
+                                        let _ = tx.send(AppEvent::GitActionResult { message, ok });
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some(p) = ca.git_push {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let (ok, message) = match c.git_push(&p).await {
+                                            Ok(()) => (true, "Pushed to remote.".into()),
+                                            Err(e) => (false, e),
+                                        };
+                                        let _ = tx.send(AppEvent::GitActionResult { message, ok });
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some(rid) = ca.load_checkpoints {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let cps = c.run_checkpoints(&rid).await;
+                                        let _ = tx.send(AppEvent::RunCheckpointsLoaded { run_id: rid, result: cps });
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some((rid, cid)) = ca.restore_checkpoint {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let (ok, message) = match c.restore_checkpoint(&rid, &cid).await {
+                                            Ok(()) => (true, "Checkpoint restored.".into()),
+                                            Err(e) => (false, e),
+                                        };
+                                        let _ = tx.send(AppEvent::RunActionResult { message, ok });
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if ca.refresh_runs {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let _ = tx.send(AppEvent::RunsLoaded(c.list_runs().await));
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if ca.browser_fetch {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        match c.server_browser_screenshot().await {
+                                            Ok(resp) => {
+                                                use base64::Engine as _;
+                                                let bytes = resp.screenshot.as_ref().and_then(|s| {
+                                                    base64::engine::general_purpose::STANDARD.decode(s.png_base64.trim()).ok()
+                                                });
+                                                let mut st = resp.screenshot.and_then(|s| s.state);
+                                                if let Some(s) = st.as_mut() {
+                                                    if s.control.is_empty() {
+                                                        s.control = resp.control.clone();
+                                                    }
+                                                }
+                                                let _ = tx.send(AppEvent::CodingBrowserFrameLoaded {
+                                                    image_bytes: bytes,
+                                                    state: st,
+                                                    error: None,
+                                                });
+                                            }
+                                            Err(err) => {
+                                                let _ = tx.send(AppEvent::CodingBrowserFrameLoaded {
+                                                    image_bytes: None,
+                                                    state: None,
+                                                    error: Some(err),
+                                                });
+                                            }
+                                        }
+                                        ctx_c.request_repaint();
+                                    });
+                                } else {
+                                    self.coding_state.browser.in_flight = false;
+                                    self.coding_state.browser.last_error = Some("Connect to a server to use the Coding Agent Browser.".into());
+                                }
+                            }
+                            if let Some(cmd) = ca.browser_cmd {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let needs_user = matches!(
+                                        cmd,
+                                        CodingBrowserCommand::Navigate(_)
+                                            | CodingBrowserCommand::Back
+                                            | CodingBrowserCommand::Forward
+                                            | CodingBrowserCommand::Reload
+                                            | CodingBrowserCommand::Click(_, _)
+                                            | CodingBrowserCommand::Scroll(_, _, _)
+                                            | CodingBrowserCommand::Type(_)
+                                            | CodingBrowserCommand::Press(_)
+                                    ) && self.coding_state.browser.control != "user";
+                                    let payload = match cmd {
+                                        CodingBrowserCommand::Navigate(url) => json!({ "action": "navigate", "url": url }),
+                                        CodingBrowserCommand::Back => json!({ "action": "back" }),
+                                        CodingBrowserCommand::Forward => json!({ "action": "forward" }),
+                                        CodingBrowserCommand::Reload => json!({ "action": "reload" }),
+                                        CodingBrowserCommand::Restart => json!({ "action": "restart" }),
+                                        CodingBrowserCommand::TakeControl => json!({ "action": "take-control" }),
+                                        CodingBrowserCommand::ReturnControl => json!({ "action": "return-control" }),
+                                        CodingBrowserCommand::Click(x, y) => json!({ "action": "click", "x": x, "y": y }),
+                                        CodingBrowserCommand::Scroll(x, y, dy) => json!({ "action": "scroll", "x": x, "y": y, "deltaY": dy }),
+                                        CodingBrowserCommand::Type(text) => json!({ "action": "type", "text": text }),
+                                        CodingBrowserCommand::Press(key) => json!({ "action": "press", "key": key }),
+                                    };
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        if needs_user {
+                                            let _ = c.server_browser_action(json!({ "action": "take-control" })).await;
+                                        }
+                                        match c.server_browser_action(payload).await {
+                                            Ok(r) => {
+                                                let _ = tx.send(AppEvent::CodingBrowserActionResult { state: r.state, error: None });
+                                                tokio::time::sleep(Duration::from_millis(120)).await;
+                                                if let Ok(fr) = c.server_browser_screenshot().await {
+                                                    use base64::Engine as _;
+                                                    let bytes = fr.screenshot.as_ref().and_then(|s| {
+                                                        base64::engine::general_purpose::STANDARD.decode(s.png_base64.trim()).ok()
+                                                    });
+                                                    let st = fr.screenshot.and_then(|s| s.state);
+                                                    let _ = tx.send(AppEvent::CodingBrowserFrameLoaded {
+                                                        image_bytes: bytes,
+                                                        state: st,
+                                                        error: None,
+                                                    });
+                                                }
+                                            }
+                                            Err(e) => {
+                                                let _ = tx.send(AppEvent::CodingBrowserActionResult { state: None, error: Some(e) });
+                                            }
+                                        }
+                                        ctx_c.request_repaint();
+                                    });
+                                } else {
+                                    self.show_toast("Offline", "Connect to a server to control the Coding Agent Browser.", true);
+                                }
+                            }
+                        }
+                        RailTab::Workflows => {
+                            let wa = show_workflows(ctx, &mut self.workflow_state, &mut self.prefs.saved_workflows, &self.agents, time);
+                            if wa.dirty {
+                                let _ = save_prefs(&self.prefs);
+                            }
+                            if let Some((src, sid, enabled)) = wa.toggle_enabled {
+                                if let Some(client) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = client.update_schedule(&src, &sid, Some(enabled), None, None).await;
+                                        let (ok, message) = match res {
+                                            Ok(_) => (true, if enabled { "Workflow resumed.".into() } else { "Workflow paused.".into() }),
+                                            Err(e) => (false, e),
+                                        };
+                                        let _ = tx.send(AppEvent::ScheduleActionResult { message, ok });
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some((src, sid)) = wa.run_workflow {
+                                if let Some(client) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = client.run_schedule_now(&src, &sid).await;
+                                        let (ok, message) = match res {
+                                            Ok(_) => (true, "Workflow triggered!".into()),
+                                            Err(e) => (false, e),
+                                        };
+                                        let _ = tx.send(AppEvent::ScheduleActionResult { message, ok });
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some((title, goal, rec, at)) = wa.save_node_as_schedule {
+                                if let Some(client) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = client.create_schedule("cowork", &title, &goal, &rec, Some(&at), None).await;
+                                        let (ok, message) = match res {
+                                            Ok(_) => (true, "Saved & synced workflow to server.".into()),
+                                            Err(e) => (false, e),
+                                        };
+                                        let _ = tx.send(AppEvent::ScheduleActionResult { message, ok });
+                                        ctx_c.request_repaint();
+                                    });
+                                } else {
+                                    self.show_toast("Local workflow", "Connect to a server to run workflows live.", false);
+                                }
+                            }
+                            if let Some(note) = wa.run_local_notice {
+                                self.show_toast("Workflow", note, false);
+                            }
+                        }
+                        RailTab::Agents => {
+                            let sa = show_agents_view(
+                                ctx,
+                                &mut self.secondary_state,
+                                &self.agents,
+                                &self.skills,
+                                self.connected_apps.as_ref(),
+                                &mut self.app_logos,
+                                time,
+                            );
+                            self.handle_secondary_action(sa);
+                        }
+                        RailTab::Channels => {
+                            let msgs = self.secondary_state.selected_inbox_room_id.as_ref().and_then(|rid| self.inbox_messages.get(rid)).map(Vec::as_slice).unwrap_or(&[]);
+                            let ws = self.secondary_state.selected_inbox_room_id.as_ref().and_then(|rid| self.inbox_workspaces.get(rid));
+                            let sa = show_inbox_view(ctx, &mut self.secondary_state, self.inbox_state.as_ref(), msgs, ws, "Shared Inbox");
+                            self.handle_secondary_action(sa);
+                        }
+                        RailTab::Calendar => {
+                            let ca = show_calendar_view(
+                                ctx,
+                                &mut self.calendar_state,
+                                &self.schedules_items,
+                                &self.agents,
+                                &self.schedules_tz,
+                                time,
+                            );
+                            if ca.refresh {
+                                self.fetch_schedules();
+                            }
+                            if let Some((src, sid, enabled)) = ca.toggle_enabled {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        match c.update_schedule(&src, &sid, Some(enabled), None, None).await {
+                                            Ok(r) => {
+                                                let _ = tx.send(AppEvent::SchedulesLoaded(Ok(r)));
+                                                let _ = tx.send(AppEvent::ScheduleActionResult {
+                                                    message: if enabled { "Schedule resumed.".into() } else { "Schedule paused.".into() },
+                                                    ok: true,
+                                                });
+                                            }
+                                            Err(e) => {
+                                                let _ = tx.send(AppEvent::ScheduleActionResult { message: e, ok: false });
+                                            }
+                                        }
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some((src, sid)) = ca.run_now {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        match c.run_schedule_now(&src, &sid).await {
+                                            Ok(r) => {
+                                                let _ = tx.send(AppEvent::SchedulesLoaded(Ok(r)));
+                                                let _ = tx.send(AppEvent::ScheduleActionResult { message: "Schedule triggered.".into(), ok: true });
+                                            }
+                                            Err(e) => {
+                                                let _ = tx.send(AppEvent::ScheduleActionResult { message: e, ok: false });
+                                            }
+                                        }
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some((src, sid)) = ca.delete {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        match c.delete_schedule(&src, &sid).await {
+                                            Ok(r) => {
+                                                let _ = tx.send(AppEvent::SchedulesLoaded(Ok(r)));
+                                                let _ = tx.send(AppEvent::ScheduleActionResult { message: "Schedule removed.".into(), ok: true });
+                                            }
+                                            Err(e) => {
+                                                let _ = tx.send(AppEvent::ScheduleActionResult { message: e, ok: false });
+                                            }
+                                        }
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some(req) = ca.create_schedule {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tz = self.schedules_tz.clone();
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        match c
+                                            .create_schedule_full(
+                                                &req.source,
+                                                &req.title,
+                                                &req.goal,
+                                                &req.recurrence,
+                                                req.every.as_deref(),
+                                                req.at_time.as_deref(),
+                                                req.days_of_week.as_deref(),
+                                                req.run_at.as_deref(),
+                                                req.agent_id.as_deref(),
+                                                None,
+                                                (!tz.is_empty()).then_some(tz.as_str()),
+                                            )
+                                            .await
+                                        {
+                                            Ok(r) => {
+                                                let _ = tx.send(AppEvent::SchedulesLoaded(Ok(r)));
+                                                let _ = tx.send(AppEvent::ScheduleActionResult { message: "Schedule saved to calendar.".into(), ok: true });
+                                            }
+                                            Err(e) => {
+                                                let _ = tx.send(AppEvent::ScheduleActionResult { message: e, ok: false });
+                                            }
+                                        }
+                                        ctx_c.request_repaint();
+                                    });
+                                } else {
+                                    self.show_toast("Offline", "Connect to a server to create schedules.", true);
+                                }
+                            }
+                            if let Some(cid) = ca.jump_to_conversation {
+                                self.select_conversation(cid);
+                            }
+                        }
+                        RailTab::Mail => {
+                            let ma = show_mail_view(
+                                ctx,
+                                &mut self.mail_state,
+                                &self.mail_accounts,
+                                &self.mail_folders,
+                                &self.mail_messages,
+                                self.mail_detail.as_ref(),
+                            );
+                            if ma.refresh_accounts {
+                                self.fetch_mail_accounts();
+                            }
+                            if let Some(aid) = ma.load_folders {
+                                self.fetch_mail_folders(aid);
+                            }
+                            if let Some((aid, folder, unread_only, query)) = ma.load_messages {
+                                self.fetch_mail_messages(aid, folder, unread_only, query);
+                            }
+                            if let Some((aid, folder, uid)) = ma.read_message {
+                                self.fetch_mail_detail(aid, folder, uid);
+                            }
+                            if let Some((aid, folder, uid, read)) = ma.mark_read {
+                                if let Some(m) = self.mail_messages.iter_mut().find(|m| m.uid == uid) {
+                                    m.seen = read;
+                                }
+                                if let Some(d) = self.mail_detail.as_mut().filter(|d| d.uid == uid) {
+                                    d.seen = read;
+                                }
+                                if let Some(c) = self.gitu_client.clone() {
+                                    self.rt.spawn(async move {
+                                        let _ = c.mail_mark(&aid, &folder, uid, read).await;
+                                    });
+                                }
+                            }
+                            if let Some(req) = ma.send_mail {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = c
+                                            .mail_send(
+                                                &req.account_id,
+                                                &req.to,
+                                                req.cc.as_deref(),
+                                                &req.subject,
+                                                &req.text,
+                                                req.in_reply_to.as_deref(),
+                                                req.references.as_deref(),
+                                            )
+                                            .await;
+                                        let _ = tx.send(AppEvent::MailSendResult(res));
+                                        ctx_c.request_repaint();
+                                    });
+                                } else {
+                                    self.mail_state.sending = false;
+                                    self.show_toast("Offline", "Connect to a server to send email.", true);
+                                }
+                            }
+                            if ma.open_connections_settings {
+                                self.active_tab = RailTab::Settings;
+                                self.secondary_state.settings_tab = crate::ui::views::SettingsSection::ConnectionsApps;
+                                self.load_settings_console_data();
+                            }
+                        }
+                        RailTab::Activity => {
+                            let sa = show_activity_view(ctx, &self.runs, self.usage.as_ref(), &self.busy_agent_ids);
+                            self.handle_secondary_action(sa);
+                        }
+                        RailTab::Files => {
+                            let sa = show_files_view(ctx, &mut self.secondary_state, &self.projects, self.file_listing.as_ref());
+                            self.handle_secondary_action(sa);
+                        }
+                        RailTab::Cloud => {
+                            let sa = show_cloud_view(ctx, self.account.as_ref(), self.session.active_vps_id.as_deref());
+                            self.handle_secondary_action(sa);
+                        }
+                        RailTab::Settings => {
+                            let sa = show_settings_view(
+                                ctx,
+                                &mut self.secondary_state,
+                                &self.session.server_url,
+                                &self.session.server_mode,
+                                self.connected,
+                                &self.prefs.language,
+                                self.models_catalog.as_ref(),
+                                self.coding_perms.as_ref(),
+                                self.team_profile.as_ref(),
+                                self.chief_settings.as_ref(),
+                                &self.chief_decisions,
+                                self.vault.as_ref(),
+                                self.connected_apps.as_ref(),
+                                &self.custom_connections,
+                                &self.agents,
+                                &mut self.app_logos,
+                                &self.skills,
+                                &self.pending_skills,
+                                self.learning.as_ref(),
+                                self.mcp.as_ref(),
+                                self.local_link.as_ref(),
+                                self.pair_code.as_ref(),
+                                self.host_desktop.as_ref(),
+                            );
+                            self.handle_secondary_action(sa);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Modals.
+        if self.new_chat_modal_open {
+            egui::Window::new("New chat")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.set_width(300.0);
+                    ui.add(TextEdit::singleline(&mut self.new_chat_title).hint_text("Conversation title").desired_width(f32::INFINITY));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            self.new_chat_modal_open = false;
+                        }
+                        if ui.button("Create").clicked() {
+                            let title = if self.new_chat_title.trim().is_empty() { "New chat".to_string() } else { self.new_chat_title.trim().to_string() };
+                            let member_ids: Vec<String> = self.agents.first().map(|a| vec![a.id.clone()]).unwrap_or_default();
+                            if let Some(client) = self.gitu_client.clone() {
+                                let tx = self.tx.clone();
+                                let ctx_c = ctx.clone();
+                                self.rt.spawn(async move {
+                                    let _ = tx.send(AppEvent::ConversationCreated(client.create_conversation(&title, member_ids, "dm").await));
+                                    ctx_c.request_repaint();
+                                });
+                            } else {
+                                self.show_toast("Offline", "Connect to a server first to start a live chat.", true);
+                            }
+                            self.new_chat_title.clear();
+                            self.new_chat_modal_open = false;
+                        }
+                    });
+                });
+        }
+
+        if let Some(platform) = self.mobile_modal_platform {
+            egui::Window::new(format!("Connect {platform} Companion"))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.set_width(340.0);
+                    ui.label(format!("Open the Pikpam / Agent Gitu app on your {platform} and connect to:"));
+                    ui.add_space(6.0);
+                    let url = if !self.session.server_url.is_empty() { self.session.server_url.as_str() } else { "https://pikpam.com" };
+                    ui.monospace(url);
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Open Pikpam").clicked() {
+                            open_url("https://pikpam.com/mobile");
+                        }
+                        if ui.button("Close").clicked() {
+                            self.mobile_modal_platform = None;
+                        }
+                    });
+                });
+        }
+
+        if self.help_modal_open {
+            egui::Window::new("Help & Keyboard Shortcuts")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.set_width(320.0);
+                    ui.label("• Enter: Send message");
+                    ui.label("• Shift+Enter: New line");
+                    ui.label("• Middle-drag / Hand tool: Pan workflow canvas");
+                    ui.label("• Scroll wheel: Zoom workflow canvas");
+                    ui.label("• Esc: Cancel wire / close menu");
+                    ui.add_space(8.0);
+                    if ui.button("Close").clicked() {
+                        self.help_modal_open = false;
+                    }
+                });
+        }
+
+        if let Some(toast) = self.toast.clone() {
+            let ta = show_floating_toast(ctx, &toast);
+            if ta.dismissed_toast {
+                self.toast = None;
+            }
+        }
+        let _ = Id::new("pikpam_app");
+    }
+}
+
+impl PikpamApp {
+    fn open_or_create_dm(&mut self, agent_id: &str) {
+        if let Some(conv) = self.conversations.iter().find(|c| c.member_ids.contains(&agent_id.to_string())) {
+            let cid = conv.id.clone();
+            self.select_conversation(cid);
+            return;
+        }
+        if let Some(client) = self.gitu_client.clone() {
+            let title = self.agents.iter().find(|a| a.id == agent_id).map(|a| a.name.clone()).unwrap_or_else(|| "Agent".into());
+            let aid = agent_id.to_string();
+            let tx = self.tx.clone();
+            let ctx = self.egui_ctx.clone();
+            self.rt.spawn(async move {
+                let _ = tx.send(AppEvent::ConversationCreated(client.create_conversation(&title, vec![aid], "dm").await));
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    fn send_chat_message(&mut self, text: String, files: Vec<(String, String, String)>) {
+        let Some(cid) = self.active_conv_id.clone() else {
+            self.show_toast("No active chat", "Select or create a conversation first.", true);
+            return;
+        };
+        let msg_id = uuid::Uuid::new_v4().to_string();
+        let display_text = if text.is_empty() && !files.is_empty() {
+            format!("[Sent {} attachment(s)]", files.len())
+        } else {
+            text.clone()
+        };
+        self.conv_messages.entry(cid.clone()).or_default().push(TeamMessage {
+            id: msg_id.clone(),
+            seq: 0,
+            role: "user".into(),
+            agent_id: None,
+            agent_name: None,
+            text: display_text,
+            ts: chrono::Utc::now().to_rfc3339(),
+            revision: 0,
+            attempt: 0,
+            status: "sending".into(),
+            via: None,
+            artifact_ids: None,
+        });
+        let Some(client) = self.gitu_client.clone() else {
+            self.show_toast("Offline", "Message queued locally (connect to send).", false);
+            return;
+        };
+        let tid = self.active_thread_id.clone();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client.send_team_message_with_files(&cid, &msg_id, &text, &tid, files).await;
+            let _ = tx.send(AppEvent::SendMessageResult { conv_id: cid, result: res });
+            ctx.request_repaint();
+        });
+    }
+
+    fn handle_secondary_action(&mut self, sa: crate::ui::views::SecondaryAction) {
+        self.request_app_logos(sa.fetch_logo_urls);
+        if let Some(aid) = sa.open_agent_chat {
+            self.open_or_create_dm(&aid);
+        }
+        if sa.open_create_agent {
+            self.agent_editor.open_create();
+        }
+        if let Some(aid) = sa.open_edit_agent {
+            if let Some(ag) = self.agents.iter().find(|a| a.id == aid).cloned() {
+                self.agent_editor.open_edit(&ag);
+            }
+        }
+        if sa.create_all_team {
+            self.create_all_pikpam_specialists();
+        }
+        if let Some(rid) = sa.select_inbox_room {
+            self.load_inbox_messages(rid);
+        }
+        if let Some((rid, text)) = sa.send_inbox_msg {
+            if let Some(client) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = client.send_inbox_message(&rid, &text).await;
+                    let res = client.inbox_messages(&rid).await.map(|r| r.messages);
+                    let _ = tx.send(AppEvent::InboxMessagesLoaded { room_id: rid, result: res });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((title, kind)) = sa.create_inbox_room {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = tx.send(AppEvent::InboxRoomCreated(c.create_inbox_room(&title, &kind, Vec::new()).await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(rid) = sa.summarize_inbox_room {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = c.summarize_inbox_room(&rid).await;
+                    let ws = c.inbox_workspace(&rid).await;
+                    let _ = tx.send(AppEvent::InboxWorkspaceLoaded { room_id: rid, result: ws });
+                    let _ = tx.send(AppEvent::Toast { title: "Inbox".into(), message: "Meeting summarized.".into(), is_error: false });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(rid) = sa.load_inbox_workspace {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let ws = c.inbox_workspace(&rid).await;
+                    let _ = tx.send(AppEvent::InboxWorkspaceLoaded { room_id: rid, result: ws });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((root, path)) = sa.browse_files {
+            if let Some(client) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = tx.send(AppEvent::FilesLoaded(client.list_files(&root, &path).await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((root, path, rev, content)) = sa.save_file {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let r = c.save_file(&root, &path, rev.as_deref(), &content).await.map(|()| path);
+                    let _ = tx.send(AppEvent::FileSaved(r));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if sa.refresh_cloud && !self.session.pikpam_token.is_empty() {
+            self.fetch_pikpam_account(self.session.pikpam_token.clone(), self.session.pikpam_user.clone());
+        }
+        if let Some(vps_id) = sa.connect_cloud_vps {
+            self.connect_cloud_instance(vps_id);
+        }
+        if sa.claim_free_cloud && !self.session.pikpam_token.is_empty() {
+            let tok = self.session.pikpam_token.clone();
+            let pik = self.pikpam_client.clone();
+            let tx = self.tx.clone();
+            let ctx = self.egui_ctx.clone();
+            self.rt.spawn(async move {
+                let _ = tx.send(AppEvent::PikpamFreeClaimResult(pik.claim_free_cloud(&tok, None).await));
+                ctx.request_repaint();
+            });
+        }
+        if let Some(plan_id) = sa.order_plan {
+            let tok = self.session.pikpam_token.clone();
+            let pik = self.pikpam_client.clone();
+            let tx = self.tx.clone();
+            let ctx = self.egui_ctx.clone();
+            self.rt.spawn(async move {
+                let res = pik.order_cloud(&tok, &plan_id, None, "WALLET", None).await.map(|r| (r.authorization_url, r.reference));
+                let _ = tx.send(AppEvent::PikpamOrderResult(res));
+                ctx.request_repaint();
+            });
+        }
+        if let Some((url, key)) = sa.connect_local {
+            self.connect_local_server(url, String::new(), String::new(), key);
+        }
+        if let Some((prov, model)) = sa.save_model {
+            if let Some(client) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let r = client.save_model_selection(&prov, &model).await.map(|_| (prov, model));
+                    let _ = tx.send(AppEvent::ModelSelectionSaved(r));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(lang) = sa.set_language {
+            self.prefs.language = lang;
+            let _ = save_prefs(&self.prefs);
+        }
+        if sa.open_onboarding {
+            self.screen = AppScreen::Onboarding(OnboardingStep::SetupTeam);
+        }
+        if sa.sign_out {
+            self.stop_all_streams();
+            if let Some(client) = self.gitu_client.take() {
+                self.rt.spawn(async move {
+                    client.logout().await;
+                });
+            }
+            clear_session();
+            self.session = StoredSession::default();
+            self.account = None;
+            self.connected = false;
+            self.agents.clear();
+            self.conversations.clear();
+            self.open_tabs.clear();
+            self.active_conv_id = None;
+            self.screen = AppScreen::Onboarding(OnboardingStep::SignIn);
+        }
+        if sa.refresh_data {
+            if self.active_tab == RailTab::Activity {
+                self.fetch_usage(true);
+            }
+            if let Some(c) = self.gitu_client.clone() {
+                self.start_workspace_sync(c);
+            }
+        }
+        if let Some(rid) = sa.open_run_id {
+            self.active_tab = RailTab::Code;
+            self.select_coding_run(rid);
+        }
+        if sa.open_cloud {
+            self.active_tab = RailTab::Cloud;
+        }
+        if sa.load_settings_console {
+            self.load_settings_console_data();
+        }
+        if let Some(access) = sa.save_coding_perms {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = c.save_coding_permissions(&access).await;
+                    let _ = tx.send(AppEvent::CodingPermissionsLoaded(c.coding_permissions().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(prof) = sa.save_team_profile {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = c.save_team_profile(&prof).await;
+                    let _ = tx.send(AppEvent::Toast { title: "Profile saved".into(), message: "Team profile updated.".into(), is_error: false });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((preset, adv)) = sa.save_chief_settings {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = c.save_chief_settings(&preset, adv).await;
+                    let _ = tx.send(AppEvent::ChiefSettingsLoaded(c.chief_settings().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((pat, ans)) = sa.add_chief_answer_rule {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = c.add_chief_answer_rule(&pat, &ans).await;
+                    let _ = tx.send(AppEvent::ChiefSettingsLoaded(c.chief_settings().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(id) = sa.delete_chief_answer_rule {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = c.delete_chief_answer_rule(&id).await;
+                    let _ = tx.send(AppEvent::ChiefSettingsLoaded(c.chief_settings().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(prefix) = sa.add_chief_cmd_rule {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = c.add_chief_command_rule(&prefix).await;
+                    let _ = tx.send(AppEvent::ChiefSettingsLoaded(c.chief_settings().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(id) = sa.delete_chief_cmd_rule {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = c.delete_chief_command_rule(&id).await;
+                    let _ = tx.send(AppEvent::ChiefSettingsLoaded(c.chief_settings().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(id) = sa.revoke_chief_decision {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = c.revoke_chief_decision(&id).await;
+                    let _ = tx.send(AppEvent::ChiefDecisionsLoaded(c.chief_decisions(30).await.map(|r| r.decisions)));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        // --- Personal Vault Actions ---
+        let va = sa.vault_action;
+        if va.refresh {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = tx.send(AppEvent::VaultLoaded(c.vault_list().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((acc, site, http)) = va.save_policy {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                let pol = json!({
+                    "agentAccessEnabled": acc,
+                    "enforceSiteMatch": site,
+                    "blockInsecureHttp": http
+                });
+                self.rt.spawn(async move {
+                    let _ = c.save_vault_policy(&pol).await;
+                    let _ = tx.send(AppEvent::VaultLoaded(c.vault_list().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(item_id) = va.reveal_item {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let res = c.vault_reveal(&item_id).await;
+                    let _ = tx.send(AppEvent::VaultItemRevealed { id: item_id, result: res });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(req) = va.save_item {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let save_res: Result<String, String> = if let Some(ref meta) = req.editing_meta {
+                        match c.vault_reveal(&meta.id).await {
+                            Ok(full) => {
+                                let merged = crate::ui::vault::merge_vault_fields(
+                                    meta,
+                                    &req.draft_fields,
+                                    &full.fields,
+                                    req.revealed_loaded,
+                                );
+                                let payload = json!({
+                                    "label": req.label,
+                                    "sites": req.sites,
+                                    "fields": merged,
+                                });
+                                c.update_vault_item(&meta.id, &payload)
+                                    .await
+                                    .map(|()| "Vault item updated.".to_string())
+                            }
+                            Err(e) => Err(e),
+                        }
+                    } else {
+                        let payload = json!({
+                            "category": req.category,
+                            "label": req.label,
+                            "sites": req.sites,
+                            "fields": req.draft_fields,
+                        });
+                        c.save_vault_item(&payload)
+                            .await
+                            .map(|()| "Saved securely in Personal Vault.".to_string())
+                    };
+                    if save_res.is_ok() {
+                        let _ = tx.send(AppEvent::VaultLoaded(c.vault_list().await));
+                    }
+                    let _ = tx.send(AppEvent::VaultItemSaved { result: save_res });
+                    ctx.request_repaint();
+                });
+            } else {
+                self.secondary_state.vault.editor.saving = false;
+                self.secondary_state.vault.editor.form_error = Some("Connect to a server to save vault items.".into());
+            }
+        }
+        if let Some(id) = va.delete_item {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let r = c.delete_vault_item(&id).await.map(|()| "Vault item deleted.".to_string());
+                    if r.is_ok() {
+                        let _ = tx.send(AppEvent::VaultLoaded(c.vault_list().await));
+                    }
+                    let _ = tx.send(AppEvent::VaultItemDeleted { result: r });
+                    ctx.request_repaint();
+                });
+            }
+        }
+
+        // --- Connections & Custom APIs Actions ---
+        let ca = sa.connections_action;
+        if ca.refresh_all {
+            let aid = self.secondary_state.connections.selected_agent_id.clone();
+            let q = self.secondary_state.connections.search_query.trim().to_string();
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (apps_r, custom_r) = tokio::join!(
+                        c.connected_apps_page(&aid, &q, None),
+                        c.list_custom_connections(),
+                    );
+                    let _ = tx.send(AppEvent::ConnectedAppsPageLoaded { append: false, result: apps_r });
+                    let _ = tx.send(AppEvent::CustomConnectionsLoaded(custom_r.map(|r| r.connections)));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((aid, search, cursor, append)) = ca.load_apps {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let r = c.connected_apps_page(&aid, &search, cursor.as_deref()).await;
+                    let _ = tx.send(AppEvent::ConnectedAppsPageLoaded { append, result: r });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((service, aid)) = ca.connect_app_oauth {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let r = c.connect_app(&service, &aid, None).await.map(|res| res.url.or(res.redirect_url));
+                    let _ = tx.send(AppEvent::AppConnectUrl(r));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((slug, aid, cfg_id, scheme, fields, alias)) = ca.connect_app_creds {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                let search = self.secondary_state.connections.search_query.trim().to_string();
+                self.secondary_state.connections.cred_modal.open = false;
+                self.secondary_state.connections.cred_modal.submitting = false;
+                self.rt.spawn(async move {
+                    match c.connect_app_with_credentials(&slug, &aid, &cfg_id, &scheme, &fields, alias.as_deref()).await {
+                        Ok(_) => {
+                            let _ = tx.send(AppEvent::ConnectedAppsPageLoaded {
+                                append: false,
+                                result: c.connected_apps_page(&aid, &search, None).await,
+                            });
+                            let _ = tx.send(AppEvent::Toast {
+                                title: "App connected".into(),
+                                message: format!("Connected {slug} successfully."),
+                                is_error: false,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AppEvent::Toast {
+                                title: "Connection failed".into(),
+                                message: e,
+                                is_error: true,
+                            });
+                        }
+                    }
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((aid, acc_id)) = ca.assign_app {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                let search = self.secondary_state.connections.search_query.trim().to_string();
+                self.rt.spawn(async move {
+                    match c.assign_app_account(&aid, &acc_id).await {
+                        Ok(()) => {
+                            let _ = tx.send(AppEvent::ConnectedAppsPageLoaded {
+                                append: false,
+                                result: c.connected_apps_page(&aid, &search, None).await,
+                            });
+                            let _ = tx.send(AppEvent::Toast {
+                                title: "Account assigned".into(),
+                                message: "This teammate can now use the selected app account.".into(),
+                                is_error: false,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AppEvent::Toast { title: "Assign failed".into(), message: e, is_error: true });
+                        }
+                    }
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((aid, acc_id)) = ca.disconnect_app {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                let search = self.secondary_state.connections.search_query.trim().to_string();
+                self.rt.spawn(async move {
+                    let _ = c.disconnect_app(&aid, &acc_id).await;
+                    let _ = tx.send(AppEvent::ConnectedAppsPageLoaded {
+                        append: false,
+                        result: c.connected_apps_page(&aid, &search, None).await,
+                    });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(pid) = ca.revoke_permission {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                let aid = self.secondary_state.connections.selected_agent_id.clone();
+                let search = self.secondary_state.connections.search_query.trim().to_string();
+                self.rt.spawn(async move {
+                    let _ = c.revoke_app_permission(&pid).await;
+                    let _ = tx.send(AppEvent::ConnectedAppsPageLoaded {
+                        append: false,
+                        result: c.connected_apps_page(&aid, &search, None).await,
+                    });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(key) = ca.configure_composio {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                let aid = self.secondary_state.connections.selected_agent_id.clone();
+                self.rt.spawn(async move {
+                    match c.configure_composio(&key).await {
+                        Ok(()) => {
+                            let _ = tx.send(AppEvent::ConnectedAppsPageLoaded {
+                                append: false,
+                                result: c.connected_apps_page(&aid, "", None).await,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AppEvent::Toast { title: "Setup failed".into(), message: e, is_error: true });
+                        }
+                    }
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(payload) = ca.save_and_test_custom {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let res = c.save_custom_connection(&payload).await;
+                    if res.is_ok() {
+                        let _ = tx.send(AppEvent::CustomConnectionsLoaded(
+                            c.list_custom_connections().await.map(|r| r.connections),
+                        ));
+                    }
+                    let _ = tx.send(AppEvent::CustomConnectionSaved { result: res, run_test: true });
+                    ctx.request_repaint();
+                });
+            } else {
+                let modal = &mut self.secondary_state.connections.custom_modal;
+                modal.saving = false;
+                modal.status_is_error = true;
+                modal.status_text = Some("Connect to a server to save custom connections.".into());
+            }
+        }
+        if let Some(id) = ca.test_custom {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let r = c.test_custom_connection(&id).await;
+                    let _ = tx.send(AppEvent::CustomConnectionsLoaded(
+                        c.list_custom_connections().await.map(|r| r.connections),
+                    ));
+                    let _ = tx.send(AppEvent::CustomConnectionTested { id, result: r });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(id) = ca.delete_custom {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let r = c.delete_custom_connection(&id).await;
+                    let _ = tx.send(AppEvent::CustomConnectionsLoaded(
+                        c.list_custom_connections().await.map(|r| r.connections),
+                    ));
+                    let _ = tx.send(AppEvent::CustomConnectionDeleted { id, result: r });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((name, cmd, args)) = sa.add_mcp_server {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = c.add_mcp_server(&name, &cmd, args).await;
+                    let _ = tx.send(AppEvent::McpLoaded(c.list_mcp_servers().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(name) = sa.delete_mcp_server {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = c.delete_mcp_server(&name).await;
+                    let _ = tx.send(AppEvent::McpLoaded(c.list_mcp_servers().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((name, desc, instr)) = sa.save_skill {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = c.save_skill(&name, &desc, &instr).await;
+                    let _ = tx.send(AppEvent::SkillsLoaded(c.list_skills().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(name) = sa.delete_skill {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = c.delete_skill(&name).await;
+                    let _ = tx.send(AppEvent::SkillsLoaded(c.list_skills().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((id, approve)) = sa.resolve_pending_skill {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = c.resolve_pending_skill(&id, approve).await;
+                    let _ = tx.send(AppEvent::PendingSkillsLoaded(c.list_pending_skills().await.map(|r| r.pending)));
+                    let _ = tx.send(AppEvent::SkillsLoaded(c.list_skills().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if sa.generate_pair_code {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = tx.send(AppEvent::LocalLinkPairCode(c.local_link_pair_code().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((en, live, yield_m)) = sa.save_host_desktop {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = c.save_host_desktop_settings(en, live, yield_m).await;
+                    let _ = tx.send(AppEvent::HostDesktopSettingsLoaded(c.host_desktop_settings().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+    }
+}

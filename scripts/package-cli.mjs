@@ -102,7 +102,7 @@ const completed = new Promise((resolve, reject) => {
 });
 try {
   // Stream compression and hashing; a release must not require an archive-sized buffer.
-  await Promise.all([completed, pipeline(tar.stdout, createGzip({ level: 1 }), createWriteStream(temporaryArchive, { flags: 'wx' }))]);
+  await Promise.all([completed, pipeline(tar.stdout, createGzip({ level: 6 }), createWriteStream(temporaryArchive, { flags: 'wx' }))]);
   renameSync(temporaryArchive, archive);
 } catch (error) {
   tar.kill();

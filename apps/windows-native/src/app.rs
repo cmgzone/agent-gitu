@@ -1493,7 +1493,31 @@ impl PikpamApp {
         });
     }
 
+    fn add_selected_folder(&mut self, folder: String) {
+        let Some(client) = self.gitu_client.clone() else { return };
+        let peer = if crate::local_link::is_cloud_mode(&self.session.server_mode) {
+            let Some(peer) = self.native_local_link.peer_for_cloud(&self.session.server_url) else {
+                self.show_toast("Local Link required", "Pair and connect this PC to the selected Cloud Agent in Settings → Local Link & Host, then add the folder again.", true);
+                return;
+            };
+            self.native_local_link.add_folder(&folder);
+            Some(peer)
+        } else {
+            None
+        };
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client.add_project_on_peer(&folder, peer.as_deref()).await;
+            let _ = tx.send(AppEvent::ProjectAdded(result));
+            ctx.request_repaint();
+        });
+    }
+
     fn select_coding_run(&mut self, run_id: String) {
+        self.coding_state.chat_load_error = None;
+        self.coding_state.chat_history_loaded = false;
+        self.coding_state.pin_to_bottom = true;
         self.coding_state.active_run_id = Some(run_id.clone());
         if self.coding_state.image_textures.len() > 48 {
             self.coding_state.image_textures.clear();
@@ -1554,6 +1578,49 @@ impl PikpamApp {
             format!("/api/mobile/runs/{encoded_rid}/stream?after={a}&framesAfter={f}")
         };
         let c_more = client.clone();
+        // Fetch the initial history independently of SSE and keep a polling
+        // fallback for servers or proxies that do not deliver event streams.
+        let mut poll_cancel = r_rx.clone();
+        let poll_client = client.clone();
+        let poll_id = run_id.clone();
+        let poll_tx = self.tx.clone();
+        let poll_ctx = self.egui_ctx.clone();
+        let poll_after = self.run_after_cursors.get(&run_id).unwrap().clone();
+        let poll_frames = self.run_frame_cursors.get(&run_id).unwrap().clone();
+        self.rt.spawn(async move {
+            let mut first = true;
+            loop {
+                if *poll_cancel.borrow() { break; }
+                let mut after = poll_after.load(Ordering::Relaxed);
+                let mut frames_after = poll_frames.load(Ordering::Relaxed);
+                loop {
+                    let result = poll_client.run_events(&poll_id, after, frames_after).await;
+                    match result {
+                        Ok(page) => {
+                            let more = page.more && page.cursor > after;
+                            after = page.cursor;
+                            frames_after = page.frame_cursor;
+                            let _ = poll_tx.send(AppEvent::RunEventPage { run_id: poll_id.clone(), page });
+                            poll_ctx.request_repaint();
+                            if !more { break; }
+                        }
+                        Err(e) => {
+                            if first {
+                                let _ = poll_tx.send(AppEvent::RunChatLoadFailed { run_id: poll_id.clone(), error: e });
+                                poll_ctx.request_repaint();
+                            }
+                            break;
+                        }
+                    }
+                    first = false;
+                }
+                first = false;
+                tokio::select! {
+                    _ = poll_cancel.changed() => { if *poll_cancel.borrow() { break; } }
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(8)) => {}
+                }
+            }
+        });
         self.rt.spawn(async move {
             spawn_sse_stream_dynamic(client, path_fn, r_rx, move |frame| {
                 if let Ok(page) = serde_json::from_str::<crate::models::EventPage>(&frame.data) {
@@ -2061,8 +2128,15 @@ impl PikpamApp {
                     }
                 }
                 AppEvent::RunStarted(Err(e)) => self.show_toast("Coding run failed", e, true),
+                AppEvent::RunChatLoadFailed { run_id, error } => {
+                    if self.coding_state.active_run_id.as_deref() == Some(run_id.as_str()) {
+                        self.coding_state.chat_load_error = Some(format!("Could not load coding chat: {error}"));
+                    }
+                }
                 AppEvent::RunEventPage { run_id, page } => {
                     if self.coding_state.active_run_id.as_deref() == Some(run_id.as_str()) {
+                        self.coding_state.chat_load_error = None;
+                        self.coding_state.chat_history_loaded = true;
                         self.active_run_detail = Some(page.session.clone());
                     }
                     if let Some(existing) = self.runs.iter_mut().find(|r| r.run_id == run_id) {
@@ -2111,6 +2185,11 @@ impl PikpamApp {
                     }
                 }
                 AppEvent::ProjectAdded(Ok(project)) => {
+                    if let Some(existing) = self.projects.iter_mut().find(|p| p.path == project.path) {
+                        *existing = project.clone();
+                    } else {
+                        self.projects.push(project.clone());
+                    }
                     self.show_toast("Project added", format!("{} is ready.", project.name), false);
                     self.secondary_state.selected_project = Some(project.path.clone());
                     if self.active_tab == RailTab::Code {
@@ -3893,14 +3972,7 @@ impl eframe::App for PikpamApp {
                                 }
                             }
                             if let Some(p) = ca.add_project_path {
-                                if let Some(c) = self.gitu_client.clone() {
-                                    let tx = self.tx.clone();
-                                    let ctx_c = ctx.clone();
-                                    self.rt.spawn(async move {
-                                        let _ = tx.send(AppEvent::ProjectAdded(c.add_project(&p).await));
-                                        ctx_c.request_repaint();
-                                    });
-                                }
+                                self.add_selected_folder(p);
                             }
                             if let Some(name) = ca.create_project {
                                 if let Some(c) = self.gitu_client.clone() {
@@ -5173,14 +5245,7 @@ impl PikpamApp {
             }
         }
         if let Some(p) = sa.add_project_folder {
-            if let Some(c) = self.gitu_client.clone() {
-                let tx = self.tx.clone();
-                let ctx = self.egui_ctx.clone();
-                self.rt.spawn(async move {
-                    let _ = tx.send(AppEvent::ProjectAdded(c.add_project(&p).await));
-                    ctx.request_repaint();
-                });
-            }
+            self.add_selected_folder(p);
         }
         if let Some((input, code, device)) = sa.local_link_connect {
             if crate::local_link::is_cloud_mode(&self.session.server_mode) {

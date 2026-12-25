@@ -122,6 +122,8 @@ pub fn map_browser_point(pos: Pos2, draw_rect: Rect, frame_size: [usize; 2]) -> 
 pub struct CodingState {
     pub selected_project_path: Option<String>,
     pub active_run_id: Option<String>,
+    pub chat_load_error: Option<String>,
+    pub chat_history_loaded: bool,
     pub composer_text: String,
     pub mode: String,   // "agent" | "plan" | "ask"
     pub effort: String, // "Low" | "Medium" | "High"
@@ -176,6 +178,8 @@ impl Default for CodingState {
         Self {
             selected_project_path: None,
             active_run_id: None,
+            chat_load_error: None,
+            chat_history_loaded: false,
             composer_text: String::new(),
             mode: "agent".to_string(),
             effort: "Medium".to_string(),
@@ -707,6 +711,9 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
 
         if let Some(fin) = text.strip_prefix("run finished:") {
             close_active_thinking(&mut feed.items, ts, &think_started);
+            if !feed.stream_text.trim().is_empty() {
+                feed.items.push(CodingFeedItem::AssistantMessage(feed.stream_text.trim().to_string()));
+            }
             feed.stream_text.clear();
             feed.live_status.clear();
             let status = fin.trim();
@@ -923,7 +930,18 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
 
     if !run.is_running() {
         close_active_thinking(&mut feed.items, None, &think_started);
+        if !feed.stream_text.trim().is_empty() {
+            feed.items.push(CodingFeedItem::AssistantMessage(feed.stream_text.trim().to_string()));
+            feed.stream_text.clear();
+        }
         feed.live_status.clear();
+        if let Some(summary) = run.report.as_ref().map(|r| r.summary.trim()).filter(|s| !s.is_empty()) {
+            let has_reply = feed.items.iter().rev().take_while(|item| !matches!(item, CodingFeedItem::UserMessage(_)))
+                .any(|item| matches!(item, CodingFeedItem::AssistantMessage(_)));
+            if !has_reply {
+                feed.items.push(CodingFeedItem::AssistantMessage(summary.to_string()));
+            }
+        }
     }
 
     feed
@@ -1374,15 +1392,11 @@ pub fn show_coding_view(
             _ => false,
         }
     };
-    // Sessions belong to the selected project: runs from other projects are hidden.
-    let active_run = match active_run {
-        Some(run) if run_in_selected_project(run) => Some(run),
-        Some(_) => {
-            state.active_run_id = None;
-            None
-        }
-        None => None,
-    };
+    // The active run is explicitly selected. Its server-side path can differ
+    // from the registered folder (for example for linked PCs or worktrees).
+    let active_run = active_run.filter(|run| {
+        state.active_run_id.as_deref() == Some(run.run_id.as_str())
+    });
     let project_runs: Vec<&Run> = runs
         .iter()
         .filter(|run| run_in_selected_project(run))
@@ -1562,6 +1576,10 @@ pub fn show_coding_view(
                                 if sel { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
                             );
                             if resp.on_hover_text(&p.path).clicked() {
+                                if state.selected_project_path.as_deref() != Some(p.path.as_str()) {
+                                    state.active_run_id = None;
+                                    action.new_run_mode = true;
+                                }
                                 state.selected_project_path = Some(p.path.clone());
                                 action.select_project = Some(p.path.clone());
                             }
@@ -1685,7 +1703,12 @@ pub fn show_coding_view(
                 pos2(center_rect.min.x, composer_rect.min.y - folder_tag_h),
                 pos2(center_rect.max.x, composer_rect.min.y),
             );
-            let timeline_rect = Rect::from_min_max(pos2(center_rect.min.x, laptop_notice_rect.max.y), pos2(center_rect.max.x, folder_tag_rect.min.y));
+            let chat_notice_h = if active_run.is_some() && events.is_empty() { 36.0 } else { 0.0 };
+            let chat_notice_rect = Rect::from_min_max(
+                pos2(center_rect.min.x, laptop_notice_rect.max.y),
+                pos2(center_rect.max.x, laptop_notice_rect.max.y + chat_notice_h),
+            );
+            let timeline_rect = Rect::from_min_max(pos2(center_rect.min.x, chat_notice_rect.max.y), pos2(center_rect.max.x, folder_tag_rect.min.y));
 
             // Compact Header bar (zero overlap at 1280px with drawer open).
             ui.painter().line_segment(
@@ -1928,6 +1951,18 @@ pub fn show_coding_view(
                 }
             }
 
+            if chat_notice_h > 0.0 {
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(chat_notice_rect.shrink2(vec2(16.0, 7.0))), |ui| {
+                    let message = state.chat_load_error.as_deref().unwrap_or(if state.chat_history_loaded {
+                        "No messages in this session yet."
+                    } else {
+                        "Loading coding chat history…"
+                    });
+                    let color = if state.chat_load_error.is_some() { ACCENT_RED() } else { TEXT_MUTED() };
+                    ui.label(egui::RichText::new(message).font(regular_font(11.5)).color(color));
+                });
+            }
+
             // Smart auto-scroll timeline.
             let content_w = (timeline_rect.width() - 44.0).clamp(260.0, 1320.0);
             let left_pad = ((timeline_rect.width() - content_w) * 0.5).max(22.0);
@@ -1942,7 +1977,7 @@ pub fn show_coding_view(
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(timeline_rect), |ui| {
                 ui.set_clip_rect(timeline_rect);
                 let scroll_area = egui::ScrollArea::vertical()
-                    .id_salt("coding_timeline_scroll")
+                    .id_salt(("coding_timeline_scroll", state.active_run_id.as_deref().unwrap_or("new")))
                     .max_height(timeline_rect.height())
                     .auto_shrink([false, false])
                     .stick_to_bottom(state.pin_to_bottom);
@@ -3521,6 +3556,51 @@ mod tests {
 
         assert!(matches!(&feed.items[2], CodingFeedItem::AssistantMessage(s) if s.contains("token")));
         assert_eq!(feed.stream_text, "Streaming final notes");
+    }
+
+    #[test]
+    fn selected_run_draws_task_and_chat_in_timeline() {
+        let ctx = egui::Context::default();
+        crate::theme::configure_style_and_fonts(&ctx);
+        let mut state = CodingState::default();
+        state.selected_project_path = Some("C:/api".into());
+        state.active_run_id = Some("r1".into());
+        let project = Project { name: "api".into(), path: "C:/api".into(), ..Default::default() };
+        let run = Run { run_id: "r1".into(), goal: "hello".into(), status: "running".into(),
+            project_path: Some("C:/api".into()), ..Default::default() };
+        let events = vec![RunEvent { text: "say Hello from agent".into(), ..Default::default() }];
+        let mut visible = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 850.0))), ..Default::default() };
+            let output = ctx.run(input, |ctx| {
+                show_coding_view(ctx, &mut state, std::slice::from_ref(&project), std::slice::from_ref(&run),
+                    Some(&run), &events, &[], None, "", &[], None, "", "local", 0.0);
+            });
+            visible.clear();
+            for shape in output.shapes {
+                if let egui::Shape::Text(t) = shape.shape {
+                    let bounds = Rect::from_min_size(t.pos, t.galley.size());
+                    if bounds.intersects(shape.clip_rect) {
+                        visible.push(t.galley.job.text.clone());
+                    }
+                }
+            }
+        }
+        println!("Visible text: {:?}", visible);
+        assert!(visible.iter().any(|s| s.contains("hello")));
+        assert!(visible.iter().any(|s| s.contains("Hello from agent")));
+    }
+
+    #[test]
+    fn preserves_streamed_reply_when_run_finishes() {
+        let run = Run { status: "completed".into(), ..Default::default() };
+        let events = ["tdelta Hello ", "tdelta world", "run finished: completed"]
+            .iter().enumerate().map(|(i, text)| RunEvent {
+                i: i as i64, text: text.to_string(), ..Default::default()
+            }).collect::<Vec<_>>();
+        let feed = build_coding_feed(&run, &events, &[]);
+        assert!(feed.stream_text.is_empty());
+        assert!(matches!(&feed.items[0], CodingFeedItem::AssistantMessage(s) if s == "Hello world"));
     }
 
     #[test]

@@ -22,6 +22,21 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+fn same_project_folder(selected: &str, returned: &str) -> bool {
+    fn key(path: &str) -> String {
+        let path = path.trim().replace('\\', "/");
+        let path = path.strip_prefix("//?/").unwrap_or(&path);
+        path.trim_end_matches('/').to_ascii_lowercase()
+    }
+    if key(selected) == key(returned) && !key(selected).is_empty() {
+        return true;
+    }
+    match (std::fs::canonicalize(selected), std::fs::canonicalize(returned)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 pub fn normalize_server_url(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -1297,11 +1312,25 @@ impl GituApiClient {
     pub async fn add_project_on_peer(&self, path: &str, peer_id: Option<&str>) -> Result<Project, String> {
         let mut obj = serde_json::Map::new();
         obj.insert("path".into(), json!(path.trim()));
+        // Older project endpoints also require a name. Keep the selected path
+        // in the request so folder-aware servers register the existing folder.
+        let name = std::path::Path::new(path.trim())
+            .file_name().and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "Choose a project folder inside a drive.".to_string())?;
+        obj.insert("name".into(), json!(name));
         if let Some(pid) = peer_id.filter(|s| !s.trim().is_empty()) {
             obj.insert("peerId".into(), json!(pid.trim()));
         }
-        self.request(Method::POST, "/api/projects", Some(&Value::Object(obj)))
-            .await
+        let project: Project = self.request(Method::POST, "/api/projects", Some(&Value::Object(obj))).await?;
+        // A name-only server can create a different folder instead of registering
+        // the selected one. Never present that response as a successful import.
+        if !same_project_folder(path, &project.path) {
+            return Err(format!(
+                "The server did not register the selected folder. Update the Agent server to a version that supports adding existing folders. Server returned: {}",
+                project.path
+            ));
+        }
+        Ok(project)
     }
 
     /// Create a new project in the connected server workspace (a cloud project

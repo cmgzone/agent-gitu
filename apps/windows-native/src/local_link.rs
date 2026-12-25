@@ -237,6 +237,18 @@ impl NativeLocalLink {
         self.status().to_client_status()
     }
 
+    /// Return this PC's peer ID only for the currently connected Cloud Agent.
+    pub fn peer_for_cloud(&self, cloud_url: &str) -> Option<String> {
+        let guard = self.shared.lock().unwrap();
+        let cfg = guard.config.as_ref()?;
+        if !guard.connected || !cfg.enabled
+            || validate_cloud_url(&cfg.cloud_url)? != validate_cloud_url(cloud_url)?
+        {
+            return None;
+        }
+        Some(cfg.peer_id.clone())
+    }
+
     /// Pair this PC with a Cloud Agent using a `gitu-link://` bundle or a Cloud URL + pair code.
     pub async fn pair_and_connect(
         &self,

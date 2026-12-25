@@ -125,6 +125,10 @@ pub enum AppEvent {
         run_id: String,
         page: EventPage,
     },
+    RunChatLoadFailed {
+        run_id: String,
+        error: String,
+    },
     RunActionResult {
         message: String,
         ok: bool,

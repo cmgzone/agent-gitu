@@ -89,6 +89,7 @@ pub fn show_onboarding(
     account: Option<&PikpamAccountState>,
     ai_mode: &str,
     telemetry_opt_in: bool,
+    server_download: Option<&crate::local_server::ServerDownloadProgress>,
     time: f64,
 ) -> OnboardingActions {
     let mut actions = OnboardingActions::default();
@@ -105,7 +106,16 @@ pub fn show_onboarding(
                 OnboardingStep::Language => show_language_step(ui, state, &mut actions),
                 OnboardingStep::SignIn => show_sign_in_step(ui, state, time, &mut actions),
                 OnboardingStep::SetupTeam => {
-                    show_setup_team_step(ui, state, account, ai_mode, telemetry_opt_in, time, &mut actions)
+                    show_setup_team_step(
+                        ui,
+                        state,
+                        account,
+                        ai_mode,
+                        telemetry_opt_in,
+                        server_download,
+                        time,
+                        &mut actions,
+                    )
                 }
                 OnboardingStep::Splash => show_splash_step(ui, state, time, &mut actions),
             }
@@ -650,6 +660,7 @@ fn show_setup_team_step(
     account: Option<&PikpamAccountState>,
     _ai_mode: &str,
     telemetry_opt_in: bool,
+    server_download: Option<&crate::local_server::ServerDownloadProgress>,
     time: f64,
     actions: &mut OnboardingActions,
 ) {
@@ -821,10 +832,20 @@ fn show_setup_team_step(
                         .desired_width(140.0)
                         .text_color(DESIGN_ON_SURFACE),
                 );
+                let download_busy = server_download.is_some_and(|p| p.is_active());
+                let btn_label = if let Some(p) = server_download.filter(|p| p.is_active()) {
+                    match p.percent {
+                        Some(pct) => format!("Installing… {pct}%"),
+                        None => "Checking…".to_string(),
+                    }
+                } else {
+                    "Install & run local server".to_string()
+                };
                 if ui
-                    .add(
+                    .add_enabled(
+                        !download_busy,
                         egui::Button::new(
-                            egui::RichText::new("Install & run local server")
+                            egui::RichText::new(btn_label)
                                 .font(regular_font(11.0))
                                 .color(DESIGN_COBALT),
                         )
@@ -838,6 +859,46 @@ fn show_setup_team_step(
             });
         });
         content_bottom = extra_y + 30.0;
+        if let Some(progress) = server_download {
+            let prog_y = content_bottom + 6.0;
+            let prog_rect = Rect::from_min_size(pos2(content_left, prog_y), vec2(page_w, 34.0));
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(prog_rect), |ui| {
+                let pct = progress.percent.unwrap_or(0).min(100);
+                let frac = (pct as f32) / 100.0;
+                ui.horizontal(|ui| {
+                    let msg_color = if progress.stage == "error" { ACCENT_RED() } else { DESIGN_ON_SURFACE_VARIANT };
+                    ui.label(egui::RichText::new(&progress.message).font(regular_font(11.0)).color(msg_color));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let right_text = if progress.percent.is_some() {
+                            format!("{pct}%")
+                        } else if progress.stage == "error" {
+                            "Failed".to_string()
+                        } else {
+                            "Working…".to_string()
+                        };
+                        ui.label(egui::RichText::new(right_text).font(bold_font(11.0)).color(DESIGN_ON_SURFACE));
+                    });
+                });
+                let (bar_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+                ui.painter().rect_filled(bar_rect, CornerRadius::same(3), DESIGN_OUTLINE_VARIANT);
+                let fill_w = (bar_rect.width() * frac).max(if frac > 0.0 { 6.0 } else { 0.0 });
+                if fill_w > 0.0 {
+                    let color = if progress.stage == "error" {
+                        ACCENT_RED()
+                    } else if progress.stage == "ready" {
+                        Color32::from_rgb(0x2E, 0xA0, 0x43)
+                    } else {
+                        DESIGN_COBALT
+                    };
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_rect.height())),
+                        CornerRadius::same(3),
+                        color,
+                    );
+                }
+            });
+            content_bottom = prog_y + 34.0;
+        }
     }
 
     // Telemetry preference card + primary CTA.

@@ -174,17 +174,27 @@ async function fetchReleaseAssetsMap(headers, releaseId, fallbackMap) {
   }
 }
 
+const serverOnly = process.argv.includes('--server-only');
+
 async function main() {
-  for (const required of [setupPath, portablePath, blockmapPath]) {
-    if (!existsSync(required)) throw new Error(`Missing release artifact: ${required}. Run npm run dist first.`);
+  if (!serverOnly) {
+    for (const required of [setupPath, portablePath, blockmapPath]) {
+      if (!existsSync(required)) throw new Error(`Missing release artifact: ${required}. Run npm run dist first.`);
+    }
+  } else {
+    for (const required of [winServerArchivePath, winServerShaPath]) {
+      if (!existsSync(required)) throw new Error(`Missing server release artifact: ${required}. Run npm run package:cli first.`);
+    }
   }
 
-  const desktopInstallers = [
-    { name: setupName, file: setupPath, contentType: 'application/octet-stream' },
-    { name: portableName, file: portablePath, contentType: 'application/octet-stream' },
-    ...(existsSync(appImagePath) ? [{ name: appImageName, file: appImagePath, contentType: 'application/octet-stream' }] : []),
-    ...(existsSync(debPath) ? [{ name: debName, file: debPath, contentType: 'application/octet-stream' }] : []),
-  ];
+  const desktopInstallers = serverOnly
+    ? []
+    : [
+        { name: setupName, file: setupPath, contentType: 'application/octet-stream' },
+        { name: portableName, file: portablePath, contentType: 'application/octet-stream' },
+        ...(existsSync(appImagePath) ? [{ name: appImageName, file: appImagePath, contentType: 'application/octet-stream' }] : []),
+        ...(existsSync(debPath) ? [{ name: debName, file: debPath, contentType: 'application/octet-stream' }] : []),
+      ];
 
   const checksumLines = [];
   const generatedShaFiles = [];
@@ -200,26 +210,44 @@ async function main() {
     generatedShaFiles.push({ name: `${item.name}.sha256`, file: shaPath, contentType: 'text/plain; charset=utf-8' });
   }
 
-  writeFileSync(sumsPath, `${checksumLines.join('\n')}\n`, 'utf8');
+  if (serverOnly) {
+    if (existsSync(winServerShaPath)) checksumLines.push(readFileSync(winServerShaPath, 'utf8').trim());
+    if (existsSync(linuxServerShaPath)) checksumLines.push(readFileSync(linuxServerShaPath, 'utf8').trim());
+  } else {
+    writeFileSync(sumsPath, `${checksumLines.join('\n')}\n`, 'utf8');
+  }
 
   const linuxSection =
-    existsSync(appImagePath) || existsSync(debPath)
+    !serverOnly && (existsSync(appImagePath) || existsSync(debPath))
       ? `
 ### Linux x64 Downloads
 
 ${existsSync(appImagePath) ? `- **AppImage:** \`${appImageName}\`\n` : ''}${existsSync(debPath) ? `- **Debian/Ubuntu (.deb):** \`${debName}\`\n` : ''}${existsSync(installScriptPath) ? `- **Installer Script:** \`curl -fsSL https://github.com/${owner}/${repo}/releases/latest/download/${installScriptName} | sh\`\n` : ''}`
       : '';
 
-  const body = `## What's Changed in Agent Gitu v${version}
+  const serverSection =
+    existsSync(winServerArchivePath) || existsSync(linuxServerArchivePath)
+      ? `
+### Standalone Local Server Archives
 
-- **Docked Local/Cloud Switcher:** Fixed \`DesktopAgentBar\` sidebar slot visibility detection (\`isSidebarSlotHostVisible\`) so the Local / Cloud / PC / Dock bar docks inside the Cowork and Code sidebars above the footer instead of falling back to a floating bottom-left overlay.
-- **Sidebar Truncation & Collapsed Rail Offset:** Added \`max-width: 100%\` truncation for long Cloud Server names inside the sidebar and offset the collapsed-rail fallback bar in Cowork mode so it never covers footer icons.
+${existsSync(winServerArchivePath) ? `- **Windows x64:** \`${winServerArchiveName}\` (+ \`.sha256\`)\n` : ''}${existsSync(linuxServerArchivePath) ? `- **Linux x64:** \`${linuxServerArchiveName}\` (+ \`.sha256\`)\n` : ''}`
+      : '';
 
+  const desktopSection = serverOnly
+    ? ''
+    : `
 ### Windows x64 Downloads
 
 - **Setup Installer:** \`${setupName}\`
 - **Portable Executable:** \`${portableName}\`
-${linuxSection}
+`;
+
+  const body = `## What's Changed in Agent Gitu v${version}
+
+- **Existing Folder & Local PC Projects:** \`POST /api/projects\` now registers existing local folders via \`registerProjectFolder\` and linked Local PC (laptop) folders via Local Link instead of only creating new blank project folders.
+- **Coding Reliability & Live Streaming:** Upfront Git worktree isolation for simultaneous same-project sessions, session recovery across worktree moves, live SSE streaming across web/mobile/desktop, inline coding screenshots, and project preview thumbnails.
+- **Server Release:** Includes the standalone Windows x64 local server archive (\`${winServerArchiveName}\`) and SHA-256 checksum. (Linux and desktop installer packages were not built in this release.)
+${desktopSection}${linuxSection}${serverSection}
 ### Verification Checksums (SHA-256)
 \`\`\`
 ${checksumLines.join('\n')}
@@ -238,10 +266,10 @@ ${checksumLines.join('\n')}
 
   const files = [
     ...desktopInstallers,
-    { name: blockmapName, file: blockmapPath, contentType: 'application/octet-stream' },
+    ...(!serverOnly ? [{ name: blockmapName, file: blockmapPath, contentType: 'application/octet-stream' }] : []),
     ...generatedShaFiles,
-    { name: 'SHA256SUMS.txt', file: sumsPath, contentType: 'text/plain; charset=utf-8' },
-    ...(existsSync(installScriptPath)
+    ...(!serverOnly ? [{ name: 'SHA256SUMS.txt', file: sumsPath, contentType: 'text/plain; charset=utf-8' }] : []),
+    ...(!serverOnly && existsSync(installScriptPath)
       ? [{ name: installScriptName, file: installScriptPath, contentType: 'text/x-shellscript; charset=utf-8' }]
       : []),
     ...(existsSync(winServerArchivePath) && existsSync(winServerShaPath)

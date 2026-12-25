@@ -165,12 +165,24 @@ pub struct PikpamApp {
     setup_wizard: SetupWizardState,
     disk_usage: Option<DiskUsage>,
     toast: Option<ToastNotice>,
+    toast_action: Option<PendingToastAction>,
+    server_download: Option<crate::local_server::ServerDownloadProgress>,
+    server_download_busy: bool,
+    server_update_info: Option<crate::local_server::LocalServerUpdateInfo>,
+    server_update_checking: bool,
+    server_update_checked_once: bool,
+    silent_update_check: bool,
     new_chat_modal_open: bool,
     new_chat_title: String,
     mobile_modal_platform: Option<&'static str>,
     help_modal_open: bool,
     splash_started_at: Option<f64>,
     smooth_key_scroll_y: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingToastAction {
+    UpdateLocalServer,
 }
 
 impl PikpamApp {
@@ -346,6 +358,13 @@ impl PikpamApp {
             setup_wizard: SetupWizardState::default(),
             disk_usage,
             toast: None,
+            toast_action: None,
+            server_download: None,
+            server_download_busy: false,
+            server_update_info: None,
+            server_update_checking: false,
+            server_update_checked_once: false,
+            silent_update_check: false,
             new_chat_modal_open: false,
             new_chat_title: String::new(),
             mobile_modal_platform: None,
@@ -951,11 +970,71 @@ impl PikpamApp {
     }
 
     fn show_toast(&mut self, title: impl Into<String>, subtitle: impl Into<String>, is_error: bool) {
+        self.toast_action = None;
         self.toast = Some(ToastNotice {
             title: title.into(),
             subtitle: subtitle.into(),
             action_label: None,
             is_error,
+            progress: None,
+            progress_detail: None,
+            created_at: self.egui_ctx.input(|i| i.time),
+        });
+    }
+
+    fn show_toast_with_action(
+        &mut self,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        action_label: impl Into<String>,
+        action: PendingToastAction,
+        is_error: bool,
+    ) {
+        self.toast_action = Some(action);
+        self.toast = Some(ToastNotice {
+            title: title.into(),
+            subtitle: subtitle.into(),
+            action_label: Some(action_label.into()),
+            is_error,
+            progress: None,
+            progress_detail: None,
+            created_at: self.egui_ctx.input(|i| i.time),
+        });
+    }
+
+    fn show_progress_toast(&mut self, p: &crate::local_server::ServerDownloadProgress) {
+        self.toast_action = None;
+        let fraction = p.percent.map(|pct| (pct.min(100) as f32) / 100.0);
+        let detail = if p.total_bytes > 0 && p.stage == "downloading" {
+            Some(format!(
+                "{} / {}",
+                crate::local_server::format_bytes(p.received_bytes),
+                crate::local_server::format_bytes(p.total_bytes)
+            ))
+        } else if p.stage == "checking" {
+            Some("GitHub Releases".to_string())
+        } else if p.stage == "verifying" {
+            Some("SHA-256 check".to_string())
+        } else if p.stage == "stopping" {
+            Some("Restarting service".to_string())
+        } else if p.stage == "extracting" {
+            Some("Installing files".to_string())
+        } else if p.stage == "starting" {
+            Some("Starting server".to_string())
+        } else {
+            None
+        };
+        let title = match p.version.as_deref() {
+            Some(v) => format!("Local server v{v}"),
+            None => "Local server".to_string(),
+        };
+        self.toast = Some(ToastNotice {
+            title,
+            subtitle: p.message.clone(),
+            action_label: None,
+            is_error: p.stage == "error",
+            progress: fraction,
+            progress_detail: detail,
             created_at: self.egui_ctx.input(|i| i.time),
         });
     }
@@ -1827,6 +1906,12 @@ impl PikpamApp {
                     }
                     self.start_workspace_sync(client);
                     self.screen = AppScreen::Workspace;
+                    if !crate::local_link::is_cloud_mode(&self.session.server_mode)
+                        && crate::local_server::is_loopback_url(&url)
+                        && !self.server_update_checked_once
+                    {
+                        self.check_local_server_update(true);
+                    }
                 }
                 AppEvent::ServerConnectError(err) => {
                     self.connecting = false;
@@ -2209,7 +2294,21 @@ impl PikpamApp {
                         });
                     }
                 }
-                AppEvent::ProjectAdded(Err(e)) => self.show_toast("Add project failed", e, true),
+                AppEvent::ProjectAdded(Err(e)) => {
+                    if e.contains("Update the Agent server to a version that supports adding existing folders")
+                        && !crate::local_link::is_cloud_mode(&self.session.server_mode)
+                    {
+                        self.show_toast_with_action(
+                            "Server update required",
+                            e,
+                            "Update server",
+                            PendingToastAction::UpdateLocalServer,
+                            true,
+                        );
+                    } else {
+                        self.show_toast("Add project failed", e, true);
+                    }
+                }
                 AppEvent::RunFoldersUpdated { run_id, result } => match result {
                     Ok(folders) => {
                         if let Some(detail) = self
@@ -2480,11 +2579,81 @@ impl PikpamApp {
                 AppEvent::LocalLinkActionDone { message, ok } => {
                     self.show_toast(if ok { "Local Link" } else { "Local Link error" }, message, !ok);
                 }
+                AppEvent::LocalServerProgress(progress) => {
+                    self.show_progress_toast(&progress);
+                    self.server_download = Some(progress);
+                }
+                AppEvent::LocalServerUpdateChecked(result) => {
+                    self.server_update_checking = false;
+                    let silent = self.silent_update_check;
+                    self.silent_update_check = false;
+                    match result {
+                        Ok(info) => {
+                            if info.update_available {
+                                let size_suffix = if info.archive_size > 0 {
+                                    format!(" ({})", crate::local_server::format_bytes(info.archive_size))
+                                } else {
+                                    String::new()
+                                };
+                                let msg = match info.installed_version.as_deref() {
+                                    Some(cur) => format!("v{cur} → v{}{size_suffix} is available on GitHub.", info.latest_version),
+                                    None => format!("v{}{size_suffix} is ready to install from GitHub.", info.latest_version),
+                                };
+                                self.show_toast_with_action(
+                                    "Server update available",
+                                    msg,
+                                    "Update server",
+                                    PendingToastAction::UpdateLocalServer,
+                                    false,
+                                );
+                            } else if !silent {
+                                self.show_toast(
+                                    "Local server up to date",
+                                    format!("You are running the latest version (v{}).", info.latest_version),
+                                    false,
+                                );
+                            }
+                            self.server_update_info = Some(info);
+                        }
+                        Err(e) => {
+                            if !silent {
+                                self.show_toast("Update check failed", e, true);
+                            }
+                        }
+                    }
+                }
                 AppEvent::LocalServerReady(Ok(url)) => {
-                    self.show_toast("Local server running", format!("Server ready at {url}"), false);
+                    self.server_download_busy = false;
+                    if let Some(manifest) = crate::local_server::installed_server() {
+                        self.server_update_info = Some(crate::local_server::LocalServerUpdateInfo {
+                            installed_version: Some(manifest.version.clone()),
+                            latest_version: manifest.version.clone(),
+                            update_available: false,
+                            archive_size: 0,
+                            release_url: "https://github.com/cmgzone/agent-gitu/releases/latest".to_string(),
+                        });
+                        self.show_toast(
+                            "Local server running",
+                            format!("v{} ready at {url}", manifest.version),
+                            false,
+                        );
+                    } else {
+                        self.show_toast("Local server running", format!("Server ready at {url}"), false);
+                    }
                     self.connect_local_server(url, String::new(), String::new(), String::new());
                 }
-                AppEvent::LocalServerReady(Err(e)) => self.show_toast("Local server failed", e, true),
+                AppEvent::LocalServerReady(Err(e)) => {
+                    self.server_download_busy = false;
+                    self.server_download = Some(crate::local_server::ServerDownloadProgress {
+                        stage: "error".into(),
+                        version: self.server_download.as_ref().and_then(|p| p.version.clone()),
+                        percent: None,
+                        received_bytes: 0,
+                        total_bytes: 0,
+                        message: e.clone(),
+                    });
+                    self.show_toast("Local server failed", e, true);
+                }
                 AppEvent::HostDesktopSettingsLoaded(Ok(hd)) => self.host_desktop = Some(hd),
                 AppEvent::UsageLoaded(Ok(u)) => self.usage = Some(u),
                 AppEvent::MailAccountsLoaded(Ok(resp)) => {
@@ -2967,6 +3136,7 @@ impl eframe::App for PikpamApp {
                     self.account.as_ref(),
                     &self.prefs.ai_mode,
                     self.prefs.telemetry_opt_in,
+                    self.server_download.as_ref(),
                     time,
                 );
                 if let Some((email, pass)) = oa.submit_pikpam_login {
@@ -4596,6 +4766,12 @@ impl eframe::App for PikpamApp {
                             } else {
                                 self.local_link.as_ref()
                             };
+                            self.secondary_state.server_installed_version =
+                                crate::local_server::installed_server().map(|m| m.version);
+                            self.secondary_state.server_update_info = self.server_update_info.clone();
+                            self.secondary_state.server_download = self.server_download.clone();
+                            self.secondary_state.server_download_busy = self.server_download_busy;
+                            self.secondary_state.server_update_checking = self.server_update_checking;
                             let sa = show_settings_view(
                                 ctx,
                                 &mut self.secondary_state,
@@ -4711,6 +4887,14 @@ impl eframe::App for PikpamApp {
             let ta = show_floating_toast(ctx, &toast);
             if ta.dismissed_toast {
                 self.toast = None;
+                self.toast_action = None;
+            }
+            if ta.clicked_toast_action {
+                let pending = self.toast_action.take();
+                self.toast = None;
+                if pending == Some(PendingToastAction::UpdateLocalServer) {
+                    self.download_local_server();
+                }
             }
         }
 
@@ -4870,12 +5054,47 @@ impl PikpamApp {
         });
     }
 
-    fn download_local_server(&mut self) {
+    fn check_local_server_update(&mut self, silent: bool) {
+        if self.server_update_checking {
+            return;
+        }
+        self.server_update_checked_once = true;
+        self.server_update_checking = true;
+        self.silent_update_check = silent;
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
-        self.show_toast("Local server", "Installing the local server from the latest GitHub release…", false);
         self.rt.spawn(async move {
-            let result = crate::local_server::ensure_local_server().await;
+            let result = crate::local_server::check_for_update().await;
+            let _ = tx.send(AppEvent::LocalServerUpdateChecked(result));
+            ctx.request_repaint();
+        });
+    }
+
+    fn download_local_server(&mut self) {
+        if self.server_download_busy {
+            return;
+        }
+        self.server_download_busy = true;
+        let initial = crate::local_server::ServerDownloadProgress {
+            stage: "checking".into(),
+            version: None,
+            percent: None,
+            received_bytes: 0,
+            total_bytes: 0,
+            message: "Checking latest local server release…".into(),
+        };
+        self.show_progress_toast(&initial);
+        self.server_download = Some(initial);
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let tx_prog = tx.clone();
+            let ctx_prog = ctx.clone();
+            let result = crate::local_server::ensure_or_update_local_server(true, move |progress| {
+                let _ = tx_prog.send(AppEvent::LocalServerProgress(progress));
+                ctx_prog.request_repaint();
+            })
+            .await;
             let _ = tx.send(AppEvent::LocalServerReady(result));
             ctx.request_repaint();
         });
@@ -5474,6 +5693,9 @@ impl PikpamApp {
         }
         if sa.download_local_server {
             self.download_local_server();
+        }
+        if sa.check_server_update {
+            self.check_local_server_update(false);
         }
         if let Some((url, key)) = sa.connect_local {
             self.connect_local_server(url, String::new(), String::new(), key);

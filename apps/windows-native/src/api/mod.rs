@@ -218,6 +218,8 @@ pub enum AppEvent {
         ok: bool,
     },
     LocalServerReady(Result<String, String>),
+    LocalServerProgress(crate::local_server::ServerDownloadProgress),
+    LocalServerUpdateChecked(Result<crate::local_server::LocalServerUpdateInfo, String>),
     HostDesktopSettingsLoaded(Result<HostDesktopSettingsResponse, String>),
     UsageLoaded(Result<UsageSummaryResponse, String>),
     RunsLoaded(Result<Vec<Run>, String>),

@@ -30,6 +30,8 @@ pub struct ToastNotice {
     pub subtitle: String,
     pub action_label: Option<String>,
     pub is_error: bool,
+    pub progress: Option<f32>,
+    pub progress_detail: Option<String>,
     pub created_at: f64,
 }
 
@@ -220,6 +222,31 @@ pub fn show_floating_toast(ctx: &egui::Context, toast: &ToastNotice) -> ChromeAc
                     if !toast.subtitle.is_empty() {
                         ui.add_space(4.0);
                         ui.label(egui::RichText::new(&toast.subtitle).font(regular_font(11.5)).color(TEXT_MUTED()));
+                    }
+                    if let Some(progress) = toast.progress {
+                        let clamped = progress.clamp(0.0, 1.0);
+                        ui.add_space(8.0);
+                        let (bar_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+                        ui.painter().rect_filled(bar_rect, CornerRadius::same(3), crate::theme::BG_ELEVATED());
+                        let fill_w = (bar_rect.width() * clamped).max(if clamped > 0.0 { 6.0 } else { 0.0 });
+                        if fill_w > 0.0 {
+                            let fill_rect = Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_rect.height()));
+                            let fill_color = if clamped >= 1.0 { ACCENT_GREEN() } else { crate::theme::ACCENT_BLUE() };
+                            ui.painter().rect_filled(fill_rect, CornerRadius::same(3), fill_color);
+                        }
+                        if let Some(detail) = &toast.progress_detail {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(detail).font(regular_font(10.5)).color(TEXT_MUTED()));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!("{}%", (clamped * 100.0).round() as u32))
+                                            .font(bold_font(10.5))
+                                            .color(TEXT_PRIMARY()),
+                                    );
+                                });
+                            });
+                        }
                     }
                     if let Some(label) = &toast.action_label {
                         ui.add_space(10.0);

@@ -15,9 +15,146 @@ use std::time::{Duration, Instant};
 
 const PORT_CANDIDATES: [u16; 4] = [8321, 8322, 8323, 8324];
 const RELEASES_LATEST_API: &str = "https://api.github.com/repos/cmgzone/agent-gitu/releases/latest";
+const RELEASES_LATEST_PAGE: &str = "https://github.com/cmgzone/agent-gitu/releases/latest";
 const DOWNLOAD_USER_AGENT: &str = "Pikpam-Windows/0.1";
 const HEALTH_WAIT_MS: u64 = 45_000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Progress snapshot emitted while downloading, verifying, installing, or starting the local server.
+#[derive(Debug, Clone, Default)]
+pub struct ServerDownloadProgress {
+    pub stage: String,
+    pub version: Option<String>,
+    pub percent: Option<u8>,
+    pub received_bytes: u64,
+    pub total_bytes: u64,
+    pub message: String,
+}
+
+impl ServerDownloadProgress {
+    pub fn is_active(&self) -> bool {
+        !matches!(self.stage.as_str(), "ready" | "error")
+    }
+}
+
+/// Comparison between the currently installed local server and the latest GitHub release.
+#[derive(Debug, Clone)]
+pub struct LocalServerUpdateInfo {
+    pub installed_version: Option<String>,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub archive_size: u64,
+    pub release_url: String,
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= 100.0 * MB {
+        format!("{:.0} MB", b / MB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub fn compute_download_percent(received_bytes: u64, total_bytes: u64) -> Option<u8> {
+    if total_bytes == 0 {
+        return None;
+    }
+    if received_bytes >= total_bytes {
+        Some(100)
+    } else {
+        Some(((received_bytes.saturating_mul(100)) / total_bytes).min(99) as u8)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedVersion {
+    core: Vec<u64>,
+    prerelease: Vec<String>,
+}
+
+fn parse_version(raw: &str) -> Option<ParsedVersion> {
+    let trimmed = raw.trim();
+    let without_v = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let without_build = without_v.split('+').next().unwrap_or("");
+    let (core_str, pre_str) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (without_build, None),
+    };
+    if core_str.is_empty() {
+        return None;
+    }
+    let mut core = Vec::new();
+    for part in core_str.split('.') {
+        if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        core.push(part.parse::<u64>().ok()?);
+    }
+    let prerelease = match pre_str {
+        Some(p) if !p.is_empty() => p.split('.').map(String::from).collect(),
+        _ => Vec::new(),
+    };
+    Some(ParsedVersion { core, prerelease })
+}
+
+pub fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (Some(a), Some(b)) = (parse_version(left), parse_version(right)) else {
+        return Ordering::Equal;
+    };
+    let core_len = a.core.len().max(b.core.len());
+    for i in 0..core_len {
+        let av = *a.core.get(i).unwrap_or(&0);
+        let bv = *b.core.get(i).unwrap_or(&0);
+        match av.cmp(&bv) {
+            Ordering::Equal => continue,
+            ord => return ord,
+        }
+    }
+    match (a.prerelease.is_empty(), b.prerelease.is_empty()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => {
+            let pre_len = a.prerelease.len().max(b.prerelease.len());
+            for i in 0..pre_len {
+                match (a.prerelease.get(i), b.prerelease.get(i)) {
+                    (None, Some(_)) => return Ordering::Less,
+                    (Some(_), None) => return Ordering::Greater,
+                    (Some(ap), Some(bp)) if ap != bp => {
+                        let an = ap.parse::<u64>().ok();
+                        let bn = bp.parse::<u64>().ok();
+                        return match (an, bn) {
+                            (Some(x), Some(y)) => x.cmp(&y),
+                            (Some(_), None) => Ordering::Less,
+                            (None, Some(_)) => Ordering::Greater,
+                            (None, None) => ap.cmp(bp),
+                        };
+                    }
+                    _ => continue,
+                }
+            }
+            Ordering::Equal
+        }
+    }
+}
+
+pub fn is_newer_version(candidate: &str, current: &str) -> bool {
+    compare_versions(candidate, current) == std::cmp::Ordering::Greater
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -125,6 +262,8 @@ struct ReleaseAsset {
     archive_name: String,
     archive_url: String,
     sha_url: String,
+    total_bytes: u64,
+    release_url: String,
 }
 
 async fn resolve_latest_release(client: &reqwest::Client) -> Result<ReleaseAsset, String> {
@@ -144,6 +283,12 @@ async fn resolve_latest_release(client: &reqwest::Client) -> Result<ReleaseAsset
         .json()
         .await
         .map_err(|e| format!("Could not read the GitHub release: {e}"))?;
+    let release_url = release
+        .get("html_url")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(RELEASES_LATEST_PAGE)
+        .to_string();
     let assets = release
         .get("assets")
         .and_then(Value::as_array)
@@ -163,15 +308,22 @@ async fn resolve_latest_release(client: &reqwest::Client) -> Result<ReleaseAsset
                 }
             })
         };
-    let archive_name = assets
+    let archive_obj = assets
         .iter()
-        .filter_map(|asset| asset.get("name").and_then(Value::as_str))
-        .find(|name| name.starts_with("agent-gitu-") && name.ends_with("-win32-x64.tar.gz"))
-        .map(String::from)
+        .find(|asset| {
+            let name = asset.get("name").and_then(Value::as_str).unwrap_or("");
+            name.starts_with("agent-gitu-") && name.ends_with("-win32-x64.tar.gz")
+        })
         .ok_or_else(|| {
             "The latest GitHub release does not contain a Windows local server archive."
                 .to_string()
         })?;
+    let archive_name = archive_obj
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let total_bytes = archive_obj.get("size").and_then(Value::as_u64).unwrap_or(0);
     let archive_url = find_asset(&archive_name)
         .ok_or_else(|| "The latest GitHub release is missing its download URL.".to_string())?;
     let sha_url = find_asset(&format!("{archive_name}.sha256"))
@@ -191,17 +343,54 @@ async fn resolve_latest_release(client: &reqwest::Client) -> Result<ReleaseAsset
         archive_name,
         archive_url,
         sha_url,
+        total_bytes,
+        release_url,
     })
 }
 
-/// Download, verify and install the latest Windows local server archive.
-pub async fn install_latest() -> Result<ServerManifest, String> {
-    let client = reqwest::Client::builder()
+fn build_download_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
         .user_agent(DOWNLOAD_USER_AGENT)
         .timeout(Duration::from_secs(900))
         .build()
-        .map_err(|e| format!("Could not prepare the download: {e}"))?;
+        .map_err(|e| format!("Could not prepare the download: {e}"))
+}
+
+/// Check GitHub Releases to see if a newer Windows local server archive is available.
+pub async fn check_for_update() -> Result<LocalServerUpdateInfo, String> {
+    let client = reqwest::Client::builder()
+        .user_agent(DOWNLOAD_USER_AGENT)
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Could not check for updates: {e}"))?;
     let asset = resolve_latest_release(&client).await?;
+    let installed_version = installed_server().map(|m| m.version);
+    let update_available = match installed_version.as_deref() {
+        Some(current) => is_newer_version(&asset.version, current),
+        None => true,
+    };
+    Ok(LocalServerUpdateInfo {
+        installed_version,
+        latest_version: asset.version,
+        update_available,
+        archive_size: asset.total_bytes,
+        release_url: asset.release_url,
+    })
+}
+
+async fn download_and_verify_release<F: FnMut(ServerDownloadProgress)>(
+    client: &reqwest::Client,
+    asset: &ReleaseAsset,
+    on_progress: &mut F,
+) -> Result<(PathBuf, String), String> {
+    on_progress(ServerDownloadProgress {
+        stage: "checksum".into(),
+        version: Some(asset.version.clone()),
+        percent: Some(0),
+        received_bytes: 0,
+        total_bytes: asset.total_bytes,
+        message: format!("Fetching checksum for v{}…", asset.version),
+    });
 
     let sha_res = client
         .get(&asset.sha_url)
@@ -229,7 +418,17 @@ pub async fn install_latest() -> Result<ServerManifest, String> {
         && sha256_file_hex(&archive_path)
             .map(|hash| hash == expected_sha)
             .unwrap_or(false);
-    if !already_verified {
+    if already_verified {
+        let size = std::fs::metadata(&archive_path).map(|m| m.len()).unwrap_or(asset.total_bytes);
+        on_progress(ServerDownloadProgress {
+            stage: "downloading".into(),
+            version: Some(asset.version.clone()),
+            percent: Some(100),
+            received_bytes: size,
+            total_bytes: size,
+            message: format!("Using cached local server v{}… 100%", asset.version),
+        });
+    } else {
         let mut download = client
             .get(&asset.archive_url)
             .send()
@@ -241,8 +440,29 @@ pub async fn install_latest() -> Result<ServerManifest, String> {
                 download.status().as_u16()
             ));
         }
+        let total_bytes = download
+            .content_length()
+            .filter(|&n| n > 0)
+            .unwrap_or(asset.total_bytes);
         let mut file = std::fs::File::create(&archive_path)
             .map_err(|e| format!("Could not save the server archive: {e}"))?;
+        let mut received_bytes: u64 = 0;
+        let mut last_percent: Option<u8> = None;
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+
+        on_progress(ServerDownloadProgress {
+            stage: "downloading".into(),
+            version: Some(asset.version.clone()),
+            percent: compute_download_percent(0, total_bytes),
+            received_bytes: 0,
+            total_bytes,
+            message: if total_bytes > 0 {
+                format!("Downloading local server v{}… 0%", asset.version)
+            } else {
+                format!("Downloading local server v{}…", asset.version)
+            },
+        });
+
         loop {
             let chunk = download
                 .chunk()
@@ -253,10 +473,46 @@ pub async fn install_latest() -> Result<ServerManifest, String> {
             };
             std::io::Write::write_all(&mut file, &chunk)
                 .map_err(|e| format!("Could not save the server archive: {e}"))?;
+            received_bytes = received_bytes.saturating_add(chunk.len() as u64);
+            let percent = compute_download_percent(received_bytes, total_bytes);
+            if percent != last_percent || last_emit.elapsed() >= Duration::from_millis(120) {
+                last_percent = percent;
+                last_emit = Instant::now();
+                let message = match percent {
+                    Some(pct) => format!(
+                        "Downloading local server v{}… {pct}% ({} / {})",
+                        asset.version,
+                        format_bytes(received_bytes),
+                        format_bytes(total_bytes)
+                    ),
+                    None => format!(
+                        "Downloading local server v{}… {}",
+                        asset.version,
+                        format_bytes(received_bytes)
+                    ),
+                };
+                on_progress(ServerDownloadProgress {
+                    stage: "downloading".into(),
+                    version: Some(asset.version.clone()),
+                    percent,
+                    received_bytes,
+                    total_bytes,
+                    message,
+                });
+            }
         }
         std::io::Write::flush(&mut file)
             .map_err(|e| format!("Could not save the server archive: {e}"))?;
     }
+
+    on_progress(ServerDownloadProgress {
+        stage: "verifying".into(),
+        version: Some(asset.version.clone()),
+        percent: Some(100),
+        received_bytes: asset.total_bytes,
+        total_bytes: asset.total_bytes,
+        message: format!("Verifying local server v{} checksum…", asset.version),
+    });
 
     let actual_sha = sha256_file_hex(&archive_path)?;
     if actual_sha != expected_sha {
@@ -266,6 +522,44 @@ pub async fn install_latest() -> Result<ServerManifest, String> {
         );
     }
 
+    Ok((archive_path, expected_sha))
+}
+
+#[cfg(windows)]
+async fn stop_managed_server_processes() {
+    let root = install_root().to_string_lossy().to_ascii_lowercase();
+    if root.is_empty() {
+        return;
+    }
+    let mut cmd = Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$root = $env:GITU_LOCAL_SERVER_ROOT; if (-not $root) { exit 0 }; Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { ($_.ExecutablePath -and $_.ExecutablePath.ToLowerInvariant().Contains($root)) -or ($_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($root)) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
+    ])
+    .env("GITU_LOCAL_SERVER_ROOT", root)
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let _ = cmd.status();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if running_local_server_url().await.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+#[cfg(not(windows))]
+async fn stop_managed_server_processes() {}
+
+fn extract_and_write_manifest(asset: &ReleaseAsset, archive_path: &Path) -> Result<ServerManifest, String> {
+    let root = install_root();
     let staging = root.join(format!(
         ".staging-{}-{}",
         std::process::id(),
@@ -343,9 +637,41 @@ pub async fn install_latest() -> Result<ServerManifest, String> {
     std::fs::write(&tmp, &data).map_err(|e| format!("Could not save the server manifest: {e}"))?;
     std::fs::rename(&tmp, manifest_path())
         .map_err(|e| format!("Could not save the server manifest: {e}"))?;
-    let _ = std::fs::remove_file(&archive_path);
+    let _ = std::fs::remove_file(archive_path);
 
     Ok(manifest)
+}
+
+/// Download, verify and install the latest Windows local server archive while reporting progress.
+pub async fn install_latest_with_progress<F: FnMut(ServerDownloadProgress)>(
+    mut on_progress: F,
+) -> Result<ServerManifest, String> {
+    let client = build_download_client()?;
+    on_progress(ServerDownloadProgress {
+        stage: "checking".into(),
+        version: None,
+        percent: None,
+        received_bytes: 0,
+        total_bytes: 0,
+        message: "Checking latest local server release…".into(),
+    });
+    let asset = resolve_latest_release(&client).await?;
+    let (archive_path, _) = download_and_verify_release(&client, &asset, &mut on_progress).await?;
+    on_progress(ServerDownloadProgress {
+        stage: "extracting".into(),
+        version: Some(asset.version.clone()),
+        percent: Some(100),
+        received_bytes: asset.total_bytes,
+        total_bytes: asset.total_bytes,
+        message: format!("Installing local server v{}…", asset.version),
+    });
+    extract_and_write_manifest(&asset, &archive_path)
+}
+
+/// Download, verify and install the latest Windows local server archive.
+#[allow(dead_code)]
+pub async fn install_latest() -> Result<ServerManifest, String> {
+    install_latest_with_progress(|_| {}).await
 }
 
 /// True when a Gitu server answers the public liveness probe on this port.
@@ -495,18 +821,118 @@ pub async fn start_installed_local_server() -> Result<String, String> {
     start_server_with_manifest(&manifest).await
 }
 
-/// Ensure a local Gitu server is installed and running; returns its base URL.
-pub async fn ensure_local_server() -> Result<String, String> {
-    // Reuse a server that is already running on a loopback candidate port.
-    if let Some(url) = running_local_server_url().await {
+/// Ensure a local Gitu server is installed (optionally updating to the latest release) and running.
+pub async fn ensure_or_update_local_server<F: FnMut(ServerDownloadProgress)>(
+    check_for_updates: bool,
+    mut on_progress: F,
+) -> Result<String, String> {
+    if !check_for_updates {
+        if let Some(url) = running_local_server_url().await {
+            return Ok(url);
+        }
+        let manifest = match installed_server() {
+            Some(manifest) => manifest,
+            None => install_latest_with_progress(&mut on_progress).await?,
+        };
+        on_progress(ServerDownloadProgress {
+            stage: "starting".into(),
+            version: Some(manifest.version.clone()),
+            percent: Some(100),
+            received_bytes: 0,
+            total_bytes: 0,
+            message: format!("Starting local server v{}…", manifest.version),
+        });
+        let url = start_server_with_manifest(&manifest).await?;
+        on_progress(ServerDownloadProgress {
+            stage: "ready".into(),
+            version: Some(manifest.version.clone()),
+            percent: Some(100),
+            received_bytes: 0,
+            total_bytes: 0,
+            message: format!("Local server v{} is ready.", manifest.version),
+        });
         return Ok(url);
     }
 
-    let manifest = match installed_server() {
-        Some(manifest) => manifest,
-        None => install_latest().await?,
-    };
-    start_server_with_manifest(&manifest).await
+    on_progress(ServerDownloadProgress {
+        stage: "checking".into(),
+        version: None,
+        percent: None,
+        received_bytes: 0,
+        total_bytes: 0,
+        message: "Checking latest local server release…".into(),
+    });
+    let client = build_download_client()?;
+    let asset = resolve_latest_release(&client).await?;
+
+    if let Some(current) = installed_server() {
+        if !is_newer_version(&asset.version, &current.version) {
+            on_progress(ServerDownloadProgress {
+                stage: "starting".into(),
+                version: Some(current.version.clone()),
+                percent: Some(100),
+                received_bytes: 0,
+                total_bytes: 0,
+                message: format!("Local server v{} is up to date. Starting…", current.version),
+            });
+            let url = start_server_with_manifest(&current).await?;
+            on_progress(ServerDownloadProgress {
+                stage: "ready".into(),
+                version: Some(current.version.clone()),
+                percent: Some(100),
+                received_bytes: 0,
+                total_bytes: 0,
+                message: format!("Local server v{} is ready.", current.version),
+            });
+            return Ok(url);
+        }
+    }
+
+    let (archive_path, _) = download_and_verify_release(&client, &asset, &mut on_progress).await?;
+    on_progress(ServerDownloadProgress {
+        stage: "stopping".into(),
+        version: Some(asset.version.clone()),
+        percent: Some(100),
+        received_bytes: asset.total_bytes,
+        total_bytes: asset.total_bytes,
+        message: "Stopping previous local server…".into(),
+    });
+    stop_managed_server_processes().await;
+
+    on_progress(ServerDownloadProgress {
+        stage: "extracting".into(),
+        version: Some(asset.version.clone()),
+        percent: Some(100),
+        received_bytes: asset.total_bytes,
+        total_bytes: asset.total_bytes,
+        message: format!("Installing local server v{}…", asset.version),
+    });
+    let manifest = extract_and_write_manifest(&asset, &archive_path)?;
+
+    on_progress(ServerDownloadProgress {
+        stage: "starting".into(),
+        version: Some(manifest.version.clone()),
+        percent: Some(100),
+        received_bytes: asset.total_bytes,
+        total_bytes: asset.total_bytes,
+        message: format!("Starting local server v{}…", manifest.version),
+    });
+    let url = start_server_with_manifest(&manifest).await?;
+    on_progress(ServerDownloadProgress {
+        stage: "ready".into(),
+        version: Some(manifest.version.clone()),
+        percent: Some(100),
+        received_bytes: asset.total_bytes,
+        total_bytes: asset.total_bytes,
+        message: format!("Local server v{} is ready.", manifest.version),
+    });
+    Ok(url)
+}
+
+/// Ensure a local Gitu server is installed and running; returns its base URL.
+#[allow(dead_code)]
+pub async fn ensure_local_server() -> Result<String, String> {
+    ensure_or_update_local_server(false, |_| {}).await
 }
 
 #[cfg(test)]
@@ -520,6 +946,24 @@ mod tests {
             Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".to_string())
         );
         assert_eq!(parse_sha256_text("not-a-checksum"), None);
+    }
+
+    #[test]
+    fn compares_versions_and_download_percent() {
+        assert!(is_newer_version("0.4.23", "0.4.22"));
+        assert!(is_newer_version("v0.5.0", "0.4.99"));
+        assert!(!is_newer_version("0.4.22", "0.4.22"));
+        assert!(!is_newer_version("0.4.21", "0.4.22"));
+        assert!(is_newer_version("1.0.0", "1.0.0-beta.2"));
+        assert_eq!(compute_download_percent(0, 0), None);
+        assert_eq!(compute_download_percent(0, 200), Some(0));
+        assert_eq!(compute_download_percent(50, 200), Some(25));
+        assert_eq!(compute_download_percent(199, 200), Some(99));
+        assert_eq!(compute_download_percent(200, 200), Some(100));
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2 KB");
+        assert_eq!(format_bytes(12 * 1024 * 1024 + 512 * 1024), "12.5 MB");
+        assert_eq!(format_bytes(212 * 1024 * 1024), "212 MB");
     }
 
     #[test]

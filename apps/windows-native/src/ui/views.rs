@@ -61,6 +61,11 @@ pub struct SecondaryViewState {
     pub settings_tab: SettingsSection,
     pub settings_local_url: String,
     pub settings_access_key: String,
+    pub server_installed_version: Option<String>,
+    pub server_update_info: Option<crate::local_server::LocalServerUpdateInfo>,
+    pub server_download: Option<crate::local_server::ServerDownloadProgress>,
+    pub server_download_busy: bool,
+    pub server_update_checking: bool,
 
     // Chief rules inputs
     pub chief_answer_pattern: String,
@@ -118,6 +123,7 @@ pub struct SecondaryAction {
     pub order_plan: Option<String>,
     pub connect_local: Option<(String, String)>,
     pub download_local_server: bool,
+    pub check_server_update: bool,
     pub save_model: Option<(String, String)>,
     pub set_language: Option<String>,
     pub set_theme: Option<String>,
@@ -1757,7 +1763,58 @@ pub fn show_settings_view(
                                                 }
                                             });
                                             ui.add_space(8.0);
+                                            let installed_label = match state.server_installed_version.as_deref() {
+                                                Some(ver) => format!("Installed local server: v{ver}"),
+                                                None => "Installed local server: not installed yet".to_string(),
+                                            };
                                             ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new(installed_label).font(regular_font(11.5)).color(TEXT_SECONDARY()));
+                                                if let Some(info) = &state.server_update_info {
+                                                    if info.update_available {
+                                                        let size_suffix = if info.archive_size > 0 {
+                                                            format!(" ({})", crate::local_server::format_bytes(info.archive_size))
+                                                        } else {
+                                                            String::new()
+                                                        };
+                                                        ui.label(
+                                                            egui::RichText::new(format!("· Update available: v{}{}", info.latest_version, size_suffix))
+                                                                .font(medium_font(11.5))
+                                                                .color(ACCENT_AMBER()),
+                                                        );
+                                                        if !info.release_url.is_empty()
+                                                            && ui
+                                                                .link(egui::RichText::new("Release notes").font(regular_font(11.5)).color(ACCENT_BLUE()))
+                                                                .clicked()
+                                                        {
+                                                            open_url(&info.release_url);
+                                                        }
+                                                    } else {
+                                                        ui.label(
+                                                            egui::RichText::new("· Up to date")
+                                                                .font(regular_font(11.5))
+                                                                .color(ACCENT_GREEN()),
+                                                        );
+                                                    }
+                                                }
+                                            });
+                                            ui.add_space(6.0);
+                                            let install_btn_label = if state.server_download_busy {
+                                                match state.server_download.as_ref().and_then(|p| p.percent) {
+                                                    Some(pct) => format!("Downloading… {pct}%"),
+                                                    None => "Preparing update…".to_string(),
+                                                }
+                                            } else if let Some(info) = state.server_update_info.as_ref().filter(|i| i.update_available) {
+                                                if state.server_installed_version.is_some() {
+                                                    format!("Update server to v{}", info.latest_version)
+                                                } else {
+                                                    format!("Install server v{}", info.latest_version)
+                                                }
+                                            } else if state.server_installed_version.is_some() {
+                                                "Update / run local server".to_string()
+                                            } else {
+                                                "Install & run local server".to_string()
+                                            };
+                                            ui.horizontal_wrapped(|ui| {
                                                 if ui
                                                     .add(
                                                         egui::Button::new(egui::RichText::new("Run Setup Wizard").font(medium_font(12.0)).color(ACCENT_WHITE_BTN_TEXT()))
@@ -1769,8 +1826,9 @@ pub fn show_settings_view(
                                                     action.open_setup_wizard = true;
                                                 }
                                                 if ui
-                                                    .add(
-                                                        egui::Button::new(egui::RichText::new("Install & run local server").font(medium_font(12.0)).color(TEXT_PRIMARY()))
+                                                    .add_enabled(
+                                                        !state.server_download_busy,
+                                                        egui::Button::new(egui::RichText::new(install_btn_label).font(medium_font(12.0)).color(TEXT_PRIMARY()))
                                                             .fill(BG_ELEVATED())
                                                             .corner_radius(CornerRadius::same(8)),
                                                     )
@@ -1778,7 +1836,18 @@ pub fn show_settings_view(
                                                 {
                                                     action.download_local_server = true;
                                                 }
-                                                ui.label(egui::RichText::new("No server yet? Installs the Windows local server from the latest GitHub release and starts it automatically.").font(regular_font(11.5)).color(TEXT_MUTED()));
+                                                let check_label = if state.server_update_checking { "Checking…" } else { "Check for updates" };
+                                                if ui
+                                                    .add_enabled(
+                                                        !state.server_update_checking && !state.server_download_busy,
+                                                        egui::Button::new(egui::RichText::new(check_label).font(medium_font(12.0)).color(TEXT_SECONDARY()))
+                                                            .fill(BG_ELEVATED())
+                                                            .corner_radius(CornerRadius::same(8)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action.check_server_update = true;
+                                                }
                                                 if ui.button("Switch workspace / Onboarding").clicked() {
                                                     action.open_onboarding = true;
                                                 }
@@ -1786,6 +1855,46 @@ pub fn show_settings_view(
                                                     action.sign_out = true;
                                                 }
                                             });
+                                            if let Some(progress) = &state.server_download {
+                                                ui.add_space(8.0);
+                                                let pct = progress.percent.unwrap_or(0).min(100);
+                                                let frac = (pct as f32) / 100.0;
+                                                ui.horizontal(|ui| {
+                                                    let msg_color = if progress.stage == "error" { ACCENT_RED() } else { TEXT_MUTED() };
+                                                    ui.label(egui::RichText::new(&progress.message).font(regular_font(11.5)).color(msg_color));
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        let right = if progress.percent.is_some() {
+                                                            format!("{pct}%")
+                                                        } else if progress.stage == "error" {
+                                                            "Failed".to_string()
+                                                        } else {
+                                                            "Working…".to_string()
+                                                        };
+                                                        ui.label(egui::RichText::new(right).font(bold_font(11.5)).color(TEXT_PRIMARY()));
+                                                    });
+                                                });
+                                                ui.add_space(4.0);
+                                                let (bar_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
+                                                ui.painter().rect_filled(bar_rect, CornerRadius::same(4), BG_INPUT());
+                                                let fill_w = (bar_rect.width() * frac).max(if frac > 0.0 { 8.0 } else { 0.0 });
+                                                if fill_w > 0.0 {
+                                                    let fill_color = if progress.stage == "error" {
+                                                        ACCENT_RED()
+                                                    } else if progress.stage == "ready" {
+                                                        ACCENT_GREEN()
+                                                    } else {
+                                                        ACCENT_BLUE()
+                                                    };
+                                                    ui.painter().rect_filled(
+                                                        Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_rect.height())),
+                                                        CornerRadius::same(4),
+                                                        fill_color,
+                                                    );
+                                                }
+                                            } else {
+                                                ui.add_space(4.0);
+                                                ui.label(egui::RichText::new("No server yet? Installs or updates the Windows local server from the latest GitHub release and starts it automatically.").font(regular_font(11.5)).color(TEXT_MUTED()));
+                                            }
                                         });
                                         ui.add_space(12.0);
 

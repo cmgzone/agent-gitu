@@ -1,6 +1,6 @@
 use crate::models::{TeamConversation, Teammate};
 use crate::theme::{
-    bold_font, ACCENT_AMBER, BG_CARD, BG_ELEVATED, BG_RAIL, BORDER_HAIRLINE, BORDER_SUBTLE,
+    bold_font, ACCENT_AMBER, BG_CARD, BG_ELEVATED, BG_RAIL, BORDER_SUBTLE,
     DOCK_WIDTH, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::ui::icons::paint_plus;
@@ -33,10 +33,6 @@ pub fn show_right_dock(
         .frame(egui::Frame::NONE.fill(BG_RAIL()))
         .show(ctx, |ui| {
             let full = ui.max_rect();
-            ui.painter().line_segment(
-                [pos2(full.min.x + 0.5, full.min.y), pos2(full.min.x + 0.5, full.max.y)],
-                Stroke::new(1.0, BORDER_HAIRLINE()),
-            );
 
             let max_shown = agents.len().clamp(1, 6);
             let pill_h = (max_shown as f32 * 38.0) + 46.0;

@@ -140,81 +140,87 @@ impl Palette {
             Self {
                 light: true,
                 bg_app: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                bg_rail: Color32::from_rgb(0xEE, 0xF0, 0xF4),
-                bg_sidebar: Color32::from_rgb(0xF7, 0xF8, 0xFA),
-                bg_chrome: Color32::from_rgb(0xF7, 0xF8, 0xFA),
-                bg_card: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                bg_rail: Color32::from_rgb(0xF4, 0xF4, 0xF6),
+                bg_sidebar: Color32::from_rgb(0xF4, 0xF4, 0xF6),
+                bg_chrome: Color32::from_rgb(0xF4, 0xF4, 0xF6),
+                bg_card: Color32::from_rgb(0xF8, 0xF8, 0xFA),
                 bg_node: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                bg_node_header: Color32::from_rgb(0xF3, 0xF5, 0xF8),
-                bg_elevated: Color32::from_rgb(0xEE, 0xF1, 0xF6),
-                bg_hover: Color32::from_rgb(0xE4, 0xE8, 0xF0),
-                bg_input: Color32::from_rgb(0xF3, 0xF5, 0xF8),
-                bg_island: Color32::from_rgb(0xEA, 0xED, 0xF2),
-                bg_agent_bubble: Color32::from_rgb(0xF4, 0xF5, 0xF8),
-                border_agent_bubble: Color32::from_rgba_unmultiplied(15, 23, 42, 20),
-                border_hairline: Color32::from_rgba_unmultiplied(15, 23, 42, 22),
-                border_subtle: Color32::from_rgba_unmultiplied(15, 23, 42, 36),
-                border_strong: Color32::from_rgba_unmultiplied(15, 23, 42, 58),
-                border_island: Color32::from_rgba_unmultiplied(15, 23, 42, 28),
+                bg_node_header: Color32::from_rgb(0xF4, 0xF4, 0xF6),
+                bg_elevated: Color32::from_rgb(0xEB, 0xEB, 0xEF),
+                bg_hover: Color32::from_rgb(0xE4, 0xE4, 0xEA),
+                bg_input: Color32::from_rgb(0xF4, 0xF4, 0xF6),
+                bg_island: Color32::from_rgb(0xEA, 0xEA, 0xEE),
+                bg_agent_bubble: Color32::from_rgb(0xF6, 0xF6, 0xF8),
+                border_agent_bubble: Color32::from_rgb(0xE4, 0xE4, 0xE7),
+                border_hairline: Color32::from_rgb(0xE4, 0xE4, 0xE7),
+                border_subtle: Color32::from_rgb(0xE4, 0xE4, 0xE7),
+                border_strong: Color32::from_rgb(0xA1, 0xA1, 0xAA),
+                border_island: Color32::from_rgb(0xD4, 0xD4, 0xD8),
                 text_primary: Color32::from_rgb(0x09, 0x09, 0x0B),
                 text_secondary: Color32::from_rgb(0x3F, 0x3F, 0x46),
                 text_muted: Color32::from_rgb(0x52, 0x52, 0x5B),
                 text_faint: Color32::from_rgb(0x71, 0x71, 0x7A),
-                brand_lavender: Color32::from_rgb(0x7C, 0x3A, 0xED),
-                brand_lavender_light: Color32::from_rgb(0x6D, 0x28, 0xD9),
-                brand_lavender_deep: Color32::from_rgb(0x5B, 0x21, 0xB6),
-                accent_white_btn: Color32::from_rgb(0x11, 0x11, 0x14),
+                brand_lavender: Color32::from_rgb(0xA8, 0x55, 0xF7),
+                brand_lavender_light: Color32::from_rgb(0xD8, 0xB4, 0xFE),
+                brand_lavender_deep: Color32::from_rgb(0x7E, 0x22, 0xCE),
+                accent_white_btn: Color32::from_rgb(0x11, 0x11, 0x13),
                 accent_white_btn_hover: Color32::from_rgb(0x27, 0x27, 0x2A),
                 accent_white_btn_text: Color32::WHITE,
-                accent_amber: Color32::from_rgb(0xB4, 0x53, 0x09),
+                accent_amber: Color32::from_rgb(0xCA, 0x8A, 0x04),
                 port_teal: Color32::from_rgb(0x0F, 0x76, 0x6E),
-                accent_green: Color32::from_rgb(0x15, 0x80, 0x3D),
-                accent_red: Color32::from_rgb(0xB9, 0x1C, 0x1C),
-                accent_purple: Color32::from_rgb(0x6D, 0x28, 0xD9),
-                hover_tint: Color32::from_rgba_unmultiplied(0, 0, 0, 14),
-                card_highlight_bg: Color32::from_rgb(0xF0, 0xF4, 0xFF),
+                accent_green: Color32::from_rgb(0x05, 0x96, 0x69),
+                accent_red: Color32::from_rgb(0xDC, 0x26, 0x26),
+                accent_purple: Color32::from_rgb(0x93, 0x33, 0xEA),
+                hover_tint: Color32::from_rgba_unmultiplied(0, 0, 0, 12),
+                card_highlight_bg: Color32::from_rgb(0xEF, 0xF6, 0xFF),
                 modal_scrim: Color32::from_rgba_unmultiplied(15, 23, 42, 96),
-                shadow_color: Color32::from_rgba_unmultiplied(15, 23, 42, 36),
+                shadow_color: Color32::from_rgba_unmultiplied(15, 23, 42, 32),
             }
         } else {
+            // Exact Pikpam obsidian neutral-first palette from design spec:
+            // neutral-canvas #0C0C0D, neutral-rail #111113, neutral-panel #141416,
+            // neutral-card #19191C, neutral-elevated #242428, neutral-border #27272A,
+            // neutral-active #F4F4F5, on-surface #F4F5F7, on-surface-variant #A1A8B8,
+            // outline #6B7280, emerald #34D399, cobalt #60A5FA, violet #C084FC,
+            // amber-avatar #EAB308, error #F87171.
             Self {
                 light: false,
-                bg_app: Color32::from_rgb(0x0E, 0x0E, 0x10),
-                bg_rail: Color32::from_rgb(0x0B, 0x0B, 0x0D),
-                bg_sidebar: Color32::from_rgb(0x12, 0x12, 0x15),
-                bg_chrome: Color32::from_rgb(0x0E, 0x0E, 0x10),
-                bg_card: Color32::from_rgb(0x16, 0x16, 0x19),
-                bg_node: Color32::from_rgb(0x16, 0x16, 0x19),
-                bg_node_header: Color32::from_rgb(0x12, 0x12, 0x15),
-                bg_elevated: Color32::from_rgb(0x1E, 0x1E, 0x22),
-                bg_hover: Color32::from_rgb(0x25, 0x25, 0x2B),
-                bg_input: Color32::from_rgb(0x11, 0x11, 0x14),
-                bg_island: Color32::from_rgb(0x06, 0x06, 0x08),
-                bg_agent_bubble: Color32::from_rgb(0x13, 0x13, 0x16),
-                border_agent_bubble: Color32::from_rgba_premultiplied(12, 12, 12, 12),
-                border_hairline: Color32::from_rgba_premultiplied(16, 16, 16, 16),
-                border_subtle: Color32::from_rgba_premultiplied(24, 24, 24, 24),
-                border_strong: Color32::from_rgba_premultiplied(40, 40, 40, 40),
-                border_island: Color32::from_rgba_premultiplied(20, 20, 20, 20),
-                text_primary: Color32::from_rgb(0xF3, 0xF3, 0xF5),
-                text_secondary: Color32::from_rgb(0xB4, 0xB4, 0xBC),
-                text_muted: Color32::from_rgb(0x7C, 0x7C, 0x86),
-                text_faint: Color32::from_rgb(0x52, 0x52, 0x5C),
+                bg_app: Color32::from_rgb(0x0C, 0x0C, 0x0D),
+                bg_rail: Color32::from_rgb(0x11, 0x11, 0x13),
+                bg_sidebar: Color32::from_rgb(0x11, 0x11, 0x13),
+                bg_chrome: Color32::from_rgb(0x11, 0x11, 0x13),
+                bg_card: Color32::from_rgb(0x19, 0x19, 0x1C),
+                bg_node: Color32::from_rgb(0x19, 0x19, 0x1C),
+                bg_node_header: Color32::from_rgb(0x14, 0x14, 0x16),
+                bg_elevated: Color32::from_rgb(0x24, 0x24, 0x28),
+                bg_hover: Color32::from_rgb(0x1F, 0x1F, 0x24),
+                bg_input: Color32::from_rgb(0x14, 0x14, 0x16),
+                bg_island: Color32::from_rgb(0x0A, 0x0C, 0x10),
+                bg_agent_bubble: Color32::from_rgb(0x14, 0x14, 0x16),
+                border_agent_bubble: Color32::from_rgb(0x27, 0x27, 0x2A),
+                border_hairline: Color32::from_rgb(0x27, 0x27, 0x2A),
+                border_subtle: Color32::from_rgb(0x27, 0x27, 0x2A),
+                border_strong: Color32::from_rgb(0x6B, 0x72, 0x80),
+                border_island: Color32::from_rgb(0x27, 0x27, 0x2A),
+                text_primary: Color32::from_rgb(0xF4, 0xF5, 0xF7),
+                text_secondary: Color32::from_rgb(0xD4, 0xD7, 0xE0),
+                text_muted: Color32::from_rgb(0xA1, 0xA8, 0xB8),
+                text_faint: Color32::from_rgb(0x6B, 0x72, 0x80),
                 brand_lavender: Color32::from_rgb(0xD8, 0xB4, 0xFE),
                 brand_lavender_light: Color32::from_rgb(0xE9, 0xD5, 0xFF),
                 brand_lavender_deep: Color32::from_rgb(0xC0, 0x84, 0xFC),
-                accent_white_btn: Color32::from_rgb(0xF4, 0xF4, 0xF6),
-                accent_white_btn_hover: Color32::from_rgb(0xE4, 0xE4, 0xEA),
+                accent_white_btn: Color32::from_rgb(0xF4, 0xF4, 0xF5),
+                accent_white_btn_hover: Color32::from_rgb(0xE4, 0xE4, 0xE7),
                 accent_white_btn_text: Color32::from_rgb(0x11, 0x11, 0x13),
-                accent_amber: Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                accent_amber: Color32::from_rgb(0xEA, 0xB3, 0x08),
                 port_teal: Color32::from_rgb(0x4D, 0x7C, 0x8A),
                 accent_green: Color32::from_rgb(0x34, 0xD3, 0x99),
-                accent_red: Color32::from_rgb(0xEF, 0x44, 0x44),
-                accent_purple: Color32::from_rgb(0xA7, 0x8B, 0xFA),
-                hover_tint: Color32::from_rgba_unmultiplied(255, 255, 255, 14),
-                card_highlight_bg: Color32::from_rgb(0x19, 0x19, 0x1F),
-                modal_scrim: Color32::from_rgba_unmultiplied(0, 0, 0, 155),
-                shadow_color: Color32::from_rgba_unmultiplied(0, 0, 0, 185),
+                accent_red: Color32::from_rgb(0xF8, 0x71, 0x71),
+                accent_purple: Color32::from_rgb(0xC0, 0x84, 0xFC),
+                hover_tint: Color32::from_rgba_unmultiplied(255, 255, 255, 12),
+                card_highlight_bg: Color32::from_rgb(0x1A, 0x1E, 0x29),
+                modal_scrim: Color32::from_rgba_unmultiplied(0, 0, 0, 160),
+                shadow_color: Color32::from_rgba_unmultiplied(0, 0, 0, 195),
             }
         }
     }
@@ -435,14 +441,14 @@ impl AccentColor {
 
     pub fn color(&self, light: bool) -> Color32 {
         match (self, light) {
-            (Self::Blue, true) => Color32::from_rgb(0x00, 0x57, 0xD8),
-            (Self::Blue, false) => Color32::from_rgb(0x5E, 0x8B, 0xFF),
-            (Self::Violet, true) => Color32::from_rgb(0x6D, 0x28, 0xD9),
-            (Self::Violet, false) => Color32::from_rgb(0xA7, 0x8B, 0xFA),
-            (Self::Emerald, true) => Color32::from_rgb(0x0F, 0x76, 0x4E),
+            (Self::Blue, true) => Color32::from_rgb(0x25, 0x63, 0xEB),
+            (Self::Blue, false) => Color32::from_rgb(0x60, 0xA5, 0xFA),
+            (Self::Violet, true) => Color32::from_rgb(0x7E, 0x22, 0xCE),
+            (Self::Violet, false) => Color32::from_rgb(0xC0, 0x84, 0xFC),
+            (Self::Emerald, true) => Color32::from_rgb(0x05, 0x96, 0x69),
             (Self::Emerald, false) => Color32::from_rgb(0x34, 0xD3, 0x99),
-            (Self::Amber, true) => Color32::from_rgb(0xB4, 0x53, 0x0A),
-            (Self::Amber, false) => Color32::from_rgb(0xF5, 0x9E, 0x0B),
+            (Self::Amber, true) => Color32::from_rgb(0xEA, 0x58, 0x0C),
+            (Self::Amber, false) => Color32::from_rgb(0xFF, 0x6B, 0x2C),
             (Self::Rose, true) => Color32::from_rgb(0xBE, 0x18, 0x5D),
             (Self::Rose, false) => Color32::from_rgb(0xFB, 0x71, 0x85),
         }
@@ -642,6 +648,88 @@ pub fn ACCENT_PURPLE() -> Color32 {
     palette().accent_purple
 }
 
+// Semantic container & accent tokens matching the Pikpam curved-canvas design system.
+#[allow(dead_code, non_snake_case)]
+pub fn ACCENT_PRIMARY() -> Color32 {
+    if is_light_mode() {
+        Color32::from_rgb(0xEA, 0x58, 0x0C)
+    } else {
+        Color32::from_rgb(0xFF, 0x6B, 0x2C)
+    }
+}
+#[allow(dead_code, non_snake_case)]
+pub fn ACCENT_COBALT() -> Color32 {
+    if is_light_mode() {
+        Color32::from_rgb(0x25, 0x63, 0xEB)
+    } else {
+        Color32::from_rgb(0x60, 0xA5, 0xFA)
+    }
+}
+#[allow(dead_code, non_snake_case)]
+pub fn EMERALD_CONTAINER() -> Color32 {
+    if is_light_mode() {
+        Color32::from_rgb(0xEC, 0xFD, 0xF5)
+    } else {
+        Color32::from_rgb(0x11, 0x32, 0x27)
+    }
+}
+#[allow(dead_code, non_snake_case)]
+pub fn ON_EMERALD_CONTAINER() -> Color32 {
+    if is_light_mode() {
+        Color32::from_rgb(0x04, 0x78, 0x57)
+    } else {
+        Color32::from_rgb(0x6E, 0xE7, 0xB7)
+    }
+}
+#[allow(dead_code, non_snake_case)]
+pub fn COBALT_CONTAINER() -> Color32 {
+    if is_light_mode() {
+        Color32::from_rgb(0xEF, 0xF6, 0xFF)
+    } else {
+        Color32::from_rgb(0x16, 0x26, 0x42)
+    }
+}
+#[allow(dead_code, non_snake_case)]
+pub fn ON_COBALT_CONTAINER() -> Color32 {
+    if is_light_mode() {
+        Color32::from_rgb(0x1D, 0x4E, 0xD8)
+    } else {
+        Color32::from_rgb(0x93, 0xC5, 0xFD)
+    }
+}
+#[allow(dead_code, non_snake_case)]
+pub fn VIOLET_CONTAINER() -> Color32 {
+    if is_light_mode() {
+        Color32::from_rgb(0xF5, 0xF3, 0xFF)
+    } else {
+        Color32::from_rgb(0x29, 0x19, 0x3D)
+    }
+}
+#[allow(dead_code, non_snake_case)]
+pub fn ON_VIOLET_CONTAINER() -> Color32 {
+    if is_light_mode() {
+        Color32::from_rgb(0x6D, 0x28, 0xD9)
+    } else {
+        Color32::from_rgb(0xD8, 0xB4, 0xFE)
+    }
+}
+#[allow(dead_code, non_snake_case)]
+pub fn PRIMARY_CONTAINER() -> Color32 {
+    if is_light_mode() {
+        Color32::from_rgb(0xFF, 0xF7, 0xED)
+    } else {
+        Color32::from_rgb(0x3B, 0x1B, 0x0E)
+    }
+}
+#[allow(dead_code, non_snake_case)]
+pub fn ON_PRIMARY_CONTAINER() -> Color32 {
+    if is_light_mode() {
+        Color32::from_rgb(0xC2, 0x41, 0x0C)
+    } else {
+        Color32::from_rgb(0xFF, 0xB5, 0x9A)
+    }
+}
+
 pub fn hover_tint() -> Color32 {
     palette().hover_tint
 }
@@ -663,10 +751,12 @@ pub fn popover_shadow() -> egui::epaint::Shadow {
     }
 }
 
-pub const RAIL_WIDTH: f32 = 54.0;
-pub const SIDEBAR_WIDTH: f32 = 256.0;
-pub const CHROME_HEIGHT: f32 = 36.0;
-pub const TABBAR_HEIGHT: f32 = 42.0;
+pub const RAIL_WIDTH: f32 = 56.0;
+pub const SIDEBAR_WIDTH: f32 = 248.0;
+pub const CHROME_HEIGHT: f32 = 32.0;
+pub const TABBAR_HEIGHT: f32 = 44.0;
+pub const CANVAS_RADIUS: u8 = 24;
+pub const SHELL_GUTTER: f32 = 8.0;
 #[allow(dead_code)]
 pub const DOCK_WIDTH: f32 = 54.0;
 pub const RESIZE_BORDER: f32 = 6.0;
@@ -883,19 +973,93 @@ pub fn paint_horizontal_gradient_bar(
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// Renders a restrained neutral status pill with a subtle colored dot and label.
+/// Paints the signature Pikpam curved canvas surface (`#0C0C0D`, 24px radius, 1px `#27272A` border).
+pub fn paint_curved_canvas(painter: &egui::Painter, rect: egui::Rect) {
+    paint_curved_surface(painter, rect, CANVAS_RADIUS);
+}
+
+/// Paints a curved canvas surface with a chosen corner radius (e.g., 24px main canvas or 18px side drawer).
+pub fn paint_curved_surface(painter: &egui::Painter, rect: egui::Rect, radius: u8) {
+    let r = CornerRadius::same(radius);
+    painter.rect_filled(rect, r, BG_APP());
+    painter.rect_stroke(rect, r, Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);
+}
+
+/// Renders a workspace screen inside the unified `#111113` rail shell with an inset
+/// curved `#0C0C0D` (`24px` radius, `1px #27272A` border) main canvas frame.
+pub fn show_curved_workspace_panel<R>(
+    ctx: &egui::Context,
+    inner_margin: Margin,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    egui::CentralPanel::default()
+        .frame(
+            egui::Frame::NONE
+                .fill(BG_RAIL())
+                .inner_margin(Margin {
+                    left: 0,
+                    right: SHELL_GUTTER as i8,
+                    top: 0,
+                    bottom: SHELL_GUTTER as i8,
+                }),
+        )
+        .show(ctx, |ui| {
+            let canvas_rect = ui.max_rect();
+            paint_curved_canvas(ui.painter(), canvas_rect);
+            let content_rect = egui::Rect::from_min_max(
+                egui::pos2(
+                    canvas_rect.min.x + inner_margin.left as f32,
+                    canvas_rect.min.y + inner_margin.top as f32,
+                ),
+                egui::pos2(
+                    canvas_rect.max.x - inner_margin.right as f32,
+                    canvas_rect.max.y - inner_margin.bottom as f32,
+                ),
+            );
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(content_rect), |ui| {
+                ui.set_clip_rect(canvas_rect.shrink(1.0));
+                add_contents(ui)
+            })
+            .inner
+        })
+        .inner
+}
+
+/// Renders a pill-shaped semantic status badge (`badge-status-emerald` style) with colored container & dot.
 pub fn paint_status_pill(ui: &mut egui::Ui, label: &str, dot_color: Color32) {
+    let (fill, text_color) = if dot_color == ACCENT_GREEN() {
+        (EMERALD_CONTAINER(), ON_EMERALD_CONTAINER())
+    } else if dot_color == ACCENT_BLUE() || dot_color == ACCENT_COBALT() {
+        (COBALT_CONTAINER(), ON_COBALT_CONTAINER())
+    } else if dot_color == ACCENT_PURPLE() || dot_color == BRAND_LAVENDER() {
+        (VIOLET_CONTAINER(), ON_VIOLET_CONTAINER())
+    } else if dot_color == ACCENT_AMBER() || dot_color == ACCENT_PRIMARY() {
+        (PRIMARY_CONTAINER(), ON_PRIMARY_CONTAINER())
+    } else if dot_color == ACCENT_RED() {
+        let red_bg = if is_light_mode() {
+            Color32::from_rgb(0xFE, 0xF2, 0xF2)
+        } else {
+            Color32::from_rgb(0x3B, 0x15, 0x19)
+        };
+        let red_fg = if is_light_mode() {
+            Color32::from_rgb(0xB9, 0x1C, 0x1C)
+        } else {
+            Color32::from_rgb(0xFC, 0xA5, 0xA5)
+        };
+        (red_bg, red_fg)
+    } else {
+        (BG_ELEVATED(), TEXT_MUTED())
+    };
     egui::Frame::NONE
-        .fill(BG_ELEVATED())
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(8, 2))
+        .fill(fill)
+        .corner_radius(CornerRadius::same(99))
+        .inner_margin(Margin::symmetric(9, 3))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 let (dr, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
-                ui.painter().circle_filled(dr.center(), 2.8, dot_color);
-                ui.label(egui::RichText::new(label).font(medium_font(10.5)).color(TEXT_SECONDARY()));
+                ui.painter().circle_filled(dr.center(), 3.0, dot_color);
+                ui.label(egui::RichText::new(label).font(medium_font(11.0)).color(text_color));
             });
         });
 }
@@ -1073,8 +1237,8 @@ pub fn apply_theme_mode(ctx: &egui::Context, mode: ThemeMode) -> bool {
     visuals.warn_fg_color = ACCENT_AMBER();
     visuals.error_fg_color = ACCENT_RED();
 
-    visuals.window_corner_radius = CornerRadius::same(12);
-    visuals.menu_corner_radius = CornerRadius::same(10);
+    visuals.window_corner_radius = CornerRadius::same(16);
+    visuals.menu_corner_radius = CornerRadius::same(12);
     visuals.window_stroke = Stroke::new(1.0, BORDER_SUBTLE());
     visuals.popup_shadow = popover_shadow();
     visuals.window_shadow = popover_shadow();
@@ -1082,43 +1246,39 @@ pub fn apply_theme_mode(ctx: &egui::Context, mode: ThemeMode) -> bool {
     visuals.selection.bg_fill = with_alpha(ACCENT_BLUE(), if light { 54 } else { 76 });
     visuals.selection.stroke = Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 165));
 
-    let inactive_bg = if light {
-        BG_CARD()
-    } else {
-        BG_ELEVATED()
-    };
-    let active_bg = BG_HOVER();
+    let inactive_bg = BG_CARD();
+    let active_bg = BG_ELEVATED();
     let open_bg = BG_ELEVATED();
 
     visuals.widgets.noninteractive.bg_fill = BG_CARD();
     visuals.widgets.noninteractive.weak_bg_fill = BG_CARD();
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER_HAIRLINE());
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_SECONDARY());
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(10);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(12);
 
     visuals.widgets.inactive.bg_fill = inactive_bg;
     visuals.widgets.inactive.weak_bg_fill = inactive_bg;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_SUBTLE());
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY());
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(10);
 
-    visuals.widgets.hovered.bg_fill = BG_HOVER();
-    visuals.widgets.hovered.weak_bg_fill = BG_HOVER();
+    visuals.widgets.hovered.bg_fill = BG_ELEVATED();
+    visuals.widgets.hovered.weak_bg_fill = BG_ELEVATED();
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, BORDER_STRONG());
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY());
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(10);
 
     visuals.widgets.active.bg_fill = active_bg;
     visuals.widgets.active.weak_bg_fill = active_bg;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, BORDER_STRONG());
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY());
-    visuals.widgets.active.corner_radius = CornerRadius::same(8);
+    visuals.widgets.active.corner_radius = CornerRadius::same(10);
 
     visuals.widgets.open.bg_fill = open_bg;
     visuals.widgets.open.weak_bg_fill = open_bg;
     visuals.widgets.open.bg_stroke = Stroke::new(1.0, BORDER_STRONG());
     visuals.widgets.open.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY());
-    visuals.widgets.open.corner_radius = CornerRadius::same(8);
+    visuals.widgets.open.corner_radius = CornerRadius::same(10);
 
     style.visuals = visuals;
     style.interaction.selectable_labels = true;
@@ -1692,5 +1852,21 @@ mod tests {
         assert_eq!(normalize_ui_scale("bogus"), "default");
         assert!((ui_scale_factor("large") - 1.1).abs() < f32::EPSILON);
         assert!((ui_scale_factor("unknown") - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn default_dark_palette_matches_obsidian_curved_canvas_tokens() {
+        set_light_mode_flag(false);
+        assert_eq!(BG_APP(), Color32::from_rgb(0x0C, 0x0C, 0x0D));
+        assert_eq!(BG_RAIL(), Color32::from_rgb(0x11, 0x11, 0x13));
+        assert_eq!(BG_SIDEBAR(), Color32::from_rgb(0x11, 0x11, 0x13));
+        assert_eq!(BG_CARD(), Color32::from_rgb(0x19, 0x19, 0x1C));
+        assert_eq!(BG_ELEVATED(), Color32::from_rgb(0x24, 0x24, 0x28));
+        assert_eq!(BORDER_SUBTLE(), Color32::from_rgb(0x27, 0x27, 0x2A));
+        assert_eq!(TEXT_PRIMARY(), Color32::from_rgb(0xF4, 0xF5, 0xF7));
+        assert_eq!(TEXT_MUTED(), Color32::from_rgb(0xA1, 0xA8, 0xB8));
+        assert_eq!(ACCENT_WHITE_BTN(), Color32::from_rgb(0xF4, 0xF4, 0xF5));
+        assert_eq!(ACCENT_WHITE_BTN_TEXT(), Color32::from_rgb(0x11, 0x11, 0x13));
+        assert_eq!(CANVAS_RADIUS, 24);
     }
 }

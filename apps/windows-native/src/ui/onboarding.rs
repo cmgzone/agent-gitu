@@ -2,8 +2,8 @@ use crate::models::PikpamAccountState;
 use crate::system::open_url;
 use crate::theme::{
     blend, bold_font, medium_font, regular_font, with_alpha, ACCENT_RED, ACCENT_WHITE_BTN,
-    ACCENT_WHITE_BTN_TEXT, BG_APP, BG_ELEVATED, BORDER_SUBTLE,
-    TEXT_MUTED, TEXT_PRIMARY,
+    ACCENT_WHITE_BTN_TEXT, BG_APP, BG_ELEVATED, BG_RAIL, BORDER_SUBTLE, CANVAS_RADIUS,
+    SHELL_GUTTER, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::ui::icons::{
     paint_arrow_left, paint_arrow_right, paint_check, paint_cpu, paint_globe,
@@ -100,25 +100,46 @@ pub fn show_onboarding(
     };
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(background))
+        .frame(
+            egui::Frame::NONE
+                .fill(BG_RAIL())
+                .inner_margin(egui::Margin {
+                    left: SHELL_GUTTER as i8,
+                    right: SHELL_GUTTER as i8,
+                    top: 0,
+                    bottom: SHELL_GUTTER as i8,
+                }),
+        )
         .show(ctx, |ui| {
-            match step {
-                OnboardingStep::Language => show_language_step(ui, state, &mut actions),
-                OnboardingStep::SignIn => show_sign_in_step(ui, state, time, &mut actions),
-                OnboardingStep::SetupTeam => {
-                    show_setup_team_step(
-                        ui,
-                        state,
-                        account,
-                        ai_mode,
-                        telemetry_opt_in,
-                        server_download,
-                        time,
-                        &mut actions,
-                    )
+            let canvas_rect = ui.max_rect();
+            let radius = CornerRadius::same(CANVAS_RADIUS);
+            ui.painter().rect_filled(canvas_rect, radius, background);
+            ui.painter().rect_stroke(
+                canvas_rect,
+                radius,
+                Stroke::new(1.0, BORDER_SUBTLE()),
+                StrokeKind::Inside,
+            );
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(canvas_rect.shrink(1.0)), |ui| {
+                ui.set_clip_rect(canvas_rect.shrink(1.0));
+                match step {
+                    OnboardingStep::Language => show_language_step(ui, state, &mut actions),
+                    OnboardingStep::SignIn => show_sign_in_step(ui, state, time, &mut actions),
+                    OnboardingStep::SetupTeam => {
+                        show_setup_team_step(
+                            ui,
+                            state,
+                            account,
+                            ai_mode,
+                            telemetry_opt_in,
+                            server_download,
+                            time,
+                            &mut actions,
+                        )
+                    }
+                    OnboardingStep::Splash => show_splash_step(ui, state, time, &mut actions),
                 }
-                OnboardingStep::Splash => show_splash_step(ui, state, time, &mut actions),
-            }
+            });
         });
 
     actions

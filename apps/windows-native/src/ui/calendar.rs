@@ -1,9 +1,9 @@
 use crate::models::{ScheduleItem, Teammate};
 use crate::theme::{
-    bold_font, medium_font, mono_font, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE,
-    ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP, BG_CARD,
-    BG_ELEVATED, BG_HOVER, BG_INPUT, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE,
-    TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    bold_font, medium_font, mono_font, regular_font, show_curved_workspace_panel, with_alpha,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT,
+    BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG,
+    BORDER_SUBTLE, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::icons::{paint_arrow_left, paint_arrow_right, paint_close, paint_plus, paint_trash};
 use crate::ui::mascots::paint_agent_avatar;
@@ -428,9 +428,7 @@ pub fn show_calendar_view(
     let active_count = items.iter().filter(|i| i.enabled).count();
     let next_upcoming = items.iter().find(|i| i.enabled && i.next_run_at.is_some());
 
-    egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP()).inner_margin(egui::Margin::same(18)))
-        .show(ctx, |ui| {
+    show_curved_workspace_panel(ctx, egui::Margin::same(22), |ui| {
             // 1. Next Up Hero Strip
             egui::Frame::NONE
                 .fill(BG_CARD())

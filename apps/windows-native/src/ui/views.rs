@@ -8,10 +8,11 @@ use crate::models::{
 };
 use crate::system::open_url;
 use crate::theme::{
-    bold_font, medium_font, mono_font, paint_status_pill, regular_font, with_alpha, ACCENT_AMBER,
-    ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP,
-    BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG,
-    BORDER_SUBTLE, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    bold_font, medium_font, mono_font, paint_curved_canvas, paint_status_pill, regular_font,
+    show_curved_workspace_panel, with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED,
+    ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT, BG_RAIL,
+    BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, SHELL_GUTTER, TEXT_FAINT,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::app_logos::AppLogoCache;
 use crate::ui::connections::{show_connections_section, ConnectionsAction, ConnectionsViewState};
@@ -220,9 +221,7 @@ pub fn show_agents_view(
         })
         .unwrap_or_default();
 
-    egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP()).inner_margin(egui::Margin::symmetric(28, 22)))
-        .show(ctx, |ui| {
+    show_curved_workspace_panel(ctx, egui::Margin::symmetric(28, 22), |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("agents_skills_scroll")
                 .auto_shrink([false, false])
@@ -696,9 +695,7 @@ pub fn show_activity_view(
     busy_agent_ids: &[String],
 ) -> SecondaryAction {
     let mut action = SecondaryAction::default();
-    egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP()).inner_margin(egui::Margin::same(24)))
-        .show(ctx, |ui| {
+    show_curved_workspace_panel(ctx, egui::Margin::same(24), |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.set_max_width(980.0);
                 ui.horizontal(|ui| {
@@ -890,9 +887,7 @@ pub fn show_files_view(
     server_mode: &str,
 ) -> SecondaryAction {
     let mut action = SecondaryAction::default();
-    egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP()).inner_margin(egui::Margin::same(24)))
-        .show(ctx, |ui| {
+    show_curved_workspace_panel(ctx, egui::Margin::same(24), |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Files & Projects").font(bold_font(22.0)).color(TEXT_PRIMARY()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1121,9 +1116,7 @@ pub fn show_cloud_view(
     connected_vps_id: Option<&str>,
 ) -> SecondaryAction {
     let mut action = SecondaryAction::default();
-    egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP()))
-        .show(ctx, |ui| {
+    show_curved_workspace_panel(ctx, egui::Margin::same(0), |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("cloud_plans_scroll")
                 .auto_shrink([false, false])
@@ -1663,21 +1656,30 @@ pub fn show_settings_view(
     }
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP()))
+        .frame(
+            egui::Frame::NONE
+                .fill(BG_RAIL())
+                .inner_margin(egui::Margin {
+                    left: 0,
+                    right: SHELL_GUTTER as i8,
+                    top: 0,
+                    bottom: SHELL_GUTTER as i8,
+                }),
+        )
         .show(ctx, |ui| {
             let full = ui.max_rect();
-            let nav_w = 216.0_f32;
+            let nav_w = 248.0_f32;
             let nav_rect = Rect::from_min_max(full.min, pos2(full.min.x + nav_w, full.max.y));
-            let body_rect = Rect::from_min_max(pos2(nav_rect.max.x, full.min.y), full.max);
+            let body_rect = Rect::from_min_max(pos2(nav_rect.max.x + SHELL_GUTTER, full.min.y), full.max);
 
             ui.painter().rect_filled(nav_rect, CornerRadius::ZERO, BG_SIDEBAR());
-            ui.painter().line_segment(
-                [pos2(nav_rect.max.x - 0.5, nav_rect.min.y), pos2(nav_rect.max.x - 0.5, nav_rect.max.y)],
-                Stroke::new(1.0, BORDER_HAIRLINE()),
-            );
+            paint_curved_canvas(ui.painter(), body_rect);
 
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(nav_rect.shrink(14.0)), |ui| {
-                ui.label(egui::RichText::new("Settings Console").font(bold_font(15.0)).color(TEXT_PRIMARY()));
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(nav_rect.shrink2(vec2(10.0, 10.0))), |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Settings Console").font(bold_font(15.5)).color(TEXT_PRIMARY()));
+                });
                 ui.add_space(12.0);
                 let nav_items: &[(SettingsSection, &str)] = &[
                     (SettingsSection::General, "General & Workspace"),
@@ -1693,13 +1695,13 @@ pub fn show_settings_view(
                         .add(
                             egui::Button::new(
                                 egui::RichText::new(*label)
-                                    .font(if sel { medium_font(12.0) } else { regular_font(12.0) })
+                                    .font(if sel { medium_font(12.5) } else { regular_font(12.5) })
                                     .color(if sel { TEXT_PRIMARY() } else { TEXT_MUTED() }),
                             )
                             .fill(if sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
-                            .stroke(if sel { Stroke::new(1.0, BORDER_HAIRLINE()) } else { Stroke::NONE })
-                            .corner_radius(CornerRadius::same(8))
-                            .min_size(vec2(ui.available_width(), 34.0)),
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(12))
+                            .min_size(vec2(ui.available_width(), 36.0)),
                         )
                         .clicked()
                     {
@@ -1710,11 +1712,12 @@ pub fn show_settings_view(
                 }
             });
 
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(body_rect), |ui| {
-                ui.set_clip_rect(body_rect);
+            let inner_body = body_rect.shrink(2.0);
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner_body), |ui| {
+                ui.set_clip_rect(inner_body);
                 egui::ScrollArea::vertical()
                     .id_salt("settings_console_scroll")
-                    .max_height(body_rect.height())
+                    .max_height(inner_body.height())
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {

@@ -1,9 +1,9 @@
 use crate::theme::{
-    bold_font, medium_font, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN,
-    BG_CARD, BG_ELEVATED, BG_HOVER, BG_RAIL, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE,
-    BRAND_LAVENDER, RAIL_WIDTH, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    bold_font, medium_font, mono_font, regular_font, ACCENT_AMBER, ACCENT_COBALT, ACCENT_GREEN,
+    ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED, BG_HOVER, BG_RAIL,
+    BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, RAIL_WIDTH, TEXT_FAINT, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::ui::icons::paint_sparkle;
 use crate::ui::mascots::paint_pikpam_logo;
 use crate::ui::RailTab;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind};
@@ -53,15 +53,10 @@ pub fn show_rail(
         .frame(egui::Frame::NONE.fill(BG_RAIL()))
         .show(ctx, |ui| {
             let full = ui.max_rect();
-            ui.painter().line_segment(
-                [pos2(full.max.x - 0.5, full.min.y), pos2(full.max.x - 0.5, full.max.y)],
-                Stroke::new(1.0, BORDER_HAIRLINE()),
-            );
-
             let cx = full.center().x;
 
-            // Top Pikpam logo badge.
-            let logo_rect = Rect::from_center_size(pos2(cx, full.min.y + 22.0), vec2(26.0, 26.0));
+            // Top Pikpam logo badge (28x28 rounded-md on seamless #111113 rail).
+            let logo_rect = Rect::from_center_size(pos2(cx, full.min.y + 22.0), vec2(28.0, 28.0));
             paint_pikpam_logo(ui.painter(), logo_rect);
             let logo_resp = ui.interact(logo_rect.expand(4.0), Id::new("rail_logo"), Sense::click()).on_hover_text("Switch workspace");
             if logo_resp.hovered() {
@@ -71,51 +66,57 @@ pub fn show_rail(
                 action.open_workspace_switcher = true;
             }
 
-            // Main nav icons — zero duplicates; Calendar + real Mail directly on rail.
+            // Main nav icons — 36x36 rounded-md (12px), active = #242428 fill + #27272A border + #F4F4F5 icon.
             let top_items: &[(RailTab, &str, &str)] = &[
-                (RailTab::Chat, "bot", "Chats"),
+                (RailTab::Chat, "bot", "AI Agents"),
                 (RailTab::Code, "code", "Coding Agent"),
-                (RailTab::Calendar, "calendar", "Calendar & Schedules"),
+                (RailTab::Calendar, "calendar", "Schedule"),
                 (RailTab::Mail, "mail", "Mail"),
                 (RailTab::Agents, "grid", "Agents & Skills"),
                 (RailTab::Workflows, "workflow", "Workflows"),
                 (RailTab::Channels, "chat", "Shared Inbox"),
             ];
 
-            let mut y = full.min.y + 56.0;
+            let mut y = full.min.y + 66.0;
             for (tab, icon, tip) in top_items {
                 let selected = active_tab == *tab;
-                let r = Rect::from_center_size(pos2(cx, y), vec2(34.0, 30.0));
+                let r = Rect::from_center_size(pos2(cx, y), vec2(36.0, 36.0));
                 let resp = ui.interact(r, Id::new(("rail_tab", *icon)), Sense::click()).on_hover_text(*tip);
                 if selected {
-                    ui.painter().rect_filled(r, CornerRadius::same(9), BG_ELEVATED());
-                    let bar = Rect::from_min_max(pos2(full.min.x + 1.0, r.min.y + 6.0), pos2(full.min.x + 3.5, r.max.y - 6.0));
-                    ui.painter().rect_filled(bar, CornerRadius::same(2), TEXT_PRIMARY());
+                    ui.painter().rect_filled(r, CornerRadius::same(12), BG_ELEVATED());
+                    ui.painter().rect_stroke(r, CornerRadius::same(12), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
                 } else if resp.hovered() {
-                    ui.painter().rect_filled(r, CornerRadius::same(9), BG_HOVER());
+                    ui.painter().rect_filled(r, CornerRadius::same(12), BG_CARD());
                 }
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-                let col = if selected { TEXT_PRIMARY() } else { TEXT_MUTED() };
+                let col = if selected {
+                    ACCENT_WHITE_BTN()
+                } else if resp.hovered() {
+                    TEXT_PRIMARY()
+                } else {
+                    TEXT_MUTED()
+                };
                 paint_rail_icon(ui.painter(), r.center(), icon, col);
                 if resp.clicked() {
                     *more_open = false;
                     *account_open = false;
                     action.selected_tab = Some(*tab);
                 }
-                y += 34.0;
+                y += 42.0;
             }
 
             // Functional More (...) popover trigger (Files, Usage & Activity, Cloud & Plans, Help, Switch).
-            let more_r = Rect::from_center_size(pos2(cx, y), vec2(34.0, 28.0));
+            let more_r = Rect::from_center_size(pos2(cx, y), vec2(36.0, 36.0));
             more_anchor = pos2(full.max.x + 6.0, more_r.min.y - 4.0);
             let more_active = *more_open || matches!(active_tab, RailTab::Files | RailTab::Activity | RailTab::Cloud);
             let more_resp = ui.interact(more_r, Id::new("rail_more"), Sense::click()).on_hover_text("More (Files, Usage, Cloud, Help)");
             if more_active {
-                ui.painter().rect_filled(more_r, CornerRadius::same(9), BG_ELEVATED());
+                ui.painter().rect_filled(more_r, CornerRadius::same(12), BG_ELEVATED());
+                ui.painter().rect_stroke(more_r, CornerRadius::same(12), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
             } else if more_resp.hovered() {
-                ui.painter().rect_filled(more_r, CornerRadius::same(9), BG_HOVER());
+                ui.painter().rect_filled(more_r, CornerRadius::same(12), BG_CARD());
             }
             if more_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -126,91 +127,98 @@ pub fn show_rail(
                 *account_open = false;
             }
 
-            // Bottom stack (zero duplicates: Usage ring, Credits pill, Settings, Account avatar menu).
-            let mut by = full.max.y - 22.0;
+            // Bottom stack matching Pikpam design spec: Amber circular avatar, Settings, Theme toggle, Amber-ring + Cobalt dot + mono credits.
+            let mut by = full.max.y - 24.0;
 
-            let av_r = Rect::from_center_size(pos2(cx, by), vec2(26.0, 26.0));
+            let av_r = Rect::from_center_size(pos2(cx, by), vec2(28.0, 28.0));
             account_anchor = pos2(full.max.x + 6.0, by - 165.0);
-            ui.painter().rect_filled(av_r, CornerRadius::same(7), ACCENT_AMBER());
-            ui.painter().text(av_r.center(), Align2::CENTER_CENTER, user_initial, bold_font(12.0), Color32::from_rgb(0x18, 0x18, 0x1B));
-            let av_resp = ui.interact(av_r, Id::new("rail_account"), Sense::click()).on_hover_text("Account menu");
+            ui.painter().circle_filled(av_r.center(), 14.0, ACCENT_AMBER());
+            ui.painter().text(av_r.center(), Align2::CENTER_CENTER, user_initial, bold_font(12.0), ACCENT_WHITE_BTN_TEXT());
+            let av_resp = ui.interact(av_r, Id::new("rail_account"), Sense::click()).on_hover_text("Account profile");
             if av_resp.hovered() {
+                ui.painter().circle_stroke(av_r.center(), 14.5, Stroke::new(1.2, TEXT_PRIMARY()));
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             if av_resp.clicked() {
                 *account_open = !*account_open;
                 *more_open = false;
             }
-            by -= 34.0;
+            by -= 38.0;
 
-            // Settings gear.
-            let set_r = Rect::from_center_size(pos2(cx, by), vec2(30.0, 28.0));
+            // Settings gear (32x32 rounded-md).
+            let set_r = Rect::from_center_size(pos2(cx, by), vec2(32.0, 32.0));
             let set_resp = ui.interact(set_r, Id::new("rail_settings"), Sense::click()).on_hover_text("Settings");
             if active_tab == RailTab::Settings {
-                ui.painter().rect_filled(set_r, CornerRadius::same(8), BG_ELEVATED());
+                ui.painter().rect_filled(set_r, CornerRadius::same(10), BG_ELEVATED());
+                ui.painter().rect_stroke(set_r, CornerRadius::same(10), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
             } else if set_resp.hovered() {
-                ui.painter().rect_filled(set_r, CornerRadius::same(8), crate::theme::hover_tint());
+                ui.painter().rect_filled(set_r, CornerRadius::same(10), BG_CARD());
             }
             if set_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            paint_rail_icon(ui.painter(), set_r.center(), "gear", if active_tab == RailTab::Settings { TEXT_PRIMARY() } else { TEXT_MUTED() });
+            paint_rail_icon(ui.painter(), set_r.center(), "gear", if active_tab == RailTab::Settings || set_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
             if set_resp.clicked() {
                 *more_open = false;
                 *account_open = false;
                 action.selected_tab = Some(RailTab::Settings);
             }
-            by -= 30.0;
+            by -= 36.0;
 
-            // Quick Light/Dark theme toggle.
+            // Quick Light/Dark theme toggle (32x32 rounded-md).
             let is_light = crate::theme::is_light_mode();
-            let theme_r = Rect::from_center_size(pos2(cx, by), vec2(30.0, 28.0));
+            let theme_r = Rect::from_center_size(pos2(cx, by), vec2(32.0, 32.0));
             let theme_tip = if is_light { "Switch to Dark Mode" } else { "Switch to Light Mode" };
             let theme_resp = ui.interact(theme_r, Id::new("rail_theme_toggle"), Sense::click()).on_hover_text(theme_tip);
             if theme_resp.hovered() {
-                ui.painter().rect_filled(theme_r, CornerRadius::same(8), crate::theme::hover_tint());
+                ui.painter().rect_filled(theme_r, CornerRadius::same(10), BG_CARD());
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             let theme_col = if theme_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() };
             if is_light {
-                crate::ui::icons::paint_moon(ui.painter(), theme_r.center(), 14.0, theme_col);
+                crate::ui::icons::paint_moon(ui.painter(), theme_r.center(), 14.5, theme_col);
             } else {
-                crate::ui::icons::paint_sun(ui.painter(), theme_r.center(), 14.0, theme_col);
+                crate::ui::icons::paint_sun(ui.painter(), theme_r.center(), 14.5, theme_col);
             }
             if theme_resp.clicked() {
                 action.toggle_theme = true;
             }
-            by -= 30.0;
+            by -= 36.0;
 
-            // Credits pill badge (opens Cloud & Plans — replaces duplicate Store icon).
+            // Compact mono credits label beneath the amber-cobalt status ring.
             let compact = format_credits_compact(credits_display);
-            let pill_w = if compact.len() >= 4 { 38.0 } else { 32.0 };
-            let badge_r = Rect::from_center_size(pos2(cx, by), vec2(pill_w, 18.0));
+            let cred_r = Rect::from_center_size(pos2(cx, by), vec2(44.0, 18.0));
             let cloud_sel = active_tab == RailTab::Cloud;
-            ui.painter().rect_filled(badge_r, CornerRadius::same(9), if cloud_sel { BG_HOVER() } else { BG_ELEVATED() });
-            ui.painter().rect_stroke(badge_r, CornerRadius::same(9), Stroke::new(1.0, if cloud_sel { BORDER_STRONG() } else { BORDER_SUBTLE() }), StrokeKind::Inside);
-            ui.painter().text(badge_r.center(), Align2::CENTER_CENTER, &compact, bold_font(9.5), TEXT_PRIMARY());
-            paint_sparkle(ui.painter(), pos2(cx, by - 16.0), 9.5, BRAND_LAVENDER());
-            let cred_resp = ui.interact(badge_r, Id::new("rail_credits"), Sense::click()).on_hover_text(format!("Pikpam Credits: {credits_display} · Cloud & Plans"));
+            if cloud_sel {
+                ui.painter().rect_filled(cred_r, CornerRadius::same(6), BG_ELEVATED());
+            }
+            let cred_resp = ui.interact(cred_r, Id::new("rail_credits"), Sense::click()).on_hover_text(format!("Pikpam Credits: {credits_display} · Cloud & Plans"));
             if cred_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
+            ui.painter().text(
+                cred_r.center(),
+                Align2::CENTER_CENTER,
+                &compact,
+                mono_font(11.0),
+                if cloud_sel || cred_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() },
+            );
             if cred_resp.clicked() {
                 *more_open = false;
                 *account_open = false;
                 action.selected_tab = Some(RailTab::Cloud);
             }
-            by -= 40.0;
+            by -= 22.0;
 
-            // Real Usage ring gauge (only draws arc when real usage ratio > 0).
+            // Amber-bordered ring with cobalt center dot (and live usage arc overlay when ratio > 0).
             let ring_c = pos2(cx, by);
-            let ring_r = 10.0;
-            ui.painter().circle_stroke(ring_c, ring_r, Stroke::new(2.2, BORDER_SUBTLE()));
+            let ring_r = 10.5;
+            ui.painter().circle_stroke(ring_c, ring_r, Stroke::new(2.0, ACCENT_AMBER()));
             let ratio = usage_ratio.clamp(0.0, 1.0);
             if ratio > 0.001 {
-                paint_arc(ui.painter(), ring_c, ring_r, -std::f32::consts::FRAC_PI_2, ratio * std::f32::consts::TAU, Stroke::new(2.4, ACCENT_BLUE()));
-                ui.painter().circle_filled(ring_c, 3.0, with_alpha(ACCENT_AMBER(), 190));
+                paint_arc(ui.painter(), ring_c, ring_r, -std::f32::consts::FRAC_PI_2, ratio * std::f32::consts::TAU, Stroke::new(2.2, ACCENT_COBALT()));
             }
+            ui.painter().circle_filled(ring_c, 3.0, ACCENT_COBALT());
             let ring_resp = ui.interact(Rect::from_center_size(ring_c, vec2(26.0, 26.0)), Id::new("rail_usage"), Sense::click()).on_hover_text(usage_tooltip);
             if ring_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

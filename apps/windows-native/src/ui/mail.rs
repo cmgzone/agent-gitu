@@ -1,9 +1,9 @@
 use crate::models::{MailAccountInfo, MailFolderInfo, MailMessageDetail, MailMessageSummary};
 use crate::theme::{
-    bold_font, medium_font, mono_font, regular_font, with_alpha, ACCENT_BLUE, ACCENT_GREEN,
-    ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP, BG_CARD, BG_ELEVATED, BG_HOVER,
-    BG_INPUT, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, TEXT_FAINT, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
+    bold_font, medium_font, mono_font, paint_curved_canvas, regular_font, with_alpha, ACCENT_BLUE,
+    ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED,
+    BG_HOVER, BG_INPUT, BG_RAIL, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE,
+    SHELL_GUTTER, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::icons::{paint_close, paint_plus, paint_refresh, paint_search, paint_send_arrow};
 use eframe::egui::{
@@ -136,9 +136,19 @@ pub fn show_mail_view(
     }
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP()))
+        .frame(
+            egui::Frame::NONE
+                .fill(BG_RAIL())
+                .inner_margin(egui::Margin {
+                    left: 0,
+                    right: SHELL_GUTTER as i8,
+                    top: 0,
+                    bottom: SHELL_GUTTER as i8,
+                }),
+        )
         .show(ctx, |ui| {
             if accounts.is_empty() {
+                paint_curved_canvas(ui.painter(), ui.max_rect());
                 ui.vertical_centered(|ui| {
                     ui.add_space((ui.available_height() * 0.28).max(48.0));
                     egui::Frame::NONE
@@ -193,18 +203,23 @@ pub fn show_mail_view(
             }
 
             let full = ui.max_rect();
-            let left_w = 216.0_f32;
-            let list_w = 316.0_f32.min((full.width() * 0.32).max(250.0));
+            let left_w = 248.0_f32.min((full.width() * 0.26).max(200.0));
             let left_rect = Rect::from_min_max(full.min, pos2(full.min.x + left_w, full.max.y));
-            let list_rect = Rect::from_min_max(pos2(left_rect.max.x, full.min.y), pos2(left_rect.max.x + list_w, full.max.y));
-            let read_rect = Rect::from_min_max(pos2(list_rect.max.x, full.min.y), full.max);
-
-            // 1. Left Pane: Compose + Mailboxes + Folders
-            ui.painter().rect_filled(left_rect, CornerRadius::ZERO, BG_SIDEBAR());
-            ui.painter().line_segment(
-                [pos2(left_rect.max.x - 0.5, left_rect.min.y), pos2(left_rect.max.x - 0.5, left_rect.max.y)],
-                Stroke::new(1.0, BORDER_HAIRLINE()),
+            let mail_canvas = Rect::from_min_max(pos2(left_rect.max.x + SHELL_GUTTER, full.min.y), full.max);
+            let list_w = 316.0_f32.min((mail_canvas.width() * 0.36).max(240.0));
+            let list_rect = Rect::from_min_max(
+                pos2(mail_canvas.min.x + 2.0, mail_canvas.min.y + 2.0),
+                pos2(mail_canvas.min.x + list_w, mail_canvas.max.y - 2.0),
             );
+            let read_rect = Rect::from_min_max(
+                pos2(list_rect.max.x, mail_canvas.min.y + 2.0),
+                pos2(mail_canvas.max.x - 2.0, mail_canvas.max.y - 2.0),
+            );
+
+            // 1. Seamless #111113 Left Pane: Compose + Mailboxes + Folders
+            ui.painter().rect_filled(left_rect, CornerRadius::ZERO, BG_SIDEBAR());
+            // Curved #0C0C0D workspace container for Mail List + Reader.
+            paint_curved_canvas(ui.painter(), mail_canvas);
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(left_rect.shrink(12.0)), |ui| {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Mail").font(bold_font(15.0)).color(TEXT_PRIMARY()));

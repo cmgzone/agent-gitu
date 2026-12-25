@@ -1,7 +1,7 @@
 use crate::models::Teammate;
 use crate::theme::{
     bold_font, regular_font, with_alpha, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN,
-    ACCENT_WHITE_BTN_HOVER, ACCENT_WHITE_BTN_TEXT, BG_CHROME, BORDER_HAIRLINE, BORDER_STRONG,
+    ACCENT_WHITE_BTN_HOVER, ACCENT_WHITE_BTN_TEXT, BG_CHROME,
     CHROME_HEIGHT, RESIZE_BORDER, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::ui::icons::paint_close;
@@ -94,10 +94,6 @@ pub fn show_title_bar(
         .frame(egui::Frame::NONE.fill(BG_CHROME()))
         .show(ctx, |ui| {
             let full = ui.max_rect();
-            ui.painter().line_segment(
-                [pos2(full.min.x, full.max.y - 0.5), pos2(full.max.x, full.max.y - 0.5)],
-                Stroke::new(1.0, BORDER_HAIRLINE()),
-            );
 
             // Drag region covering the bar (controls sit above it).
             let drag_resp = ui.interact(full, Id::new("title_bar_drag"), Sense::click_and_drag());
@@ -109,7 +105,7 @@ pub fn show_title_bar(
             }
 
             // Left: mini Pikpam logo + title (connection state shown cleanly in tooltip).
-            let logo_rect = Rect::from_center_size(pos2(full.min.x + 20.0, full.center().y), vec2(17.0, 17.0));
+            let logo_rect = Rect::from_center_size(pos2(full.min.x + 28.0, full.center().y), vec2(17.0, 17.0));
             paint_pikpam_logo(ui.painter(), logo_rect);
             let conn_tip = if connected {
                 "Connected"
@@ -119,44 +115,44 @@ pub fn show_title_bar(
                 "Offline"
             };
             ui.interact(
-                Rect::from_min_size(pos2(full.min.x + 8.0, full.min.y), vec2(96.0, full.height())),
+                Rect::from_min_size(pos2(full.min.x + 8.0, full.min.y), vec2(104.0, full.height())),
                 Id::new("chrome_brand_tip"),
                 Sense::hover(),
             )
             .on_hover_text(format!("Pikpam · {conn_tip}"));
             ui.painter().text(
-                pos2(full.min.x + 34.0, full.center().y),
+                pos2(full.min.x + 44.0, full.center().y),
                 Align2::LEFT_CENTER,
                 "Pikpam",
-                regular_font(12.5),
-                TEXT_PRIMARY(),
+                regular_font(12.0),
+                TEXT_MUTED(),
             );
 
             // Right: clean native-style Minimize / Maximize / Close controls.
-            let btn_w = 42.0;
+            let btn_w = 40.0;
             let close_rect = Rect::from_min_max(pos2(full.max.x - btn_w, full.min.y), pos2(full.max.x, full.max.y));
             let max_rect = Rect::from_min_max(pos2(close_rect.min.x - btn_w, full.min.y), pos2(close_rect.min.x, full.max.y));
             let min_rect = Rect::from_min_max(pos2(max_rect.min.x - btn_w, full.min.y), pos2(max_rect.min.x, full.max.y));
 
             let min_resp = ui.interact(min_rect, Id::new("win_min"), Sense::click());
             if min_resp.hovered() {
-                ui.painter().rect_filled(min_rect, CornerRadius::ZERO, Color32::from_white_alpha(18));
+                ui.painter().rect_filled(min_rect.shrink2(vec2(3.0, 3.0)), CornerRadius::same(6), crate::theme::BG_CARD());
             }
             let mc = min_rect.center();
-            ui.painter().line_segment([pos2(mc.x - 5.0, mc.y), pos2(mc.x + 5.0, mc.y)], Stroke::new(1.2, TEXT_MUTED()));
+            ui.painter().line_segment([pos2(mc.x - 5.0, mc.y), pos2(mc.x + 5.0, mc.y)], Stroke::new(1.2, if min_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() }));
             if min_resp.clicked() {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             }
 
             let max_resp = ui.interact(max_rect, Id::new("win_max"), Sense::click());
             if max_resp.hovered() {
-                ui.painter().rect_filled(max_rect, CornerRadius::ZERO, Color32::from_white_alpha(18));
+                ui.painter().rect_filled(max_rect.shrink2(vec2(3.0, 3.0)), CornerRadius::same(6), crate::theme::BG_CARD());
             }
             let xc = max_rect.center();
             ui.painter().rect_stroke(
-                Rect::from_center_size(xc, vec2(9.0, 9.0)),
-                CornerRadius::ZERO,
-                Stroke::new(1.2, TEXT_MUTED()),
+                Rect::from_center_size(xc, vec2(8.5, 8.5)),
+                CornerRadius::same(2),
+                Stroke::new(1.2, if max_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() }),
                 StrokeKind::Inside,
             );
             if max_resp.clicked() {
@@ -165,10 +161,10 @@ pub fn show_title_bar(
 
             let close_resp = ui.interact(close_rect, Id::new("win_close"), Sense::click());
             if close_resp.hovered() {
-                ui.painter().rect_filled(close_rect, CornerRadius::ZERO, Color32::from_rgb(0xC4, 0x2B, 0x1C));
+                ui.painter().rect_filled(close_rect.shrink2(vec2(3.0, 3.0)), CornerRadius::same(6), Color32::from_rgb(0xC4, 0x2B, 0x1C));
             }
             let close_fg = if close_resp.hovered() { Color32::WHITE } else { TEXT_MUTED() };
-            paint_close(ui.painter(), close_rect.center(), 12.0, close_fg);
+            paint_close(ui.painter(), close_rect.center(), 11.5, close_fg);
             if close_resp.clicked() {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
@@ -189,14 +185,14 @@ pub fn show_floating_toast(ctx: &egui::Context, toast: &ToastNotice) -> ChromeAc
         .fixed_pos(pos)
         .show(ctx, |ui| {
             let stroke_color = if toast.is_error {
-                with_alpha(ACCENT_RED(), 110)
+                with_alpha(ACCENT_RED(), 130)
             } else {
-                BORDER_STRONG()
+                crate::theme::BORDER_SUBTLE()
             };
             egui::Frame::NONE
                 .fill(crate::theme::BG_CARD())
                 .stroke(Stroke::new(1.0, stroke_color))
-                .corner_radius(CornerRadius::same(12))
+                .corner_radius(CornerRadius::same(16))
                 .inner_margin(egui::Margin::same(14))
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 10],

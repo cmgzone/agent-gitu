@@ -1,8 +1,8 @@
 use crate::models::{AgentActivity, CoworkSpace, TeamConversation, Teammate};
 use crate::system::{open_windows_storage_settings, DiskUsage};
 use crate::theme::{
-    bold_font, regular_font, with_alpha, ACCENT_AMBER, BG_CARD, BG_ELEVATED, BG_INPUT, BG_SIDEBAR,
-    BORDER_HAIRLINE, BORDER_SUBTLE, SIDEBAR_WIDTH, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY,
+    bold_font, medium_font, regular_font, with_alpha, ACCENT_AMBER, BG_CARD, BG_ELEVATED, BG_SIDEBAR,
+    BORDER_STRONG, BORDER_SUBTLE, SIDEBAR_WIDTH, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::ui::icons::{
     paint_close, paint_filter_funnel, paint_plus, paint_search, paint_sidebar_toggle, paint_sliders,
@@ -89,28 +89,23 @@ pub fn show_sidebar(
         .frame(egui::Frame::NONE.fill(BG_SIDEBAR()))
         .show(ctx, |ui| {
             let full = ui.max_rect();
-            ui.painter().line_segment(
-                [pos2(full.max.x - 0.5, full.min.y), pos2(full.max.x - 0.5, full.max.y)],
-                Stroke::new(1.0, BORDER_HAIRLINE()),
-            );
 
-            // Top bar: Space switcher + collapse toggle (dead back/forward arrows removed).
-            let top_bar = Rect::from_min_size(full.min, vec2(full.width(), 34.0));
+            // Top bar: Space switcher / Chats title + collapse toggle (seamless #111113 sidebar).
+            let top_bar = Rect::from_min_size(pos2(full.min.x, full.min.y + 4.0), vec2(full.width(), 34.0));
 
-            // Compact Space switcher dropdown.
             if !spaces.is_empty() {
                 let active_label = spaces
                     .iter()
                     .find(|s| active_space_id == Some(s.id.as_str()))
                     .or_else(|| spaces.first())
                     .map(|s| s.name.as_str())
-                    .unwrap_or("Space");
+                    .unwrap_or("Chats");
                 let sp_w = (top_bar.width() - 52.0).clamp(110.0, 260.0);
-                let sp_rect = Rect::from_min_size(pos2(top_bar.min.x + 12.0, top_bar.min.y + 6.0), vec2(sp_w, 22.0));
+                let sp_rect = Rect::from_min_size(pos2(top_bar.min.x + 12.0, top_bar.min.y + 5.0), vec2(sp_w, 24.0));
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(sp_rect), |ui| {
                     egui::ComboBox::from_id_salt("sb_space_combo")
                         .width(sp_w - 6.0)
-                        .selected_text(egui::RichText::new(active_label).font(regular_font(11.0)).color(TEXT_PRIMARY()))
+                        .selected_text(egui::RichText::new(active_label).font(bold_font(14.5)).color(TEXT_PRIMARY()))
                         .show_ui(ui, |ui| {
                             for sp in spaces {
                                 let sel = active_space_id == Some(sp.id.as_str());
@@ -124,6 +119,14 @@ pub fn show_sidebar(
                             }
                         });
                 });
+            } else {
+                ui.painter().text(
+                    pos2(top_bar.min.x + 14.0, top_bar.center().y),
+                    Align2::LEFT_CENTER,
+                    "AI Agents",
+                    bold_font(15.5),
+                    TEXT_PRIMARY(),
+                );
             }
             if state.show_new_space {
                 egui::Window::new("Create Space")
@@ -145,46 +148,47 @@ pub fn show_sidebar(
                     });
             }
 
-            let tog_r = Rect::from_center_size(pos2(top_bar.max.x - 20.0, top_bar.center().y), vec2(24.0, 24.0));
+            let tog_r = Rect::from_center_size(pos2(top_bar.max.x - 20.0, top_bar.center().y), vec2(28.0, 28.0));
             let tog_resp = ui.interact(tog_r, Id::new("sb_collapse"), Sense::click()).on_hover_text("Collapse sidebar");
             if tog_resp.hovered() {
-                ui.painter().rect_filled(tog_r, CornerRadius::same(6), crate::theme::hover_tint());
+                ui.painter().rect_filled(tog_r, CornerRadius::same(6), BG_CARD());
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            paint_sidebar_toggle(ui.painter(), tog_r.center(), 13.0, if tog_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
+            paint_sidebar_toggle(ui.painter(), tog_r.center(), 14.0, if tog_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
             if tog_resp.clicked() {
                 action.toggle_sidebar = true;
             }
 
-            // Search bar row with funnel icon + '+' button.
-            let search_y = full.min.y + 38.0;
-            let search_rect = Rect::from_min_size(pos2(full.min.x + 12.0, search_y), vec2(full.width() - 56.0, 32.0));
-            ui.painter().rect_filled(search_rect, CornerRadius::same(16), BG_INPUT());
-            ui.painter().rect_stroke(search_rect, CornerRadius::same(16), Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);
-            paint_search(ui.painter(), pos2(search_rect.min.x + 16.0, search_rect.center().y), 12.0, TEXT_MUTED());
-
-            let edit_rect = Rect::from_min_max(pos2(search_rect.min.x + 28.0, search_rect.min.y + 4.0), pos2(search_rect.max.x - 26.0, search_rect.max.y - 4.0));
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
-                ui.add(
-                    TextEdit::singleline(&mut state.search)
-                        .hint_text(egui::RichText::new("Search").color(TEXT_FAINT()))
-                        .frame(false)
-                        .desired_width(edit_rect.width()),
-                );
-            });
-            paint_filter_funnel(ui.painter(), pos2(search_rect.max.x - 14.0, search_rect.center().y), 11.0, TEXT_FAINT());
-
-            let plus_r = Rect::from_center_size(pos2(full.max.x - 24.0, search_rect.center().y), vec2(28.0, 28.0));
+            // Primary Action: full-width "New Conversation" card button matching design spec.
+            let new_btn_y = top_bar.max.y + 8.0;
+            let new_btn_rect = Rect::from_min_size(pos2(full.min.x + 10.0, new_btn_y), vec2(full.width() - 20.0, 36.0));
             let plus_tip = selected_agent
-                .map(|a| format!("New session with {}", a.name))
-                .unwrap_or_else(|| "New session".to_string());
-            let plus_resp = ui.interact(plus_r, Id::new("sb_new_chat"), Sense::click()).on_hover_text(plus_tip);
-            if plus_resp.hovered() {
-                ui.painter().circle_filled(plus_r.center(), 13.0, BG_ELEVATED());
+                .map(|a| format!("New conversation with {}", a.name))
+                .unwrap_or_else(|| "New conversation".to_string());
+            let new_resp = ui.interact(new_btn_rect, Id::new("sb_new_chat"), Sense::click()).on_hover_text(plus_tip);
+            ui.painter().rect_filled(
+                new_btn_rect,
+                CornerRadius::same(12),
+                if new_resp.hovered() { BG_ELEVATED() } else { BG_CARD() },
+            );
+            ui.painter().rect_stroke(
+                new_btn_rect,
+                CornerRadius::same(12),
+                Stroke::new(1.0, if new_resp.hovered() { BORDER_STRONG() } else { BORDER_SUBTLE() }),
+                egui::StrokeKind::Inside,
+            );
+            paint_plus(ui.painter(), pos2(new_btn_rect.min.x + 18.0, new_btn_rect.center().y), 12.0, TEXT_MUTED());
+            ui.painter().text(
+                pos2(new_btn_rect.min.x + 34.0, new_btn_rect.center().y),
+                Align2::LEFT_CENTER,
+                "New Conversation",
+                medium_font(13.0),
+                TEXT_PRIMARY(),
+            );
+            if new_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            paint_plus(ui.painter(), plus_r.center(), 12.0, TEXT_PRIMARY());
-            if plus_resp.clicked() {
+            if new_resp.clicked() {
                 if let Some(agent) = selected_agent {
                     action.new_session_agent = Some(agent.id.clone());
                 } else {
@@ -192,41 +196,54 @@ pub fn show_sidebar(
                 }
             }
 
+            // Compact rounded-md Search bar beneath the primary button.
+            let search_y = new_btn_rect.max.y + 8.0;
+            let search_rect = Rect::from_min_size(pos2(full.min.x + 10.0, search_y), vec2(full.width() - 20.0, 32.0));
+            ui.painter().rect_filled(search_rect, CornerRadius::same(10), BG_CARD());
+            ui.painter().rect_stroke(search_rect, CornerRadius::same(10), Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);
+            paint_search(ui.painter(), pos2(search_rect.min.x + 15.0, search_rect.center().y), 12.0, TEXT_MUTED());
+
+            let edit_rect = Rect::from_min_max(pos2(search_rect.min.x + 28.0, search_rect.min.y + 4.0), pos2(search_rect.max.x - 24.0, search_rect.max.y - 4.0));
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
+                ui.add(
+                    TextEdit::singleline(&mut state.search)
+                        .hint_text(egui::RichText::new("Search conversations").color(TEXT_FAINT()))
+                        .frame(false)
+                        .desired_width(edit_rect.width()),
+                );
+            });
+            paint_filter_funnel(ui.painter(), pos2(search_rect.max.x - 13.0, search_rect.center().y), 11.0, TEXT_FAINT());
+
             // Filter tabs row: Agents / New session + right sliders icon.
-            let tabs_y = search_rect.max.y + 12.0;
-            let tabs_rect = Rect::from_min_size(pos2(full.min.x + 12.0, tabs_y), vec2(full.width() - 24.0, 26.0));
+            let tabs_y = search_rect.max.y + 10.0;
+            let tabs_rect = Rect::from_min_size(pos2(full.min.x + 10.0, tabs_y), vec2(full.width() - 20.0, 26.0));
             let mut tx = tabs_rect.min.x + 2.0;
             for (is_new_session, label) in [(false, "Agents"), (true, "New session")] {
                 let active = state.new_session_tab == is_new_session;
-                let w = if is_new_session { 84.0 } else { 48.0 };
+                let w = if is_new_session { 84.0 } else { 52.0 };
                 let r = Rect::from_min_size(pos2(tx, tabs_rect.min.y), vec2(w, tabs_rect.height()));
                 let resp = ui.interact(r, Id::new(("sb_tab", label)), Sense::click());
+                if active {
+                    ui.painter().rect_filled(r, CornerRadius::same(8), BG_ELEVATED());
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(r, CornerRadius::same(8), BG_CARD());
+                }
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 ui.painter().text(
-                    pos2(r.center().x, r.center().y - 2.0),
+                    r.center(),
                     Align2::CENTER_CENTER,
                     label,
-                    if active { bold_font(12.5) } else { regular_font(12.5) },
+                    if active { medium_font(12.0) } else { regular_font(12.0) },
                     if active { TEXT_PRIMARY() } else { TEXT_MUTED() },
                 );
-                if active {
-                    ui.painter().line_segment(
-                        [pos2(r.min.x, tabs_rect.max.y - 1.0), pos2(r.max.x, tabs_rect.max.y - 1.0)],
-                        Stroke::new(2.0, TEXT_PRIMARY()),
-                    );
-                }
                 if resp.clicked() {
                     state.new_session_tab = is_new_session;
                 }
-                tx += w + 12.0;
+                tx += w + 6.0;
             }
-            paint_sliders(ui.painter(), pos2(tabs_rect.max.x - 10.0, tabs_rect.center().y - 2.0), 12.0, TEXT_MUTED());
-            ui.painter().line_segment(
-                [pos2(full.min.x, tabs_rect.max.y), pos2(full.max.x, tabs_rect.max.y)],
-                Stroke::new(1.0, BORDER_HAIRLINE()),
-            );
+            paint_sliders(ui.painter(), pos2(tabs_rect.max.x - 10.0, tabs_rect.center().y), 12.0, TEXT_MUTED());
 
             // Per-agent "needs you" counts for the agent strip badges.
             let mut agent_waiting: HashMap<&str, usize> = HashMap::new();
@@ -256,9 +273,9 @@ pub fn show_sidebar(
                                     let (rect, resp) = ui.allocate_exact_size(vec2(58.0, 64.0), Sense::click());
                                     let resp = resp.on_hover_text(format!("{} sessions", ag.name));
                                     if is_sel {
-                                        ui.painter().rect_filled(rect, CornerRadius::same(10), BG_ELEVATED());
+                                        ui.painter().rect_filled(rect, CornerRadius::same(12), BG_ELEVATED());
                                     } else if resp.hovered() {
-                                        ui.painter().rect_filled(rect, CornerRadius::same(10), crate::theme::hover_tint());
+                                        ui.painter().rect_filled(rect, CornerRadius::same(12), BG_CARD());
                                     }
                                     if resp.hovered() {
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -298,10 +315,6 @@ pub fn show_sidebar(
                             });
                         });
                 });
-                ui.painter().line_segment(
-                    [pos2(full.min.x, strip_rect.max.y), pos2(full.max.x, strip_rect.max.y)],
-                    Stroke::new(1.0, BORDER_HAIRLINE()),
-                );
             }
 
             // Split the selected agent's conversations into Needs you, New sessions
@@ -377,9 +390,9 @@ pub fn show_sidebar(
                                     ui.add_space(8.0);
                                     let (rect, resp) = ui.allocate_exact_size(vec2(w, 48.0), Sense::click());
                                     if is_sel {
-                                        ui.painter().rect_filled(rect, CornerRadius::same(10), BG_ELEVATED());
+                                        ui.painter().rect_filled(rect, CornerRadius::same(12), BG_ELEVATED());
                                     } else if resp.hovered() {
-                                        ui.painter().rect_filled(rect, CornerRadius::same(10), crate::theme::hover_tint());
+                                        ui.painter().rect_filled(rect, CornerRadius::same(12), BG_CARD());
                                     }
                                     if resp.hovered() {
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -668,11 +681,11 @@ fn conv_row(
         let bg = if selected {
             crate::theme::BG_ELEVATED()
         } else if resp.hovered() {
-            crate::theme::hover_tint()
+            crate::theme::BG_CARD()
         } else {
             Color32::TRANSPARENT
         };
-        ui.painter().rect_filled(rect, CornerRadius::same(10), bg);
+        ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }

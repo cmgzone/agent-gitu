@@ -1,10 +1,10 @@
 use crate::models::ModelsCatalogResponse;
 use crate::theme::{
     bold_font, card_highlight_bg, field_label, medium_font, paint_appearance_picker,
-    popover_shadow, regular_font, styled_multiline_input, styled_text_input, with_alpha,
-    ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP,
-    BG_CARD, BG_ELEVATED, BG_HOVER, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    paint_curved_canvas, popover_shadow, regular_font, styled_multiline_input, styled_text_input,
+    with_alpha, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT,
+    BG_CARD, BG_ELEVATED, BG_HOVER, BG_RAIL, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE,
+    SHELL_GUTTER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::agent_editor::{AVATAR_SWATCHES, PIKPAM_TEMPLATES};
 use crate::ui::icons::{
@@ -251,16 +251,19 @@ pub fn show_setup_wizard(
     }
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP()).inner_margin(egui::Margin::same(12)))
+        .frame(
+            egui::Frame::NONE
+                .fill(BG_RAIL())
+                .inner_margin(egui::Margin {
+                    left: 0,
+                    right: SHELL_GUTTER as i8,
+                    top: 0,
+                    bottom: SHELL_GUTTER as i8,
+                }),
+        )
         .show(ctx, |ui| {
             let outer = ui.max_rect();
-            ui.painter().rect(
-                outer,
-                CornerRadius::same(18),
-                BG_CARD(),
-                Stroke::new(1.0, BORDER_SUBTLE()),
-                StrokeKind::Inside,
-            );
+            paint_curved_canvas(ui.painter(), outer);
             // Subtle shadow feel via single outer frame.
             let _ = popover_shadow();
 
@@ -548,7 +551,7 @@ fn show_step_agents(ui: &mut egui::Ui, state: &mut SetupWizardState, content_w: 
 
     if state.agent_mode == WizardAgentMode::Custom {
         egui::Frame::NONE
-            .fill(BG_APP())
+            .fill(BG_CARD())
             .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
             .corner_radius(CornerRadius::same(16))
             .inner_margin(egui::Margin::same(18))
@@ -740,7 +743,7 @@ fn show_step_agents(ui: &mut egui::Ui, state: &mut SetupWizardState, content_w: 
             let picked = is_team || state.selected_agent_indices.contains(&idx);
             let cr = Rect::from_min_size(pos2(rr.min.x + ci as f32 * (card_w + gap), rr.min.y), vec2(card_w, card_h));
             let resp = ui.interact(cr, egui::Id::new(("wiz_agent", idx)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            let bg = if picked { card_highlight_bg() } else if resp.hovered() { BG_HOVER() } else { BG_APP() };
+            let bg = if picked { card_highlight_bg() } else if resp.hovered() { BG_HOVER() } else { BG_CARD() };
             let border = if picked { Stroke::new(1.5, ACCENT_BLUE()) } else if resp.hovered() { Stroke::new(1.0, BORDER_STRONG()) } else { Stroke::new(1.0, BORDER_SUBTLE()) };
             ui.painter().rect_filled(cr, CornerRadius::same(14), bg);
             ui.painter().rect_stroke(cr, CornerRadius::same(14), border, StrokeKind::Inside);
@@ -981,7 +984,7 @@ fn show_step_finish(
     ] {
         let sel = state.start_mode == id;
         egui::Frame::NONE
-            .fill(if sel { card_highlight_bg() } else { BG_APP() })
+            .fill(if sel { card_highlight_bg() } else { BG_CARD() })
             .stroke(Stroke::new(if sel { 1.5 } else { 1.0 }, if sel { ACCENT_BLUE() } else { BORDER_SUBTLE() }))
             .corner_radius(CornerRadius::same(14))
             .inner_margin(egui::Margin::same(14))
@@ -1008,7 +1011,7 @@ fn show_step_finish(
     if !server_url.trim().is_empty() {
         ui.add_space(8.0);
         egui::Frame::NONE
-            .fill(BG_APP())
+            .fill(BG_CARD())
             .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
             .corner_radius(CornerRadius::same(14))
             .inner_margin(egui::Margin::same(14))

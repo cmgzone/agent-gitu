@@ -4,11 +4,11 @@ use crate::models::{
 };
 use crate::theme::{
     bold_font, card_highlight_bg, field_label, medium_font, mono_font, paint_status_pill,
-    paint_toggle_switch, parse_hex_color, regular_font, styled_multiline_input, styled_text_input,
-    with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_PURPLE, ACCENT_RED,
-    ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP, BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT,
-    BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    paint_toggle_switch, parse_hex_color, regular_font, show_curved_workspace_panel,
+    styled_multiline_input, styled_text_input, with_alpha, ACCENT_AMBER, ACCENT_BLUE,
+    ACCENT_GREEN, ACCENT_PURPLE, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD,
+    BG_ELEVATED, BG_HOVER, BG_INPUT, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, TEXT_FAINT,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::app_logos::AppLogoCache;
 use crate::ui::icons::{paint_arrow_left, paint_check, paint_close, paint_monitor, paint_wand};
@@ -451,9 +451,7 @@ pub fn show_agent_editor(
     let mut action = AgentEditorAction::default();
     let is_editing = state.editing_id.is_some();
 
-    egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP()))
-        .show(ctx, |ui| {
+    show_curved_workspace_panel(ctx, egui::Margin::same(0), |ui| {
             let full = ui.max_rect();
             let top_h = 56.0;
             let foot_h = 58.0;

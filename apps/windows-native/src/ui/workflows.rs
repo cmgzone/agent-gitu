@@ -3,10 +3,10 @@ use crate::models::{
     WorkflowNode, WorkflowNodeKind,
 };
 use crate::theme::{
-    bold_font, mono_font, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN,
-    ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP, BG_CARD, BG_ELEVATED, BG_INPUT, BG_NODE,
-    BG_NODE_HEADER, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, PORT_TEAL, TABBAR_HEIGHT,
-    TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    bold_font, mono_font, paint_curved_canvas, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE,
+    ACCENT_GREEN, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED, BG_INPUT,
+    BG_NODE, BG_NODE_HEADER, BG_RAIL, BORDER_STRONG, BORDER_SUBTLE, PORT_TEAL, SHELL_GUTTER,
+    TABBAR_HEIGHT, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::icons::{
     paint_arrow_left, paint_arrow_right, paint_bell_badge, paint_calendar_badge, paint_chevron_up,
@@ -117,17 +117,23 @@ pub fn show_workflows(
     let wf_count = workflows.len();
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP()))
+        .frame(
+            egui::Frame::NONE
+                .fill(BG_RAIL())
+                .inner_margin(egui::Margin {
+                    left: 0,
+                    right: SHELL_GUTTER as i8,
+                    top: 0,
+                    bottom: SHELL_GUTTER as i8,
+                }),
+        )
         .show(ctx, |ui| {
             let full = ui.max_rect();
-            let bar_rect = Rect::from_min_max(full.min, pos2(full.max.x, full.min.y + TABBAR_HEIGHT));
-            let canvas_rect = Rect::from_min_max(pos2(full.min.x, bar_rect.max.y), full.max);
+            paint_curved_canvas(ui.painter(), full);
+            let bar_rect = Rect::from_min_max(pos2(full.min.x + 8.0, full.min.y + 4.0), pos2(full.max.x - 8.0, full.min.y + TABBAR_HEIGHT + 4.0));
+            let canvas_rect = Rect::from_min_max(pos2(full.min.x + 2.0, bar_rect.max.y), pos2(full.max.x - 2.0, full.max.y - 2.0));
 
-            // 1. Top Workflow Bar (42px) — Image 7.
-            ui.painter().line_segment(
-                [pos2(bar_rect.min.x, bar_rect.max.y - 0.5), pos2(bar_rect.max.x, bar_rect.max.y - 0.5)],
-                Stroke::new(1.0, BORDER_HAIRLINE()),
-            );
+            // 1. Minimalist Top Workflow Bar inside curved canvas.
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.add_space(10.0);
@@ -238,7 +244,7 @@ pub fn show_workflows(
             let step = (24.0 * state.zoom).max(10.0);
             let ox = ((state.pan.x * state.zoom) % step + step) % step;
             let oy = ((state.pan.y * state.zoom) % step + step) % step;
-            let dot_col = Color32::from_rgb(0x28, 0x28, 0x2D);
+            let dot_col = BORDER_SUBTLE();
             let mut gx = canvas_rect.min.x + ox;
             while gx < canvas_rect.max.x {
                 let mut gy = canvas_rect.min.y + oy;

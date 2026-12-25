@@ -2,11 +2,11 @@ use crate::models::{
     InboxMessage, InboxRoom, InboxStateResponse, InboxWorkspaceResponse,
 };
 use crate::theme::{
-    bold_font, highlight_text_bg, medium_font, mono_font, paint_status_pill, regular_font,
-    with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN,
-    ACCENT_WHITE_BTN_TEXT, BG_APP, BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT, BG_SIDEBAR,
-    BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    bold_font, highlight_text_bg, medium_font, mono_font, paint_curved_canvas,
+    paint_curved_surface, paint_status_pill, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE,
+    ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED,
+    BG_HOVER, BG_INPUT, BG_RAIL, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE,
+    SHELL_GUTTER, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::icons::{
     paint_check, paint_close, paint_comment, paint_file_text, paint_link, paint_plus,
@@ -278,10 +278,20 @@ pub fn show_inbox_view(
     };
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP()))
+        .frame(
+            egui::Frame::NONE
+                .fill(BG_RAIL())
+                .inner_margin(egui::Margin {
+                    left: 0,
+                    right: SHELL_GUTTER as i8,
+                    top: 0,
+                    bottom: SHELL_GUTTER as i8,
+                }),
+        )
         .show(ctx, |ui| {
             let full = ui.max_rect();
             let Some(st) = inbox else {
+                paint_curved_canvas(ui.painter(), full);
                 ui.vertical_centered(|ui| {
                     ui.add_space((full.height() * 0.30).max(56.0));
                     egui::Frame::NONE
@@ -330,37 +340,28 @@ pub fn show_inbox_view(
             };
 
             let ws_open = state.inbox_workspace_open && state.selected_inbox_room_id.is_some();
-            let left_w = 268.0_f32.min((full.width() * 0.30).max(200.0));
+            let left_w = 248.0_f32.min((full.width() * 0.28).max(200.0));
             let right_w = if ws_open {
                 310.0_f32.min((full.width() * 0.32).max(230.0))
             } else {
                 0.0
             };
+            let right_gap = if ws_open { SHELL_GUTTER } else { 0.0 };
             let left_rect = Rect::from_min_max(full.min, pos2(full.min.x + left_w, full.max.y));
             let center_rect = Rect::from_min_max(
-                pos2(left_rect.max.x, full.min.y),
-                pos2(full.max.x - right_w, full.max.y),
+                pos2(left_rect.max.x + SHELL_GUTTER, full.min.y),
+                pos2(full.max.x - right_w - right_gap, full.max.y),
             );
-            let right_rect = Rect::from_min_max(pos2(center_rect.max.x, full.min.y), full.max);
+            let right_rect = Rect::from_min_max(pos2(full.max.x - right_w, full.min.y), full.max);
 
             // -----------------------------------------------------------------
-            // LEFT PANE: Rooms Sidebar
+            // LEFT PANE: Seamless #111113 Rooms Sidebar
             // -----------------------------------------------------------------
             ui.painter().rect_filled(left_rect, CornerRadius::ZERO, BG_SIDEBAR());
-            ui.painter().line_segment(
-                [
-                    pos2(left_rect.max.x - 0.5, left_rect.min.y),
-                    pos2(left_rect.max.x - 0.5, left_rect.max.y),
-                ],
-                Stroke::new(1.0, BORDER_HAIRLINE()),
-            );
+            paint_curved_canvas(ui.painter(), center_rect);
 
             let header_h = 54.0;
-            let left_hdr = Rect::from_min_max(left_rect.min, pos2(left_rect.max.x - 1.0, left_rect.min.y + header_h));
-            ui.painter().line_segment(
-                [pos2(left_hdr.min.x, left_hdr.max.y - 0.5), pos2(left_hdr.max.x, left_hdr.max.y - 0.5)],
-                Stroke::new(1.0, BORDER_HAIRLINE()),
-            );
+            let left_hdr = Rect::from_min_max(left_rect.min, pos2(left_rect.max.x, left_rect.min.y + header_h));
             ui.allocate_new_ui(
                 egui::UiBuilder::new().max_rect(Rect::from_min_max(
                     pos2(left_hdr.min.x + 14.0, left_hdr.min.y + 8.0),
@@ -723,9 +724,8 @@ pub fn show_inbox_view(
 
             let room_hdr_h = 56.0;
             let room_hdr = Rect::from_min_max(center_rect.min, pos2(center_rect.max.x, center_rect.min.y + room_hdr_h));
-            ui.painter().rect_filled(room_hdr, CornerRadius::ZERO, BG_APP());
             ui.painter().line_segment(
-                [pos2(room_hdr.min.x, room_hdr.max.y - 0.5), pos2(room_hdr.max.x, room_hdr.max.y - 0.5)],
+                [pos2(room_hdr.min.x + 16.0, room_hdr.max.y - 0.5), pos2(room_hdr.max.x - 16.0, room_hdr.max.y - 0.5)],
                 Stroke::new(1.0, BORDER_HAIRLINE()),
             );
             ui.allocate_new_ui(
@@ -1186,21 +1186,13 @@ pub fn show_inbox_view(
             }
 
             // -----------------------------------------------------------------
-            // RIGHT PANE: Notes & Tasks Drawer
+            // RIGHT PANE: Notes & Tasks Drawer (curved secondary container)
             // -----------------------------------------------------------------
             if ws_open {
-                ui.painter().rect_filled(right_rect, CornerRadius::ZERO, BG_SIDEBAR());
-                ui.painter().line_segment(
-                    [pos2(right_rect.min.x + 0.5, right_rect.min.y), pos2(right_rect.min.x + 0.5, right_rect.max.y)],
-                    Stroke::new(1.0, BORDER_HAIRLINE()),
-                );
+                paint_curved_surface(ui.painter(), right_rect, 20);
                 let dhdr = Rect::from_min_max(
-                    pos2(right_rect.min.x + 1.0, right_rect.min.y),
-                    pos2(right_rect.max.x, right_rect.min.y + header_h),
-                );
-                ui.painter().line_segment(
-                    [pos2(dhdr.min.x, dhdr.max.y - 0.5), pos2(dhdr.max.x, dhdr.max.y - 0.5)],
-                    Stroke::new(1.0, BORDER_HAIRLINE()),
+                    pos2(right_rect.min.x + 2.0, right_rect.min.y + 2.0),
+                    pos2(right_rect.max.x - 2.0, right_rect.min.y + header_h),
                 );
                 ui.allocate_new_ui(
                     egui::UiBuilder::new().max_rect(Rect::from_min_max(

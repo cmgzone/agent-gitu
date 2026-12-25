@@ -3,10 +3,11 @@ use crate::models::{
 };
 use crate::system::open_url;
 use crate::theme::{
-    bold_font, highlight_text_bg, medium_font, mono_font, regular_font, with_alpha, ACCENT_AMBER,
-    ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP,
-    BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG,
-    BORDER_SUBTLE, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    bold_font, highlight_text_bg, medium_font, mono_font, paint_curved_canvas, paint_curved_surface,
+    regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_COBALT, ACCENT_GREEN, ACCENT_RED,
+    ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP, BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT,
+    BG_RAIL, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, SHELL_GUTTER, TEXT_FAINT,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::a2ui::{
     doc_badge_for_name, format_bytes_short, parse_coding_rich_blocks, show_rich_block,
@@ -15,7 +16,7 @@ use crate::ui::a2ui::{
 use crate::ui::icons::{
     paint_arrow_left, paint_arrow_right, paint_check, paint_chevron_down, paint_close,
     paint_code_brackets, paint_copy, paint_plus, paint_refresh, paint_send_arrow,
-    paint_sidebar_toggle, paint_stop_square,
+    paint_sidebar_toggle, paint_sparkle, paint_stop_square,
 };
 use crate::ui::markdown::{render_rich_markdown, MarkdownStyle};
 use crate::ui::mascots::paint_pikpam_logo;
@@ -187,7 +188,7 @@ impl Default for CodingState {
             selected_model: None,
             drawer_open: true,
             sidebar_open: true,
-            left_width: 244.0,
+            left_width: 248.0,
             right_width: 300.0,
             drawer_tab: RightDrawerTab::Git,
             commit_message: String::new(),
@@ -1406,7 +1407,16 @@ pub fn show_coding_view(
     let mut model_btn_rect = Rect::NOTHING;
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_APP()))
+        .frame(
+            egui::Frame::NONE
+                .fill(BG_RAIL())
+                .inner_margin(egui::Margin {
+                    left: 0,
+                    right: SHELL_GUTTER as i8,
+                    top: 0,
+                    bottom: SHELL_GUTTER as i8,
+                }),
+        )
         .show(ctx, |ui| {
             let full = ui.max_rect();
 
@@ -1424,47 +1434,79 @@ pub fn show_coding_view(
             } else {
                 0.0_f32
             };
+            let left_gap = if state.sidebar_open { SHELL_GUTTER } else { 0.0 };
+            let right_gap = if state.drawer_open { SHELL_GUTTER } else { 0.0 };
             let left_rect = Rect::from_min_max(full.min, pos2(full.min.x + left_w, full.max.y));
-            let center_rect = Rect::from_min_max(pos2(left_rect.max.x, full.min.y), pos2(full.max.x - right_w, full.max.y));
-            let right_rect = Rect::from_min_max(pos2(center_rect.max.x, full.min.y), full.max);
+            let center_rect = Rect::from_min_max(
+                pos2(left_rect.max.x + left_gap, full.min.y),
+                pos2(full.max.x - right_w - right_gap, full.max.y),
+            );
+            let right_rect = Rect::from_min_max(pos2(full.max.x - right_w, full.min.y), full.max);
 
             // -----------------------------------------------------------------
-            // LEFT PANE: Projects & Runs
+            // LEFT PANE: Seamless #111113 Sidebar (Projects & Sessions)
             // -----------------------------------------------------------------
             if state.sidebar_open {
                 ui.painter().rect_filled(left_rect, CornerRadius::ZERO, BG_SIDEBAR());
-                ui.painter().line_segment(
-                    [pos2(left_rect.max.x - 0.5, left_rect.min.y), pos2(left_rect.max.x - 0.5, left_rect.max.y)],
-                    Stroke::new(1.0, BORDER_HAIRLINE()),
-                );
 
-                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(left_rect.shrink(12.0)), |ui| {
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(left_rect.shrink2(vec2(10.0, 6.0))), |ui| {
                 ui.horizontal(|ui| {
-                    let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                    paint_code_brackets(ui.painter(), ir.center(), 14.0, TEXT_SECONDARY());
-                    ui.label(egui::RichText::new("Coding Agent").font(bold_font(13.5)).color(TEXT_PRIMARY()));
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Coding Agent").font(bold_font(15.5)).color(TEXT_PRIMARY()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (pr, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::empty());
-                        let presp = ui.interact(pr, Id::new("code_new_run_btn"), Sense::click()).on_hover_text("New coding run");
-                        if presp.hovered() {
-                            ui.painter().rect_filled(pr, CornerRadius::same(6), BG_ELEVATED());
+                        let (sb_r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::empty());
+                        let sb_resp = ui
+                            .interact(sb_r, Id::new("code_sidebar_collapse_inner"), Sense::click())
+                            .on_hover_text("Collapse sidebar");
+                        if sb_resp.hovered() {
+                            ui.painter().rect_filled(sb_r, CornerRadius::same(6), BG_CARD());
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        paint_plus(ui.painter(), pr.center(), 11.0, TEXT_PRIMARY());
-                        if presp.clicked() {
-                            state.active_run_id = None;
-                            action.new_run_mode = true;
+                        paint_sidebar_toggle(ui.painter(), sb_r.center(), 14.0, if sb_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
+                        if sb_resp.clicked() {
+                            state.sidebar_open = false;
                         }
                     });
                 });
                 ui.add_space(10.0);
 
+                // Primary Action: full-width "New Conversation" card button matching design spec.
+                let (nr, nresp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+                ui.painter().rect_filled(
+                    nr,
+                    CornerRadius::same(12),
+                    if nresp.hovered() { BG_ELEVATED() } else { BG_CARD() },
+                );
+                ui.painter().rect_stroke(
+                    nr,
+                    CornerRadius::same(12),
+                    Stroke::new(1.0, if nresp.hovered() { BORDER_STRONG() } else { BORDER_SUBTLE() }),
+                    StrokeKind::Inside,
+                );
+                paint_plus(ui.painter(), pos2(nr.min.x + 18.0, nr.center().y), 12.0, TEXT_MUTED());
+                ui.painter().text(
+                    pos2(nr.min.x + 34.0, nr.center().y),
+                    Align2::LEFT_CENTER,
+                    "New Conversation",
+                    medium_font(13.0),
+                    TEXT_PRIMARY(),
+                );
+                if nresp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if nresp.on_hover_text("Start a new coding session").clicked() {
+                    state.active_run_id = None;
+                    action.new_run_mode = true;
+                }
+                ui.add_space(12.0);
+
                 // Projects section.
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("PROJECTS").font(bold_font(10.0)).color(TEXT_FAINT()));
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Projects").font(medium_font(11.5)).color(TEXT_MUTED()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .add(egui::Button::new(egui::RichText::new(if server_mode == "cloud" { "+ Laptop" } else { "+ Folder" }).font(regular_font(10.5)).color(TEXT_SECONDARY())).frame(false))
+                            .add(egui::Button::new(egui::RichText::new(if server_mode == "cloud" { "+ Laptop" } else { "+ Folder" }).font(regular_font(10.5)).color(TEXT_MUTED())).frame(false))
                             .on_hover_text(if server_mode == "cloud" { "Add a folder from this PC to your Cloud Agent (shared through Local Link)" } else { "Add a local project folder" })
                             .clicked()
                         {
@@ -1473,7 +1515,7 @@ pub fn show_coding_view(
                             }
                         }
                         if ui
-                            .add(egui::Button::new(egui::RichText::new("+ New").font(regular_font(10.5)).color(TEXT_SECONDARY())).frame(false))
+                            .add(egui::Button::new(egui::RichText::new("+ New").font(regular_font(10.5)).color(TEXT_MUTED())).frame(false))
                             .on_hover_text("Create a new project")
                             .clicked()
                         {
@@ -1485,23 +1527,24 @@ pub fn show_coding_view(
                 if state.new_project_open {
                     egui::Frame::NONE
                         .fill(BG_CARD())
-                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(egui::Margin::same(8))
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(egui::Margin::same(10))
                         .show(ui, |ui| {
                             ui.add(
                                 TextEdit::singleline(&mut state.new_project_name)
                                     .hint_text("Project name")
                                     .desired_width(f32::INFINITY),
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 let can_create = !state.new_project_name.trim().is_empty();
                                 if ui
                                     .add_enabled(
                                         can_create,
                                         egui::Button::new(egui::RichText::new("Create").color(ACCENT_WHITE_BTN_TEXT()))
-                                            .fill(ACCENT_WHITE_BTN()),
+                                            .fill(ACCENT_WHITE_BTN())
+                                            .corner_radius(CornerRadius::same(8)),
                                     )
                                     .clicked()
                                 {
@@ -1545,23 +1588,23 @@ pub fn show_coding_view(
                             } else if server_mode == "cloud" {
                                 label.push_str(" · Cloud");
                             }
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
                             if sel {
-                                ui.painter().rect_filled(r, CornerRadius::same(7), BG_ELEVATED());
+                                ui.painter().rect_filled(r, CornerRadius::same(12), BG_ELEVATED());
                             } else if resp.hovered() {
-                                ui.painter().rect_filled(r, CornerRadius::same(7), crate::theme::hover_tint());
+                                ui.painter().rect_filled(r, CornerRadius::same(12), BG_CARD());
                             }
                             if resp.hovered() {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
                             let dot_col = if sel {
-                                TEXT_PRIMARY()
+                                ACCENT_COBALT()
                             } else if p.local_pc {
-                                if p.online.unwrap_or(true) { ACCENT_BLUE() } else { ACCENT_RED() }
+                                if p.online.unwrap_or(true) { ACCENT_COBALT() } else { ACCENT_RED() }
                             } else {
                                 TEXT_FAINT()
                             };
-                            ui.painter().circle_filled(pos2(r.min.x + 10.0, r.center().y), 2.8, dot_col);
+                            ui.painter().circle_filled(pos2(r.min.x + 12.0, r.center().y), 3.0, dot_col);
                             let max_chars = ((r.width() - 48.0) / 6.5).max(12.0) as usize;
                             let clip: String = if label.chars().count() > max_chars {
                                 format!("{}…", label.chars().take(max_chars.saturating_sub(1)).collect::<String>())
@@ -1569,11 +1612,11 @@ pub fn show_coding_view(
                                 label.to_string()
                             };
                             ui.painter().text(
-                                pos2(r.min.x + 20.0, r.center().y),
+                                pos2(r.min.x + 24.0, r.center().y),
                                 Align2::LEFT_CENTER,
                                 clip,
-                                if sel { medium_font(11.5) } else { regular_font(11.5) },
-                                if sel { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
+                                if sel { medium_font(12.5) } else { regular_font(12.5) },
+                                if sel { TEXT_PRIMARY() } else { TEXT_MUTED() },
                             );
                             if resp.on_hover_text(&p.path).clicked() {
                                 if state.selected_project_path.as_deref() != Some(p.path.as_str()) {
@@ -1583,6 +1626,7 @@ pub fn show_coding_view(
                                 state.selected_project_path = Some(p.path.clone());
                                 action.select_project = Some(p.path.clone());
                             }
+                            ui.add_space(2.0);
                         }
                     });
                 }
@@ -1596,10 +1640,11 @@ pub fn show_coding_view(
 
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("SESSIONS").font(bold_font(10.0)).color(TEXT_FAINT()));
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Sessions").font(medium_font(11.5)).color(TEXT_MUTED()));
                     if let Some(project) = selected_project {
-                        let label: String = project.name.chars().take(18).collect();
-                        ui.label(egui::RichText::new(format!("· {label}")).font(regular_font(10.0)).color(TEXT_MUTED()));
+                        let label: String = project.name.chars().take(16).collect();
+                        ui.label(egui::RichText::new(format!("· {label}")).font(regular_font(10.5)).color(TEXT_FAINT()));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add(egui::Button::new(egui::RichText::new("Refresh").font(regular_font(10.5)).color(TEXT_MUTED())).frame(false)).clicked() {
@@ -1615,41 +1660,40 @@ pub fn show_coding_view(
                     } else {
                         for run in &project_runs {
                             let sel = state.active_run_id.as_deref() == Some(run.run_id.as_str());
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
                             if sel {
-                                ui.painter().rect_filled(r, CornerRadius::same(8), BG_ELEVATED());
-                                ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, BORDER_STRONG()), StrokeKind::Inside);
+                                ui.painter().rect_filled(r, CornerRadius::same(12), BG_ELEVATED());
                             } else if resp.hovered() {
-                                ui.painter().rect_filled(r, CornerRadius::same(8), crate::theme::hover_tint());
+                                ui.painter().rect_filled(r, CornerRadius::same(12), BG_CARD());
                             }
                             if resp.hovered() {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
 
                             let (badge_col, badge_txt) = run_status_badge(run);
-                            ui.painter().circle_filled(pos2(r.min.x + 11.0, r.min.y + 15.0), 3.2, badge_col);
-                            let max_chars = ((r.width() - 74.0) / 6.5).max(10.0) as usize;
+                            ui.painter().circle_filled(pos2(r.min.x + 12.0, r.min.y + 15.0), 3.0, badge_col);
+                            let max_chars = ((r.width() - 68.0) / 6.5).max(10.0) as usize;
                             let title: String = if run.goal.chars().count() > max_chars {
                                 format!("{}…", run.goal.chars().take(max_chars.saturating_sub(1)).collect::<String>())
                             } else {
                                 run.goal.clone()
                             };
                             ui.painter().text(
-                                pos2(r.min.x + 21.0, r.min.y + 15.0),
+                                pos2(r.min.x + 22.0, r.min.y + 15.0),
                                 Align2::LEFT_CENTER,
                                 title,
-                                if sel { medium_font(11.5) } else { regular_font(11.5) },
-                                TEXT_PRIMARY(),
+                                if sel { medium_font(12.5) } else { regular_font(12.5) },
+                                if sel || resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() },
                             );
                             ui.painter().text(
-                                pos2(r.min.x + 21.0, r.min.y + 32.0),
+                                pos2(r.min.x + 22.0, r.min.y + 31.0),
                                 Align2::LEFT_CENTER,
                                 badge_txt,
-                                regular_font(10.0),
-                                TEXT_MUTED(),
+                                regular_font(10.5),
+                                TEXT_FAINT(),
                             );
 
-                            // Delete session: always visible so every session can be removed.
+                            // Delete session: always accessible cleanly on the right.
                             let xr = Rect::from_center_size(pos2(r.max.x - 16.0, r.center().y), vec2(20.0, 20.0));
                             let xresp = ui
                                 .interact(xr, Id::new(("del_run", &run.run_id)), Sense::click())
@@ -1662,7 +1706,7 @@ pub fn show_coding_view(
                                 ui.painter(),
                                 xr.center(),
                                 8.5,
-                                if xresp.hovered() { ACCENT_RED() } else { TEXT_MUTED() },
+                                if xresp.hovered() { ACCENT_RED() } else { TEXT_FAINT() },
                             );
                             if xresp.clicked() {
                                 action.delete_run = Some(run.run_id.clone());
@@ -1679,62 +1723,57 @@ pub fn show_coding_view(
             }
 
             // -----------------------------------------------------------------
-            // CENTER PANE: Compact Header + Smart-Scroll Timeline + Composer
+            // CENTER PANE: Curved #0C0C0D Workspace Frame (24px radius, 1px #27272A border)
             // -----------------------------------------------------------------
-            let header_h = 44.0_f32;
-            // Grow the composer with the text: real wrapped rows at the body font,
-            // between 1 and 10 visible rows (longer text scrolls inside the composer).
-            let code_text_width = (center_rect.width() - 36.0 - 28.0).max(160.0);
+            paint_curved_canvas(ui.painter(), center_rect);
+            let header_h = 48.0_f32;
+            let composer_col_w = (center_rect.width() - 48.0).clamp(260.0, 768.0);
+            let code_text_width = (composer_col_w - 28.0).max(160.0);
             let est_lines = crate::ui::wrapped_text_rows(ctx, &state.composer_text, code_text_width).clamp(1, 10);
-            let pill_h = 56.0 + est_lines as f32 * 18.0;
-            let composer_h = pill_h + 24.0;
-            model_btn_anchor = pos2(center_rect.min.x + 150.0, center_rect.max.y - composer_h);
+            let pill_h = 62.0 + est_lines as f32 * 19.0;
+            let composer_h = pill_h + 28.0;
+            model_btn_anchor = pos2(center_rect.center().x - composer_col_w * 0.5 + 42.0, center_rect.max.y - composer_h);
             let header_rect = Rect::from_min_max(center_rect.min, pos2(center_rect.max.x, center_rect.min.y + header_h));
             let composer_rect = Rect::from_min_max(pos2(center_rect.min.x, center_rect.max.y - composer_h), center_rect.max);
             let laptop_project = projects.iter().find(|p| p.path == proj_path && p.local_pc);
             let laptop_notice_h = if laptop_project.is_some() { 34.0 } else { 0.0 };
             let laptop_notice_rect = Rect::from_min_max(
-                pos2(center_rect.min.x, header_rect.max.y),
-                pos2(center_rect.max.x, header_rect.max.y + laptop_notice_h),
+                pos2(center_rect.min.x + 12.0, header_rect.max.y),
+                pos2(center_rect.max.x - 12.0, header_rect.max.y + laptop_notice_h),
             );
             let show_folder_tags = active_run.is_some() && laptop_project.is_none();
-            let folder_tag_h = if show_folder_tags { 38.0 } else { 0.0 };
+            let folder_tag_h = if show_folder_tags { 36.0 } else { 0.0 };
             let folder_tag_rect = Rect::from_min_max(
-                pos2(center_rect.min.x, composer_rect.min.y - folder_tag_h),
-                pos2(center_rect.max.x, composer_rect.min.y),
+                pos2(center_rect.min.x + 12.0, composer_rect.min.y - folder_tag_h),
+                pos2(center_rect.max.x - 12.0, composer_rect.min.y),
             );
             let chat_notice_h = if active_run.is_some() && events.is_empty() { 36.0 } else { 0.0 };
             let chat_notice_rect = Rect::from_min_max(
-                pos2(center_rect.min.x, laptop_notice_rect.max.y),
-                pos2(center_rect.max.x, laptop_notice_rect.max.y + chat_notice_h),
+                pos2(center_rect.min.x + 12.0, laptop_notice_rect.max.y),
+                pos2(center_rect.max.x - 12.0, laptop_notice_rect.max.y + chat_notice_h),
             );
-            let timeline_rect = Rect::from_min_max(pos2(center_rect.min.x, chat_notice_rect.max.y), pos2(center_rect.max.x, folder_tag_rect.min.y));
+            let timeline_rect = Rect::from_min_max(
+                pos2(center_rect.min.x + 2.0, chat_notice_rect.max.y),
+                pos2(center_rect.max.x - 2.0, folder_tag_rect.min.y),
+            );
 
-            // Compact Header bar (zero overlap at 1280px with drawer open).
-            ui.painter().line_segment(
-                [pos2(header_rect.min.x, header_rect.max.y - 0.5), pos2(header_rect.max.x, header_rect.max.y - 0.5)],
-                Stroke::new(1.0, BORDER_HAIRLINE()),
-            );
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(header_rect), |ui| {
+            // Minimalist Top Breadcrumb Header (matching design spec: `project / session title` + emerald status pill).
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(header_rect.shrink2(vec2(16.0, 0.0))), |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.add_space(8.0);
-                    let (sb_r, _) = ui.allocate_exact_size(vec2(24.0, 22.0), Sense::empty());
-                    let sb_resp = ui
-                        .interact(sb_r, Id::new("code_sidebar_toggle_btn"), Sense::click())
-                        .on_hover_text("Toggle sidebar");
-                    if sb_resp.hovered() {
-                        ui.painter().rect_filled(sb_r, CornerRadius::same(6), BG_ELEVATED());
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    paint_sidebar_toggle(
-                        ui.painter(),
-                        sb_r.center(),
-                        13.0,
-                        if state.sidebar_open { TEXT_PRIMARY() } else { TEXT_MUTED() },
-                    );
-                    if sb_resp.clicked() {
-                        state.sidebar_open = !state.sidebar_open;
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if !state.sidebar_open {
+                        let (sb_r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::empty());
+                        let sb_resp = ui
+                            .interact(sb_r, Id::new("code_sidebar_toggle_btn"), Sense::click())
+                            .on_hover_text("Open sidebar");
+                        if sb_resp.hovered() {
+                            ui.painter().rect_filled(sb_r, CornerRadius::same(6), BG_CARD());
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        paint_sidebar_toggle(ui.painter(), sb_r.center(), 14.0, if sb_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
+                        if sb_resp.clicked() {
+                            state.sidebar_open = true;
+                        }
                     }
                     let proj_label = projects
                         .iter()
@@ -1747,39 +1786,39 @@ pub fn show_coding_view(
                         .or_else(|| git_status.map(|g| g.branch.as_str()))
                         .filter(|s| !s.is_empty())
                         .unwrap_or("main");
-                    let full_ctx = format!("{proj_label} · {branch}");
-                    let max_ctx_chars = ((header_rect.width() - 410.0) / 6.8).clamp(14.0, 48.0) as usize;
-                    let clip_ctx: String = if full_ctx.chars().count() > max_ctx_chars {
-                        format!("{}…", full_ctx.chars().take(max_ctx_chars.saturating_sub(1)).collect::<String>())
+                    let session_title = active_run
+                        .map(|r| r.goal.trim())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(branch);
+                    let max_title_chars = ((header_rect.width() - 420.0) / 7.2).clamp(14.0, 44.0) as usize;
+                    let clip_title: String = if session_title.chars().count() > max_title_chars {
+                        format!("{}…", session_title.chars().take(max_title_chars.saturating_sub(1)).collect::<String>())
                     } else {
-                        full_ctx.clone()
+                        session_title.to_string()
                     };
-                    egui::Frame::NONE
-                        .fill(BG_CARD())
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-                        .corner_radius(CornerRadius::same(7))
-                        .inner_margin(egui::Margin::symmetric(7, 2))
-                        .show(ui, |ui| {
-                            ui.label(egui::RichText::new(clip_ctx).font(mono_font(10.5)).color(TEXT_SECONDARY()))
-                                .on_hover_text(full_ctx);
-                        });
+                    ui.label(egui::RichText::new(proj_label).font(regular_font(13.0)).color(TEXT_MUTED()))
+                        .on_hover_text(format!("{proj_label} · {branch}"));
+                    ui.label(egui::RichText::new("/").font(regular_font(13.0)).color(TEXT_FAINT()));
+                    ui.label(egui::RichText::new(clip_title).font(medium_font(13.0)).color(TEXT_PRIMARY()))
+                        .on_hover_text(session_title);
 
                     if let Some(run) = active_run {
+                        ui.add_space(4.0);
                         let (col, txt) = run_status_badge(run);
                         crate::theme::paint_status_pill(ui, txt, col);
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.add_space(8.0);
                         let br_sel = state.drawer_open && state.drawer_tab == RightDrawerTab::Browser;
                         let br_lbl = if state.browser.texture.is_some() { "● Browser" } else { "Browser" };
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new(br_lbl).font(regular_font(10.5)).color(if br_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
+                                egui::Button::new(egui::RichText::new(br_lbl).font(regular_font(11.5)).color(if br_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
                                     .fill(if br_sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
+                                    .stroke(Stroke::NONE)
                                     .corner_radius(CornerRadius::same(6))
-                                    .min_size(vec2(54.0, 22.0)),
+                                    .min_size(vec2(58.0, 28.0)),
                             )
                             .on_hover_text("Toggle live browser")
                             .clicked()
@@ -1799,10 +1838,11 @@ pub fn show_coding_view(
                         let cp_sel = state.drawer_open && state.drawer_tab == RightDrawerTab::Checkpoints;
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new("Saves").font(regular_font(10.5)).color(if cp_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
+                                egui::Button::new(egui::RichText::new("Saves").font(regular_font(11.5)).color(if cp_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
                                     .fill(if cp_sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
+                                    .stroke(Stroke::NONE)
                                     .corner_radius(CornerRadius::same(6))
-                                    .min_size(vec2(44.0, 22.0)),
+                                    .min_size(vec2(48.0, 28.0)),
                             )
                             .on_hover_text("Checkpoints")
                             .clicked()
@@ -1821,10 +1861,11 @@ pub fn show_coding_view(
                         let git_sel = state.drawer_open && state.drawer_tab == RightDrawerTab::Git;
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new("Git").font(regular_font(10.5)).color(if git_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
+                                egui::Button::new(egui::RichText::new("Git").font(regular_font(11.5)).color(if git_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
                                     .fill(if git_sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
+                                    .stroke(Stroke::NONE)
                                     .corner_radius(CornerRadius::same(6))
-                                    .min_size(vec2(34.0, 22.0)),
+                                    .min_size(vec2(38.0, 28.0)),
                             )
                             .clicked()
                         {
@@ -1963,9 +2004,9 @@ pub fn show_coding_view(
                 });
             }
 
-            // Smart auto-scroll timeline.
-            let content_w = (timeline_rect.width() - 44.0).clamp(260.0, 1320.0);
-            let left_pad = ((timeline_rect.width() - content_w) * 0.5).max(22.0);
+            // Smart auto-scroll timeline (spacious centered column matching `max-w-3xl`).
+            let content_w = (timeline_rect.width() - 48.0).clamp(260.0, 768.0);
+            let left_pad = ((timeline_rect.width() - content_w) * 0.5).max(24.0);
             let mut scroll_max_y = 0.0_f32;
             let mut scroll_off_y = 0.0_f32;
             let user_scrolled_up = ui.rect_contains_pointer(timeline_rect)
@@ -1991,12 +2032,12 @@ pub fn show_coding_view(
 
                     if let Some(run) = active_run {
                         let md_style = MarkdownStyle {
-                            body_size: 13.5,
+                            body_size: 14.5,
                             text_color: TEXT_PRIMARY(),
                             muted_color: TEXT_MUTED(),
                             accent_color: TEXT_SECONDARY(),
-                            code_bg: BG_ELEVATED(),
-                            code_fg: TEXT_PRIMARY(),
+                            code_bg: BG_CARD(),
+                            code_fg: ACCENT_COBALT(),
                             quote_bg: BG_CARD(),
                             link_color: ACCENT_BLUE(),
                             highlight_bg: highlight_text_bg(),
@@ -2643,35 +2684,21 @@ pub fn show_coding_view(
                 }
             }
 
-            // Bottom-pinned 2-row composer (Mode + Model/Effort inside composer; Stop replaces Send while running).
+            // Centered Floating Composer Dock (aligned to max-w-3xl = 768px with #19191C card & #27272A border).
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(composer_rect), |ui| {
+                let comp_left = composer_rect.center().x - composer_col_w * 0.5;
                 let pill_rect = Rect::from_min_max(
-                    pos2(composer_rect.min.x + 18.0, composer_rect.max.y - 12.0 - pill_h),
-                    pos2(composer_rect.max.x - 18.0, composer_rect.max.y - 12.0),
+                    pos2(comp_left, composer_rect.max.y - 18.0 - pill_h),
+                    pos2(comp_left + composer_col_w, composer_rect.max.y - 18.0),
                 );
                 let focused = ui.memory(|m| m.has_focus(Id::new("code_composer_input")));
                 ui.painter().rect_filled(pill_rect, CornerRadius::same(16), BG_CARD());
                 ui.painter().rect_stroke(pill_rect, CornerRadius::same(16), Stroke::new(1.0, if focused { BORDER_STRONG() } else { BORDER_SUBTLE() }), StrokeKind::Inside);
 
-                let toolbar_y = pill_rect.max.y - 19.0;
+                let toolbar_y = pill_rect.max.y - 21.0;
 
-                // Left toolbar inside composer: Agent | Plan | Ask + Model & Effort pill
-                let mut tx = pill_rect.min.x + 10.0;
-                for (m_id, m_label) in [("agent", "Agent"), ("plan", "Plan"), ("ask", "Ask")] {
-                    let sel = state.mode == m_id;
-                    let mr = Rect::from_min_size(pos2(tx, toolbar_y - 11.0), vec2(42.0, 22.0));
-                    let mresp = ui.interact(mr, Id::new(("code_mode_btn", m_id)), Sense::click());
-                    if mresp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    ui.painter().rect_filled(mr, CornerRadius::same(6), if sel { ACCENT_WHITE_BTN() } else if mresp.hovered() { BG_ELEVATED() } else { BG_INPUT() });
-                    ui.painter().text(mr.center(), Align2::CENTER_CENTER, m_label, if sel { medium_font(10.5) } else { regular_font(10.5) }, if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() });
-                    if mresp.clicked() {
-                        state.mode = m_id.to_string();
-                    }
-                    tx += 45.0;
-                }
-                tx += 4.0;
+                // Left toolbar inside composer: Model & Effort pill with cobalt sparkle icon + Mode pills.
+                let mut tx = pill_rect.min.x + 12.0;
                 let cur_model = state
                     .selected_model
                     .as_deref()
@@ -2680,22 +2707,24 @@ pub fn show_coding_view(
                     .map(String::from)
                     .or_else(|| models.and_then(ModelsCatalogResponse::effective_model))
                     .unwrap_or_else(|| "Model".into());
-                let selector_txt = format!("{cur_model} · {}", state.effort);
-                let sel_max_w = (pill_rect.max.x - tx - 56.0).clamp(96.0, 230.0);
-                let sel_w = (selector_txt.len() as f32 * 5.7 + 28.0).clamp(96.0, sel_max_w);
-                let mr = Rect::from_min_size(pos2(tx, toolbar_y - 11.0), vec2(sel_w, 22.0));
+                let selector_txt = format!("{cur_model}  {}", state.effort);
+                let sel_max_w = (pill_rect.width() - 220.0).clamp(112.0, 250.0);
+                let sel_w = (selector_txt.len() as f32 * 5.9 + 42.0).clamp(112.0, sel_max_w);
+                let mr = Rect::from_min_size(pos2(tx, toolbar_y - 12.0), vec2(sel_w, 24.0));
                 model_btn_rect = mr;
                 model_btn_anchor = pos2(mr.min.x, pill_rect.min.y - 8.0);
                 let mresp = ui.interact(mr, Id::new("code_composer_model_btn"), Sense::click());
-                ui.painter().rect_filled(mr, CornerRadius::same(6), if state.model_picker_open || mresp.hovered() { BG_ELEVATED() } else { BG_INPUT() });
-                ui.painter().rect_stroke(mr, CornerRadius::same(6), Stroke::new(1.0, if state.model_picker_open || mresp.hovered() { BORDER_STRONG() } else { BORDER_HAIRLINE() }), StrokeKind::Inside);
-                let max_mc = ((mr.width() - 22.0) / 5.7).max(8.0) as usize;
+                if state.model_picker_open || mresp.hovered() {
+                    ui.painter().rect_filled(mr, CornerRadius::same(8), BG_ELEVATED());
+                }
+                paint_sparkle(ui.painter(), pos2(mr.min.x + 11.0, mr.center().y), 11.0, ACCENT_COBALT());
+                let max_mc = ((mr.width() - 36.0) / 5.9).max(8.0) as usize;
                 let clip_m: String = if selector_txt.chars().count() > max_mc {
                     format!("{}…", selector_txt.chars().take(max_mc.saturating_sub(1)).collect::<String>())
                 } else {
                     selector_txt
                 };
-                ui.painter().text(pos2(mr.min.x + 8.0, mr.center().y), Align2::LEFT_CENTER, clip_m, regular_font(10.5), if state.model_picker_open { TEXT_PRIMARY() } else { TEXT_SECONDARY() });
+                ui.painter().text(pos2(mr.min.x + 22.0, mr.center().y), Align2::LEFT_CENTER, clip_m, medium_font(11.5), TEXT_PRIMARY());
                 paint_chevron_down(ui.painter(), pos2(mr.max.x - 10.0, mr.center().y), 8.0, TEXT_MUTED());
                 if mresp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -2703,15 +2732,36 @@ pub fn show_coding_view(
                 if mresp.on_hover_text("Select model & reasoning effort").clicked() {
                     state.model_picker_open = !state.model_picker_open;
                 }
+                tx = mr.max.x + 10.0;
 
-                let btn_r = Rect::from_center_size(pos2(pill_rect.max.x - 20.0, toolbar_y), vec2(28.0, 28.0));
+                for (m_id, m_label) in [("agent", "Agent"), ("plan", "Plan"), ("ask", "Ask")] {
+                    let sel = state.mode == m_id;
+                    let mr = Rect::from_min_size(pos2(tx, toolbar_y - 11.5), vec2(44.0, 23.0));
+                    let mresp = ui.interact(mr, Id::new(("code_mode_btn", m_id)), Sense::click());
+                    if mresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if sel {
+                        ui.painter().rect_filled(mr, CornerRadius::same(7), BG_ELEVATED());
+                        ui.painter().rect_stroke(mr, CornerRadius::same(7), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+                    } else if mresp.hovered() {
+                        ui.painter().rect_filled(mr, CornerRadius::same(7), BG_HOVER());
+                    }
+                    ui.painter().text(mr.center(), Align2::CENTER_CENTER, m_label, if sel { medium_font(11.0) } else { regular_font(11.0) }, if sel { TEXT_PRIMARY() } else { TEXT_MUTED() });
+                    if mresp.clicked() {
+                        state.mode = m_id.to_string();
+                    }
+                    tx += 47.0;
+                }
+
+                let btn_r = Rect::from_center_size(pos2(pill_rect.max.x - 22.0, toolbar_y), vec2(32.0, 32.0));
                 let bresp = ui.interact(btn_r, Id::new("code_send_stop_btn"), Sense::click());
                 if bresp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if is_running {
-                    ui.painter().circle_filled(btn_r.center(), 14.0, BG_ELEVATED());
-                    ui.painter().circle_stroke(btn_r.center(), 14.0, Stroke::new(1.0, BORDER_STRONG()));
+                    ui.painter().circle_filled(btn_r.center(), 15.0, BG_ELEVATED());
+                    ui.painter().circle_stroke(btn_r.center(), 15.0, Stroke::new(1.0, BORDER_STRONG()));
                     paint_stop_square(ui.painter(), btn_r.center(), 11.0, TEXT_PRIMARY());
                     if bresp.on_hover_text("Stop run").clicked() {
                         if let Some(rid) = state.active_run_id.clone() {
@@ -2719,8 +2769,8 @@ pub fn show_coding_view(
                         }
                     }
                 } else {
-                    ui.painter().circle_filled(btn_r.center(), 14.0, ACCENT_WHITE_BTN());
-                    paint_send_arrow(ui.painter(), btn_r.center(), 12.5, ACCENT_WHITE_BTN_TEXT());
+                    ui.painter().circle_filled(btn_r.center(), 15.0, ACCENT_WHITE_BTN());
+                    paint_send_arrow(ui.painter(), btn_r.center(), 13.0, ACCENT_WHITE_BTN_TEXT());
                     if bresp.on_hover_text("Send").clicked() {
                         let txt = state.composer_text.trim_end_matches('\n').trim().to_string();
                         if !txt.is_empty() {
@@ -2750,15 +2800,15 @@ pub fn show_coding_view(
                 }
 
                 let edit_rect = Rect::from_min_max(
-                    pos2(pill_rect.min.x + 14.0, pill_rect.min.y + 8.0),
-                    pos2(pill_rect.max.x - 14.0, toolbar_y - 16.0),
+                    pos2(pill_rect.min.x + 14.0, pill_rect.min.y + 10.0),
+                    pos2(pill_rect.max.x - 14.0, toolbar_y - 18.0),
                 );
                 let hint = if is_running {
-                    "Press Enter to steer or queue a follow-up..."
+                    "Press Enter to steer or queue a follow-up…"
                 } else if state.active_run_id.is_some() {
-                    "Send follow-up instruction..."
+                    "Ask anything, @ to mention, / for actions"
                 } else {
-                    "Describe a coding task to start a new run..."
+                    "Ask anything, @ to mention, / for actions"
                 };
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
                     egui::ScrollArea::vertical()
@@ -2806,15 +2856,11 @@ pub fn show_coding_view(
             });
 
             // -----------------------------------------------------------------
-            // RIGHT DRAWER: Git & Checkpoints
+            // RIGHT DRAWER: Git & Checkpoints (curved secondary container)
             // -----------------------------------------------------------------
             if state.drawer_open {
-                ui.painter().rect_filled(right_rect, CornerRadius::ZERO, BG_SIDEBAR());
-                ui.painter().line_segment(
-                    [pos2(right_rect.min.x + 0.5, right_rect.min.y), pos2(right_rect.min.x + 0.5, right_rect.max.y)],
-                    Stroke::new(1.0, BORDER_HAIRLINE()),
-                );
-                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(right_rect.shrink(12.0)), |ui| {
+                paint_curved_surface(ui.painter(), right_rect, 20);
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(right_rect.shrink(14.0)), |ui| {
                     ui.horizontal(|ui| {
                         for (tab, label) in [
                             (RightDrawerTab::Git, "Git"),

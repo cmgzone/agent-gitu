@@ -1,15 +1,45 @@
 use crate::models::Teammate;
 use crate::theme::{
-    bold_font, regular_font, with_alpha, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN,
-    ACCENT_WHITE_BTN_HOVER, ACCENT_WHITE_BTN_TEXT, BG_CHROME,
-    CHROME_HEIGHT, RESIZE_BORDER, TEXT_MUTED, TEXT_PRIMARY,
+    bold_font, medium_font, paint_status_pill, regular_font, with_alpha, ACCENT_AMBER,
+    ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_HOVER, ACCENT_WHITE_BTN_TEXT,
+    BG_CARD, BG_CHROME, BG_ELEVATED, BG_HOVER, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE,
+    CHROME_HEIGHT, RAIL_WIDTH, RESIZE_BORDER, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::ui::icons::paint_close;
+use crate::ui::coding::RightDrawerTab;
+use crate::ui::icons::{
+    paint_close, paint_inspector_toggle, paint_monitor, paint_plus, paint_sidebar_toggle,
+};
 use crate::ui::mascots::paint_pikpam_logo;
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Rect, ResizeDirection, Sense,
     Stroke, StrokeKind, ViewportCommand,
 };
+
+#[derive(Debug, Clone, Default)]
+pub enum TopBarMode {
+    #[default]
+    Minimal,
+    Chat {
+        sidebar_open: bool,
+        agent_name: String,
+        conv_title: String,
+        busy: bool,
+        inspector_open: bool,
+        computer_open: bool,
+        comp_running: bool,
+        comp_handoff: bool,
+    },
+    Coding {
+        sidebar_open: bool,
+        project_name: String,
+        session_title: String,
+        branch: String,
+        status_badge: Option<(String, Color32)>,
+        drawer_open: bool,
+        drawer_tab: RightDrawerTab,
+        browser_live: bool,
+    },
+}
 
 #[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
@@ -40,6 +70,11 @@ pub struct ChromeAction {
     pub clicked_island_conv: Option<String>,
     pub dismissed_toast: bool,
     pub clicked_toast_action: bool,
+    pub toggle_sidebar: bool,
+    pub new_session: bool,
+    pub toggle_computer: bool,
+    pub toggle_inspector: bool,
+    pub toggle_coding_drawer: Option<RightDrawerTab>,
 }
 
 /// Invisible 6px border resize handles for all 8 edges/corners on frameless Windows window.
@@ -77,15 +112,16 @@ pub fn handle_frameless_resize(ctx: &egui::Context) {
         });
 }
 
-/// Top 36px frameless title bar with branding and native window controls.
+/// Single compact 34px unified top bar: workspace controls + draggable title bar + window buttons.
 pub fn show_title_bar(
     ctx: &egui::Context,
     _island: &IslandState,
+    mode: &TopBarMode,
     connected: bool,
     connecting: bool,
     _time: f64,
 ) -> ChromeAction {
-    let action = ChromeAction::default();
+    let mut action = ChromeAction::default();
     let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
     egui::TopBottomPanel::top("pikpam_title_bar")
@@ -95,7 +131,7 @@ pub fn show_title_bar(
         .show(ctx, |ui| {
             let full = ui.max_rect();
 
-            // Drag region covering the bar (controls sit above it).
+            // Drag region covering the bar (interactive controls sit above it).
             let drag_resp = ui.interact(full, Id::new("title_bar_drag"), Sense::click_and_drag());
             if drag_resp.drag_started() {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
@@ -104,9 +140,6 @@ pub fn show_title_bar(
                 ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
             }
 
-            // Left: mini Pikpam logo + title (connection state shown cleanly in tooltip).
-            let logo_rect = Rect::from_center_size(pos2(full.min.x + 28.0, full.center().y), vec2(17.0, 17.0));
-            paint_pikpam_logo(ui.painter(), logo_rect);
             let conn_tip = if connected {
                 "Connected"
             } else if connecting {
@@ -114,25 +147,277 @@ pub fn show_title_bar(
             } else {
                 "Offline"
             };
-            ui.interact(
-                Rect::from_min_size(pos2(full.min.x + 8.0, full.min.y), vec2(104.0, full.height())),
-                Id::new("chrome_brand_tip"),
-                Sense::hover(),
-            )
-            .on_hover_text(format!("Pikpam · {conn_tip}"));
-            ui.painter().text(
-                pos2(full.min.x + 44.0, full.center().y),
-                Align2::LEFT_CENTER,
-                "Pikpam",
-                regular_font(12.0),
-                TEXT_MUTED(),
-            );
 
             // Right: clean native-style Minimize / Maximize / Close controls.
-            let btn_w = 40.0;
+            let btn_w = 38.0;
             let close_rect = Rect::from_min_max(pos2(full.max.x - btn_w, full.min.y), pos2(full.max.x, full.max.y));
             let max_rect = Rect::from_min_max(pos2(close_rect.min.x - btn_w, full.min.y), pos2(close_rect.min.x, full.max.y));
             let min_rect = Rect::from_min_max(pos2(max_rect.min.x - btn_w, full.min.y), pos2(max_rect.min.x, full.max.y));
+
+            match mode {
+                TopBarMode::Minimal => {
+                    let logo_rect = Rect::from_center_size(pos2(full.min.x + 24.0, full.center().y), vec2(18.0, 18.0));
+                    paint_pikpam_logo(ui.ctx(), ui.painter(), logo_rect);
+                    ui.interact(
+                        Rect::from_min_size(pos2(full.min.x + 8.0, full.min.y), vec2(96.0, full.height())),
+                        Id::new("chrome_brand_tip"),
+                        Sense::hover(),
+                    )
+                    .on_hover_text(format!("Pikpam · {conn_tip}"));
+                    ui.painter().text(
+                        pos2(full.min.x + 41.0, full.center().y),
+                        Align2::LEFT_CENTER,
+                        "Pikpam",
+                        regular_font(12.0),
+                        TEXT_MUTED(),
+                    );
+                }
+                TopBarMode::Chat {
+                    sidebar_open,
+                    agent_name,
+                    conv_title,
+                    busy,
+                    inspector_open,
+                    computer_open,
+                    comp_running,
+                    comp_handoff,
+                } => {
+                    // Subtle connection dot centered over the 56px left rail.
+                    let dot_col = if connected {
+                        ACCENT_GREEN()
+                    } else if connecting {
+                        ACCENT_AMBER()
+                    } else {
+                        TEXT_FAINT()
+                    };
+                    let dot_r = Rect::from_center_size(pos2(full.min.x + RAIL_WIDTH * 0.5, full.center().y), vec2(16.0, 16.0));
+                    ui.painter().circle_filled(dot_r.center(), 3.2, dot_col);
+                    ui.interact(dot_r, Id::new("chrome_conn_dot"), Sense::hover())
+                        .on_hover_text(format!("Pikpam · {conn_tip}"));
+
+                    // Left workspace breadcrumb + sidebar toggle.
+                    let content_rect = Rect::from_min_max(
+                        pos2(full.min.x + RAIL_WIDTH + 6.0, full.min.y),
+                        pos2(min_rect.min.x - 8.0, full.max.y),
+                    );
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(content_rect), |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if !sidebar_open {
+                                let (sr, sresp) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::click());
+                                if sresp.hovered() {
+                                    ui.painter().rect_filled(sr, CornerRadius::same(6), BG_CARD());
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                paint_sidebar_toggle(ui.painter(), sr.center(), 13.5, if sresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
+                                if sresp.on_hover_text("Open sidebar").clicked() {
+                                    action.toggle_sidebar = true;
+                                }
+                            }
+
+                            ui.label(egui::RichText::new(agent_name.as_str()).font(regular_font(12.5)).color(TEXT_MUTED()));
+                            ui.label(egui::RichText::new("/").font(regular_font(12.5)).color(TEXT_FAINT()));
+                            let max_tc = ((content_rect.width() - 320.0) / 7.2).clamp(12.0, 44.0) as usize;
+                            let clip_t: String = if conv_title.chars().count() > max_tc {
+                                format!("{}…", conv_title.chars().take(max_tc.saturating_sub(1)).collect::<String>())
+                            } else {
+                                conv_title.clone()
+                            };
+                            ui.label(egui::RichText::new(clip_t).font(medium_font(12.5)).color(TEXT_PRIMARY()));
+                            if *busy {
+                                ui.add_space(4.0);
+                                paint_status_pill(ui, "Working", ACCENT_GREEN());
+                            }
+
+                            // Right side controls on the same compact top bar (before window buttons).
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                // Subtle divider before window controls.
+                                let (div_r, _) = ui.allocate_exact_size(vec2(2.0, 14.0), Sense::hover());
+                                ui.painter().line_segment(
+                                    [pos2(div_r.center().x, div_r.min.y), pos2(div_r.center().x, div_r.max.y)],
+                                    Stroke::new(1.0, BORDER_HAIRLINE()),
+                                );
+
+                                let (ir, iresp) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::click());
+                                if iresp.hovered() || *inspector_open {
+                                    ui.painter().rect_filled(ir, CornerRadius::same(6), if *inspector_open { BG_ELEVATED() } else { BG_CARD() });
+                                }
+                                if iresp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                paint_inspector_toggle(ui.painter(), ir.center(), 13.5, if *inspector_open || iresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
+                                if iresp.on_hover_text("Toggle agent inspector").clicked() {
+                                    action.toggle_inspector = true;
+                                }
+
+                                // Computer / Live Screen toggle button
+                                let (cr, cresp) = ui.allocate_exact_size(vec2(98.0, 24.0), Sense::click());
+                                let comp_bg = if *computer_open {
+                                    BG_ELEVATED()
+                                } else if cresp.hovered() {
+                                    BG_HOVER()
+                                } else {
+                                    BG_CARD()
+                                };
+                                let comp_border = if *computer_open {
+                                    BORDER_STRONG()
+                                } else if *comp_handoff {
+                                    with_alpha(ACCENT_AMBER(), 130)
+                                } else if cresp.hovered() {
+                                    BORDER_STRONG()
+                                } else {
+                                    BORDER_SUBTLE()
+                                };
+                                ui.painter().rect_filled(cr, CornerRadius::same(8), comp_bg);
+                                ui.painter().rect_stroke(cr, CornerRadius::same(8), Stroke::new(1.0, comp_border), StrokeKind::Inside);
+                                paint_monitor(ui.painter(), pos2(cr.min.x + 14.0, cr.center().y), 12.0, if *computer_open || *comp_running { TEXT_PRIMARY() } else { TEXT_SECONDARY() });
+                                ui.painter().text(
+                                    pos2(cr.min.x + 26.0, cr.center().y),
+                                    Align2::LEFT_CENTER,
+                                    "Computer",
+                                    medium_font(11.0),
+                                    if *computer_open { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
+                                );
+                                if *comp_handoff || *comp_running {
+                                    let dot_c = if *comp_handoff { ACCENT_AMBER() } else { ACCENT_GREEN() };
+                                    ui.painter().circle_filled(pos2(cr.max.x - 9.0, cr.center().y), 2.8, dot_c);
+                                }
+                                if cresp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if cresp.on_hover_text(format!("Open {agent_name}'s live computer")).clicked() {
+                                    action.toggle_computer = true;
+                                }
+
+                                let (pr, presp) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::click());
+                                if presp.hovered() {
+                                    ui.painter().rect_filled(pr, CornerRadius::same(6), BG_CARD());
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                paint_plus(ui.painter(), pr.center(), 11.5, if presp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
+                                if presp.on_hover_text(format!("New session with {agent_name}")).clicked() {
+                                    action.new_session = true;
+                                }
+                            });
+                        });
+                    });
+                }
+                TopBarMode::Coding {
+                    sidebar_open,
+                    project_name,
+                    session_title,
+                    branch,
+                    status_badge,
+                    drawer_open,
+                    drawer_tab,
+                    browser_live,
+                } => {
+                    let dot_col = if connected {
+                        ACCENT_GREEN()
+                    } else if connecting {
+                        ACCENT_AMBER()
+                    } else {
+                        TEXT_FAINT()
+                    };
+                    let dot_r = Rect::from_center_size(pos2(full.min.x + RAIL_WIDTH * 0.5, full.center().y), vec2(16.0, 16.0));
+                    ui.painter().circle_filled(dot_r.center(), 3.2, dot_col);
+                    ui.interact(dot_r, Id::new("chrome_conn_dot"), Sense::hover())
+                        .on_hover_text(format!("Pikpam · {conn_tip}"));
+
+                    let content_rect = Rect::from_min_max(
+                        pos2(full.min.x + RAIL_WIDTH + 6.0, full.min.y),
+                        pos2(min_rect.min.x - 8.0, full.max.y),
+                    );
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(content_rect), |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if !sidebar_open {
+                                let (sb_r, sb_resp) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::click());
+                                if sb_resp.hovered() {
+                                    ui.painter().rect_filled(sb_r, CornerRadius::same(6), BG_CARD());
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                paint_sidebar_toggle(ui.painter(), sb_r.center(), 13.5, if sb_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
+                                if sb_resp.on_hover_text("Open sidebar").clicked() {
+                                    action.toggle_sidebar = true;
+                                }
+                            }
+
+                            ui.label(egui::RichText::new(project_name.as_str()).font(regular_font(12.5)).color(TEXT_MUTED()))
+                                .on_hover_text(format!("{project_name} · {branch}"));
+                            ui.label(egui::RichText::new("/").font(regular_font(12.5)).color(TEXT_FAINT()));
+                            let max_tc = ((content_rect.width() - 320.0) / 7.2).clamp(12.0, 44.0) as usize;
+                            let clip_t: String = if session_title.chars().count() > max_tc {
+                                format!("{}…", session_title.chars().take(max_tc.saturating_sub(1)).collect::<String>())
+                            } else {
+                                session_title.clone()
+                            };
+                            ui.label(egui::RichText::new(clip_t).font(medium_font(12.5)).color(TEXT_PRIMARY()))
+                                .on_hover_text(session_title.as_str());
+
+                            if let Some((txt, col)) = status_badge {
+                                ui.add_space(4.0);
+                                paint_status_pill(ui, txt, *col);
+                            }
+
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let (div_r, _) = ui.allocate_exact_size(vec2(2.0, 14.0), Sense::hover());
+                                ui.painter().line_segment(
+                                    [pos2(div_r.center().x, div_r.min.y), pos2(div_r.center().x, div_r.max.y)],
+                                    Stroke::new(1.0, BORDER_HAIRLINE()),
+                                );
+
+                                let br_sel = *drawer_open && *drawer_tab == RightDrawerTab::Browser;
+                                let br_lbl = if *browser_live { "● Browser" } else { "Browser" };
+                                if ui
+                                    .add(
+                                        egui::Button::new(egui::RichText::new(br_lbl).font(regular_font(11.0)).color(if br_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
+                                            .fill(if br_sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(6))
+                                            .min_size(vec2(54.0, 24.0)),
+                                    )
+                                    .on_hover_text("Toggle live browser")
+                                    .clicked()
+                                {
+                                    action.toggle_coding_drawer = Some(RightDrawerTab::Browser);
+                                }
+
+                                let cp_sel = *drawer_open && *drawer_tab == RightDrawerTab::Checkpoints;
+                                if ui
+                                    .add(
+                                        egui::Button::new(egui::RichText::new("Saves").font(regular_font(11.0)).color(if cp_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
+                                            .fill(if cp_sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(6))
+                                            .min_size(vec2(44.0, 24.0)),
+                                    )
+                                    .on_hover_text("Checkpoints")
+                                    .clicked()
+                                {
+                                    action.toggle_coding_drawer = Some(RightDrawerTab::Checkpoints);
+                                }
+
+                                let git_sel = *drawer_open && *drawer_tab == RightDrawerTab::Git;
+                                if ui
+                                    .add(
+                                        egui::Button::new(egui::RichText::new("Git").font(regular_font(11.0)).color(if git_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
+                                            .fill(if git_sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(6))
+                                            .min_size(vec2(34.0, 24.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    action.toggle_coding_drawer = Some(RightDrawerTab::Git);
+                                }
+                            });
+                        });
+                    });
+                }
+            }
 
             let min_resp = ui.interact(min_rect, Id::new("win_min"), Sense::click());
             if min_resp.hovered() {

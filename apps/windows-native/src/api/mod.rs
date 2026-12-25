@@ -53,6 +53,10 @@ pub enum AppEvent {
         result: Result<Option<Teammate>, String>,
     },
     RefinePromptResult(Result<String, String>),
+    RefineComposerResult {
+        is_coding: bool,
+        result: Result<String, String>,
+    },
     AgentMemoryLoaded {
         agent_id: String,
         result: Result<Vec<AgentMemoryEntry>, String>,
@@ -173,9 +177,18 @@ pub enum AppEvent {
     },
     ProjectsLoaded(Result<Vec<Project>, String>),
     FilesLoaded(Result<FileListing, String>),
+    TagPickerFilesLoaded {
+        root: String,
+        path: String,
+        result: Result<FileListing, String>,
+    },
     SkillsLoaded(Result<Vec<SkillItem>, String>),
     PendingSkillsLoaded(Result<Vec<PendingSkillItem>, String>),
     LearningLoaded(Result<CoworkLearningResponse, String>),
+    LearningSaved(Result<CoworkLearningResponse, String>),
+    ProactivityLoaded(Result<crate::models::CoworkProactivityResponse, String>),
+    ProactivitySaved(Result<crate::models::CoworkProactivityResponse, String>),
+    MissionCreated(Result<String, String>),
     ConnectedAppsLoaded(Result<ConnectedAppsResponse, String>),
     ConnectedAppsPageLoaded {
         append: bool,
@@ -230,6 +243,9 @@ pub enum AppEvent {
     MailMessagesLoaded(Result<MailMessagesResponse, String>),
     MailDetailLoaded(Result<MailMessageDetail, String>),
     MailSendResult(Result<MailSendResult, String>),
+    MailDetectResult(Result<serde_json::Value, String>),
+    MailConnectResult(Result<serde_json::Value, String>),
+    MailCheckResult(Result<serde_json::Value, String>),
 
     // Coding Agent Browser
     CodingBrowserFrameLoaded {
@@ -267,6 +283,7 @@ pub enum AppEvent {
         created_count: usize,
         error: Option<String>,
     },
+    ServerOnboardingLoaded(Result<crate::models::OnboardingPrefsResponse, String>),
 
     // Open an external URL in the browser.
     OpenExternalUrl(String),

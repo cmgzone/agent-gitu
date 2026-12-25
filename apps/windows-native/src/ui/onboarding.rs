@@ -170,9 +170,9 @@ fn show_language_step(ui: &mut egui::Ui, state: &mut OnboardingState, actions: &
     let center_x = full.center().x;
     let base_y = full.center().y - 155.0;
 
-    // Brand row: lavender square logo + bold "Pikpam".
-    let logo_rect = Rect::from_center_size(pos2(center_x - 74.0, base_y), vec2(58.0, 58.0));
-    paint_pikpam_logo(ui.painter(), logo_rect);
+    // Brand row: real Pikpam icon + bold "Pikpam".
+    let logo_rect = Rect::from_center_size(pos2(center_x - 74.0, base_y), vec2(56.0, 56.0));
+    paint_pikpam_logo(ui.ctx(), ui.painter(), logo_rect);
     ui.painter().text(
         pos2(center_x - 28.0, base_y),
         Align2::LEFT_CENTER,
@@ -298,10 +298,54 @@ fn show_sign_in_step(
     paint_sign_in_ambient(ui.painter(), full, time);
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
 
-    // Top step progress: dots centred, "Step 1 of 3" on the right.
+    // Top navigation: Back button (to Language), progress dots, "Step 1 of 3" on the right.
     let page_w = (full.width() - 64.0).clamp(320.0, 896.0);
     let content_left = cx - page_w * 0.5;
-    let top_y = full.min.y + 24.0;
+    let top_y = full.min.y + 22.0;
+    let back_rect = Rect::from_min_size(pos2(content_left, top_y), vec2(86.0, 36.0));
+    let back_resp = ui.interact(back_rect, Id::new("signin_back_btn"), Sense::click());
+    ui.painter().rect_filled(
+        back_rect,
+        CornerRadius::same(12),
+        if back_resp.hovered() {
+            DESIGN_SURFACE_CONTAINER_HIGH
+        } else {
+            DESIGN_SURFACE_CONTAINER
+        },
+    );
+    ui.painter().rect_stroke(
+        back_rect,
+        CornerRadius::same(12),
+        Stroke::new(
+            1.0,
+            if back_resp.hovered() {
+                DESIGN_OUTLINE
+            } else {
+                DESIGN_OUTLINE_VARIANT
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    paint_arrow_left(
+        ui.painter(),
+        pos2(back_rect.min.x + 16.0, back_rect.center().y),
+        8.0,
+        DESIGN_ON_SURFACE,
+    );
+    ui.painter().text(
+        pos2(back_rect.min.x + 30.0, back_rect.center().y),
+        Align2::LEFT_CENTER,
+        "Back",
+        medium_font(13.0),
+        DESIGN_ON_SURFACE,
+    );
+    if back_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if back_resp.clicked() {
+        actions.next_step = Some(OnboardingStep::Language);
+    }
+
     let dots_w = 28.0 + 8.0 + 8.0 + 8.0 * 2.0;
     let mut dx = cx - dots_w * 0.5;
     for active in [true, false, false] {
@@ -348,9 +392,9 @@ fn show_sign_in_step(
                     let bob = ((time * std::f64::consts::TAU / 3.6).sin() * 0.5 + 0.5) as f32 * -4.0;
                     let logo = Rect::from_center_size(
                         pos2(row.center().x - 50.0, row.center().y + bob),
-                        vec2(48.0, 48.0),
+                        vec2(44.0, 44.0),
                     );
-                    paint_pikpam_logo(ui.painter(), logo);
+                    paint_pikpam_logo(ui.ctx(), ui.painter(), logo);
                     ui.painter().text(
                         pos2(row.center().x - 14.0, row.center().y),
                         Align2::LEFT_CENTER,
@@ -739,9 +783,9 @@ fn show_setup_team_step(
         actions.next_step = Some(OnboardingStep::SignIn);
     }
 
-    let dots_w = 8.0 + 8.0 + 28.0 + 8.0 * 2.0;
+    let dots_w = 8.0 + 28.0 + 8.0 + 8.0 * 2.0;
     let mut dx = cx - dots_w * 0.5;
-    for active in [false, false, true] {
+    for active in [false, true, false] {
         let w = if active { 28.0 } else { 8.0 };
         let r = Rect::from_min_size(pos2(dx, top_y + 14.0), vec2(w, 8.0));
         ui.painter().rect_filled(
@@ -754,8 +798,8 @@ fn show_setup_team_step(
     ui.painter().text(
         pos2(content_left + page_w, top_y + 18.0),
         Align2::RIGHT_CENTER,
-        "Step 3 of 3",
-        regular_font(12.0),
+        "Step 2 of 3",
+        medium_font(12.0),
         DESIGN_ON_SURFACE_VARIANT,
     );
 
@@ -1110,5 +1154,18 @@ fn show_splash_step(ui: &mut egui::Ui, state: &mut OnboardingState, time: f64, a
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn onboarding_languages_and_default_choice() {
+        assert_eq!(LANGUAGES.len(), 8);
+        assert_eq!(LANGUAGES[2].0, "en");
+        let st = OnboardingState::default();
+        assert_eq!(st.setup_choice, SetupChoice::Cloud);
     }
 }

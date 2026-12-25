@@ -212,7 +212,19 @@ pub fn show_sidebar(
                         .desired_width(edit_rect.width()),
                 );
             });
-            paint_filter_funnel(ui.painter(), pos2(search_rect.max.x - 13.0, search_rect.center().y), 11.0, TEXT_FAINT());
+            if !state.search.is_empty() {
+                let clr_r = Rect::from_center_size(pos2(search_rect.max.x - 13.0, search_rect.center().y), vec2(20.0, 20.0));
+                let clr_resp = ui.interact(clr_r, Id::new("sb_search_clear"), Sense::click()).on_hover_text("Clear search");
+                if clr_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                paint_close(ui.painter(), clr_r.center(), 9.0, if clr_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
+                if clr_resp.clicked() {
+                    state.search.clear();
+                }
+            } else {
+                paint_filter_funnel(ui.painter(), pos2(search_rect.max.x - 13.0, search_rect.center().y), 11.0, TEXT_FAINT());
+            }
 
             // Filter tabs row: Agents / New session + right sliders icon.
             let tabs_y = search_rect.max.y + 10.0;
@@ -243,7 +255,18 @@ pub fn show_sidebar(
                 }
                 tx += w + 6.0;
             }
-            paint_sliders(ui.painter(), pos2(tabs_rect.max.x - 10.0, tabs_rect.center().y), 12.0, TEXT_MUTED());
+            let sl_r = Rect::from_center_size(pos2(tabs_rect.max.x - 10.0, tabs_rect.center().y), vec2(22.0, 22.0));
+            let sl_resp = ui
+                .interact(sl_r, Id::new("sb_tab_toggle"), Sense::click())
+                .on_hover_text(if state.new_session_tab { "Show agent sessions" } else { "Pick agent for new session" });
+            if sl_resp.hovered() {
+                ui.painter().rect_filled(sl_r, CornerRadius::same(6), BG_CARD());
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            paint_sliders(ui.painter(), sl_r.center(), 12.0, if sl_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
+            if sl_resp.clicked() {
+                state.new_session_tab = !state.new_session_tab;
+            }
 
             // Per-agent "needs you" counts for the agent strip badges.
             let mut agent_waiting: HashMap<&str, usize> = HashMap::new();
@@ -811,5 +834,67 @@ mod tests {
         let mut with_preview: HashMap<String, (String, String)> = HashMap::new();
         with_preview.insert("c1".to_string(), ("hello".to_string(), "10:00".to_string()));
         assert!(!is_new_session_conv(&conv("New chat", None, None), &with_preview));
+    }
+
+    #[test]
+    fn clicking_new_conversation_button_triggers_new_session_or_modal() {
+        let ctx = egui::Context::default();
+        crate::theme::configure_style_and_fonts(&ctx);
+        let mut state = SidebarState::default();
+        let agents = vec![Teammate {
+            id: "ag-1".into(),
+            name: "Nova".into(),
+            ..Default::default()
+        }];
+        let conversations: Vec<TeamConversation> = Vec::new();
+        let waiting: Vec<String> = Vec::new();
+        let busy: Vec<String> = Vec::new();
+        let activities = HashMap::new();
+        let open_reqs = HashMap::new();
+        let previews = HashMap::new();
+        let spaces = Vec::new();
+
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw.clone(), |ctx| {
+            show_sidebar(
+                ctx, &mut state, &agents, &conversations, None, &waiting, &busy,
+                &activities, &open_reqs, &previews, &spaces, None, None, true, true, 0.0,
+            );
+        });
+
+        let click_pos = pos2(120.0, 64.0);
+        raw.events = vec![
+            egui::Event::PointerMoved(click_pos),
+            egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = ctx.run(raw.clone(), |ctx| {
+            show_sidebar(
+                ctx, &mut state, &agents, &conversations, None, &waiting, &busy,
+                &activities, &open_reqs, &previews, &spaces, None, None, true, true, 0.016,
+            );
+        });
+
+        raw.events = vec![egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        let mut captured = SidebarAction::default();
+        let _ = ctx.run(raw, |ctx| {
+            captured = show_sidebar(
+                ctx, &mut state, &agents, &conversations, None, &waiting, &busy,
+                &activities, &open_reqs, &previews, &spaces, None, None, true, true, 0.032,
+            );
+        });
+        assert_eq!(captured.new_session_agent.as_deref(), Some("ag-1"));
     }
 }

@@ -175,4 +175,25 @@ describe('ProjectGuard', () => {
     expect(() => guard.assertReadable(privateState)).toThrow(ProjectGuardError);
     await expect(guard.assertReadableAsync(privateState)).rejects.toThrow(ProjectGuardError);
   });
+
+  it('allows reading and approved writing of a tagged file without exposing sibling files', async () => {
+    const dir = makeProject('guard-tagged-file', { name: 'guard-tagged-file' });
+    const outside = mkdtempSync(path.join(TEMP_ROOT, 'tagged-file-dir-'));
+    const targetFile = path.join(outside, 'notes.md');
+    const siblingFile = path.join(outside, 'secret.md');
+    writeFileSync(targetFile, 'hello');
+    writeFileSync(siblingFile, 'nope');
+
+    const guard = ProjectGuard.detect(dir);
+    guard.setTaggedReadFolders(() => [targetFile]);
+    expect(() => guard.assertReadable(targetFile)).not.toThrow();
+    await expect(guard.assertReadableAsync(targetFile)).resolves.toBeUndefined();
+    expect(() => guard.assertReadable(siblingFile)).toThrow(ProjectGuardError);
+    await expect(guard.assertReadableAsync(siblingFile)).rejects.toThrow(ProjectGuardError);
+    expect(() => guard.assertInside(targetFile)).toThrow(ProjectGuardError);
+
+    guard.setTaggedWriteFolders(() => [targetFile]);
+    expect(() => guard.assertInside(targetFile)).not.toThrow();
+    expect(() => guard.assertInside(siblingFile)).toThrow(ProjectGuardError);
+  });
 });

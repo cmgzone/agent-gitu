@@ -1,5 +1,6 @@
 use crate::models::{
-    AgentMemoryEntry, ConnectedAppsResponse, ModelsCatalogResponse, SkillItem, Teammate,
+    AgentMemoryEntry, ConnectedAppsResponse, CoworkLearningResponse, CoworkProactivityResponse,
+    CoworkProactivitySettings, CustomConnectionProfile, ModelsCatalogResponse, SkillItem, Teammate,
     TeammatePersonality, TeammateRole,
 };
 use crate::theme::{
@@ -215,6 +216,7 @@ pub enum EditorTab {
     #[default]
     Details,
     Personality,
+    ProactivityLearning,
     SkillsPerms,
     Memory,
     ConnectedApps,
@@ -241,9 +243,19 @@ pub struct AgentEditorState {
     pub allow_config: bool,
     pub use_host_computer: bool,
     pub allow_computer_switch: bool,
+    pub cloud_connection_id: String,
     pub skills: Vec<String>,
     pub skill_filter: String,
     pub personality: TeammatePersonality,
+    // Server-backed Learning & Proactivity draft state
+    pub learning_loaded: bool,
+    pub learning_mode: String, // "off" | "reactive" | "proactive"
+    pub learning_consolidate: bool,
+    pub learning_skill_approval: bool,
+    pub learning_review_every: String,
+    pub proactivity_loaded: bool,
+    pub proactivity_settings: CoworkProactivitySettings,
+    pub proactivity_daily_cost_str: String,
     pub trait_input: String,
     pub roles: Vec<TeammateRole>,
     pub new_role_name: String,
@@ -281,9 +293,18 @@ impl Default for AgentEditorState {
             allow_config: false,
             use_host_computer: true,
             allow_computer_switch: true,
+            cloud_connection_id: String::new(),
             skills: Vec::new(),
             skill_filter: String::new(),
             personality: TeammatePersonality::default(),
+            learning_loaded: false,
+            learning_mode: "reactive".to_string(),
+            learning_consolidate: true,
+            learning_skill_approval: false,
+            learning_review_every: "1d".to_string(),
+            proactivity_loaded: false,
+            proactivity_settings: CoworkProactivitySettings::default(),
+            proactivity_daily_cost_str: "1.0".to_string(),
             trait_input: String::new(),
             roles: Vec::new(),
             new_role_name: String::new(),
@@ -331,8 +352,13 @@ impl AgentEditorState {
             allow_config: ag.allow_config,
             use_host_computer: ag.use_host_computer,
             allow_computer_switch: ag.allow_computer_switch,
+            cloud_connection_id: ag.cloud_connection_id.clone().unwrap_or_default(),
             skills: ag.skills.clone(),
-            personality: ag.personality.clone().unwrap_or_default(),
+            personality: {
+                let mut p = ag.personality.clone().unwrap_or_default();
+                p.proactivity = normalize_proactivity(&p.proactivity).to_string();
+                p
+            },
             roles: ag.roles.clone(),
             primary_role_id: ag.primary_role_id.clone(),
             ..Default::default()
@@ -378,6 +404,9 @@ impl AgentEditorState {
         obj.insert("allowConfig".into(), json!(self.allow_config));
         obj.insert("useHostComputer".into(), json!(self.use_host_computer));
         obj.insert("allowComputerSwitch".into(), json!(self.allow_computer_switch));
+        if !self.cloud_connection_id.trim().is_empty() {
+            obj.insert("cloudConnectionId".into(), json!(self.cloud_connection_id.trim()));
+        }
         obj.insert("skills".into(), json!(self.skills));
         obj.insert("effort".into(), json!(self.effort));
         if !self.provider.is_empty() {
@@ -386,7 +415,9 @@ impl AgentEditorState {
         if !self.model.is_empty() {
             obj.insert("model".into(), json!(self.model));
         }
-        obj.insert("personality".into(), json!(self.personality));
+        let mut norm_personality = self.personality.clone();
+        norm_personality.proactivity = normalize_proactivity(&norm_personality.proactivity).to_string();
+        obj.insert("personality".into(), json!(norm_personality));
         if !self.roles.is_empty() {
             obj.insert("roles".into(), json!(self.roles));
             let primary = self
@@ -432,9 +463,22 @@ pub struct AgentEditorAction {
     pub load_memory: Option<String>,
     pub add_memory: Option<(String, String, String)>, // (agent_id, claim, kind)
     pub delete_memory: Option<(String, String)>,
-    pub connect_app: Option<(String, String)>, // (toolkit, agent_id)
+    pub connect_app: Option<(String, String)>,    // (toolkit, agent_id)
+    pub assign_app: Option<(String, String)>,     // (agent_id, account_id)
+    pub disconnect_app: Option<(String, String)>, // (agent_id, account_id)
     pub open_chat_with_agent: Option<String>,
     pub fetch_logo_urls: Vec<String>,
+    pub load_proactivity_learning: bool,
+    pub save_learning: Option<Value>,
+    pub save_proactivity: Option<Value>,
+}
+
+pub fn normalize_proactivity(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "proactive" => "proactive",
+        "suggest" | "helpful" => "suggest",
+        _ => "reactive",
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -445,6 +489,9 @@ pub fn show_agent_editor(
     models: Option<&ModelsCatalogResponse>,
     memory: &[AgentMemoryEntry],
     apps: Option<&ConnectedAppsResponse>,
+    custom_connections: &[CustomConnectionProfile],
+    learning: Option<&CoworkLearningResponse>,
+    proactivity: Option<&CoworkProactivityResponse>,
     app_logos: &mut AppLogoCache,
     time: f64,
 ) -> AgentEditorAction {
@@ -494,12 +541,14 @@ pub fn show_agent_editor(
                                 (EditorTab::ConnectedApps, format!("Apps ({app_count})")),
                                 (EditorTab::Memory, format!("Memory ({mem_count})")),
                                 (EditorTab::SkillsPerms, format!("Skills & Access ({skill_count})")),
+                                (EditorTab::ProactivityLearning, "Proactivity & Learn".to_string()),
                                 (EditorTab::Personality, format!("Personality ({role_count})")),
                                 (EditorTab::Details, "Identity".to_string()),
                             ]
                         } else {
                             vec![
                                 (EditorTab::SkillsPerms, format!("Skills & Access ({skill_count})")),
+                                (EditorTab::ProactivityLearning, "Proactivity & Learn".to_string()),
                                 (EditorTab::Personality, format!("Personality ({role_count})")),
                                 (EditorTab::Details, "Identity & Templates".to_string()),
                             ]
@@ -521,6 +570,8 @@ pub fn show_agent_editor(
                                     if let Some(id) = state.editing_id.clone() {
                                         action.load_memory = Some(id);
                                     }
+                                } else if tab == EditorTab::ProactivityLearning {
+                                    action.load_proactivity_learning = true;
                                 }
                             }
                         }
@@ -528,19 +579,20 @@ pub fn show_agent_editor(
                 });
             });
 
-            // Scrollable body.
+            // Scrollable body (responsive full-width layout centered cleanly with no empty side void).
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(body_rect), |ui| {
                 ui.set_clip_rect(body_rect);
+                let inner_w = (body_rect.width() - 56.0).clamp(420.0, 1380.0);
+                let side_pad = ((body_rect.width() - inner_w) * 0.5).max(28.0);
                 egui::ScrollArea::vertical()
                     .id_salt("agent_editor_scroll")
                     .max_height(body_rect.height())
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.add_space(28.0);
+                            ui.add_space(side_pad);
                             ui.vertical(|ui| {
-                                let inner_w = (body_rect.width() - 56.0).clamp(400.0, 920.0);
-                                ui.set_max_width(inner_w);
+                                ui.set_width(inner_w);
                                 ui.add_space(18.0);
 
                                 // Designer Profile Hero Banner (clean elevated card, no ambient glow blobs).
@@ -550,8 +602,9 @@ pub fn show_agent_editor(
                                 }
 
                                 match state.active_tab {
-                                    EditorTab::Details => show_details_tab(ui, state, is_editing, models, time, &mut action),
+                                    EditorTab::Details => show_details_tab(ui, state, is_editing, models, custom_connections, time, &mut action),
                                     EditorTab::Personality => show_personality_tab(ui, state),
+                                    EditorTab::ProactivityLearning => show_proactivity_learning_tab(ui, state, learning, proactivity, &mut action),
                                     EditorTab::SkillsPerms => show_skills_perms_tab(ui, state, available_skills),
                                     EditorTab::Memory => show_memory_tab(ui, state, memory, &mut action),
                                     EditorTab::ConnectedApps => show_apps_tab(ui, state, apps, app_logos, &mut action),
@@ -620,6 +673,7 @@ fn show_details_tab(
     state: &mut AgentEditorState,
     is_editing: bool,
     models: Option<&ModelsCatalogResponse>,
+    custom_connections: &[CustomConnectionProfile],
     time: f64,
     action: &mut AgentEditorAction,
 ) {
@@ -805,14 +859,38 @@ fn show_details_tab(
             }
         });
 
+        if !state.use_host_computer && !custom_connections.is_empty() {
+            ui.add_space(10.0);
+            field_label(ui, "Remote Cloud Desktop (SSH Connection)", false, Some("Optional saved SSH/cloud connection for this agent's private desktop."));
+            let cur_lbl = custom_connections
+                .iter()
+                .find(|c| c.id == state.cloud_connection_id)
+                .map(|c| c.label.as_str())
+                .unwrap_or("Default local/managed private desktop");
+            egui::ComboBox::from_id_salt("agent_cloud_conn_combo")
+                .selected_text(cur_lbl)
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(state.cloud_connection_id.is_empty(), "Default local/managed private desktop").clicked() {
+                        state.cloud_connection_id.clear();
+                    }
+                    for conn in custom_connections {
+                        let sel = state.cloud_connection_id == conn.id;
+                        if ui.selectable_label(sel, format!("{} ({})", conn.label, conn.provider)).clicked() {
+                            state.cloud_connection_id = conn.id.clone();
+                        }
+                    }
+                });
+        }
+
         ui.add_space(12.0);
         field_label(ui, "Model & Reasoning Effort", false, None);
         ui.horizontal(|ui| {
-            for eff in ["low", "medium", "high"] {
+            for eff in ["low", "medium", "high", "max"] {
                 let sel = state.effort == eff;
                 let lbl = match eff {
                     "low" => "Low",
                     "high" => "High",
+                    "max" => "Max",
                     _ => "Medium",
                 };
                 if ui
@@ -820,7 +898,7 @@ fn show_details_tab(
                         egui::Button::new(egui::RichText::new(lbl).font(if sel { bold_font(11.5) } else { medium_font(11.5) }).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() }))
                             .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
                             .corner_radius(CornerRadius::same(14))
-                            .min_size(vec2(68.0, 28.0)),
+                            .min_size(vec2(60.0, 28.0)),
                     )
                     .clicked()
                 {
@@ -856,39 +934,79 @@ fn show_personality_tab(ui: &mut egui::Ui, state: &mut AgentEditorState) {
         ui.label(egui::RichText::new("Tune how this teammate speaks, collaborates, and takes initiative.").font(regular_font(11.5)).color(TEXT_MUTED()));
         ui.add_space(10.0);
 
-        for (label, current, options) in [
-            ("Tone", &mut state.personality.tone, &["warm", "direct", "playful", "calm", "executive"][..]),
-            ("Proactivity", &mut state.personality.proactivity, &["quiet", "helpful", "proactive"][..]),
-            ("Style", &mut state.personality.communication_style, &["concise", "balanced", "detailed"][..]),
-        ] {
-            ui.horizontal(|ui| {
-                ui.allocate_ui_with_layout(vec2(86.0, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(label).font(medium_font(12.0)).color(TEXT_SECONDARY()));
-                });
-                for opt in options {
-                    let sel = current == opt;
-                    let cap = {
-                        let mut c = opt.chars();
-                        match c.next() {
-                            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                            None => String::new(),
-                        }
-                    };
-                    if ui
-                        .add(
-                            egui::Button::new(egui::RichText::new(cap).font(if sel { bold_font(11.5) } else { medium_font(11.5) }).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_SECONDARY() }))
-                                .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
-                                .corner_radius(CornerRadius::same(14))
-                                .min_size(vec2(0.0, 28.0)),
-                        )
-                        .clicked()
-                    {
-                        *current = (*opt).to_string();
-                    }
-                }
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(vec2(92.0, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new("Tone").font(medium_font(12.0)).color(TEXT_SECONDARY()));
             });
-            ui.add_space(4.0);
-        }
+            for opt in ["warm", "direct", "playful", "calm", "executive"] {
+                let sel = state.personality.tone == opt;
+                let cap = {
+                    let mut c = opt.chars();
+                    match c.next() {
+                        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                        None => String::new(),
+                    }
+                };
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new(cap).font(if sel { bold_font(11.5) } else { medium_font(11.5) }).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_SECONDARY() }))
+                            .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                            .corner_radius(CornerRadius::same(14))
+                            .min_size(vec2(0.0, 28.0)),
+                    )
+                    .clicked()
+                {
+                    state.personality.tone = opt.to_string();
+                }
+            }
+        });
+        ui.add_space(6.0);
+
+        // Server-exact proactivity enum: reactive | suggest | proactive
+        let cur_pro = normalize_proactivity(&state.personality.proactivity);
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(vec2(92.0, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new("Proactivity").font(medium_font(12.0)).color(TEXT_SECONDARY()));
+            });
+            for (val, lbl, tip) in [
+                ("reactive", "Follow my lead", "Complete requested tasks directly without unsolicited suggestions"),
+                ("suggest", "Suggest next steps", "Finish requested tasks and offer useful next steps when evidence is handy"),
+                ("proactive", "Proactive", "Take initiative, keep you informed, and propose concrete next steps"),
+            ] {
+                let sel = cur_pro == val;
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new(lbl).font(if sel { bold_font(11.5) } else { medium_font(11.5) }).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_SECONDARY() }))
+                            .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                            .corner_radius(CornerRadius::same(14))
+                            .min_size(vec2(0.0, 28.0)),
+                    )
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    state.personality.proactivity = val.to_string();
+                }
+            }
+        });
+        ui.add_space(8.0);
+
+        field_label(ui, "Communication Style", false, Some("Custom communication guidance (up to 500 characters) or pick a preset."));
+        ui.horizontal(|ui| {
+            for (preset_lbl, preset_val) in [
+                ("Concise", "Clear, concise, and direct."),
+                ("Balanced", "Balanced, structured, and helpful."),
+                ("Detailed", "Thorough explanations with concrete reasoning."),
+            ] {
+                if ui
+                    .add(egui::Button::new(egui::RichText::new(preset_lbl).font(regular_font(11.0)).color(TEXT_SECONDARY())).fill(BG_ELEVATED()).corner_radius(CornerRadius::same(10)))
+                    .clicked()
+                {
+                    state.personality.communication_style = preset_val.to_string();
+                }
+            }
+        });
+        ui.add_space(4.0);
+        styled_multiline_input(ui, &mut state.personality.communication_style, "Clear, concise, and warm...", 2);
 
         ui.add_space(8.0);
         field_label(ui, "Working Habits", false, None);
@@ -1018,6 +1136,356 @@ fn show_personality_tab(ui: &mut egui::Ui, state: &mut AgentEditorState) {
                 state.new_role_resp.clear();
             }
         });
+    });
+}
+
+fn show_proactivity_learning_tab(
+    ui: &mut egui::Ui,
+    state: &mut AgentEditorState,
+    learning: Option<&CoworkLearningResponse>,
+    proactivity: Option<&CoworkProactivityResponse>,
+    action: &mut AgentEditorAction,
+) {
+    // Hydrate local editor draft once server data arrives.
+    if !state.learning_loaded {
+        if let Some(l) = learning {
+            state.learning_mode = if l.mode.is_empty() { "reactive".to_string() } else { l.mode.clone() };
+            state.learning_consolidate = l.consolidate;
+            state.learning_skill_approval = l.skill_approval;
+            state.learning_review_every = if l.review_every.is_empty() { "1d".to_string() } else { l.review_every.clone() };
+            state.learning_loaded = true;
+        }
+    }
+    if !state.proactivity_loaded {
+        if let Some(p) = proactivity {
+            state.proactivity_settings = p.settings.clone();
+            state.proactivity_daily_cost_str = format!("{:.2}", p.settings.daily_cost_usd);
+            state.proactivity_loaded = true;
+        }
+    }
+
+    // 1. Per-Agent Proactivity Behavior (saved on agent profile).
+    card_frame(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new("Agent Proactivity Mode").font(bold_font(14.5)).color(TEXT_PRIMARY()));
+                ui.label(
+                    egui::RichText::new("Controls how proactive this teammate is during conversations (saved with Save Changes).")
+                        .font(regular_font(11.5))
+                        .color(TEXT_MUTED()),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new("Sync from server").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(8))).clicked() {
+                    state.learning_loaded = false;
+                    state.proactivity_loaded = false;
+                    action.load_proactivity_learning = true;
+                }
+            });
+        });
+        ui.add_space(10.0);
+        let cur_pro = normalize_proactivity(&state.personality.proactivity);
+        ui.columns(3, |cols| {
+            for (idx, (val, title, desc)) in [
+                ("reactive", "Follow my lead", "Only complete what you explicitly ask."),
+                ("suggest", "Suggest next steps", "Offer relevant next steps from current context."),
+                ("proactive", "Proactive", "Take initiative, surface blockers & propose actions."),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let c = &mut cols[idx];
+                let sel = cur_pro == val;
+                let (r, resp) = c.allocate_exact_size(vec2(c.available_width(), 64.0), Sense::click());
+                let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                c.painter().rect_filled(r, CornerRadius::same(10), if sel { card_highlight_bg() } else if resp.hovered() { BG_HOVER() } else { BG_INPUT() });
+                c.painter().rect_stroke(r, CornerRadius::same(10), Stroke::new(if sel { 1.4 } else { 1.0 }, if sel { ACCENT_BLUE() } else { BORDER_SUBTLE() }), StrokeKind::Inside);
+                c.painter().text(pos2(r.min.x + 12.0, r.min.y + 22.0), Align2::LEFT_CENTER, title, bold_font(12.0), TEXT_PRIMARY());
+                c.painter().text(pos2(r.min.x + 12.0, r.min.y + 42.0), Align2::LEFT_CENTER, desc, regular_font(10.0), TEXT_MUTED());
+                if resp.clicked() {
+                    state.personality.proactivity = val.to_string();
+                }
+            }
+        });
+    });
+
+    ui.add_space(14.0);
+
+    // 2. Server Auto-Learning Settings (/api/cowork/learning).
+    card_frame(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new("Auto-Learning (On / Off)").font(bold_font(14.5)).color(TEXT_PRIMARY()));
+                ui.label(
+                    egui::RichText::new("Control whether agents automatically learn reusable patterns, consolidate memory, and draft skills.")
+                        .font(regular_font(11.5))
+                        .color(TEXT_MUTED()),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let is_on = state.learning_mode != "off";
+                paint_status_pill(
+                    ui,
+                    if state.learning_mode == "proactive" {
+                        "Proactive"
+                    } else if is_on {
+                        "On · Each task"
+                    } else {
+                        "Off"
+                    },
+                    if is_on { ACCENT_GREEN() } else { TEXT_MUTED() },
+                );
+            });
+        });
+        ui.add_space(10.0);
+
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Learning mode:").font(medium_font(12.0)).color(TEXT_SECONDARY()));
+            for (val, lbl) in [("off", "Off"), ("reactive", "On (Each task)"), ("proactive", "On (Proactive review)")] {
+                let sel = state.learning_mode == val;
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new(lbl).font(if sel { bold_font(11.5) } else { medium_font(11.5) }).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_SECONDARY() }))
+                            .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                            .corner_radius(CornerRadius::same(14))
+                            .min_size(vec2(0.0, 28.0)),
+                    )
+                    .clicked()
+                {
+                    state.learning_mode = val.to_string();
+                }
+            }
+        });
+        ui.add_space(10.0);
+
+        for (idx, (title, sub, val, id)) in [
+            ("Consolidate Memory", "Merge duplicate durable facts and clean up older notes automatically", &mut state.learning_consolidate, "learn_cons"),
+            ("Require Skill Approval", "Ask for your approval before agents save or update shared skills", &mut state.learning_skill_approval, "learn_appr"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            egui::Frame::NONE
+                .fill(BG_INPUT())
+                .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(egui::RichText::new(title).font(medium_font(12.5)).color(TEXT_PRIMARY()));
+                            ui.label(egui::RichText::new(sub).font(regular_font(11.0)).color(TEXT_MUTED()));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            paint_toggle_switch(ui, val, (id, idx));
+                        });
+                    });
+                });
+            ui.add_space(5.0);
+        }
+
+        if state.learning_mode == "proactive" {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Proactive review cadence:").font(medium_font(12.0)).color(TEXT_SECONDARY()));
+                for cad in ["6h", "12h", "1d", "3d", "7d"] {
+                    let sel = state.learning_review_every == cad;
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new(cad).font(medium_font(11.0)).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_SECONDARY() }))
+                                .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                .corner_radius(CornerRadius::same(8))
+                                .min_size(vec2(42.0, 26.0)),
+                        )
+                        .clicked()
+                    {
+                        state.learning_review_every = cad.to_string();
+                    }
+                }
+            });
+        }
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if ui
+                .add(
+                    egui::Button::new(egui::RichText::new("Save Learning Settings").font(bold_font(11.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                        .fill(ACCENT_WHITE_BTN())
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(vec2(160.0, 30.0)),
+                )
+                .clicked()
+            {
+                action.save_learning = Some(json!({
+                    "mode": state.learning_mode,
+                    "consolidate": state.learning_consolidate,
+                    "review": state.learning_mode == "proactive",
+                    "reviewEvery": state.learning_review_every,
+                    "skillApproval": state.learning_skill_approval,
+                }));
+            }
+        });
+    });
+
+    ui.add_space(14.0);
+
+    // 3. Server Proactivity & Auto-Review Preferences (/api/cowork/proactivity).
+    card_frame(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new("Proactive Reviews & Quiet Hours").font(bold_font(14.5)).color(TEXT_PRIMARY()));
+                ui.label(
+                    egui::RichText::new("Server-enforced background checks, automatic coding reviews, quiet hours, and daily safety caps.")
+                        .font(regular_font(11.5))
+                        .color(TEXT_MUTED()),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                paint_status_pill(
+                    ui,
+                    if state.proactivity_settings.enabled { "Enabled" } else { "Paused" },
+                    if state.proactivity_settings.enabled { ACCENT_GREEN() } else { TEXT_MUTED() },
+                );
+            });
+        });
+        ui.add_space(10.0);
+
+        for (idx, (title, sub, val, id)) in [
+            (
+                "Proactive Suggestions & Connected-App Reviews",
+                "Allow proactive checks across assigned connected apps within daily limits",
+                &mut state.proactivity_settings.enabled,
+                "pro_enabled",
+            ),
+            (
+                "Auto-Review Completed Coding Tasks & UI",
+                "Automatically inspect completed coding runs and trigger up to two repair passes for verified defects",
+                &mut state.proactivity_settings.auto_review,
+                "pro_autorev",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            egui::Frame::NONE
+                .fill(BG_INPUT())
+                .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(egui::RichText::new(title).font(medium_font(12.5)).color(TEXT_PRIMARY()));
+                            ui.label(egui::RichText::new(sub).font(regular_font(11.0)).color(TEXT_MUTED()));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            paint_toggle_switch(ui, val, (id, idx));
+                        });
+                    });
+                });
+            ui.add_space(5.0);
+        }
+
+        ui.add_space(8.0);
+        ui.columns(2, |cols| {
+            cols[0].horizontal(|ui| {
+                ui.label(egui::RichText::new("Quiet hours start:").font(regular_font(11.5)).color(TEXT_SECONDARY()));
+                ui.add(egui::DragValue::new(&mut state.proactivity_settings.quiet_start).range(0..=23).suffix(":00"));
+                ui.label(egui::RichText::new("End:").font(regular_font(11.5)).color(TEXT_SECONDARY()));
+                ui.add(egui::DragValue::new(&mut state.proactivity_settings.quiet_end).range(0..=23).suffix(":00"));
+            });
+            cols[1].horizontal(|ui| {
+                ui.label(egui::RichText::new("Morning brief:").font(regular_font(11.5)).color(TEXT_SECONDARY()));
+                ui.add(egui::DragValue::new(&mut state.proactivity_settings.morning_hour).range(0..=23).suffix(":00"));
+                ui.label(egui::RichText::new("Evening:").font(regular_font(11.5)).color(TEXT_SECONDARY()));
+                ui.add(egui::DragValue::new(&mut state.proactivity_settings.evening_hour).range(0..=23).suffix(":00"));
+            });
+        });
+        ui.add_space(6.0);
+        ui.columns(2, |cols| {
+            cols[0].horizontal(|ui| {
+                ui.label(egui::RichText::new("Daily notices:").font(regular_font(11.5)).color(TEXT_SECONDARY()));
+                ui.add(egui::DragValue::new(&mut state.proactivity_settings.daily_notifications).range(0..=100));
+                ui.label(egui::RichText::new("Review calls:").font(regular_font(11.5)).color(TEXT_SECONDARY()));
+                ui.add(egui::DragValue::new(&mut state.proactivity_settings.daily_model_calls).range(0..=100));
+            });
+            cols[1].horizontal(|ui| {
+                ui.label(egui::RichText::new("Daily jobs:").font(regular_font(11.5)).color(TEXT_SECONDARY()));
+                ui.add(egui::DragValue::new(&mut state.proactivity_settings.daily_jobs).range(0..=100));
+                ui.label(egui::RichText::new("Cost cap ($):").font(regular_font(11.5)).color(TEXT_SECONDARY()));
+                styled_text_input(ui, &mut state.proactivity_daily_cost_str, "1.00", false, 70.0);
+            });
+        });
+        ui.add_space(6.0);
+        field_label(ui, "Time Zone", false, None);
+        styled_text_input(ui, &mut state.proactivity_settings.timezone, "e.g. Africa/Nairobi or America/New_York", false, 280.0);
+
+        if let Some(p) = proactivity {
+            ui.add_space(10.0);
+            egui::Frame::NONE
+                .fill(BG_INPUT())
+                .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Today: {} notices · {} review model calls · {} scheduled jobs · ${:.3} priced spend",
+                            p.daily.notifications, p.daily.calls, p.daily.jobs, p.daily.cost_usd
+                        ))
+                        .font(regular_font(11.0))
+                        .color(TEXT_MUTED()),
+                    );
+                    if !p.reviews.is_empty() {
+                        ui.add_space(4.0);
+                        for rev in &p.reviews {
+                            let st = rev.status.as_deref().unwrap_or("Not checked yet");
+                            ui.label(
+                                egui::RichText::new(format!("• {} — {}", rev.agent_name, st))
+                                    .font(regular_font(10.5))
+                                    .color(TEXT_SECONDARY()),
+                            );
+                        }
+                    }
+                });
+        }
+
+        ui.add_space(10.0);
+        if ui
+            .add(
+                egui::Button::new(egui::RichText::new("Save Proactivity Settings").font(bold_font(11.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                    .fill(ACCENT_WHITE_BTN())
+                    .corner_radius(CornerRadius::same(8))
+                    .min_size(vec2(180.0, 30.0)),
+            )
+            .clicked()
+        {
+            let cost = state
+                .proactivity_daily_cost_str
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(state.proactivity_settings.daily_cost_usd)
+                .clamp(0.0, 100.0);
+            state.proactivity_settings.daily_cost_usd = cost;
+            action.save_proactivity = Some(json!({
+                "enabled": state.proactivity_settings.enabled,
+                "autoReview": state.proactivity_settings.auto_review,
+                "quietStart": state.proactivity_settings.quiet_start,
+                "quietEnd": state.proactivity_settings.quiet_end,
+                "morningHour": state.proactivity_settings.morning_hour,
+                "eveningHour": state.proactivity_settings.evening_hour,
+                "dailyNotifications": state.proactivity_settings.daily_notifications,
+                "dailyModelCalls": state.proactivity_settings.daily_model_calls,
+                "dailyCostUsd": cost,
+                "dailyJobs": state.proactivity_settings.daily_jobs,
+                "timezone": state.proactivity_settings.timezone.trim(),
+            }));
+        }
     });
 }
 
@@ -1253,8 +1721,24 @@ fn show_apps_tab(
     let Some(agent_id) = state.editing_id.clone() else { return };
     card_frame(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Connected Apps for this Agent").font(bold_font(14.5)).color(TEXT_PRIMARY()));
+            ui.label(egui::RichText::new("Connected Apps & Mailboxes").font(bold_font(14.5)).color(TEXT_PRIMARY()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new("+ Connect Mailbox")
+                                .font(medium_font(11.5))
+                                .color(ACCENT_WHITE_BTN_TEXT()),
+                        )
+                        .fill(ACCENT_WHITE_BTN())
+                        .corner_radius(CornerRadius::same(7))
+                        .min_size(vec2(130.0, 28.0)),
+                    )
+                    .clicked()
+                {
+                    action.connect_app = Some(("mail".to_string(), agent_id.clone()));
+                }
+                ui.add_space(6.0);
                 styled_text_input(ui, &mut state.app_search, "Search apps...", false, 200.0);
             });
         });
@@ -1262,18 +1746,32 @@ fn show_apps_tab(
         if let Some(a) = apps {
             let q = state.app_search.trim().to_ascii_lowercase();
             app_logos.remember_service_logos(&a.services);
-            if !a.accounts.is_empty() {
-                ui.label(egui::RichText::new("Active Accounts").font(bold_font(11.5)).color(TEXT_SECONDARY()));
+            let assigned_accounts = a.all_assigned_accounts();
+            let available_accounts = a.all_available_accounts();
+            if !assigned_accounts.is_empty() {
+                ui.label(egui::RichText::new("Assigned to this Agent").font(bold_font(11.5)).color(TEXT_SECONDARY()));
                 ui.add_space(6.0);
-                for acc in &a.accounts {
+                for acc in &assigned_accounts {
                     let svc = a.services.iter().find(|s| s.slug.eq_ignore_ascii_case(&acc.toolkit));
-                    let name = svc.map(|s| s.name.as_str()).unwrap_or(&acc.toolkit);
+                    let name = if acc.toolkit.eq_ignore_ascii_case("mail") {
+                        "Mailbox"
+                    } else {
+                        svc.map(|s| s.name.as_str()).unwrap_or(&acc.toolkit)
+                    };
+                    let detail = acc
+                        .address
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| acc.label.as_deref().filter(|s| !s.trim().is_empty()))
+                        .or_else(|| acc.alias.as_deref().filter(|s| !s.trim().is_empty()))
+                        .unwrap_or(&acc.id);
                     egui::Frame::NONE
                         .fill(BG_INPUT())
                         .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                         .corner_radius(CornerRadius::same(9))
                         .inner_margin(egui::Margin::symmetric(10, 8))
                         .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 let (lr, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
                                 app_logos.paint_logo_tile(
@@ -1288,13 +1786,22 @@ fn show_apps_tab(
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 1.0;
                                     ui.label(egui::RichText::new(name).font(medium_font(12.0)).color(TEXT_PRIMARY()));
-                                    ui.label(
-                                        egui::RichText::new(acc.label.as_deref().or(acc.address.as_deref()).unwrap_or(&acc.id))
-                                            .font(regular_font(10.5))
-                                            .color(TEXT_MUTED()),
-                                    );
+                                    ui.label(egui::RichText::new(detail).font(regular_font(10.5)).color(TEXT_MUTED()));
                                 });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(egui::RichText::new("Remove").font(regular_font(11.0)).color(ACCENT_RED()))
+                                                .fill(BG_ELEVATED())
+                                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                                .corner_radius(CornerRadius::same(7))
+                                                .min_size(vec2(66.0, 26.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        action.disconnect_app = Some((agent_id.clone(), acc.id.clone()));
+                                    }
+                                    ui.add_space(6.0);
                                     paint_status_pill(
                                         ui,
                                         if acc.disabled { "Disabled" } else { &acc.status },
@@ -1304,6 +1811,73 @@ fn show_apps_tab(
                                             ACCENT_AMBER()
                                         },
                                     );
+                                });
+                            });
+                        });
+                    ui.add_space(5.0);
+                }
+                ui.add_space(10.0);
+            }
+            if !available_accounts.is_empty() {
+                ui.label(
+                    egui::RichText::new("Existing Workspace Accounts & Mailboxes (Assign to this Agent)")
+                        .font(bold_font(11.5))
+                        .color(TEXT_SECONDARY()),
+                );
+                ui.add_space(6.0);
+                for acc in &available_accounts {
+                    let svc = a.services.iter().find(|s| s.slug.eq_ignore_ascii_case(&acc.toolkit));
+                    let name = if acc.toolkit.eq_ignore_ascii_case("mail") {
+                        "Mailbox"
+                    } else {
+                        svc.map(|s| s.name.as_str()).unwrap_or(&acc.toolkit)
+                    };
+                    let detail = acc
+                        .address
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| acc.label.as_deref().filter(|s| !s.trim().is_empty()))
+                        .or_else(|| acc.alias.as_deref().filter(|s| !s.trim().is_empty()))
+                        .unwrap_or(&acc.id);
+                    egui::Frame::NONE
+                        .fill(BG_INPUT())
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let (lr, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                                app_logos.paint_logo_tile(
+                                    ui.painter(),
+                                    lr,
+                                    name,
+                                    &acc.toolkit,
+                                    svc.and_then(|s| s.logo.as_deref()),
+                                    None,
+                                    &mut action.fetch_logo_urls,
+                                );
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    ui.label(egui::RichText::new(detail).font(medium_font(12.0)).color(TEXT_PRIMARY()));
+                                    ui.label(egui::RichText::new(format!("{name} · Connected in workspace")).font(regular_font(10.5)).color(TEXT_MUTED()));
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new("Assign")
+                                                    .font(bold_font(11.5))
+                                                    .color(ACCENT_WHITE_BTN_TEXT()),
+                                            )
+                                            .fill(ACCENT_WHITE_BTN())
+                                            .corner_radius(CornerRadius::same(7))
+                                            .min_size(vec2(74.0, 26.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        action.assign_app = Some((agent_id.clone(), acc.id.clone()));
+                                    }
                                 });
                             });
                         });
@@ -1457,6 +2031,10 @@ mod tests {
         assert_eq!(payload["allowComputerSwitch"], true);
         assert_eq!(payload["primaryRoleId"], "r2");
         assert_eq!(payload["personality"]["tone"], "direct");
+        assert_eq!(payload["personality"]["proactivity"], "suggest");
         assert_eq!(payload["skills"][0], "pikpam-ecosystem");
+        assert_eq!(normalize_proactivity("helpful"), "suggest");
+        assert_eq!(normalize_proactivity("proactive"), "proactive");
+        assert_eq!(normalize_proactivity("quiet"), "reactive");
     }
 }

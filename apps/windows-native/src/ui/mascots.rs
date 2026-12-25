@@ -1,10 +1,12 @@
 use crate::models::{Teammate, TeammateAvatar};
-use crate::theme::{parse_hex_color, with_alpha, BRAND_LAVENDER};
+use crate::system::APP_ICON_PNG;
+use crate::theme::{parse_hex_color, with_alpha};
 use crate::ui::AvatarExpression;
 use eframe::egui::{
     self, pos2, vec2, Color32, ColorImage, CornerRadius, Painter, Pos2, Rect, Shape, Stroke,
     StrokeKind, TextureHandle, TextureOptions,
 };
+use image::imageops::FilterType;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f32::consts::PI;
@@ -408,12 +410,16 @@ fn rasterize_clay_body(silhouette: &str, accent: Color32) -> ColorImage {
 struct CharacterTextureCache {
     clay_bodies: HashMap<(String, [u8; 3]), TextureHandle>,
     custom: HashMap<String, TextureHandle>,
+    pikpam_logo_large: Option<TextureHandle>,
+    pikpam_logo_small: Option<TextureHandle>,
 }
 
 thread_local! {
     static TEXTURE_CACHE: RefCell<CharacterTextureCache> = RefCell::new(CharacterTextureCache {
         clay_bodies: HashMap::new(),
         custom: HashMap::new(),
+        pikpam_logo_large: None,
+        pikpam_logo_small: None,
     });
 }
 
@@ -718,48 +724,49 @@ pub fn paint_character_png(
     );
 }
 
-/// Draws the lavender rounded square Pikpam brand mark with two fuzzy dark eye blobs.
-pub fn paint_pikpam_logo(painter: &Painter, rect: Rect) {
-    let r = (rect.width() * 0.24).clamp(2.0, 24.0) as u8;
-    painter.rect_filled(rect, CornerRadius::same(r), BRAND_LAVENDER());
-    painter.rect_stroke(
-        rect.shrink(0.5),
-        CornerRadius::same(r),
-        Stroke::new((rect.width() * 0.025).clamp(0.5, 1.4), Color32::from_white_alpha(70)),
-        StrokeKind::Inside,
-    );
-
-    let cx = rect.center().x;
-    let cy = rect.center().y + rect.height() * 0.03;
-    let dx = rect.width() * 0.205;
-    let eye_rx = rect.width() * 0.145;
-    let eye_ry = rect.height() * 0.16;
-
-    for side in [-1.0_f32, 1.0_f32] {
-        let ec = pos2(cx + side * dx, cy);
-        paint_fuzzy_blob(
-            painter,
-            ec,
-            eye_rx,
-            eye_ry,
-            Color32::from_rgb(0x0D, 0x0A, 0x10),
-            if side < 0.0 { 0.4 } else { 1.7 },
+fn get_or_load_pikpam_logo(ctx: &egui::Context, small: bool) -> Option<TextureHandle> {
+    TEXTURE_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let slot = if small {
+            &mut cache.pikpam_logo_small
+        } else {
+            &mut cache.pikpam_logo_large
+        };
+        if let Some(tex) = slot.as_ref() {
+            return Some(tex.clone());
+        }
+        let img = image::load_from_memory(APP_ICON_PNG).ok()?;
+        let target_px = if small { 64 } else { 256 };
+        let rgba = img
+            .resize_exact(target_px, target_px, FilterType::Lanczos3)
+            .to_rgba8();
+        let (w, h) = rgba.dimensions();
+        let color_img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
+        let tex = ctx.load_texture(
+            if small { "pikpam_real_icon_64" } else { "pikpam_real_icon_256" },
+            color_img,
+            TextureOptions::LINEAR,
         );
-    }
+        *slot = Some(tex.clone());
+        Some(tex)
+    })
 }
 
-fn paint_fuzzy_blob(painter: &Painter, center: Pos2, rx: f32, ry: f32, color: Color32, seed: f32) {
-    let steps = 28;
-    let mut pts = Vec::with_capacity(steps);
-    for i in 0..steps {
-        let t = (i as f32 / steps as f32) * 2.0 * PI;
-        let wobble = 1.0
-            + 0.09 * (t * 5.0 + seed).sin()
-            + 0.06 * (t * 9.0 - seed * 1.3).cos()
-            + 0.04 * (t * 13.0 + seed * 2.1).sin();
-        pts.push(pos2(center.x + t.cos() * rx * wobble, center.y + t.sin() * ry * wobble));
+/// Renders the official Pikpam app icon (`assets/agent-gitu-icon.png`, identical to
+/// `https://pikpam.com/images/agent-icon.png`) crisp at any UI size.
+pub fn paint_pikpam_logo(ctx: &egui::Context, painter: &Painter, rect: Rect) {
+    let small = rect.width().max(rect.height()) <= 36.0;
+    if let Some(tex) = get_or_load_pikpam_logo(ctx, small) {
+        painter.image(
+            tex.id(),
+            rect,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        return;
     }
-    painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
+    let r = (rect.width() * 0.24).clamp(2.0, 24.0) as u8;
+    painter.rect_filled(rect, CornerRadius::same(r), Color32::from_rgb(0x14, 0x2B, 0x62));
 }
 
 /// Paints the 7-character hero lineup using the real Agent Gitu `<agent-avatar>` clay characters
@@ -1030,5 +1037,13 @@ mod tests {
             assert_eq!(eff.key, want_key, "agent {name} expected key {want_key}");
             assert_eq!(clay_silhouette_for(Some(eff.key)), want_sil, "agent {name} expected silhouette {want_sil}");
         }
+    }
+
+    #[test]
+    fn real_pikpam_icon_decodes_cleanly() {
+        let img = decode_to_color_image(APP_ICON_PNG).expect("real Pikpam icon PNG should decode");
+        assert_eq!(img.size, [512, 512]);
+        let center = img[(256, 256)];
+        assert!(center.a() > 0);
     }
 }

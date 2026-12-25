@@ -16,16 +16,19 @@ use crate::ui::a2ui::{
 use crate::ui::icons::{
     paint_arrow_left, paint_arrow_right, paint_check, paint_chevron_down, paint_close,
     paint_code_brackets, paint_copy, paint_plus, paint_refresh, paint_send_arrow,
-    paint_sidebar_toggle, paint_sparkle, paint_stop_square,
+    paint_sidebar_toggle, paint_sparkle, paint_stop_square, paint_wand,
 };
 use crate::ui::markdown::{render_rich_markdown, MarkdownStyle};
-use crate::ui::mascots::paint_pikpam_logo;
+use crate::ui::mascots::paint_agent_avatar;
+use crate::ui::AvatarExpression;
+use base64::Engine as _;
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Pos2, Rect, Sense,
     Stroke, StrokeKind, TextEdit,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RightDrawerTab {
@@ -141,6 +144,10 @@ pub struct CodingState {
     pub active_questions_id: Option<String>,
     pub question_answers: HashMap<String, String>,
     pub model_picker_open: bool,
+    pub plus_menu_open: bool,
+    pub refining_prompt: bool,
+    pub attachments: Vec<PathBuf>,
+    pub pending_tagged_folders: Vec<String>,
     pub expanded_steps: HashSet<usize>,
     pub expanded_groups: HashSet<usize>,
     pub expanded_thinking: HashSet<usize>,
@@ -197,6 +204,10 @@ impl Default for CodingState {
             active_questions_id: None,
             question_answers: HashMap::new(),
             model_picker_open: false,
+            plus_menu_open: false,
+            refining_prompt: false,
+            attachments: Vec::new(),
+            pending_tagged_folders: Vec::new(),
             expanded_steps: HashSet::new(),
             expanded_groups: HashSet::new(),
             expanded_thinking: HashSet::new(),
@@ -225,12 +236,13 @@ pub struct CodingAction {
     pub select_run: Option<String>,
     pub new_run_mode: bool,
     pub delete_run: Option<String>,
-    pub tag_folder: Option<String>,
+    pub open_tag_picker: bool,
     pub untag_folder: Option<String>,
     pub set_folder_writable: Option<(String, bool)>,
     pub open_cloud_chat: bool,
-    pub start_run: Option<(String, String, String, Option<String>, Option<String>, String)>, // goal, proj, mode, prov, model, effort
-    pub send_run_msg: Option<(String, String, String, Option<String>, Option<String>, String)>, // run_id, text, mode, prov, model, effort
+    pub start_run: Option<(String, String, String, Option<String>, Option<String>, String, Vec<(String, String, String)>)>, // goal, proj, mode, prov, model, effort, files
+    pub send_run_msg: Option<(String, String, String, Option<String>, Option<String>, String, Vec<(String, String, String)>)>, // run_id, text, mode, prov, model, effort, files
+    pub refine_prompt: Option<String>,
     pub stop_run: Option<String>,
     pub resolve_approval: Option<(String, bool)>,
     pub resolve_plan_review: Option<(String, bool, Option<String>)>,
@@ -245,6 +257,45 @@ pub struct CodingAction {
     pub browser_fetch: bool,
     pub browser_cmd: Option<CodingBrowserCommand>,
     pub fetch_images: Vec<(String, String)>, // (cache_key, src_or_url)
+}
+
+pub fn encode_coding_attachments(paths: &[PathBuf]) -> Vec<(String, String, String)> {
+    const MAX_BYTES: u64 = 12 * 1024 * 1024;
+    let mut out = Vec::new();
+    for p in paths {
+        let Ok(meta) = std::fs::metadata(p) else { continue };
+        if meta.len() == 0 || meta.len() > MAX_BYTES {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(p) else { continue };
+        let name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("attachment")
+            .to_string();
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mime = match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "svg" => "image/svg+xml",
+            "pdf" => "application/pdf",
+            "json" => "application/json",
+            "csv" => "text/csv",
+            "html" | "htm" => "text/html",
+            "txt" | "md" | "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "toml" | "yaml" | "yml" | "css" => "text/plain",
+            _ => "application/octet-stream",
+        }
+        .to_string();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        out.push((name, mime.clone(), format!("data:{mime};base64,{b64}")));
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -989,11 +1040,11 @@ fn paint_active_agent_dot(ctx: &egui::Context, painter: &egui::Painter, center: 
     let pulse = ((time * 3.8).sin() as f32) * 0.5 + 0.5;
     painter.circle_stroke(
         center,
-        size * 0.62 + pulse * 2.5,
+        size * 0.68 + pulse * 2.5,
         Stroke::new(1.2, with_alpha(TEXT_SECONDARY(), (30.0 + pulse * 65.0) as u8)),
     );
-    let r = Rect::from_center_size(center, vec2(size, size));
-    paint_pikpam_logo(painter, r);
+    let r = Rect::from_center_size(center, vec2(size + 4.0, size + 4.0));
+    paint_agent_avatar(ctx, painter, r, None, AvatarExpression::Thinking, time, 0.0);
     ctx.request_repaint();
 }
 
@@ -1405,6 +1456,8 @@ pub fn show_coding_view(
     let is_running = active_run.is_some_and(Run::is_running);
     let mut model_btn_anchor = pos2(300.0, 620.0);
     let mut model_btn_rect = Rect::NOTHING;
+    let mut plus_btn_anchor = pos2(260.0, 620.0);
+    let mut plus_btn_rect = Rect::NOTHING;
 
     egui::CentralPanel::default()
         .frame(
@@ -1496,7 +1549,12 @@ pub fn show_coding_view(
                 }
                 if nresp.on_hover_text("Start a new coding session").clicked() {
                     state.active_run_id = None;
+                    state.chat_load_error = None;
+                    state.chat_history_loaded = false;
+                    state.pin_to_bottom = true;
+                    state.jump_to_bottom_now = false;
                     action.new_run_mode = true;
+                    ui.memory_mut(|m| m.request_focus(Id::new("code_composer_input")));
                 }
                 ui.add_space(12.0);
 
@@ -1723,165 +1781,35 @@ pub fn show_coding_view(
             }
 
             // -----------------------------------------------------------------
-            // CENTER PANE: Curved #0C0C0D Workspace Frame (24px radius, 1px #27272A border)
+            // CENTER PANE: Curved #0C0C0D Chat Frame directly under unified top bar
             // -----------------------------------------------------------------
-            paint_curved_canvas(ui.painter(), center_rect);
-            let header_h = 48.0_f32;
-            let composer_col_w = (center_rect.width() - 48.0).clamp(260.0, 768.0);
+            let chat_canvas_rect = center_rect;
+            paint_curved_canvas(ui.painter(), chat_canvas_rect);
+
+            let composer_col_w = (chat_canvas_rect.width() - 48.0).clamp(260.0, 768.0);
             let code_text_width = (composer_col_w - 28.0).max(160.0);
             let est_lines = crate::ui::wrapped_text_rows(ctx, &state.composer_text, code_text_width).clamp(1, 10);
             let pill_h = 62.0 + est_lines as f32 * 19.0;
-            let composer_h = pill_h + 28.0;
-            model_btn_anchor = pos2(center_rect.center().x - composer_col_w * 0.5 + 42.0, center_rect.max.y - composer_h);
-            let header_rect = Rect::from_min_max(center_rect.min, pos2(center_rect.max.x, center_rect.min.y + header_h));
-            let composer_rect = Rect::from_min_max(pos2(center_rect.min.x, center_rect.max.y - composer_h), center_rect.max);
+            let has_staged_tags = state.active_run_id.is_none() && !state.pending_tagged_folders.is_empty();
+            let attach_h = if state.attachments.is_empty() && !has_staged_tags { 0.0 } else { 30.0 };
+            let composer_h = pill_h + 28.0 + attach_h;
+            model_btn_anchor = pos2(chat_canvas_rect.center().x - composer_col_w * 0.5 + 42.0, chat_canvas_rect.max.y - composer_h);
+            let composer_rect = Rect::from_min_max(pos2(chat_canvas_rect.min.x, chat_canvas_rect.max.y - composer_h), chat_canvas_rect.max);
             let laptop_project = projects.iter().find(|p| p.path == proj_path && p.local_pc);
             let laptop_notice_h = if laptop_project.is_some() { 34.0 } else { 0.0 };
             let laptop_notice_rect = Rect::from_min_max(
-                pos2(center_rect.min.x + 12.0, header_rect.max.y),
-                pos2(center_rect.max.x - 12.0, header_rect.max.y + laptop_notice_h),
-            );
-            let show_folder_tags = active_run.is_some() && laptop_project.is_none();
-            let folder_tag_h = if show_folder_tags { 36.0 } else { 0.0 };
-            let folder_tag_rect = Rect::from_min_max(
-                pos2(center_rect.min.x + 12.0, composer_rect.min.y - folder_tag_h),
-                pos2(center_rect.max.x - 12.0, composer_rect.min.y),
+                pos2(chat_canvas_rect.min.x + 12.0, chat_canvas_rect.min.y + 4.0),
+                pos2(chat_canvas_rect.max.x - 12.0, chat_canvas_rect.min.y + 4.0 + laptop_notice_h),
             );
             let chat_notice_h = if active_run.is_some() && events.is_empty() { 36.0 } else { 0.0 };
             let chat_notice_rect = Rect::from_min_max(
-                pos2(center_rect.min.x + 12.0, laptop_notice_rect.max.y),
-                pos2(center_rect.max.x - 12.0, laptop_notice_rect.max.y + chat_notice_h),
+                pos2(chat_canvas_rect.min.x + 12.0, laptop_notice_rect.max.y),
+                pos2(chat_canvas_rect.max.x - 12.0, laptop_notice_rect.max.y + chat_notice_h),
             );
             let timeline_rect = Rect::from_min_max(
-                pos2(center_rect.min.x + 2.0, chat_notice_rect.max.y),
-                pos2(center_rect.max.x - 2.0, folder_tag_rect.min.y),
+                pos2(chat_canvas_rect.min.x + 2.0, chat_notice_rect.max.y),
+                pos2(chat_canvas_rect.max.x - 2.0, composer_rect.min.y),
             );
-
-            // Minimalist Top Breadcrumb Header (matching design spec: `project / session title` + emerald status pill).
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(header_rect.shrink2(vec2(16.0, 0.0))), |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if !state.sidebar_open {
-                        let (sb_r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::empty());
-                        let sb_resp = ui
-                            .interact(sb_r, Id::new("code_sidebar_toggle_btn"), Sense::click())
-                            .on_hover_text("Open sidebar");
-                        if sb_resp.hovered() {
-                            ui.painter().rect_filled(sb_r, CornerRadius::same(6), BG_CARD());
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        paint_sidebar_toggle(ui.painter(), sb_r.center(), 14.0, if sb_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
-                        if sb_resp.clicked() {
-                            state.sidebar_open = true;
-                        }
-                    }
-                    let proj_label = projects
-                        .iter()
-                        .find(|p| p.path == proj_path)
-                        .map(|p| p.name.as_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("No project");
-                    let branch = active_run
-                        .and_then(|r| r.branch.as_deref())
-                        .or_else(|| git_status.map(|g| g.branch.as_str()))
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("main");
-                    let session_title = active_run
-                        .map(|r| r.goal.trim())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(branch);
-                    let max_title_chars = ((header_rect.width() - 420.0) / 7.2).clamp(14.0, 44.0) as usize;
-                    let clip_title: String = if session_title.chars().count() > max_title_chars {
-                        format!("{}…", session_title.chars().take(max_title_chars.saturating_sub(1)).collect::<String>())
-                    } else {
-                        session_title.to_string()
-                    };
-                    ui.label(egui::RichText::new(proj_label).font(regular_font(13.0)).color(TEXT_MUTED()))
-                        .on_hover_text(format!("{proj_label} · {branch}"));
-                    ui.label(egui::RichText::new("/").font(regular_font(13.0)).color(TEXT_FAINT()));
-                    ui.label(egui::RichText::new(clip_title).font(medium_font(13.0)).color(TEXT_PRIMARY()))
-                        .on_hover_text(session_title);
-
-                    if let Some(run) = active_run {
-                        ui.add_space(4.0);
-                        let (col, txt) = run_status_badge(run);
-                        crate::theme::paint_status_pill(ui, txt, col);
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let br_sel = state.drawer_open && state.drawer_tab == RightDrawerTab::Browser;
-                        let br_lbl = if state.browser.texture.is_some() { "● Browser" } else { "Browser" };
-                        if ui
-                            .add(
-                                egui::Button::new(egui::RichText::new(br_lbl).font(regular_font(11.5)).color(if br_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
-                                    .fill(if br_sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
-                                    .stroke(Stroke::NONE)
-                                    .corner_radius(CornerRadius::same(6))
-                                    .min_size(vec2(58.0, 28.0)),
-                            )
-                            .on_hover_text("Toggle live browser")
-                            .clicked()
-                        {
-                            if br_sel {
-                                state.drawer_open = false;
-                            } else {
-                                state.drawer_open = true;
-                                state.drawer_tab = RightDrawerTab::Browser;
-                                if state.right_width < 460.0 {
-                                    state.right_width = 480.0;
-                                }
-                                state.browser.last_fetch_at = -10.0;
-                            }
-                        }
-
-                        let cp_sel = state.drawer_open && state.drawer_tab == RightDrawerTab::Checkpoints;
-                        if ui
-                            .add(
-                                egui::Button::new(egui::RichText::new("Saves").font(regular_font(11.5)).color(if cp_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
-                                    .fill(if cp_sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
-                                    .stroke(Stroke::NONE)
-                                    .corner_radius(CornerRadius::same(6))
-                                    .min_size(vec2(48.0, 28.0)),
-                            )
-                            .on_hover_text("Checkpoints")
-                            .clicked()
-                        {
-                            if cp_sel {
-                                state.drawer_open = false;
-                            } else {
-                                state.drawer_open = true;
-                                state.drawer_tab = RightDrawerTab::Checkpoints;
-                                if let Some(rid) = state.active_run_id.clone() {
-                                    action.load_checkpoints = Some(rid);
-                                }
-                            }
-                        }
-
-                        let git_sel = state.drawer_open && state.drawer_tab == RightDrawerTab::Git;
-                        if ui
-                            .add(
-                                egui::Button::new(egui::RichText::new("Git").font(regular_font(11.5)).color(if git_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
-                                    .fill(if git_sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
-                                    .stroke(Stroke::NONE)
-                                    .corner_radius(CornerRadius::same(6))
-                                    .min_size(vec2(38.0, 28.0)),
-                            )
-                            .clicked()
-                        {
-                            if git_sel {
-                                state.drawer_open = false;
-                            } else {
-                                state.drawer_open = true;
-                                state.drawer_tab = RightDrawerTab::Git;
-                                if !proj_path.is_empty() {
-                                    action.refresh_git = Some(proj_path.clone());
-                                }
-                            }
-                        }
-                    });
-                });
-            });
 
             // Laptop project notice: coding runs execute on the server, so a folder on the
             // linked laptop is handled by the Cloud Agent through Local Link instead.
@@ -1914,82 +1842,6 @@ pub fn show_coding_view(
                         });
                     });
                 });
-            }
-
-            // Tagged folders strip (Web parity): folders tagged to the active run,
-            // with read-only / can edit state, allow/revoke writes, untag, and + Tag Folder.
-            if show_folder_tags {
-                if let Some(run) = active_run {
-                    ui.painter().rect_filled(folder_tag_rect, CornerRadius::ZERO, BG_CARD());
-                    ui.painter().line_segment(
-                        [pos2(folder_tag_rect.min.x, folder_tag_rect.min.y + 0.5), pos2(folder_tag_rect.max.x, folder_tag_rect.min.y + 0.5)],
-                        Stroke::new(1.0, BORDER_HAIRLINE()),
-                    );
-                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(folder_tag_rect.shrink2(vec2(12.0, 5.0))), |ui| {
-                        ui.horizontal_centered(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.label(egui::RichText::new("TAGGED FOLDERS").font(bold_font(9.5)).color(TEXT_FAINT()));
-                            if run.tagged_folders.is_empty() {
-                                ui.label(egui::RichText::new("None — tag a server folder to let this run read or edit it too.").font(regular_font(10.0)).color(TEXT_MUTED()));
-                            }
-                            for folder in &run.tagged_folders {
-                                let can_write = run.writable_folders.iter().any(|f| f == folder);
-                                let base = folder
-                                    .split(|c| c == '\\' || c == '/')
-                                    .filter(|s| !s.is_empty())
-                                    .last()
-                                    .unwrap_or(folder.as_str());
-                                egui::Frame::NONE
-                                    .fill(BG_ELEVATED())
-                                    .corner_radius(CornerRadius::same(6))
-                                    .inner_margin(egui::Margin::symmetric(6, 2))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 4.0;
-                                            ui.label(egui::RichText::new(base).font(mono_font(10.0)).color(TEXT_PRIMARY()))
-                                                .on_hover_text(folder);
-                                            ui.label(
-                                                egui::RichText::new(if can_write { "Can edit" } else { "Read only" })
-                                                    .font(regular_font(9.5))
-                                                    .color(if can_write { ACCENT_GREEN() } else { TEXT_MUTED() }),
-                                            );
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        egui::RichText::new(if can_write { "Revoke writes" } else { "Allow writes" })
-                                                            .font(regular_font(9.5))
-                                                            .color(ACCENT_BLUE()),
-                                                    )
-                                                    .frame(false),
-                                                )
-                                                .clicked()
-                                            {
-                                                action.set_folder_writable = Some((folder.clone(), !can_write));
-                                            }
-                                            if ui
-                                                .add(egui::Button::new(egui::RichText::new("×").font(regular_font(11.0)).color(TEXT_MUTED())).frame(false))
-                                                .on_hover_text("Remove this folder tag")
-                                                .clicked()
-                                            {
-                                                action.untag_folder = Some(folder.clone());
-                                            }
-                                        });
-                                    });
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui
-                                    .add(egui::Button::new(egui::RichText::new("+ Tag Folder").font(regular_font(10.5)).color(TEXT_SECONDARY())).frame(false))
-                                    .on_hover_text("Let this run read (and optionally edit) another folder on the server")
-                                    .clicked()
-                                {
-                                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                        action.tag_folder = Some(folder.to_string_lossy().to_string());
-                                    }
-                                }
-                            });
-                        });
-                    });
-                }
             }
 
             if chat_notice_h > 0.0 {
@@ -2687,18 +2539,100 @@ pub fn show_coding_view(
             // Centered Floating Composer Dock (aligned to max-w-3xl = 768px with #19191C card & #27272A border).
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(composer_rect), |ui| {
                 let comp_left = composer_rect.center().x - composer_col_w * 0.5;
+                let has_staged_tags = state.active_run_id.is_none() && !state.pending_tagged_folders.is_empty();
+                if !state.attachments.is_empty() || has_staged_tags {
+                    let chip_rect = Rect::from_min_max(
+                        pos2(comp_left, composer_rect.min.y + 4.0),
+                        pos2(comp_left + composer_col_w, composer_rect.min.y + 30.0),
+                    );
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(chip_rect), |ui| {
+                        ui.horizontal(|ui| {
+                            let mut remove_idx = None;
+                            for (i, path) in state.attachments.iter().enumerate() {
+                                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+                                egui::Frame::NONE
+                                    .fill(BG_CARD())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(8, 3))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(name).font(regular_font(11.0)).color(TEXT_SECONDARY()));
+                                            if ui.add(egui::Button::new("×").frame(false)).clicked() {
+                                                remove_idx = Some(i);
+                                            }
+                                        });
+                                    });
+                            }
+                            if let Some(idx) = remove_idx {
+                                state.attachments.remove(idx);
+                            }
+                            if has_staged_tags {
+                                let mut remove_tag_idx = None;
+                                for (i, tagged) in state.pending_tagged_folders.iter().enumerate() {
+                                    let leaf = tagged
+                                        .split(|c| c == '\\' || c == '/')
+                                        .filter(|s| !s.is_empty())
+                                        .last()
+                                        .unwrap_or(tagged.as_str());
+                                    egui::Frame::NONE
+                                        .fill(with_alpha(ACCENT_GREEN(), 22))
+                                        .stroke(Stroke::new(1.0, with_alpha(ACCENT_GREEN(), 80)))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .inner_margin(egui::Margin::symmetric(8, 3))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new(format!("Tag: {leaf}")).font(medium_font(11.0)).color(ACCENT_GREEN()))
+                                                    .on_hover_text(tagged);
+                                                if ui.add(egui::Button::new("×").frame(false)).clicked() {
+                                                    remove_tag_idx = Some(i);
+                                                }
+                                            });
+                                        });
+                                }
+                                if let Some(idx) = remove_tag_idx {
+                                    state.pending_tagged_folders.remove(idx);
+                                }
+                            }
+                        });
+                    });
+                }
+
                 let pill_rect = Rect::from_min_max(
                     pos2(comp_left, composer_rect.max.y - 18.0 - pill_h),
                     pos2(comp_left + composer_col_w, composer_rect.max.y - 18.0),
                 );
                 let focused = ui.memory(|m| m.has_focus(Id::new("code_composer_input")));
-                ui.painter().rect_filled(pill_rect, CornerRadius::same(16), BG_CARD());
+                ui.painter().rect_filled(pill_rect, CornerRadius::same(16), Color32::TRANSPARENT);
                 ui.painter().rect_stroke(pill_rect, CornerRadius::same(16), Stroke::new(1.0, if focused { BORDER_STRONG() } else { BORDER_SUBTLE() }), StrokeKind::Inside);
 
                 let toolbar_y = pill_rect.max.y - 21.0;
 
-                // Left toolbar inside composer: Model & Effort pill with cobalt sparkle icon + Mode pills.
-                let mut tx = pill_rect.min.x + 12.0;
+                // Left toolbar inside composer: + action menu (Agent/Plan/Ask, Tag folder, Attach files) + Model & Effort + active mode pill.
+                let plus_r = Rect::from_center_size(pos2(pill_rect.min.x + 22.0, toolbar_y), vec2(26.0, 26.0));
+                plus_btn_rect = plus_r;
+                plus_btn_anchor = pos2(pill_rect.min.x, pill_rect.min.y - 8.0);
+                let plus_resp = ui
+                    .interact(plus_r, Id::new("code_composer_plus_btn"), Sense::click())
+                    .on_hover_text("Mode (Agent / Plan / Ask), tag folder, or attach files");
+                if state.plus_menu_open || plus_resp.hovered() {
+                    ui.painter().rect_filled(plus_r, CornerRadius::same(7), BG_ELEVATED());
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                paint_plus(
+                    ui.painter(),
+                    plus_r.center(),
+                    12.0,
+                    if state.plus_menu_open || plus_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() },
+                );
+                if plus_resp.clicked() {
+                    state.plus_menu_open = !state.plus_menu_open;
+                    if state.plus_menu_open {
+                        state.model_picker_open = false;
+                    }
+                }
+
+                let mut tx = plus_r.max.x + 6.0;
                 let cur_model = state
                     .selected_model
                     .as_deref()
@@ -2708,7 +2642,7 @@ pub fn show_coding_view(
                     .or_else(|| models.and_then(ModelsCatalogResponse::effective_model))
                     .unwrap_or_else(|| "Model".into());
                 let selector_txt = format!("{cur_model}  {}", state.effort);
-                let sel_max_w = (pill_rect.width() - 220.0).clamp(112.0, 250.0);
+                let sel_max_w = (pill_rect.width() - 180.0).clamp(112.0, 250.0);
                 let sel_w = (selector_txt.len() as f32 * 5.9 + 42.0).clamp(112.0, sel_max_w);
                 let mr = Rect::from_min_size(pos2(tx, toolbar_y - 12.0), vec2(sel_w, 24.0));
                 model_btn_rect = mr;
@@ -2731,27 +2665,34 @@ pub fn show_coding_view(
                 }
                 if mresp.on_hover_text("Select model & reasoning effort").clicked() {
                     state.model_picker_open = !state.model_picker_open;
+                    if state.model_picker_open {
+                        state.plus_menu_open = false;
+                    }
                 }
-                tx = mr.max.x + 10.0;
+                tx = mr.max.x + 8.0;
 
-                for (m_id, m_label) in [("agent", "Agent"), ("plan", "Plan"), ("ask", "Ask")] {
-                    let sel = state.mode == m_id;
-                    let mr = Rect::from_min_size(pos2(tx, toolbar_y - 11.5), vec2(44.0, 23.0));
-                    let mresp = ui.interact(mr, Id::new(("code_mode_btn", m_id)), Sense::click());
-                    if mresp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                // Compact active mode pill (opens the + menu to switch Agent / Plan / Ask).
+                let mode_label = match state.mode.as_str() {
+                    "plan" => "Plan",
+                    "ask" => "Ask",
+                    _ => "Agent",
+                };
+                let mode_r = Rect::from_min_size(pos2(tx, toolbar_y - 11.5), vec2(58.0, 23.0));
+                let mode_resp = ui
+                    .interact(mode_r, Id::new("code_mode_summary_btn"), Sense::click())
+                    .on_hover_text("Switch mode (Agent / Plan / Ask)");
+                ui.painter().rect_filled(mode_r, CornerRadius::same(7), if mode_resp.hovered() || state.plus_menu_open { BG_ELEVATED() } else { BG_INPUT() });
+                ui.painter().rect_stroke(mode_r, CornerRadius::same(7), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+                ui.painter().text(pos2(mode_r.min.x + 10.0, mode_r.center().y), Align2::LEFT_CENTER, mode_label, medium_font(11.0), TEXT_PRIMARY());
+                paint_chevron_down(ui.painter(), pos2(mode_r.max.x - 10.0, mode_r.center().y), 7.0, TEXT_MUTED());
+                if mode_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if mode_resp.clicked() {
+                    state.plus_menu_open = !state.plus_menu_open;
+                    if state.plus_menu_open {
+                        state.model_picker_open = false;
                     }
-                    if sel {
-                        ui.painter().rect_filled(mr, CornerRadius::same(7), BG_ELEVATED());
-                        ui.painter().rect_stroke(mr, CornerRadius::same(7), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
-                    } else if mresp.hovered() {
-                        ui.painter().rect_filled(mr, CornerRadius::same(7), BG_HOVER());
-                    }
-                    ui.painter().text(mr.center(), Align2::CENTER_CENTER, m_label, if sel { medium_font(11.0) } else { regular_font(11.0) }, if sel { TEXT_PRIMARY() } else { TEXT_MUTED() });
-                    if mresp.clicked() {
-                        state.mode = m_id.to_string();
-                    }
-                    tx += 47.0;
                 }
 
                 let btn_r = Rect::from_center_size(pos2(pill_rect.max.x - 22.0, toolbar_y), vec2(32.0, 32.0));
@@ -2773,7 +2714,8 @@ pub fn show_coding_view(
                     paint_send_arrow(ui.painter(), btn_r.center(), 13.0, ACCENT_WHITE_BTN_TEXT());
                     if bresp.on_hover_text("Send").clicked() {
                         let txt = state.composer_text.trim_end_matches('\n').trim().to_string();
-                        if !txt.is_empty() {
+                        if !txt.is_empty() || !state.attachments.is_empty() {
+                            let files = encode_coding_attachments(&state.attachments);
                             if let Some(rid) = state.active_run_id.clone() {
                                 action.send_run_msg = Some((
                                     rid,
@@ -2782,6 +2724,7 @@ pub fn show_coding_view(
                                     state.selected_provider.clone(),
                                     state.selected_model.clone(),
                                     state.effort.to_ascii_lowercase(),
+                                    files,
                                 ));
                             } else {
                                 action.start_run = Some((
@@ -2791,11 +2734,48 @@ pub fn show_coding_view(
                                     state.selected_provider.clone(),
                                     state.selected_model.clone(),
                                     state.effort.to_ascii_lowercase(),
+                                    files,
                                 ));
                             }
                             state.composer_text.clear();
+                            state.attachments.clear();
                             state.pin_to_bottom = true;
                         }
+                    }
+                }
+
+                // Refine Prompt wand button in Coding composer
+                let can_refine = !state.refining_prompt && !state.composer_text.trim().is_empty();
+                let refine_r = Rect::from_center_size(pos2(btn_r.min.x - 20.0, toolbar_y), vec2(26.0, 26.0));
+                let refine_resp = ui
+                    .interact(refine_r, Id::new("code_composer_refine_btn"), Sense::click())
+                    .on_hover_text(if state.refining_prompt {
+                        "Refining prompt with AI…"
+                    } else if can_refine {
+                        "Refine prompt with AI"
+                    } else {
+                        "Type a prompt first to refine it with AI"
+                    });
+                if state.refining_prompt {
+                    ui.painter().circle_filled(refine_r.center(), 12.0, with_alpha(ACCENT_COBALT(), 40));
+                    paint_spinner(ui.painter(), refine_r.center(), 5.5, ACCENT_COBALT(), time);
+                    ui.ctx().request_repaint();
+                } else {
+                    if can_refine && refine_resp.hovered() {
+                        ui.painter().circle_filled(refine_r.center(), 12.0, BG_ELEVATED());
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let wand_col = if !can_refine {
+                        TEXT_FAINT()
+                    } else if refine_resp.hovered() {
+                        ACCENT_COBALT()
+                    } else {
+                        TEXT_MUTED()
+                    };
+                    paint_wand(ui.painter(), refine_r.center(), 12.5, wand_col);
+                    if can_refine && refine_resp.clicked() {
+                        state.refining_prompt = true;
+                        action.refine_prompt = Some(state.composer_text.trim().to_string());
                     }
                 }
 
@@ -2805,12 +2785,11 @@ pub fn show_coding_view(
                 );
                 let hint = if is_running {
                     "Press Enter to steer or queue a follow-up…"
-                } else if state.active_run_id.is_some() {
-                    "Ask anything, @ to mention, / for actions"
                 } else {
-                    "Ask anything, @ to mention, / for actions"
+                    "Ask anything, @ to mention, + for mode, folders & files"
                 };
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
+                    ui.visuals_mut().extreme_bg_color = Color32::TRANSPARENT;
                     egui::ScrollArea::vertical()
                         .id_salt("code_composer_scroll")
                         .auto_shrink([false, false])
@@ -2820,12 +2799,14 @@ pub fn show_coding_view(
                                     .id(Id::new("code_composer_input"))
                                     .hint_text(egui::RichText::new(hint).color(TEXT_FAINT()))
                                     .frame(false)
+                                    .background_color(Color32::TRANSPARENT)
                                     .desired_rows(est_lines)
                                     .desired_width(edit_rect.width()),
                             );
                             if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift) {
                                 let txt = state.composer_text.trim_end_matches('\n').trim().to_string();
-                                if !txt.is_empty() {
+                                if !txt.is_empty() || !state.attachments.is_empty() {
+                                    let files = encode_coding_attachments(&state.attachments);
                                     if let Some(rid) = state.active_run_id.clone() {
                                         action.send_run_msg = Some((
                                             rid,
@@ -2834,6 +2815,7 @@ pub fn show_coding_view(
                                             state.selected_provider.clone(),
                                             state.selected_model.clone(),
                                             state.effort.to_ascii_lowercase(),
+                                            files,
                                         ));
                                     } else {
                                         action.start_run = Some((
@@ -2843,9 +2825,11 @@ pub fn show_coding_view(
                                             state.selected_provider.clone(),
                                             state.selected_model.clone(),
                                             state.effort.to_ascii_lowercase(),
+                                            files,
                                         ));
                                     }
                                     state.composer_text.clear();
+                                    state.attachments.clear();
                                     state.pin_to_bottom = true;
                                 } else {
                                     state.composer_text.clear();
@@ -3248,8 +3232,8 @@ pub fn show_coding_view(
             // Draggable Border Splitters (rendered last so panes don't block input)
             // -----------------------------------------------------------------
             if state.sidebar_open {
-                let bx = left_rect.max.x;
-                let splitter_r = Rect::from_min_max(pos2(bx - 5.0, full.min.y), pos2(bx + 5.0, full.max.y));
+                let bx = left_rect.max.x + SHELL_GUTTER * 0.5;
+                let splitter_r = Rect::from_min_max(pos2(bx - 4.0, full.min.y), pos2(bx + 4.0, full.max.y));
                 let sresp = ui.interact(splitter_r, Id::new("code_left_splitter"), Sense::click_and_drag());
                 if sresp.hovered() || sresp.dragged() {
                     ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
@@ -3259,22 +3243,22 @@ pub fn show_coding_view(
                         BORDER_STRONG()
                     };
                     ui.painter().line_segment(
-                        [pos2(bx - 0.5, full.min.y), pos2(bx - 0.5, full.max.y)],
+                        [pos2(bx, full.min.y), pos2(bx, full.max.y)],
                         Stroke::new(2.0, line_col),
                     );
-                    let pill_r = Rect::from_center_size(pos2(bx - 0.5, full.center().y), vec2(3.0, 32.0));
+                    let pill_r = Rect::from_center_size(pos2(bx, full.center().y), vec2(3.0, 32.0));
                     ui.painter().rect_filled(pill_r, CornerRadius::same(2), line_col);
                 }
                 if sresp.dragged() {
                     state.left_width = (state.left_width + sresp.drag_delta().x).clamp(176.0, 440.0);
                 }
                 if sresp.double_clicked() {
-                    state.left_width = 244.0;
+                    state.left_width = 248.0;
                 }
             }
             if state.drawer_open {
-                let bx = right_rect.min.x;
-                let splitter_r = Rect::from_min_max(pos2(bx - 5.0, full.min.y), pos2(bx + 5.0, full.max.y));
+                let bx = right_rect.min.x - SHELL_GUTTER * 0.5;
+                let splitter_r = Rect::from_min_max(pos2(bx - 4.0, full.min.y), pos2(bx + 4.0, full.max.y));
                 let sresp = ui.interact(splitter_r, Id::new("code_right_splitter"), Sense::click_and_drag());
                 if sresp.hovered() || sresp.dragged() {
                     ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
@@ -3284,10 +3268,10 @@ pub fn show_coding_view(
                         BORDER_STRONG()
                     };
                     ui.painter().line_segment(
-                        [pos2(bx + 0.5, full.min.y), pos2(bx + 0.5, full.max.y)],
+                        [pos2(bx, full.min.y), pos2(bx, full.max.y)],
                         Stroke::new(2.0, line_col),
                     );
-                    let pill_r = Rect::from_center_size(pos2(bx + 0.5, full.center().y), vec2(3.0, 32.0));
+                    let pill_r = Rect::from_center_size(pos2(bx, full.center().y), vec2(3.0, 32.0));
                     ui.painter().rect_filled(pill_r, CornerRadius::same(2), line_col);
                 }
                 if sresp.dragged() {
@@ -3299,6 +3283,183 @@ pub fn show_coding_view(
                 }
             }
         });
+
+    // Sleek frameless Coding '+' Menu popover (Agent / Plan / Ask mode, Attach files/images, Tag folder).
+    if state.plus_menu_open {
+        let mut close_now = ctx.input(|i| i.key_pressed(Key::Escape));
+        let pop_resp = egui::Window::new("coding_plus_menu_popover")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .pivot(Align2::LEFT_BOTTOM)
+            .fixed_pos(plus_btn_anchor)
+            .frame(
+                egui::Frame::NONE
+                    .fill(BG_CARD())
+                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(egui::Margin::same(10))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 12],
+                        blur: 32,
+                        spread: 0,
+                        color: crate::theme::popover_shadow().color,
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(248.0);
+                ui.label(egui::RichText::new("MODE").font(bold_font(9.5)).color(TEXT_FAINT()));
+                ui.add_space(4.0);
+                for (m_id, m_label, m_desc) in [
+                    ("agent", "Agent", "Autonomous edits, shell & verification"),
+                    ("plan", "Plan", "Draft a plan for your approval first"),
+                    ("ask", "Ask", "Read-only answers without file edits"),
+                ] {
+                    let sel = state.mode == m_id;
+                    let (rr, rresp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+                    if sel {
+                        ui.painter().rect_filled(rr, CornerRadius::same(8), BG_ELEVATED());
+                    } else if rresp.hovered() {
+                        ui.painter().rect_filled(rr, CornerRadius::same(8), BG_HOVER());
+                    }
+                    if rresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    ui.painter().text(
+                        pos2(rr.min.x + 10.0, rr.min.y + 13.0),
+                        Align2::LEFT_CENTER,
+                        m_label,
+                        if sel { bold_font(12.0) } else { medium_font(12.0) },
+                        TEXT_PRIMARY(),
+                    );
+                    ui.painter().text(
+                        pos2(rr.min.x + 10.0, rr.min.y + 27.0),
+                        Align2::LEFT_CENTER,
+                        m_desc,
+                        regular_font(10.0),
+                        TEXT_MUTED(),
+                    );
+                    if sel {
+                        paint_check(ui.painter(), pos2(rr.max.x - 14.0, rr.center().y), 11.0, ACCENT_COBALT());
+                    }
+                    if rresp.clicked() {
+                        state.mode = m_id.to_string();
+                        close_now = true;
+                    }
+                }
+
+                ui.add_space(6.0);
+                let (dr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE());
+                ui.add_space(6.0);
+
+                ui.label(egui::RichText::new("ATTACH & CONTEXT").font(bold_font(9.5)).color(TEXT_FAINT()));
+                ui.add_space(4.0);
+
+                // Attach files / images
+                let (fr, fresp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+                if fresp.hovered() {
+                    ui.painter().rect_filled(fr, CornerRadius::same(8), BG_HOVER());
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                paint_plus(ui.painter(), pos2(fr.min.x + 14.0, fr.center().y), 10.5, ACCENT_COBALT());
+                ui.painter().text(pos2(fr.min.x + 28.0, fr.min.y + 12.0), Align2::LEFT_CENTER, "Add files & images", medium_font(12.0), TEXT_PRIMARY());
+                ui.painter().text(pos2(fr.min.x + 28.0, fr.min.y + 25.0), Align2::LEFT_CENTER, "PNG, JPG, PDF, code or docs", regular_font(10.0), TEXT_MUTED());
+                if fresp.clicked() {
+                    if let Some(files) = rfd::FileDialog::new().pick_files() {
+                        state.attachments.extend(files);
+                    }
+                    close_now = true;
+                }
+
+                // Tag added project folder or file
+                let (tr, tresp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+                if tresp.hovered() {
+                    ui.painter().rect_filled(tr, CornerRadius::same(8), BG_HOVER());
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                paint_code_brackets(ui.painter(), pos2(tr.min.x + 14.0, tr.center().y), 11.0, ACCENT_GREEN());
+                ui.painter().text(pos2(tr.min.x + 28.0, tr.min.y + 12.0), Align2::LEFT_CENTER, "Tag project or file", medium_font(12.0), TEXT_PRIMARY());
+                ui.painter().text(
+                    pos2(tr.min.x + 28.0, tr.min.y + 25.0),
+                    Align2::LEFT_CENTER,
+                    if crate::local_link::is_cloud_mode(server_mode) {
+                        "Choose an added online project or file inside it"
+                    } else {
+                        "Choose an added project folder or file inside it"
+                    },
+                    regular_font(10.0),
+                    TEXT_MUTED(),
+                );
+                if tresp.clicked() {
+                    action.open_tag_picker = true;
+                    close_now = true;
+                }
+
+                // Manage already-tagged folders for the active run right inside the + menu
+                if let Some(run) = active_run {
+                    if !run.tagged_folders.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("TAGGED FOLDERS").font(bold_font(9.0)).color(TEXT_FAINT()));
+                        ui.add_space(3.0);
+                        for folder in &run.tagged_folders {
+                            let can_write = run.writable_folders.iter().any(|f| f == folder);
+                            let base = folder
+                                .split(|c| c == '\\' || c == '/')
+                                .filter(|s| !s.is_empty())
+                                .last()
+                                .unwrap_or(folder.as_str());
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let clip_base: String = if base.chars().count() > 14 {
+                                    format!("{}…", base.chars().take(13).collect::<String>())
+                                } else {
+                                    base.to_string()
+                                };
+                                ui.label(egui::RichText::new(clip_base).font(mono_font(10.0)).color(TEXT_PRIMARY()))
+                                    .on_hover_text(folder);
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui
+                                        .add(egui::Button::new(egui::RichText::new("×").font(regular_font(11.0)).color(TEXT_MUTED())).frame(false))
+                                        .on_hover_text("Remove folder tag")
+                                        .clicked()
+                                    {
+                                        action.untag_folder = Some(folder.clone());
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(if can_write { "Can edit" } else { "Read only" })
+                                                    .font(regular_font(9.5))
+                                                    .color(if can_write { ACCENT_GREEN() } else { ACCENT_BLUE() }),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .on_hover_text(if can_write { "Click to revoke write access" } else { "Click to allow write access" })
+                                        .clicked()
+                                    {
+                                        action.set_folder_writable = Some((folder.clone(), !can_write));
+                                    }
+                                });
+                            });
+                        }
+                    }
+                }
+            });
+        if let Some(inner) = pop_resp {
+            let pop_rect = inner.response.rect;
+            if ctx.input(|i| {
+                i.pointer.primary_clicked()
+                    && i.pointer.interact_pos().is_some_and(|p| !pop_rect.contains(p) && !plus_btn_rect.contains(p))
+            }) {
+                close_now = true;
+            }
+        }
+        if close_now {
+            state.plus_menu_open = false;
+        }
+    }
 
     // Sleek frameless Coding Model & Effort popover.
     if state.model_picker_open {
@@ -3500,7 +3661,7 @@ fn request_coding_image(state: &mut CodingState, action: &mut CodingAction, key:
     }
 }
 
-fn run_status_badge(run: &Run) -> (Color32, &'static str) {
+pub(crate) fn run_status_badge(run: &Run) -> (Color32, &'static str) {
     if run.needs_input() {
         return (ACCENT_AMBER(), "Needs input");
     }
@@ -3758,5 +3919,73 @@ mod tests {
             }
             other => panic!("expected FileCard, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn clicking_coding_new_conversation_clears_active_run_and_focuses_composer() {
+        let ctx = egui::Context::default();
+        crate::theme::configure_style_and_fonts(&ctx);
+        let mut state = CodingState::default();
+        state.active_run_id = Some("run-1".into());
+        state.chat_load_error = Some("stale error".into());
+        let projects = vec![Project {
+            name: "demo".into(),
+            path: "C:\\demo".into(),
+            ..Default::default()
+        }];
+        let runs = vec![Run {
+            run_id: "run-1".into(),
+            goal: "Old task".into(),
+            project_path: Some("C:\\demo".into()),
+            status: "done".into(),
+            ..Default::default()
+        }];
+
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw.clone(), |ctx| {
+            show_coding_view(
+                ctx, &mut state, &projects, &runs, runs.first(), &[], &[],
+                None, "", &[], None, "http://127.0.0.1:4150", "local", 0.0,
+            );
+        });
+
+        // Click inside the "New Conversation" card button in the left pane.
+        let click_pos = pos2(120.0, 62.0);
+        raw.events = vec![
+            egui::Event::PointerMoved(click_pos),
+            egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = ctx.run(raw.clone(), |ctx| {
+            show_coding_view(
+                ctx, &mut state, &projects, &runs, runs.first(), &[], &[],
+                None, "", &[], None, "http://127.0.0.1:4150", "local", 0.016,
+            );
+        });
+
+        raw.events = vec![egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        let mut action = CodingAction::default();
+        let _ = ctx.run(raw, |ctx| {
+            action = show_coding_view(
+                ctx, &mut state, &projects, &runs, runs.first(), &[], &[],
+                None, "", &[], None, "http://127.0.0.1:4150", "local", 0.032,
+            );
+        });
+
+        assert!(action.new_run_mode);
+        assert!(state.active_run_id.is_none());
+        assert!(state.chat_load_error.is_none());
     }
 }

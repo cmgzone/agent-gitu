@@ -16,6 +16,7 @@ pub mod mascots;
 pub mod onboarding;
 pub mod rail;
 pub mod sidebar;
+pub mod tag_picker;
 pub mod vault;
 pub mod views;
 pub mod voice;

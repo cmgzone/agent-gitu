@@ -266,7 +266,7 @@ impl Default for TeammatePersonality {
     fn default() -> Self {
         Self {
             tone: "warm".to_string(),
-            proactivity: "helpful".to_string(),
+            proactivity: "suggest".to_string(),
             communication_style: "concise".to_string(),
             habits: String::new(),
             traits: Vec::new(),
@@ -583,6 +583,7 @@ pub struct TeamArtifact {
     pub name: String,
     pub mime: String,
     pub size: u64,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -973,6 +974,13 @@ pub struct ConnectedAppAccount {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct ConnectedMailSection {
+    pub accounts: Vec<ConnectedAppAccount>,
+    pub available: Vec<ConnectedAppAccount>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ConnectedAppsResponse {
     pub configured: bool,
     pub can_configure: Option<bool>,
@@ -985,6 +993,37 @@ pub struct ConnectedAppsResponse {
     pub accounts: Vec<ConnectedAppAccount>,
     pub available_accounts: Vec<ConnectedAppAccount>,
     pub app_permissions: Vec<ConnectedAppPermission>,
+    pub mail: ConnectedMailSection,
+}
+
+impl ConnectedAppsResponse {
+    pub fn all_assigned_accounts(&self) -> Vec<&ConnectedAppAccount> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for acc in self.accounts.iter().chain(self.mail.accounts.iter()) {
+            if seen.insert(acc.id.as_str()) {
+                out.push(acc);
+            }
+        }
+        out
+    }
+
+    pub fn all_available_accounts(&self) -> Vec<&ConnectedAppAccount> {
+        let assigned: std::collections::HashSet<&str> = self
+            .accounts
+            .iter()
+            .chain(self.mail.accounts.iter())
+            .map(|a| a.id.as_str())
+            .collect();
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for acc in self.available_accounts.iter().chain(self.mail.available.iter()) {
+            if !assigned.contains(acc.id.as_str()) && seen.insert(acc.id.as_str()) {
+                out.push(acc);
+            }
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1661,7 +1700,77 @@ pub struct CoworkLearningJob {
 #[serde(rename_all = "camelCase", default)]
 pub struct CoworkLearningResponse {
     pub mode: String,
+    pub consolidate: bool,
+    pub review: bool,
+    pub review_every: String,
+    pub skill_approval: bool,
     pub jobs: Vec<CoworkLearningJob>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CoworkProactivitySettings {
+    pub enabled: bool,
+    pub auto_review: bool,
+    pub quiet_start: i32,
+    pub quiet_end: i32,
+    pub morning_hour: i32,
+    pub evening_hour: i32,
+    pub daily_notifications: i32,
+    pub daily_model_calls: i32,
+    pub daily_cost_usd: f64,
+    pub daily_jobs: i32,
+    pub timezone: String,
+}
+
+impl Default for CoworkProactivitySettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            auto_review: false,
+            quiet_start: 22,
+            quiet_end: 7,
+            morning_hour: 8,
+            evening_hour: 18,
+            daily_notifications: 6,
+            daily_model_calls: 12,
+            daily_cost_usd: 1.0,
+            daily_jobs: 10,
+            timezone: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CoworkProactivityDaily {
+    pub notifications: i64,
+    pub calls: i64,
+    pub jobs: i64,
+    pub cost_usd: f64,
+    pub unpriced_calls: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CoworkProactivityReview {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub status: Option<String>,
+    pub last_success_at: Option<String>,
+    pub error: Option<String>,
+    pub next_retry_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CoworkProactivityResponse {
+    pub assistant_id: Option<String>,
+    pub conversation_id: Option<String>,
+    pub settings: CoworkProactivitySettings,
+    pub daily: CoworkProactivityDaily,
+    pub reviews: Vec<CoworkProactivityReview>,
+    pub delivery: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2630,5 +2739,31 @@ mod tests {
         let rev: PersonalVaultRevealResponse = serde_json::from_str(raw_reveal).unwrap();
         assert_eq!(rev.item.id, "pv-42");
         assert_eq!(rev.item.fields.custom_fields.as_ref().unwrap()[0].value, "1234");
+    }
+
+    #[test]
+    fn merges_connected_and_available_mailboxes_without_duplicates() {
+        let raw = r#"{
+            "configured": false,
+            "agentId": "clara",
+            "accounts": [],
+            "availableAccounts": [
+                { "id": "mail-1", "toolkit": "mail", "status": "ACTIVE", "disabled": false, "address": "sales@pikpam.com" }
+            ],
+            "mail": {
+                "accounts": [
+                    { "id": "mail-2", "toolkit": "mail", "status": "ACTIVE", "disabled": false, "address": "support@pikpam.com" }
+                ],
+                "available": [
+                    { "id": "mail-1", "toolkit": "mail", "status": "ACTIVE", "disabled": false, "address": "sales@pikpam.com" },
+                    { "id": "mail-3", "toolkit": "mail", "status": "ACTIVE", "disabled": false, "address": "billing@pikpam.com" }
+                ]
+            }
+        }"#;
+        let parsed: ConnectedAppsResponse = serde_json::from_str(raw).unwrap();
+        let assigned: Vec<&str> = parsed.all_assigned_accounts().iter().map(|a| a.id.as_str()).collect();
+        let avail: Vec<&str> = parsed.all_available_accounts().iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(assigned, vec!["mail-2"]);
+        assert_eq!(avail, vec!["mail-1", "mail-3"]);
     }
 }

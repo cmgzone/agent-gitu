@@ -535,6 +535,7 @@ pub struct ConnectionsViewState {
 pub struct ConnectionsAction {
     pub load_apps: Option<(String, String, Option<String>, bool)>, // agent_id, search, cursor, append
     pub connect_app_oauth: Option<(String, String)>,               // service_slug, agent_id
+    pub open_connect_mailbox: Option<String>,                      // optional agent_id
     pub connect_app_creds: Option<(String, String, String, String, HashMap<String, String>, Option<String>)>,
     pub assign_app: Option<(String, String)>,                      // agent_id, account_id
     pub disconnect_app: Option<(String, String)>,                  // agent_id, account_id
@@ -703,6 +704,29 @@ pub fn show_connections_section(
                     state.custom_modal.open_create();
                 }
                 ui.add_space(6.0);
+            } else {
+                let (mr, _) = ui.allocate_exact_size(vec2(142.0, 32.0), Sense::empty());
+                let mresp = ui.interact(mr, Id::new("conn_connect_mailbox_top"), Sense::click());
+                ui.painter().rect_filled(
+                    mr,
+                    CornerRadius::same(8),
+                    if mresp.hovered() { Color32::from_rgb(0xE4, 0xE4, 0xEA) } else { ACCENT_WHITE_BTN() },
+                );
+                paint_plus(ui.painter(), pos2(mr.min.x + 15.0, mr.center().y), 11.0, ACCENT_WHITE_BTN_TEXT());
+                ui.painter().text(
+                    pos2(mr.min.x + 28.0, mr.center().y),
+                    Align2::LEFT_CENTER,
+                    "Connect Mailbox",
+                    medium_font(12.0),
+                    ACCENT_WHITE_BTN_TEXT(),
+                );
+                if mresp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if mresp.on_hover_text("Connect any IMAP / SMTP email account").clicked() {
+                    action.open_connect_mailbox = Some(state.selected_agent_id.clone());
+                }
+                ui.add_space(6.0);
             }
 
             let (rr, _) = ui.allocate_exact_size(vec2(88.0, 32.0), Sense::empty());
@@ -788,7 +812,7 @@ fn show_apps_accounts_tab(
 ) {
     let active_count = apps
         .map(|a| {
-            a.accounts
+            a.all_assigned_accounts()
                 .iter()
                 .filter(|acc| acc.status.eq_ignore_ascii_case("ACTIVE") && !acc.disabled)
                 .count()
@@ -988,6 +1012,112 @@ fn show_apps_accounts_tab(
         ui.add_space(12.0);
     }
 
+    // Native Mailboxes (IMAP / SMTP) work independently of Composio OAuth.
+    // Always show saved & assigned mailboxes so users can assign an existing mailbox to any teammate.
+    if !data.mail.accounts.is_empty() || !data.mail.available.is_empty() {
+        let sel_agent_name = agents
+            .iter()
+            .find(|a| a.id == state.selected_agent_id)
+            .map(|a| a.name.as_str())
+            .unwrap_or("teammate");
+        ui.label(egui::RichText::new("Mailboxes (IMAP / SMTP)").font(bold_font(14.5)).color(TEXT_PRIMARY()));
+        ui.label(
+            egui::RichText::new("Assign an already-connected mailbox to this teammate or remove their access without re-entering credentials.")
+                .font(regular_font(11.5))
+                .color(TEXT_MUTED()),
+        );
+        ui.add_space(8.0);
+        egui::Frame::NONE
+            .fill(BG_CARD())
+            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for acc in &data.mail.accounts {
+                    let detail = acc
+                        .address
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| acc.label.as_deref().filter(|s| !s.trim().is_empty()))
+                        .unwrap_or(&acc.id);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(egui::RichText::new(detail).font(medium_font(12.5)).color(TEXT_PRIMARY()));
+                            ui.label(
+                                egui::RichText::new(format!("Assigned to {sel_agent_name}"))
+                                    .font(regular_font(10.5))
+                                    .color(ACCENT_GREEN()),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if !state.selected_agent_id.is_empty()
+                                && ui
+                                    .add(
+                                        egui::Button::new(egui::RichText::new("Remove").font(regular_font(11.0)).color(ACCENT_RED()))
+                                            .fill(BG_ELEVATED())
+                                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                            .corner_radius(CornerRadius::same(7))
+                                            .min_size(vec2(68.0, 26.0)),
+                                    )
+                                    .clicked()
+                            {
+                                action.disconnect_app = Some((state.selected_agent_id.clone(), acc.id.clone()));
+                            }
+                            ui.add_space(6.0);
+                            paint_status_pill(ui, "Connected", ACCENT_GREEN());
+                        });
+                    });
+                    ui.add_space(6.0);
+                }
+                for acc in &data.mail.available {
+                    let detail = acc
+                        .address
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| acc.label.as_deref().filter(|s| !s.trim().is_empty()))
+                        .unwrap_or(&acc.id);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(egui::RichText::new(detail).font(medium_font(12.5)).color(TEXT_PRIMARY()));
+                            ui.label(
+                                egui::RichText::new("Saved workspace mailbox · Ready to assign")
+                                    .font(regular_font(10.5))
+                                    .color(TEXT_MUTED()),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let can_assign = !state.selected_agent_id.is_empty();
+                            if ui
+                                .add_enabled(
+                                    can_assign,
+                                    egui::Button::new(
+                                        egui::RichText::new(if can_assign {
+                                            format!("Assign to {sel_agent_name}")
+                                        } else {
+                                            "Pick teammate".to_string()
+                                        })
+                                        .font(medium_font(11.0))
+                                        .color(ACCENT_WHITE_BTN_TEXT()),
+                                    )
+                                    .fill(if can_assign { ACCENT_WHITE_BTN() } else { with_alpha(ACCENT_WHITE_BTN(), 100) })
+                                    .corner_radius(CornerRadius::same(7))
+                                    .min_size(vec2(118.0, 26.0)),
+                                )
+                                .clicked()
+                            {
+                                action.assign_app = Some((state.selected_agent_id.clone(), acc.id.clone()));
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                }
+            });
+        ui.add_space(16.0);
+    }
+
     if !data.configured {
         show_composio_setup_card(ui, state, data, action);
         if !data.app_permissions.is_empty() {
@@ -1014,12 +1144,12 @@ fn show_apps_accounts_tab(
             // Connected accounts summary table (shown when any accounts exist)
             let mut combined: Vec<(&ConnectedAppAccount, bool)> = Vec::new();
             let mut seen = HashSet::new();
-            for acc in &data.accounts {
+            for acc in data.all_assigned_accounts() {
                 if seen.insert(acc.id.as_str()) {
                     combined.push((acc, true));
                 }
             }
-            for acc in &data.available_accounts {
+            for acc in data.all_available_accounts() {
                 if seen.insert(acc.id.as_str()) {
                     combined.push((acc, false));
                 }

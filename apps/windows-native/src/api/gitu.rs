@@ -1094,6 +1094,40 @@ impl GituApiClient {
             .await
     }
 
+    pub async fn mail_detect(&self, address: &str) -> Result<Value, String> {
+        let addr = urlencoding_component(address.trim());
+        self.request(
+            Method::GET,
+            &format!("/api/connected-apps/mail/detect?address={addr}"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn mail_connect(&self, payload: &Value) -> Result<Value, String> {
+        self.request(Method::POST, "/api/connected-apps/mail", Some(payload))
+            .await
+    }
+
+    pub async fn mail_check(&self, account_id: &str) -> Result<Value, String> {
+        self.request(
+            Method::POST,
+            "/api/connected-apps/mail/check",
+            Some(&json!({ "accountId": account_id })),
+        )
+        .await
+    }
+
+    pub async fn mail_remove(&self, account_id: &str) -> Result<(), String> {
+        self.execute_raw(
+            Method::POST,
+            "/api/connected-apps/mail/remove",
+            Some(&json!({ "accountId": account_id })),
+        )
+        .await?;
+        Ok(())
+    }
+
     // --- Coding Agent Server Browser ---
 
     pub async fn server_browser_screenshot(&self) -> Result<ServerBrowserFrameResponse, String> {
@@ -1419,13 +1453,21 @@ impl GituApiClient {
         provider: Option<&str>,
         model: Option<&str>,
         effort: Option<&str>,
+        files: &[(String, String, String)],
     ) -> Result<String, String> {
+        let (server_mode, review) = match mode {
+            "plan" => ("standard", true),
+            "ask" | "chat" => ("chat", false),
+            "fast" => ("fast", false),
+            "standard" => ("standard", true),
+            _ => ("agent", false),
+        };
         let mut obj = serde_json::Map::new();
         obj.insert("goal".into(), json!(goal.trim()));
         obj.insert("projectPath".into(), json!(project_path));
-        obj.insert("mode".into(), json!(mode));
+        obj.insert("mode".into(), json!(server_mode));
         obj.insert("autoApprove".into(), json!(false));
-        obj.insert("review".into(), json!(false));
+        obj.insert("review".into(), json!(review));
         if let Some(p) = provider.filter(|s| !s.is_empty()) {
             obj.insert("provider".into(), json!(p));
         }
@@ -1434,6 +1476,13 @@ impl GituApiClient {
         }
         if let Some(e) = effort.filter(|s| !s.is_empty()) {
             obj.insert("effort".into(), json!(e));
+        }
+        if !files.is_empty() {
+            let file_vals: Vec<Value> = files
+                .iter()
+                .map(|(name, mime, data_url)| json!({ "name": name, "type": mime, "dataUrl": data_url }))
+                .collect();
+            obj.insert("files".into(), Value::Array(file_vals));
         }
         let res: StartRunResponse = self
             .request(Method::POST, "/api/runs", Some(&Value::Object(obj)))
@@ -1484,13 +1533,21 @@ impl GituApiClient {
         provider: Option<&str>,
         model: Option<&str>,
         effort: Option<&str>,
+        files: &[(String, String, String)],
     ) -> Result<(), String> {
         let rid = urlencoding_component(run_id);
+        let (server_mode, review) = match mode.unwrap_or("agent") {
+            "plan" => ("standard", true),
+            "ask" | "chat" => ("chat", false),
+            "fast" => ("fast", false),
+            "standard" => ("standard", true),
+            _ => ("agent", false),
+        };
         let mut obj = serde_json::Map::new();
         obj.insert("text".into(), json!(text.trim()));
-        obj.insert("review".into(), json!(false));
-        if let Some(m) = mode.filter(|s| !s.is_empty()) {
-            obj.insert("mode".into(), json!(m));
+        obj.insert("review".into(), json!(review));
+        if mode.is_some_and(|s| !s.is_empty()) {
+            obj.insert("mode".into(), json!(server_mode));
         }
         if let Some(p) = provider.filter(|s| !s.is_empty()) {
             obj.insert("provider".into(), json!(p));
@@ -1500,6 +1557,13 @@ impl GituApiClient {
         }
         if let Some(e) = effort.filter(|s| !s.is_empty()) {
             obj.insert("effort".into(), json!(e));
+        }
+        if !files.is_empty() {
+            let file_vals: Vec<Value> = files
+                .iter()
+                .map(|(name, mime, data_url)| json!({ "name": name, "type": mime, "dataUrl": data_url }))
+                .collect();
+            obj.insert("files".into(), Value::Array(file_vals));
         }
         self.execute_raw(
             Method::POST,
@@ -1882,12 +1946,21 @@ impl GituApiClient {
     }
 
     pub async fn assign_app_account(&self, agent_id: &str, account_id: &str) -> Result<(), String> {
-        self.execute_raw(
-            Method::POST,
-            "/api/connected-apps/assign",
-            Some(&json!({ "agentId": agent_id, "accountId": account_id })),
-        )
-        .await?;
+        self.assign_app_account_with_request(agent_id, account_id, None).await
+    }
+
+    pub async fn assign_app_account_with_request(
+        &self,
+        agent_id: &str,
+        account_id: &str,
+        request_id: Option<&str>,
+    ) -> Result<(), String> {
+        let mut body = json!({ "agentId": agent_id, "accountId": account_id });
+        if let Some(rid) = request_id.filter(|s| !s.trim().is_empty()) {
+            body["requestId"] = json!(rid);
+        }
+        self.execute_raw(Method::POST, "/api/connected-apps/assign", Some(&body))
+            .await?;
         Ok(())
     }
 
@@ -1970,6 +2043,44 @@ impl GituApiClient {
 
     pub async fn get_cowork_learning(&self) -> Result<CoworkLearningResponse, String> {
         self.request(Method::GET, "/api/cowork/learning", None).await
+    }
+
+    pub async fn save_cowork_learning(&self, patch: &Value) -> Result<CoworkLearningResponse, String> {
+        self.request(Method::POST, "/api/cowork/learning", Some(patch)).await
+    }
+
+    pub async fn get_cowork_proactivity(&self) -> Result<crate::models::CoworkProactivityResponse, String> {
+        self.request(Method::GET, "/api/cowork/proactivity", None).await
+    }
+
+    pub async fn save_cowork_proactivity(
+        &self,
+        patch: &Value,
+    ) -> Result<crate::models::CoworkProactivityResponse, String> {
+        self.request(Method::POST, "/api/cowork/proactivity", Some(patch)).await
+    }
+
+    pub async fn create_mission(
+        &self,
+        conv_id: &str,
+        goal: &str,
+        agent_id: Option<&str>,
+        max_turns: Option<u32>,
+    ) -> Result<Value, String> {
+        let cid = urlencoding_component(conv_id);
+        let mut obj = serde_json::Map::new();
+        obj.insert("goal".into(), json!(goal.trim()));
+        obj.insert("criteria".into(), json!([]));
+        obj.insert("maxTurns".into(), json!(max_turns.unwrap_or(12)));
+        if let Some(aid) = agent_id.filter(|s| !s.is_empty()) {
+            obj.insert("agentId".into(), json!(aid));
+        }
+        self.request(
+            Method::POST,
+            &format!("/api/cowork/conversations/{cid}/missions"),
+            Some(&Value::Object(obj)),
+        )
+        .await
     }
 
     pub async fn save_skill(&self, name: &str, description: &str, instructions: &str) -> Result<(), String> {
@@ -2136,10 +2247,18 @@ impl GituApiClient {
 
     pub async fn fetch_url_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
         const MAX_BYTES: usize = 12 * 1024 * 1024;
+        let same_origin = !self.base_url.is_empty() && url.starts_with(&self.base_url);
         let resp = if url.starts_with("/api/") {
             let full_url = format!("{}{url}", self.base_url);
             self.http
                 .get(&full_url)
+                .headers(self.build_auth_headers())
+                .send()
+                .await
+                .map_err(|e| format!("Failed to fetch asset: {e}"))?
+        } else if same_origin {
+            self.http
+                .get(url)
                 .headers(self.build_auth_headers())
                 .send()
                 .await

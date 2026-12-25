@@ -1,15 +1,22 @@
-use crate::models::{MailAccountInfo, MailFolderInfo, MailMessageDetail, MailMessageSummary};
-use crate::theme::{
-    bold_font, medium_font, mono_font, paint_curved_canvas, regular_font, with_alpha, ACCENT_BLUE,
-    ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED,
-    BG_HOVER, BG_INPUT, BG_RAIL, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE,
-    SHELL_GUTTER, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+use crate::models::{
+    MailAccountInfo, MailFolderInfo, MailMessageDetail, MailMessageSummary, Teammate,
 };
-use crate::ui::icons::{paint_close, paint_plus, paint_refresh, paint_search, paint_send_arrow};
+use crate::theme::{
+    bold_font, medium_font, mono_font, paint_curved_canvas, paint_modal_backdrop, regular_font,
+    with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_COBALT, ACCENT_GREEN, ACCENT_RED,
+    ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT, BG_RAIL,
+    BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, SHELL_GUTTER, TEXT_FAINT,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+};
+use crate::ui::icons::{
+    paint_check, paint_close, paint_eye, paint_eye_off, paint_plus, paint_refresh, paint_search,
+    paint_send_arrow, paint_trash,
+};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Key, Rect, Sense, Stroke,
     StrokeKind, TextEdit,
 };
+use serde_json::json;
 
 #[derive(Debug, Clone)]
 pub struct MailSendRequest {
@@ -40,6 +47,29 @@ pub struct MailViewState {
     pub loading_detail: bool,
     pub sending: bool,
     pub error: Option<String>,
+    // Built-in Connect Mailbox (IMAP/SMTP) modal state
+    pub connect_open: bool,
+    pub connect_provider: String,
+    pub connect_address: String,
+    pub connect_password: String,
+    pub connect_show_password: bool,
+    pub connect_label: String,
+    pub connect_username: String,
+    pub connect_imap_host: String,
+    pub connect_imap_port: String,
+    pub connect_imap_secure: bool,
+    pub connect_smtp_host: String,
+    pub connect_smtp_port: String,
+    pub connect_smtp_secure: bool,
+    pub connect_self_signed: bool,
+    pub connect_watch_inbox: bool,
+    pub connect_agent_id: String,
+    pub connect_pending_request_id: Option<String>,
+    pub connect_advanced_open: bool,
+    pub connect_detecting: bool,
+    pub connect_submitting: bool,
+    pub connect_note: Option<String>,
+    pub connect_error: Option<String>,
 }
 
 impl Default for MailViewState {
@@ -61,6 +91,110 @@ impl Default for MailViewState {
             loading_detail: false,
             sending: false,
             error: None,
+            connect_open: false,
+            connect_provider: "gmail".to_string(),
+            connect_address: String::new(),
+            connect_password: String::new(),
+            connect_show_password: false,
+            connect_label: String::new(),
+            connect_username: String::new(),
+            connect_imap_host: "imap.gmail.com".to_string(),
+            connect_imap_port: "993".to_string(),
+            connect_imap_secure: true,
+            connect_smtp_host: "smtp.gmail.com".to_string(),
+            connect_smtp_port: "465".to_string(),
+            connect_smtp_secure: true,
+            connect_self_signed: false,
+            connect_watch_inbox: true,
+            connect_agent_id: String::new(),
+            connect_pending_request_id: None,
+            connect_advanced_open: false,
+            connect_detecting: false,
+            connect_submitting: false,
+            connect_note: Some("Gmail requires a 16-character Google App Password when 2-Step Verification is enabled.".to_string()),
+            connect_error: None,
+        }
+    }
+}
+
+impl MailViewState {
+    pub fn open_connect_modal(&mut self, agent_id: Option<String>, request_id: Option<String>) {
+        self.connect_open = true;
+        self.connect_error = None;
+        self.connect_submitting = false;
+        self.connect_detecting = false;
+        self.connect_pending_request_id = request_id;
+        if let Some(aid) = agent_id {
+            self.connect_agent_id = aid;
+        }
+        if self.connect_imap_host.trim().is_empty() && self.connect_provider != "custom" {
+            self.apply_mail_preset(&self.connect_provider.clone());
+        }
+    }
+
+    pub fn apply_mail_preset(&mut self, preset: &str) {
+        self.connect_provider = preset.to_string();
+        self.connect_error = None;
+        match preset {
+            "gmail" => {
+                self.connect_imap_host = "imap.gmail.com".into();
+                self.connect_imap_port = "993".into();
+                self.connect_imap_secure = true;
+                self.connect_smtp_host = "smtp.gmail.com".into();
+                self.connect_smtp_port = "465".into();
+                self.connect_smtp_secure = true;
+                self.connect_note = Some("Gmail requires a 16-character Google App Password when 2-Step Verification is enabled.".into());
+            }
+            "outlook" => {
+                self.connect_imap_host = "outlook.office365.com".into();
+                self.connect_imap_port = "993".into();
+                self.connect_imap_secure = true;
+                self.connect_smtp_host = "smtp.office365.com".into();
+                self.connect_smtp_port = "587".into();
+                self.connect_smtp_secure = false;
+                self.connect_note = Some("Enable IMAP in Outlook settings and use an App Password if 2FA is active.".into());
+            }
+            "icloud" => {
+                self.connect_imap_host = "imap.mail.me.com".into();
+                self.connect_imap_port = "993".into();
+                self.connect_imap_secure = true;
+                self.connect_smtp_host = "smtp.mail.me.com".into();
+                self.connect_smtp_port = "587".into();
+                self.connect_smtp_secure = false;
+                self.connect_note = Some("iCloud Mail requires an App-Specific Password from appleid.apple.com.".into());
+            }
+            "fastmail" => {
+                self.connect_imap_host = "imap.fastmail.com".into();
+                self.connect_imap_port = "993".into();
+                self.connect_imap_secure = true;
+                self.connect_smtp_host = "smtp.fastmail.com".into();
+                self.connect_smtp_port = "465".into();
+                self.connect_smtp_secure = true;
+                self.connect_note = Some("Generate an App Password in Fastmail Settings → Privacy & Security.".into());
+            }
+            "yahoo" => {
+                self.connect_imap_host = "imap.mail.yahoo.com".into();
+                self.connect_imap_port = "993".into();
+                self.connect_imap_secure = true;
+                self.connect_smtp_host = "smtp.mail.yahoo.com".into();
+                self.connect_smtp_port = "465".into();
+                self.connect_smtp_secure = true;
+                self.connect_note = Some("Yahoo Mail requires a generated App Password from Account Security.".into());
+            }
+            "zoho" => {
+                self.connect_imap_host = "imap.zoho.com".into();
+                self.connect_imap_port = "993".into();
+                self.connect_imap_secure = true;
+                self.connect_smtp_host = "smtp.zoho.com".into();
+                self.connect_smtp_port = "465".into();
+                self.connect_smtp_secure = true;
+                self.connect_note = Some("Enable IMAP Access in Zoho Mail Settings and use an App Password if 2FA is on.".into());
+            }
+            _ => {
+                self.connect_provider = "custom".into();
+                self.connect_advanced_open = true;
+                self.connect_note = Some("Enter your IMAP and SMTP host & ports, or click Auto-detect after entering your email.".into());
+            }
         }
     }
 }
@@ -73,6 +207,11 @@ pub struct MailViewAction {
     pub read_message: Option<(String, String, u64)>,
     pub mark_read: Option<(String, String, u64, bool)>,
     pub send_mail: Option<MailSendRequest>,
+    pub detect_mail: Option<String>,
+    pub connect_mail: Option<serde_json::Value>,
+    pub assign_existing_mail: Option<(String, String, Option<String>)>, // (agent_id, account_id, request_id)
+    pub check_mail: Option<String>,
+    pub remove_mail: Option<String>,
     pub open_connections_settings: bool,
 }
 
@@ -125,6 +264,7 @@ pub fn show_mail_view(
     folders: &[MailFolderInfo],
     messages: &[MailMessageSummary],
     detail: Option<&MailMessageDetail>,
+    agents: &[Teammate],
 ) -> MailViewAction {
     let mut action = MailViewAction::default();
 
@@ -162,7 +302,7 @@ pub fn show_mail_view(
                                 ui.label(egui::RichText::new("No Mailbox Connected").font(bold_font(18.0)).color(TEXT_PRIMARY()));
                                 ui.add_space(6.0);
                                 ui.label(
-                                    egui::RichText::new("Connect any IMAP/SMTP mailbox (Gmail, Outlook, iCloud, Fastmail, or self-hosted) in Settings → Connections to read and reply to real emails here.")
+                                    egui::RichText::new("Connect any IMAP/SMTP mailbox (Gmail, Outlook, iCloud, Fastmail, Yahoo, Zoho, or custom server) to read and reply to real emails here.")
                                         .font(regular_font(12.5))
                                         .color(TEXT_MUTED()),
                                 );
@@ -177,11 +317,11 @@ pub fn show_mail_view(
                                             )
                                             .fill(ACCENT_WHITE_BTN())
                                             .corner_radius(CornerRadius::same(8))
-                                            .min_size(vec2(142.0, 34.0)),
+                                            .min_size(vec2(146.0, 34.0)),
                                         )
                                         .clicked()
                                     {
-                                        action.open_connections_settings = true;
+                                        state.open_connect_modal(None, None);
                                     }
                                     if ui
                                         .add(
@@ -236,6 +376,16 @@ pub fn show_mail_view(
                                 action.load_messages = Some((aid, state.selected_folder.clone(), state.unread_only, state.search_query.clone()));
                             }
                         }
+
+                        let (pr, presp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                        if presp.hovered() {
+                            ui.painter().rect_filled(pr, CornerRadius::same(6), BG_ELEVATED());
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        paint_plus(ui.painter(), pr.center(), 12.0, TEXT_SECONDARY());
+                        if presp.on_hover_text("Connect another mailbox (IMAP/SMTP)").clicked() {
+                            state.open_connect_modal(None, None);
+                        }
                     });
                 });
                 ui.add_space(10.0);
@@ -261,26 +411,60 @@ pub fn show_mail_view(
                 ui.add_space(4.0);
                 for acc in accounts {
                     let sel = state.selected_account_id.as_deref() == Some(acc.id.as_str());
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+                    let row_hovered = resp.hovered() || ui.rect_contains_pointer(r);
                     if sel {
                         ui.painter().rect_filled(r, CornerRadius::same(8), BG_ELEVATED());
-                    } else if resp.hovered() {
+                    } else if row_hovered {
                         ui.painter().rect_filled(r, CornerRadius::same(8), BG_HOVER());
                     }
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    ui.painter().circle_filled(pos2(r.min.x + 10.0, r.min.y + 14.0), 3.0, ACCENT_GREEN());
-                    let max_c = ((r.width() - 28.0) / 6.2).max(12.0) as usize;
+                    ui.painter().circle_filled(pos2(r.min.x + 10.0, r.min.y + 15.0), 3.0, ACCENT_GREEN());
+                    let right_reserve = if row_hovered || sel { 46.0 } else { 14.0 };
+                    let max_c = ((r.width() - 22.0 - right_reserve) / 6.2).max(10.0) as usize;
                     let addr_short: String = if acc.address.chars().count() > max_c {
                         format!("{}…", acc.address.chars().take(max_c.saturating_sub(1)).collect::<String>())
                     } else {
                         acc.address.clone()
                     };
-                    ui.painter().text(pos2(r.min.x + 19.0, r.min.y + 14.0), Align2::LEFT_CENTER, addr_short, if sel { medium_font(11.5) } else { regular_font(11.5) }, TEXT_PRIMARY());
+                    ui.painter().text(pos2(r.min.x + 19.0, r.min.y + 15.0), Align2::LEFT_CENTER, addr_short, if sel { medium_font(11.5) } else { regular_font(11.5) }, TEXT_PRIMARY());
                     let prov = if !acc.provider.is_empty() { &acc.provider } else { &acc.label };
-                    ui.painter().text(pos2(r.min.x + 19.0, r.min.y + 29.0), Align2::LEFT_CENTER, prov, regular_font(10.0), TEXT_MUTED());
-                    if resp.clicked() && !sel {
+                    ui.painter().text(pos2(r.min.x + 19.0, r.min.y + 30.0), Align2::LEFT_CENTER, prov, regular_font(10.0), TEXT_MUTED());
+
+                    let mut action_clicked = false;
+                    if row_hovered || sel {
+                        let del_r = Rect::from_center_size(pos2(r.max.x - 12.0, r.center().y), vec2(20.0, 20.0));
+                        let del_resp = ui
+                            .interact(del_r, egui::Id::new(("mail_acc_del", &acc.id)), Sense::click())
+                            .on_hover_text("Disconnect mailbox");
+                        if del_resp.hovered() {
+                            ui.painter().rect_filled(del_r, CornerRadius::same(5), with_alpha(ACCENT_RED(), 32));
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        paint_trash(ui.painter(), del_r.center(), 10.5, if del_resp.hovered() { ACCENT_RED() } else { TEXT_MUTED() });
+                        if del_resp.clicked() {
+                            action.remove_mail = Some(acc.id.clone());
+                            action_clicked = true;
+                        }
+
+                        let chk_r = Rect::from_center_size(pos2(del_r.min.x - 12.0, r.center().y), vec2(20.0, 20.0));
+                        let chk_resp = ui
+                            .interact(chk_r, egui::Id::new(("mail_acc_chk", &acc.id)), Sense::click())
+                            .on_hover_text("Test IMAP / SMTP connection");
+                        if chk_resp.hovered() {
+                            ui.painter().rect_filled(chk_r, CornerRadius::same(5), BG_HOVER());
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        paint_check(ui.painter(), chk_r.center(), 10.5, if chk_resp.hovered() { ACCENT_GREEN() } else { TEXT_MUTED() });
+                        if chk_resp.clicked() {
+                            action.check_mail = Some(acc.id.clone());
+                            action_clicked = true;
+                        }
+                    }
+
+                    if !action_clicked && resp.clicked() && !sel {
                         state.selected_account_id = Some(acc.id.clone());
                         state.selected_folder = "INBOX".to_string();
                         state.selected_uid = None;
@@ -679,7 +863,411 @@ pub fn show_mail_view(
         }
     }
 
-    let _ = paint_plus; // kept for future quick actions if needed
+    // Connect Mailbox (IMAP / SMTP) Modal
+    if state.connect_open {
+        // Server requires a real teammate `agentId` for both creating and assigning mailboxes.
+        if state.connect_agent_id.is_empty() {
+            if let Some(first) = agents.first() {
+                state.connect_agent_id = first.id.clone();
+            }
+        }
+        paint_modal_backdrop(ctx, "mail_connect_backdrop");
+        let mut close_m = ctx.input(|i| i.key_pressed(Key::Escape));
+        let max_modal_h = (ctx.screen_rect().height() - 64.0).clamp(380.0, 720.0);
+        egui::Window::new("mail_connect_modal")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .fixed_size(vec2(528.0, 0.0))
+            .frame(
+                egui::Frame::NONE
+                    .fill(BG_CARD())
+                    .stroke(Stroke::new(1.0, BORDER_STRONG()))
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(egui::Margin::same(20))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 16],
+                        blur: 40,
+                        spread: 0,
+                        color: crate::theme::popover_shadow().color,
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(egui::RichText::new("Connect Mailbox (IMAP / SMTP)").font(bold_font(16.0)).color(TEXT_PRIMARY()));
+                        ui.label(
+                            egui::RichText::new("Assign an already-connected mailbox or connect a new IMAP/SMTP server.")
+                                .font(regular_font(11.5))
+                                .color(TEXT_MUTED()),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                        let (xr, xresp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                        if xresp.hovered() {
+                            ui.painter().rect_filled(xr, CornerRadius::same(6), BG_ELEVATED());
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        paint_close(ui.painter(), xr.center(), 10.0, if xresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
+                        if xresp.clicked() {
+                            close_m = true;
+                        }
+                    });
+                });
+
+                ui.add_space(10.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("mail_connect_modal_scroll")
+                    .max_height((max_modal_h - 110.0).max(260.0))
+                    .show(ui, |ui| {
+                let target_agent_name = agents
+                    .iter()
+                    .find(|a| a.id == state.connect_agent_id)
+                    .map(|a| a.name.as_str())
+                    .unwrap_or("teammate");
+
+                if !accounts.is_empty() && !state.connect_agent_id.is_empty() {
+                    egui::Frame::NONE
+                        .fill(BG_INPUT())
+                        .stroke(Stroke::new(1.0, with_alpha(ACCENT_GREEN(), 80)))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                egui::RichText::new(format!("USE AN ALREADY-CONNECTED MAILBOX FOR {}", target_agent_name.to_uppercase()))
+                                    .font(bold_font(9.5))
+                                    .color(ACCENT_GREEN()),
+                            );
+                            ui.add_space(6.0);
+                            for acc in accounts {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        ui.label(egui::RichText::new(&acc.address).font(medium_font(12.0)).color(TEXT_PRIMARY()));
+                                        let sub = if !acc.label.is_empty() && acc.label != acc.address {
+                                            format!("{} · {}", acc.label, acc.provider)
+                                        } else {
+                                            acc.provider.clone()
+                                        };
+                                        ui.label(egui::RichText::new(sub).font(regular_font(10.0)).color(TEXT_MUTED()));
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    egui::RichText::new(format!("Assign to {target_agent_name}"))
+                                                        .font(bold_font(11.0))
+                                                        .color(ACCENT_WHITE_BTN_TEXT()),
+                                                )
+                                                .fill(ACCENT_WHITE_BTN())
+                                                .corner_radius(CornerRadius::same(7))
+                                                .min_size(vec2(118.0, 28.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            action.assign_existing_mail = Some((
+                                                state.connect_agent_id.clone(),
+                                                acc.id.clone(),
+                                                state.connect_pending_request_id.take(),
+                                            ));
+                                            close_m = true;
+                                        }
+                                    });
+                                });
+                                ui.add_space(4.0);
+                            }
+                        });
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new("OR CONNECT A NEW MAILBOX").font(bold_font(9.5)).color(TEXT_FAINT()));
+                    ui.add_space(6.0);
+                }
+
+                ui.label(egui::RichText::new("PROVIDER").font(bold_font(9.5)).color(TEXT_FAINT()));
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    for (pid, pname) in [
+                        ("gmail", "Gmail"),
+                        ("outlook", "Outlook"),
+                        ("icloud", "iCloud"),
+                        ("fastmail", "Fastmail"),
+                        ("yahoo", "Yahoo"),
+                        ("zoho", "Zoho"),
+                        ("custom", "Custom"),
+                    ] {
+                        let sel = state.connect_provider.eq_ignore_ascii_case(pid);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(pname)
+                                        .font(if sel { medium_font(11.5) } else { regular_font(11.5) })
+                                        .color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_SECONDARY() }),
+                                )
+                                .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                .stroke(Stroke::new(1.0, if sel { Color32::TRANSPARENT } else { BORDER_SUBTLE() }))
+                                .corner_radius(CornerRadius::same(7))
+                                .min_size(vec2(60.0, 26.0)),
+                            )
+                            .clicked()
+                        {
+                            state.apply_mail_preset(pid);
+                        }
+                    }
+                });
+
+                if let Some(note) = &state.connect_note {
+                    if !note.trim().is_empty() {
+                        ui.add_space(8.0);
+                        egui::Frame::NONE
+                            .fill(with_alpha(ACCENT_COBALT(), 18))
+                            .stroke(Stroke::new(1.0, with_alpha(ACCENT_COBALT(), 70)))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::symmetric(10, 7))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(egui::RichText::new(note).font(regular_font(11.0)).color(TEXT_SECONDARY()));
+                            });
+                    }
+                }
+
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("EMAIL ADDRESS").font(bold_font(9.5)).color(TEXT_FAINT()));
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    let detect_w = 104.0;
+                    let field_w = (ui.available_width() - detect_w - 8.0).max(180.0);
+                    ui.add(
+                        TextEdit::singleline(&mut state.connect_address)
+                            .hint_text("you@example.com")
+                            .desired_width(field_w),
+                    );
+                    let can_detect = !state.connect_detecting && state.connect_address.contains('@');
+                    if ui
+                        .add_enabled(
+                            can_detect,
+                            egui::Button::new(
+                                egui::RichText::new(if state.connect_detecting { "Detecting…" } else { "Auto-detect" })
+                                    .font(medium_font(11.0))
+                                    .color(TEXT_PRIMARY()),
+                            )
+                            .fill(BG_ELEVATED())
+                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                            .corner_radius(CornerRadius::same(7))
+                            .min_size(vec2(detect_w, 28.0)),
+                        )
+                        .on_hover_text("Auto-detect IMAP & SMTP settings from your email domain")
+                        .clicked()
+                    {
+                        state.connect_detecting = true;
+                        state.connect_error = None;
+                        action.detect_mail = Some(state.connect_address.trim().to_string());
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("PASSWORD OR APP PASSWORD").font(bold_font(9.5)).color(TEXT_FAINT()));
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    let field_w = (ui.available_width() - 36.0).max(180.0);
+                    ui.add(
+                        TextEdit::singleline(&mut state.connect_password)
+                            .password(!state.connect_show_password)
+                            .hint_text("App password or mailbox password")
+                            .desired_width(field_w),
+                    );
+                    let (er, eresp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                    if eresp.hovered() {
+                        ui.painter().rect_filled(er, CornerRadius::same(6), BG_ELEVATED());
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if state.connect_show_password {
+                        paint_eye_off(ui.painter(), er.center(), 13.0, TEXT_SECONDARY());
+                    } else {
+                        paint_eye(ui.painter(), er.center(), 13.0, TEXT_SECONDARY());
+                    }
+                    if eresp.on_hover_text("Toggle password visibility").clicked() {
+                        state.connect_show_password = !state.connect_show_password;
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let half = (ui.available_width() - 10.0) * 0.5;
+                    ui.vertical(|ui| {
+                        ui.set_width(half);
+                        ui.label(egui::RichText::new("LABEL (OPTIONAL)").font(bold_font(9.5)).color(TEXT_FAINT()));
+                        ui.add_space(3.0);
+                        ui.add(
+                            TextEdit::singleline(&mut state.connect_label)
+                                .hint_text("Work Mail, Support, Personal…")
+                                .desired_width(half),
+                        );
+                    });
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(half);
+                        ui.label(egui::RichText::new("ASSIGN TO TEAMMATE").font(bold_font(9.5)).color(TEXT_FAINT()));
+                        ui.add_space(3.0);
+                        let sel_agent = agents
+                            .iter()
+                            .find(|a| a.id == state.connect_agent_id)
+                            .map(|a| a.name.as_str())
+                            .unwrap_or("Select teammate");
+                        egui::ComboBox::from_id_salt("mail_connect_agent_combo")
+                            .selected_text(sel_agent)
+                            .width(half)
+                            .show_ui(ui, |ui| {
+                                for ag in agents {
+                                    ui.selectable_value(&mut state.connect_agent_id, ag.id.clone(), &ag.name);
+                                }
+                            });
+                    });
+                });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut state.connect_watch_inbox, "Watch inbox for incoming emails");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let toggle_lbl = if state.connect_advanced_open {
+                            "Hide IMAP/SMTP settings"
+                        } else {
+                            "Edit IMAP/SMTP settings"
+                        };
+                        if ui
+                            .add(egui::Button::new(egui::RichText::new(toggle_lbl).font(medium_font(11.0)).color(ACCENT_BLUE())).frame(false))
+                            .clicked()
+                        {
+                            state.connect_advanced_open = !state.connect_advanced_open;
+                        }
+                    });
+                });
+
+                if state.connect_advanced_open {
+                    ui.add_space(8.0);
+                    egui::Frame::NONE
+                        .fill(BG_INPUT())
+                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(egui::RichText::new("IMAP (INCOMING)").font(bold_font(9.5)).color(TEXT_FAINT()));
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.add(TextEdit::singleline(&mut state.connect_imap_host).hint_text("imap.example.com").desired_width(220.0));
+                                ui.add(TextEdit::singleline(&mut state.connect_imap_port).hint_text("993").desired_width(64.0));
+                                ui.checkbox(&mut state.connect_imap_secure, "TLS/SSL");
+                            });
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new("SMTP (OUTGOING)").font(bold_font(9.5)).color(TEXT_FAINT()));
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.add(TextEdit::singleline(&mut state.connect_smtp_host).hint_text("smtp.example.com").desired_width(220.0));
+                                ui.add(TextEdit::singleline(&mut state.connect_smtp_port).hint_text("465").desired_width(64.0));
+                                ui.checkbox(&mut state.connect_smtp_secure, "TLS/SSL");
+                            });
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    TextEdit::singleline(&mut state.connect_username)
+                                        .hint_text("Username override (leave blank to use email)")
+                                        .desired_width(280.0),
+                                );
+                                ui.checkbox(&mut state.connect_self_signed, "Self-signed TLS");
+                            });
+                        });
+                }
+
+                if let Some(err) = &state.connect_error {
+                    ui.add_space(8.0);
+                    egui::Frame::NONE
+                        .fill(with_alpha(ACCENT_RED(), 22))
+                        .stroke(Stroke::new(1.0, with_alpha(ACCENT_RED(), 110)))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(egui::RichText::new(err).font(regular_font(11.0)).color(ACCENT_RED()));
+                        });
+                }
+                });
+
+                ui.add_space(12.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let can_submit = !state.connect_submitting
+                        && !state.connect_address.trim().is_empty()
+                        && !state.connect_password.is_empty()
+                        && !state.connect_agent_id.trim().is_empty();
+                    let btn_lbl = if state.connect_submitting { "Connecting…" } else { "Connect Mailbox" };
+                    if ui
+                        .add_enabled(
+                            can_submit,
+                            egui::Button::new(
+                                egui::RichText::new(btn_lbl)
+                                    .font(medium_font(12.0))
+                                    .color(ACCENT_WHITE_BTN_TEXT()),
+                            )
+                            .fill(if can_submit { ACCENT_WHITE_BTN() } else { with_alpha(ACCENT_WHITE_BTN(), 100) })
+                            .corner_radius(CornerRadius::same(8))
+                            .min_size(vec2(138.0, 32.0)),
+                        )
+                        .clicked()
+                    {
+                        let imap_port = state.connect_imap_port.trim().parse::<u16>().unwrap_or(993);
+                        let smtp_port = state.connect_smtp_port.trim().parse::<u16>().unwrap_or(if state.connect_smtp_secure { 465 } else { 587 });
+                        if state.connect_imap_host.trim().is_empty() || state.connect_smtp_host.trim().is_empty() {
+                            state.connect_advanced_open = true;
+                            state.connect_error = Some("Enter IMAP and SMTP hostnames, or click Auto-detect first.".into());
+                        } else {
+                            state.connect_submitting = true;
+                            state.connect_error = None;
+                            let mut payload = json!({
+                                "provider": state.connect_provider.trim(),
+                                "address": state.connect_address.trim(),
+                                "password": state.connect_password,
+                                "label": if state.connect_label.trim().is_empty() { state.connect_address.trim() } else { state.connect_label.trim() },
+                                "imapHost": state.connect_imap_host.trim(),
+                                "imapPort": imap_port,
+                                "imapSecure": state.connect_imap_secure,
+                                "smtpHost": state.connect_smtp_host.trim(),
+                                "smtpPort": smtp_port,
+                                "smtpSecure": state.connect_smtp_secure,
+                                "allowSelfSigned": state.connect_self_signed,
+                                "watchInbox": state.connect_watch_inbox,
+                            });
+                            if !state.connect_agent_id.trim().is_empty() {
+                                payload["agentId"] = json!(state.connect_agent_id.trim());
+                            }
+                            if !state.connect_username.trim().is_empty() {
+                                payload["username"] = json!(state.connect_username.trim());
+                            }
+                            action.connect_mail = Some(payload);
+                        }
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new("Cancel")
+                                .fill(BG_ELEVATED())
+                                .corner_radius(CornerRadius::same(8))
+                                .min_size(vec2(76.0, 32.0)),
+                        )
+                        .clicked()
+                    {
+                        close_m = true;
+                    }
+                    let _ = ACCENT_AMBER;
+                });
+            });
+        if close_m && !state.connect_submitting {
+            state.connect_open = false;
+            state.connect_pending_request_id = None;
+        }
+    }
+
     action
 }
 
@@ -695,5 +1283,24 @@ mod tests {
         assert_eq!(format_reply_subject("Hello"), "Re: Hello");
         assert_eq!(format_reply_subject("Re: Hello"), "Re: Hello");
         assert_eq!(format_reply_subject("re: Follow up"), "re: Follow up");
+    }
+
+    #[test]
+    fn mail_presets_populate_imap_smtp_defaults() {
+        let mut st = MailViewState::default();
+        st.open_connect_modal(Some("agent-pa".into()), Some("req-1".into()));
+        assert!(st.connect_open);
+        assert_eq!(st.connect_agent_id, "agent-pa");
+        assert_eq!(st.connect_pending_request_id.as_deref(), Some("req-1"));
+        assert_eq!(st.connect_imap_host, "imap.gmail.com");
+        assert_eq!(st.connect_smtp_port, "465");
+
+        st.apply_mail_preset("outlook");
+        assert_eq!(st.connect_imap_host, "outlook.office365.com");
+        assert_eq!(st.connect_smtp_port, "587");
+        assert!(!st.connect_smtp_secure);
+
+        st.apply_mail_preset("custom");
+        assert!(st.connect_advanced_open);
     }
 }

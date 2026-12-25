@@ -4,7 +4,6 @@ use crate::theme::{
     BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, RAIL_WIDTH, TEXT_FAINT, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::ui::mascots::paint_pikpam_logo;
 use crate::ui::RailTab;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind};
 
@@ -55,17 +54,6 @@ pub fn show_rail(
             let full = ui.max_rect();
             let cx = full.center().x;
 
-            // Top Pikpam logo badge (28x28 rounded-md on seamless #111113 rail).
-            let logo_rect = Rect::from_center_size(pos2(cx, full.min.y + 22.0), vec2(28.0, 28.0));
-            paint_pikpam_logo(ui.painter(), logo_rect);
-            let logo_resp = ui.interact(logo_rect.expand(4.0), Id::new("rail_logo"), Sense::click()).on_hover_text("Switch workspace");
-            if logo_resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            if logo_resp.clicked() {
-                action.open_workspace_switcher = true;
-            }
-
             // Main nav icons — 36x36 rounded-md (12px), active = #242428 fill + #27272A border + #F4F4F5 icon.
             let top_items: &[(RailTab, &str, &str)] = &[
                 (RailTab::Chat, "bot", "AI Agents"),
@@ -77,7 +65,7 @@ pub fn show_rail(
                 (RailTab::Channels, "chat", "Shared Inbox"),
             ];
 
-            let mut y = full.min.y + 66.0;
+            let mut y = full.min.y + 24.0;
             for (tab, icon, tip) in top_items {
                 let selected = active_tab == *tab;
                 let r = Rect::from_center_size(pos2(cx, y), vec2(36.0, 36.0));
@@ -107,11 +95,11 @@ pub fn show_rail(
                 y += 42.0;
             }
 
-            // Functional More (...) popover trigger (Files, Usage & Activity, Cloud & Plans, Help, Switch).
+            // Functional More (...) popover trigger (Library, Usage, Cloud & Plans, Help, Switch).
             let more_r = Rect::from_center_size(pos2(cx, y), vec2(36.0, 36.0));
             more_anchor = pos2(full.max.x + 6.0, more_r.min.y - 4.0);
             let more_active = *more_open || matches!(active_tab, RailTab::Files | RailTab::Activity | RailTab::Cloud);
-            let more_resp = ui.interact(more_r, Id::new("rail_more"), Sense::click()).on_hover_text("More (Files, Usage, Cloud, Help)");
+            let more_resp = ui.interact(more_r, Id::new("rail_more"), Sense::click()).on_hover_text("More (Library, Usage, Cloud, Help)");
             if more_active {
                 ui.painter().rect_filled(more_r, CornerRadius::same(12), BG_ELEVATED());
                 ui.painter().rect_stroke(more_r, CornerRadius::same(12), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
@@ -255,8 +243,8 @@ pub fn show_rail(
             .show(ctx, |ui| {
                 ui.set_width(196.0);
                 for (tab, label, sub) in [
-                    (RailTab::Files, "Files & Explorer", "Browse project files"),
-                    (RailTab::Activity, "Usage & Activity", "Credits, tokens & runs"),
+                    (RailTab::Files, "Library", "Media, files & assets by agent"),
+                    (RailTab::Activity, "Usage", "Credits & token spend"),
                     (RailTab::Cloud, "Cloud & Plans", "VPS instances & top up"),
                 ] {
                     if menu_row(ui, label, sub, active_tab == tab) {

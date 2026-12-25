@@ -66,6 +66,7 @@ pub struct SetupWizardState {
     pub status_message: Option<String>,
     pub error_message: Option<String>,
     pub can_dismiss: bool,
+    pub from_onboarding: bool,
 }
 
 impl Default for SetupWizardState {
@@ -86,15 +87,30 @@ impl Default for SetupWizardState {
             status_message: None,
             error_message: None,
             can_dismiss: true,
+            from_onboarding: false,
         }
     }
 }
 
 impl SetupWizardState {
     pub fn open_fresh(&mut self, can_dismiss: bool, current_model: Option<&str>) {
+        self.open_with_mode(can_dismiss, false, current_model);
+    }
+
+    pub fn open_for_onboarding(&mut self, current_model: Option<&str>) {
+        self.open_with_mode(true, true, current_model);
+    }
+
+    pub fn open_with_mode(
+        &mut self,
+        can_dismiss: bool,
+        from_onboarding: bool,
+        current_model: Option<&str>,
+    ) {
         let mut next = Self {
             open: true,
             can_dismiss,
+            from_onboarding,
             ..Default::default()
         };
         if let Some(m) = current_model.filter(|s| !s.is_empty()) {
@@ -228,6 +244,8 @@ pub fn build_wizard_agent_specs(state: &SetupWizardState) -> (Vec<Value>, bool) 
 #[derive(Debug, Default)]
 pub struct SetupWizardAction {
     pub close: bool,
+    pub back_to_connection: bool,
+    pub skip_onboarding: bool,
     pub refresh_models: bool,
     pub start_pik_oauth: bool,
     pub save_api_key: Option<(String, String)>, // (provider_id, key)
@@ -243,6 +261,7 @@ pub fn show_setup_wizard(
     models: Option<&ModelsCatalogResponse>,
     current_theme: &str,
     server_url: &str,
+    existing_agents_count: usize,
     time: f64,
 ) -> SetupWizardAction {
     let mut action = SetupWizardAction::default();
@@ -280,9 +299,9 @@ pub fn show_setup_wizard(
             );
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(header_rect.shrink2(vec2(20.0, 0.0))), |ui| {
                 let hr = ui.max_rect();
-                // Left brand.
+                // Left brand (official Pikpam icon).
                 let logo_r = Rect::from_center_size(pos2(hr.min.x + 16.0, hr.center().y), vec2(28.0, 28.0));
-                paint_pikpam_logo(ui.painter(), logo_r);
+                paint_pikpam_logo(ui.ctx(), ui.painter(), logo_r);
                 ui.painter().text(pos2(logo_r.max.x + 9.0, hr.center().y), Align2::LEFT_CENTER, "Pikpam", bold_font(14.0), TEXT_PRIMARY());
 
                 // Center pill stepper.
@@ -298,6 +317,15 @@ pub fn show_setup_wizard(
                     let sr = Rect::from_min_size(pos2(pill_r.min.x + 4.0 + i as f32 * seg_w, pill_r.min.y + 4.0), vec2(seg_w, pill_h - 8.0));
                     let active = i == state.step;
                     let done = i < state.step;
+                    let sresp = if done && !state.busy {
+                        let resp = ui.interact(sr, egui::Id::new(("wizard_step_pill", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                        if resp.hovered() {
+                            ui.painter().rect_filled(sr, CornerRadius::same(15), BG_HOVER());
+                        }
+                        Some(resp)
+                    } else {
+                        None
+                    };
                     if active {
                         ui.painter().rect_filled(sr, CornerRadius::same(15), ACCENT_WHITE_BTN());
                     }
@@ -313,24 +341,51 @@ pub fn show_setup_wizard(
                         ui.painter().text(num_c, Align2::CENTER_CENTER, (i + 1).to_string(), bold_font(10.0), if active { ACCENT_WHITE_BTN() } else { TEXT_MUTED() });
                     }
                     ui.painter().text(pos2(num_c.x + 16.0, sr.center().y), Align2::LEFT_CENTER, *label, if active { bold_font(12.0) } else { medium_font(12.0) }, fg);
+                    if sresp.is_some_and(|r| r.clicked()) {
+                        state.error_message = None;
+                        state.step = i;
+                    }
                 }
 
-                // Right caption + optional close.
+                // Right caption / onboarding Step 3 of 3 + optional close.
                 let mut rx = hr.max.x;
                 if state.can_dismiss {
                     let cr = Rect::from_center_size(pos2(rx - 14.0, hr.center().y), vec2(28.0, 28.0));
-                    let cresp = ui.interact(cr, egui::Id::new("wizard_close"), Sense::click()).on_hover_text("Close Setup Wizard").on_hover_cursor(CursorIcon::PointingHand);
+                    let cresp = ui
+                        .interact(cr, egui::Id::new("wizard_close"), Sense::click())
+                        .on_hover_text(if state.from_onboarding { "Skip Setup Wizard" } else { "Close Setup Wizard" })
+                        .on_hover_cursor(CursorIcon::PointingHand);
                     if cresp.hovered() {
                         ui.painter().rect_filled(cr, CornerRadius::same(8), BG_HOVER());
                     }
                     paint_close(ui.painter(), cr.center(), 12.0, TEXT_MUTED());
                     if cresp.clicked() {
-                        action.close = true;
+                        if state.from_onboarding {
+                            action.skip_onboarding = true;
+                        } else {
+                            action.close = true;
+                        }
                     }
                     rx -= 38.0;
                 }
-                if hr.width() >= 960.0 {
-                    ui.painter().text(pos2(rx, hr.center().y), Align2::RIGHT_CENTER, "Your Pikpam team. Powered by PikRouter.", regular_font(11.0), TEXT_MUTED());
+                if hr.width() >= 900.0 {
+                    if state.from_onboarding {
+                        ui.painter().text(
+                            pos2(rx, hr.center().y),
+                            Align2::RIGHT_CENTER,
+                            "Step 3 of 3 · Setup Wizard",
+                            medium_font(11.5),
+                            TEXT_SECONDARY(),
+                        );
+                    } else {
+                        ui.painter().text(
+                            pos2(rx, hr.center().y),
+                            Align2::RIGHT_CENTER,
+                            "Your Pikpam team. Powered by PikRouter.",
+                            regular_font(11.0),
+                            TEXT_MUTED(),
+                        );
+                    }
                 }
             });
 
@@ -373,6 +428,39 @@ pub fn show_setup_wizard(
                                 ui.label(egui::RichText::new(title).font(bold_font(24.0)).color(TEXT_PRIMARY()));
                                 ui.add_space(4.0);
                                 ui.label(egui::RichText::new(desc).font(regular_font(13.0)).color(TEXT_MUTED()));
+                                if state.from_onboarding && state.step == 0 && existing_agents_count > 0 {
+                                    ui.add_space(12.0);
+                                    egui::Frame::NONE
+                                        .fill(BG_ELEVATED())
+                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                        .corner_radius(CornerRadius::same(12))
+                                        .inner_margin(egui::Margin::symmetric(14, 10))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "This workspace already has {existing_agents_count} agent{}. Add or update specialists below, or skip straight to your workspace.",
+                                                        if existing_agents_count == 1 { "" } else { "s" }
+                                                    ))
+                                                    .font(regular_font(12.0))
+                                                    .color(TEXT_SECONDARY()),
+                                                );
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(egui::RichText::new("Open Workspace").font(bold_font(11.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                                                                .fill(ACCENT_WHITE_BTN())
+                                                                .corner_radius(CornerRadius::same(8)),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        action.skip_onboarding = true;
+                                                    }
+                                                });
+                                            });
+                                        });
+                                }
                                 ui.add_space(18.0);
 
                                 match state.step {
@@ -429,6 +517,20 @@ pub fn show_setup_wizard(
                     {
                         state.error_message = None;
                         state.step -= 1;
+                    } else if state.step == 0
+                        && state.from_onboarding
+                        && ui
+                            .add_enabled(
+                                !state.busy,
+                                egui::Button::new(egui::RichText::new("Back to server").font(medium_font(12.5)).color(TEXT_SECONDARY()))
+                                    .fill(Color32::TRANSPARENT)
+                                    .corner_radius(CornerRadius::same(18))
+                                    .min_size(vec2(106.0, 36.0)),
+                            )
+                            .clicked()
+                    {
+                        state.error_message = None;
+                        action.back_to_connection = true;
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -498,6 +600,20 @@ pub fn show_setup_wizard(
                         {
                             state.error_message = None;
                             state.step = 2;
+                        } else if state.step == 0
+                            && state.from_onboarding
+                            && ui
+                                .add_enabled(
+                                    !state.busy,
+                                    egui::Button::new(egui::RichText::new("Skip setup").font(medium_font(12.5)).color(TEXT_MUTED()))
+                                        .fill(Color32::TRANSPARENT)
+                                        .corner_radius(CornerRadius::same(18))
+                                        .min_size(vec2(92.0, 36.0)),
+                                )
+                                .clicked()
+                        {
+                            state.error_message = None;
+                            action.skip_onboarding = true;
                         }
                     });
                 });
@@ -1075,5 +1191,18 @@ mod tests {
         assert!(!c_team);
         assert_eq!(custom_specs[0]["name"], "Kira");
         assert_eq!(custom_specs[1]["name"], "Orion");
+    }
+
+    #[test]
+    fn open_for_onboarding_enables_onboarding_wizard_mode() {
+        let mut st = SetupWizardState::default();
+        st.step = 2;
+        st.open_for_onboarding(Some("pikrouter::subq-savant-1.4"));
+        assert!(st.open);
+        assert!(st.from_onboarding);
+        assert!(st.can_dismiss);
+        assert_eq!(st.step, 0);
+        assert_eq!(st.provider, "pikrouter");
+        assert_eq!(st.model, "subq-savant-1.4");
     }
 }

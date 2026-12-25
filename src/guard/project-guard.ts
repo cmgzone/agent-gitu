@@ -985,14 +985,15 @@ export class ProjectGuard {
         const rel = path.relative(scope, abs);
         if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) continue;
         this.assertPublicReadPath(scope);
-        if (!statSync(scope).isDirectory()) continue;
+        const st = statSync(scope);
+        if (!st.isDirectory() && !(st.isFile() && rel === '')) continue;
         const realScope = realpathSync(scope);
         if (realScope !== scope) continue;
         const real = realpathSync(abs);
         this.assertPublicReadPath(realScope);
         this.assertPublicReadPath(real);
         const realRel = path.relative(realScope, real);
-        if (realRel === '' || (realRel !== '..' && !realRel.startsWith(`..${path.sep}`) && !path.isAbsolute(realRel))) return;
+        if (realRel === '' || (st.isDirectory() && realRel !== '..' && !realRel.startsWith(`..${path.sep}`) && !path.isAbsolute(realRel))) return;
       } catch { /* a removed or retargeted tag cannot expand access */ }
     }
     throw new ProjectGuardError(`Read access to ${abs} requires approval outside the locked project.`);
@@ -1042,8 +1043,9 @@ export class ProjectGuard {
         if (!within(scope, abs)) continue;
         try {
           this.assertPublicReadPath(scope);
-          if (!(await stat(scope)).isDirectory() || await realpath(scope) !== scope) continue;
-          if (!within(scope, real)) continue;
+          const st = await stat(scope);
+          if ((!st.isDirectory() && !(st.isFile() && abs === scope)) || await realpath(scope) !== scope) continue;
+          if (!st.isDirectory() ? real !== scope : !within(scope, real)) continue;
           if (writeGrant) {
             const top = path.relative(scope, abs).split(path.sep)[0] ?? '';
             const fold = (s: string): string => process.platform === 'win32' ? s.toLowerCase() : s;
@@ -1183,8 +1185,9 @@ export class ProjectGuard {
         this.assertPublicReadPath(abs);
         this.assertPublicReadPath(scope);
         try {
-          if (!statSync(scope).isDirectory() || realpathSync(scope) !== scope) break;
-        } catch { break; }
+          const st = statSync(scope);
+          if ((!st.isDirectory() && !(st.isFile() && rel === '')) || realpathSync(scope) !== scope) continue;
+        } catch { continue; }
         const fold = (s: string): string => (process.platform === 'win32' ? s.toLowerCase() : s);
         const top = fold(rel.split(path.sep)[0] ?? '');
         if (top && this.lock.ignorePaths.some((ignored) => fold(ignored) === top)) {

@@ -1,15 +1,14 @@
 use crate::models::{
-    AgentComputerStatus, ConnectedAppsResponse, ModelsCatalogResponse, TeamArtifact,
+    AgentComputerStatus, ConnectedAppsResponse, ModelsCatalogResponse, SkillItem, TeamArtifact,
     TeamConversation, TeamFolder, TeamMessage, TeamProgress, TeamRequest, TeamThread, TeamWorkItem,
     Teammate,
 };
 use crate::theme::{
     bold_font, highlight_text_bg, medium_font, mono_font, paint_curved_canvas, paint_curved_surface,
-    paint_status_pill, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_COBALT,
-    ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_AGENT_BUBBLE, BG_CARD,
-    BG_ELEVATED, BG_HOVER, BG_INPUT, BG_RAIL, BG_SIDEBAR, BORDER_AGENT_BUBBLE, BORDER_HAIRLINE,
-    BORDER_STRONG, BORDER_SUBTLE, SHELL_GUTTER, TABBAR_HEIGHT, TEXT_FAINT, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
+    regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_COBALT, ACCENT_GREEN, ACCENT_RED,
+    ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_AGENT_BUBBLE, BG_CARD, BG_ELEVATED, BG_HOVER,
+    BG_INPUT, BG_RAIL, BG_SIDEBAR, BORDER_AGENT_BUBBLE, BORDER_HAIRLINE, BORDER_STRONG,
+    BORDER_SUBTLE, SHELL_GUTTER, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::a2ui::{
     doc_badge_for_name, format_bytes_short, parse_cowork_rich_blocks, show_image_preview_card,
@@ -18,9 +17,8 @@ use crate::ui::a2ui::{
 use crate::ui::computer::{show_computer_panel, ComputerPanelAction, ComputerPanelState};
 use crate::ui::cowork_cards::{show_cowork_request_card, CardAction, CardInteractionState};
 use crate::ui::icons::{
-    paint_check, paint_chevron_down, paint_close, paint_copy, paint_inspector_toggle, paint_mic,
-    paint_monitor, paint_plus, paint_retry, paint_send_arrow, paint_sidebar_toggle, paint_sparkle,
-    paint_stop_square, paint_trash, paint_waveform,
+    paint_check, paint_chevron_down, paint_close, paint_copy, paint_mic, paint_plus, paint_retry,
+    paint_send_arrow, paint_sparkle, paint_stop_square, paint_trash, paint_wand, paint_waveform,
 };
 use crate::ui::markdown::{
     measure_markdown_width, render_rich_markdown, strip_protocol_noise, MarkdownStyle,
@@ -40,6 +38,9 @@ use std::path::PathBuf;
 pub struct ChatState {
     pub composer_text: String,
     pub model_picker_open: bool,
+    pub plus_menu_open: bool,
+    pub refining_prompt: bool,
+    pub slash_selected_idx: usize,
     pub inspector_open: bool,
     pub attachments: Vec<PathBuf>,
     pub selected_effort: String,
@@ -73,6 +74,9 @@ pub struct ChatAction {
     pub create_thread: Option<String>,
     pub open_new_chat: bool,
     pub send_message: Option<(String, Vec<(String, String, String)>)>,
+    pub refine_prompt: Option<String>,
+    pub start_mission: Option<String>,
+    pub run_slash_nav: Option<String>, // "schedule" | "connect" | "profile" | "clear"
     pub stop_generation: bool,
     pub card_action: Option<CardAction>,
     pub computer_action: Option<ComputerPanelAction>,
@@ -80,7 +84,7 @@ pub struct ChatAction {
     pub delete_message: Option<String>,
     pub open_coding_run: Option<String>,
     pub open_edit_agent: Option<String>,
-    pub add_folder: Option<String>,
+    pub open_tag_picker: bool,
     pub remove_folder: Option<String>,
     pub open_artifact: Option<String>,
     pub open_url: Option<String>,
@@ -128,6 +132,238 @@ fn encode_attachments(paths: &[PathBuf]) -> Vec<(String, String, String)> {
     out
 }
 
+#[derive(Debug, Clone)]
+pub struct SlashCommandDef {
+    pub cmd: String,
+    pub label: String,
+    pub desc: String,
+    pub inserts_prefix: bool,
+    pub is_skill: bool,
+}
+
+pub fn build_dynamic_slash_commands(skills: &[SkillItem]) -> Vec<SlashCommandDef> {
+    let mut cmds = vec![
+        SlashCommandDef {
+            cmd: "/mission".into(),
+            label: "Mission".into(),
+            desc: "Start an autonomous mission goal in this chat".into(),
+            inserts_prefix: true,
+            is_skill: false,
+        },
+        SlashCommandDef {
+            cmd: "/compact".into(),
+            label: "Compact Context".into(),
+            desc: "Summarize progress and trim context to save tokens".into(),
+            inserts_prefix: false,
+            is_skill: false,
+        },
+        SlashCommandDef {
+            cmd: "/handoff".into(),
+            label: "Handoff Task".into(),
+            desc: "Hand off the next milestone to another teammate".into(),
+            inserts_prefix: true,
+            is_skill: false,
+        },
+        SlashCommandDef {
+            cmd: "/compare".into(),
+            label: "Compare Teammates".into(),
+            desc: "Ask teammates to compare independent approaches".into(),
+            inserts_prefix: true,
+            is_skill: false,
+        },
+        SlashCommandDef {
+            cmd: "/schedule".into(),
+            label: "Schedule".into(),
+            desc: "Open Schedule to create a recurring or timed task".into(),
+            inserts_prefix: false,
+            is_skill: false,
+        },
+        SlashCommandDef {
+            cmd: "/connect".into(),
+            label: "Connections".into(),
+            desc: "Manage connected apps, accounts, and custom APIs".into(),
+            inserts_prefix: false,
+            is_skill: false,
+        },
+        SlashCommandDef {
+            cmd: "/model".into(),
+            label: "Switch Model".into(),
+            desc: "Open the Model & Reasoning Effort picker".into(),
+            inserts_prefix: false,
+            is_skill: false,
+        },
+        SlashCommandDef {
+            cmd: "/profile".into(),
+            label: "Agent Profile".into(),
+            desc: "Edit active agent proactivity, learning, skills & profile".into(),
+            inserts_prefix: false,
+            is_skill: false,
+        },
+        SlashCommandDef {
+            cmd: "/clear".into(),
+            label: "New Session".into(),
+            desc: "Start a fresh conversation with this agent".into(),
+            inserts_prefix: false,
+            is_skill: false,
+        },
+    ];
+    for sk in skills {
+        let slug = sk.name.trim();
+        if slug.is_empty() {
+            continue;
+        }
+        let cmd = format!("/{slug}");
+        if cmds.iter().any(|c| c.cmd.eq_ignore_ascii_case(&cmd)) {
+            continue;
+        }
+        cmds.push(SlashCommandDef {
+            cmd,
+            label: slug.to_string(),
+            desc: if sk.description.trim().is_empty() {
+                format!("Invoke {slug} skill")
+            } else {
+                sk.description.trim().to_string()
+            },
+            inserts_prefix: true,
+            is_skill: true,
+        });
+    }
+    cmds
+}
+
+pub fn filter_slash_commands<'a>(text: &str, all: &'a [SlashCommandDef]) -> Vec<&'a SlashCommandDef> {
+    if !text.starts_with('/') || text.contains(char::is_whitespace) {
+        return Vec::new();
+    }
+    let q = text.to_ascii_lowercase();
+    let q_bare = &q[1..];
+    all.iter()
+        .filter(|c| {
+            q_bare.is_empty()
+                || c.cmd.to_ascii_lowercase().starts_with(&q)
+                || c.label.to_ascii_lowercase().contains(q_bare)
+                || c.desc.to_ascii_lowercase().contains(q_bare)
+        })
+        .collect()
+}
+
+fn dispatch_chat_composer(
+    state: &mut ChatState,
+    action: &mut ChatAction,
+    agents: &[Teammate],
+    active_agent: Option<&Teammate>,
+    skills: &[SkillItem],
+) {
+    let raw = state.composer_text.trim_end_matches('\n').trim().to_string();
+    if raw.is_empty() && state.attachments.is_empty() {
+        state.composer_text.clear();
+        return;
+    }
+    if raw.starts_with('/') {
+        let mut parts = raw.splitn(2, char::is_whitespace);
+        let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
+        let rest = parts.next().map(str::trim).unwrap_or("");
+        match cmd.as_str() {
+            "/mission" => {
+                if rest.is_empty() {
+                    state.composer_text = "/mission ".to_string();
+                    return;
+                }
+                action.start_mission = Some(rest.to_string());
+                state.composer_text.clear();
+                state.attachments.clear();
+                return;
+            }
+            "/compact" => {
+                let files = encode_attachments(&state.attachments);
+                let prompt = if rest.is_empty() {
+                    "Summarize our progress, decisions, and pending items into a concise checkpoint so we can continue with a clean context.".to_string()
+                } else {
+                    format!("Summarize our progress and compact context focusing on: {rest}")
+                };
+                action.send_message = Some((prompt, files));
+                state.composer_text.clear();
+                state.attachments.clear();
+                return;
+            }
+            "/handoff" => {
+                let other = agents
+                    .iter()
+                    .find(|a| active_agent.is_none_or(|cur| cur.id != a.id))
+                    .or_else(|| agents.first());
+                let prefix = other.map(|a| format!("@{} ", a.name)).unwrap_or_default();
+                let prompt = if rest.is_empty() {
+                    format!("{prefix}Handoff request — please review the latest steps and take over the next milestone.")
+                } else {
+                    format!("{prefix}Handoff request — {rest}")
+                };
+                let files = encode_attachments(&state.attachments);
+                action.send_message = Some((prompt, files));
+                state.composer_text.clear();
+                state.attachments.clear();
+                return;
+            }
+            "/compare" => {
+                let names: String = agents.iter().take(2).map(|a| format!("@{}", a.name)).collect::<Vec<_>>().join(" ");
+                let prompt = if rest.is_empty() {
+                    format!("{names} Compare approaches and provide independent recommendations.").trim().to_string()
+                } else {
+                    format!("{names} Compare approaches and provide independent recommendations for: {rest}").trim().to_string()
+                };
+                let files = encode_attachments(&state.attachments);
+                action.send_message = Some((prompt, files));
+                state.composer_text.clear();
+                state.attachments.clear();
+                return;
+            }
+            "/schedule" => {
+                action.run_slash_nav = Some("schedule".into());
+                state.composer_text.clear();
+                return;
+            }
+            "/connect" => {
+                action.run_slash_nav = Some("connect".into());
+                state.composer_text.clear();
+                return;
+            }
+            "/model" => {
+                state.model_picker_open = true;
+                state.composer_text.clear();
+                return;
+            }
+            "/profile" => {
+                action.run_slash_nav = Some("profile".into());
+                state.composer_text.clear();
+                return;
+            }
+            "/clear" => {
+                action.run_slash_nav = Some("clear".into());
+                state.composer_text.clear();
+                return;
+            }
+            other_cmd => {
+                let bare = &other_cmd[1..];
+                if let Some(sk) = skills.iter().find(|s| s.name.eq_ignore_ascii_case(bare)) {
+                    let prompt = if rest.is_empty() {
+                        format!("Use the `{}` skill for this conversation.", sk.name)
+                    } else {
+                        format!("Use the `{}` skill: {rest}", sk.name)
+                    };
+                    let files = encode_attachments(&state.attachments);
+                    action.send_message = Some((prompt, files));
+                    state.composer_text.clear();
+                    state.attachments.clear();
+                    return;
+                }
+            }
+        }
+    }
+    let files = encode_attachments(&state.attachments);
+    action.send_message = Some((raw, files));
+    state.composer_text.clear();
+    state.attachments.clear();
+}
+
 /// Open request cards the user has not acted on yet.
 /// App-connection cards stay visible until the server settles or hides them:
 /// the workspace-wide connected-app list has no teammate assignments, so an
@@ -164,6 +400,7 @@ pub fn show_chat(
     artifacts: &[TeamArtifact],
     busy: bool,
     models: Option<&ModelsCatalogResponse>,
+    skills: &[SkillItem],
     connected_apps: Option<&ConnectedAppsResponse>,
     pending_auth_links: &HashMap<String, String>,
     dismissed_request_ids: &HashSet<String>,
@@ -201,6 +438,12 @@ pub fn show_chat(
     let open_req_count = visible_reqs.len();
     let mut model_btn_anchor = pos2(80.0, 620.0);
     let mut model_btn_rect = Rect::NOTHING;
+    let mut plus_btn_anchor = pos2(60.0, 620.0);
+    let mut plus_btn_rect = Rect::NOTHING;
+    let mut slash_menu_anchor = pos2(60.0, 620.0);
+    let mut slash_menu_width = 360.0_f32;
+    let all_slash_cmds = build_dynamic_slash_commands(skills);
+    let slash_matches_count = filter_slash_commands(&state.composer_text, &all_slash_cmds).len();
 
     egui::CentralPanel::default()
         .frame(
@@ -228,13 +471,16 @@ pub fn show_chat(
             let canvas_rect = Rect::from_min_max(full.min, pos2(full.max.x - right_panel_w - right_gap, full.max.y));
             let right_panel_rect = Rect::from_min_max(pos2(full.max.x - right_panel_w, full.min.y), full.max);
 
-            // Signature curved #0C0C0D workspace frame (24px radius, 1px #27272A border).
-            paint_curved_canvas(ui.painter(), canvas_rect);
+            // Signature curved #0C0C0D workspace frame starts directly beneath the single unified top bar.
+            let chat_canvas_rect = canvas_rect;
+            paint_curved_canvas(ui.painter(), chat_canvas_rect);
 
-            let tab_rect = Rect::from_min_max(canvas_rect.min, pos2(canvas_rect.max.x, canvas_rect.min.y + TABBAR_HEIGHT + 4.0));
+            let _ = (sidebar_open, active_conv, comp_running, comp_handoff);
             let thread_bar_h = if active_conv_id.is_some() && !threads.is_empty() { 30.0 } else { 0.0 };
-            let body_top = tab_rect.max.y;
-            let chat_col = Rect::from_min_max(pos2(canvas_rect.min.x + 2.0, body_top), pos2(canvas_rect.max.x - 2.0, canvas_rect.max.y - 2.0));
+            let chat_col = Rect::from_min_max(
+                pos2(chat_canvas_rect.min.x + 2.0, chat_canvas_rect.min.y + 2.0),
+                pos2(chat_canvas_rect.max.x - 2.0, chat_canvas_rect.max.y - 2.0),
+            );
             let thread_rect = Rect::from_min_max(chat_col.min, pos2(chat_col.max.x, chat_col.min.y + thread_bar_h));
             let voice_h = voice_state.stage_height();
             let composer_col_w = (chat_col.width() - 48.0).clamp(260.0, 780.0);
@@ -247,114 +493,6 @@ pub fn show_chat(
             model_btn_anchor = pos2(chat_col.center().x - composer_col_w * 0.5 + 48.0, chat_col.max.y - 60.0);
             let composer_rect = Rect::from_min_max(pos2(chat_col.min.x, chat_col.max.y - composer_h), chat_col.max);
             let timeline_rect = Rect::from_min_max(pos2(chat_col.min.x, thread_rect.max.y), pos2(chat_col.max.x, composer_rect.min.y));
-
-            // 1. Minimalist Top Breadcrumb Header (matching design spec).
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(tab_rect.shrink2(vec2(16.0, 0.0))), |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-
-                    if !sidebar_open {
-                        let (sr, sresp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-                        if sresp.hovered() {
-                            ui.painter().rect_filled(sr, CornerRadius::same(6), BG_CARD());
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        paint_sidebar_toggle(ui.painter(), sr.center(), 14.0, if sresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
-                        if sresp.on_hover_text("Open sidebar").clicked() {
-                            action.toggle_sidebar = true;
-                        }
-                    }
-
-                    let conv_title = active_conv
-                        .map(|c| c.title.trim())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("New conversation");
-                    ui.label(egui::RichText::new(agent_name).font(regular_font(13.0)).color(TEXT_MUTED()));
-                    ui.label(egui::RichText::new("/").font(regular_font(13.0)).color(TEXT_FAINT()));
-                    let max_tc = ((tab_rect.width() - 320.0) / 7.2).clamp(14.0, 44.0) as usize;
-                    let clip_t: String = if conv_title.chars().count() > max_tc {
-                        format!("{}…", conv_title.chars().take(max_tc.saturating_sub(1)).collect::<String>())
-                    } else {
-                        conv_title.to_string()
-                    };
-                    ui.label(egui::RichText::new(clip_t).font(medium_font(13.0)).color(TEXT_PRIMARY()));
-                    if busy {
-                        ui.add_space(4.0);
-                        paint_status_pill(ui, "Working", ACCENT_GREEN());
-                    }
-
-                    // Right side: New session + Inspector + Computer button.
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let (ir, iresp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-                        if iresp.hovered() || (state.inspector_open && !comp_docked) {
-                            ui.painter().rect_filled(ir, CornerRadius::same(6), if state.inspector_open && !comp_docked { BG_ELEVATED() } else { BG_CARD() });
-                        }
-                        paint_inspector_toggle(ui.painter(), ir.center(), 14.0, if state.inspector_open && !comp_docked || iresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
-                        if iresp.on_hover_text("Toggle agent inspector").clicked() {
-                            state.inspector_open = !state.inspector_open;
-                            if state.inspector_open && comp_docked {
-                                computer_state.open = false;
-                            }
-                        }
-
-                        // Computer / Live Screen toggle button
-                        let (cr, cresp) = ui.allocate_exact_size(vec2(106.0, 28.0), Sense::click());
-                        let comp_bg = if computer_state.open {
-                            BG_ELEVATED()
-                        } else if cresp.hovered() {
-                            BG_HOVER()
-                        } else {
-                            BG_CARD()
-                        };
-                        let comp_border = if computer_state.open {
-                            BORDER_STRONG()
-                        } else if comp_handoff {
-                            with_alpha(ACCENT_AMBER(), 130)
-                        } else if cresp.hovered() {
-                            BORDER_STRONG()
-                        } else {
-                            BORDER_SUBTLE()
-                        };
-                        ui.painter().rect_filled(cr, CornerRadius::same(10), comp_bg);
-                        ui.painter().rect_stroke(cr, CornerRadius::same(10), Stroke::new(1.0, comp_border), StrokeKind::Inside);
-                        paint_monitor(ui.painter(), pos2(cr.min.x + 15.0, cr.center().y), 13.0, if computer_state.open || comp_running { TEXT_PRIMARY() } else { TEXT_SECONDARY() });
-                        ui.painter().text(
-                            pos2(cr.min.x + 28.0, cr.center().y),
-                            Align2::LEFT_CENTER,
-                            "Computer",
-                            medium_font(11.5),
-                            if computer_state.open { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
-                        );
-                        if comp_handoff || comp_running {
-                            let dot_c = if comp_handoff { ACCENT_AMBER() } else { ACCENT_GREEN() };
-                            ui.painter().circle_filled(pos2(cr.max.x - 10.0, cr.center().y), 3.0, dot_c);
-                        }
-                        if cresp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        if cresp.on_hover_text(format!("Open {agent_name}'s live computer")).clicked() {
-                            computer_state.open = !computer_state.open;
-                            computer_state.agent_id = active_agent.map(|a| a.id.clone());
-                            if computer_state.open {
-                                computer_state.expanded = false;
-                                computer_state.last_fetch_at = 0.0;
-                                state.inspector_open = false;
-                            }
-                        }
-
-                        let (pr, presp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-                        if presp.hovered() {
-                            ui.painter().rect_filled(pr, CornerRadius::same(6), BG_CARD());
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        paint_plus(ui.painter(), pr.center(), 12.0, if presp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
-                        if presp.on_hover_text(format!("New session with {agent_name}")).clicked() {
-                            action.open_new_chat = true;
-                        }
-                    });
-                });
-            });
 
             // 1b. Optional Sub-Threads Strip.
             if thread_bar_h > 0.0 {
@@ -727,7 +865,7 @@ pub fn show_chat(
                     pos2(comp_left + composer_col_w, composer_rect.max.y - 18.0),
                 );
                 let composer_focused = ui.memory(|m| m.has_focus(Id::new("chat_composer_input")));
-                ui.painter().rect_filled(pill_rect, CornerRadius::same(16), BG_CARD());
+                ui.painter().rect_filled(pill_rect, CornerRadius::same(16), Color32::TRANSPARENT);
                 ui.painter().rect_stroke(
                     pill_rect,
                     CornerRadius::same(16),
@@ -735,25 +873,37 @@ pub fn show_chat(
                     StrokeKind::Inside,
                 );
 
-                // Bottom toolbar row inside the composer: left = Attach + cobalt-sparkle Model/Effort; right = Voice + Mic + crisp circular Send.
+                // Bottom toolbar row inside the composer: left = + menu (files, tag folder, /mission, / commands) + Model/Effort; right = Voice + Mic + crisp circular Send.
                 let toolbar_y = pill_rect.max.y - 20.0;
                 let plus_r = Rect::from_center_size(pos2(pill_rect.min.x + 22.0, toolbar_y), vec2(26.0, 26.0));
-                let presp = ui.interact(plus_r, Id::new("composer_attach"), Sense::click()).on_hover_text("Attach file");
-                if presp.hovered() {
+                plus_btn_rect = plus_r;
+                plus_btn_anchor = pos2(pill_rect.min.x, pill_rect.min.y - 8.0);
+                slash_menu_anchor = pos2(pill_rect.min.x, pill_rect.min.y - 8.0);
+                slash_menu_width = pill_rect.width().clamp(280.0, 440.0);
+                let presp = ui
+                    .interact(plus_r, Id::new("composer_attach"), Sense::click())
+                    .on_hover_text("Attach files, tag folder, /mission, or / commands");
+                if state.plus_menu_open || presp.hovered() {
                     ui.painter().rect_filled(plus_r, CornerRadius::same(6), BG_ELEVATED());
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-                paint_plus(ui.painter(), plus_r.center(), 12.0, if presp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
+                paint_plus(
+                    ui.painter(),
+                    plus_r.center(),
+                    12.0,
+                    if state.plus_menu_open || presp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() },
+                );
                 if presp.clicked() {
-                    if let Some(files) = rfd::FileDialog::new().pick_files() {
-                        state.attachments.extend(files);
+                    state.plus_menu_open = !state.plus_menu_open;
+                    if state.plus_menu_open {
+                        state.model_picker_open = false;
                     }
                 }
 
                 // Model & Effort selector with cobalt sparkle icon matching design spec.
                 let model_display = current_model_label(models, active_agent);
                 let selector_text = format!("{model_display}  {}", state.selected_effort);
-                let sel_max_w = (pill_rect.width() - 172.0).clamp(112.0, 250.0);
+                let sel_max_w = (pill_rect.width() - 208.0).clamp(112.0, 250.0);
                 let sel_w = (selector_text.len() as f32 * 5.9 + 42.0).clamp(112.0, sel_max_w);
                 let sr = Rect::from_min_size(pos2(plus_r.max.x + 6.0, toolbar_y - 12.0), vec2(sel_w, 24.0));
                 model_btn_rect = sr;
@@ -782,6 +932,9 @@ pub fn show_chat(
                 }
                 if sresp.on_hover_text("Select model & reasoning effort").clicked() {
                     state.model_picker_open = !state.model_picker_open;
+                    if state.model_picker_open {
+                        state.plus_menu_open = false;
+                    }
                 }
 
                 let send_r = Rect::from_center_size(pos2(pill_rect.max.x - 22.0, toolbar_y), vec2(32.0, 32.0));
@@ -798,13 +951,7 @@ pub fn show_chat(
                 } else {
                     paint_send_arrow(ui.painter(), send_r.center(), 12.5, ACCENT_WHITE_BTN_TEXT());
                     if sresp.on_hover_text("Send").clicked() {
-                        let msg = state.composer_text.trim().to_string();
-                        if !msg.is_empty() || !state.attachments.is_empty() {
-                            let files = encode_attachments(&state.attachments);
-                            action.send_message = Some((msg, files));
-                            state.composer_text.clear();
-                            state.attachments.clear();
-                        }
+                        dispatch_chat_composer(state, &mut action, agents, active_agent, skills);
                     }
                 }
 
@@ -857,6 +1004,42 @@ pub fn show_chat(
                     action.toggle_voice_mode = true;
                 }
 
+                // Refine Prompt wand button in Cowork Chat composer
+                let can_refine = !state.refining_prompt && !state.composer_text.trim().is_empty();
+                let refine_r = Rect::from_center_size(pos2(wave_r.min.x - 16.0, toolbar_y), vec2(26.0, 26.0));
+                let refine_resp = ui
+                    .interact(refine_r, Id::new("chat_composer_refine_btn"), Sense::click())
+                    .on_hover_text(if state.refining_prompt {
+                        "Refining prompt with AI…"
+                    } else if can_refine {
+                        "Refine prompt with AI"
+                    } else {
+                        "Type a prompt first to refine it with AI"
+                    });
+                if state.refining_prompt {
+                    let pulse = (140.0 + ((time * 5.0).sin() as f32 * 0.5 + 0.5) * 100.0) as u8;
+                    ui.painter().circle_filled(refine_r.center(), 12.0, with_alpha(ACCENT_COBALT(), 42));
+                    paint_wand(ui.painter(), refine_r.center(), 12.5, with_alpha(ACCENT_COBALT(), pulse));
+                    ui.ctx().request_repaint();
+                } else {
+                    if can_refine && refine_resp.hovered() {
+                        ui.painter().circle_filled(refine_r.center(), 12.0, BG_ELEVATED());
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let wand_col = if !can_refine {
+                        TEXT_FAINT()
+                    } else if refine_resp.hovered() {
+                        ACCENT_COBALT()
+                    } else {
+                        TEXT_MUTED()
+                    };
+                    paint_wand(ui.painter(), refine_r.center(), 12.5, wand_col);
+                    if can_refine && refine_resp.clicked() {
+                        state.refining_prompt = true;
+                        action.refine_prompt = Some(state.composer_text.trim().to_string());
+                    }
+                }
+
                 let edit_rect = Rect::from_min_max(
                     pos2(pill_rect.min.x + 14.0, pill_rect.min.y + 8.0),
                     pos2(pill_rect.max.x - 14.0, toolbar_y - 16.0),
@@ -864,9 +1047,10 @@ pub fn show_chat(
                 let hint = if open_req_count > 0 {
                     "Type your answer".to_string()
                 } else {
-                    format!("Message {agent_name}")
+                    format!("Message {agent_name}, / for commands & missions")
                 };
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
+                    ui.visuals_mut().extreme_bg_color = Color32::TRANSPARENT;
                     egui::ScrollArea::vertical()
                         .id_salt("chat_composer_scroll")
                         .auto_shrink([false, false])
@@ -876,18 +1060,43 @@ pub fn show_chat(
                                     .id(Id::new("chat_composer_input"))
                                     .hint_text(egui::RichText::new(hint).color(TEXT_FAINT()))
                                     .frame(false)
+                                    .background_color(Color32::TRANSPARENT)
                                     .desired_rows(chat_rows)
                                     .desired_width(edit_rect.width()),
                             );
+                            if resp.has_focus() && slash_matches_count > 0 {
+                                if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
+                                    state.slash_selected_idx = (state.slash_selected_idx + 1) % slash_matches_count;
+                                }
+                                if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
+                                    state.slash_selected_idx = (state.slash_selected_idx + slash_matches_count - 1) % slash_matches_count;
+                                }
+                                if ui.input(|i| i.key_pressed(Key::Tab)) {
+                                    let matches = filter_slash_commands(&state.composer_text, &all_slash_cmds);
+                                    if let Some(chosen) = matches.get(state.slash_selected_idx % matches.len()) {
+                                        state.composer_text = if chosen.inserts_prefix {
+                                            format!("{} ", chosen.cmd)
+                                        } else {
+                                            chosen.cmd.clone()
+                                        };
+                                    }
+                                }
+                            }
                             if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift) {
-                                let msg = state.composer_text.trim_end_matches('\n').trim().to_string();
-                                if !msg.is_empty() || !state.attachments.is_empty() {
-                                    let files = encode_attachments(&state.attachments);
-                                    action.send_message = Some((msg, files));
-                                    state.composer_text.clear();
-                                    state.attachments.clear();
+                                let trimmed = state.composer_text.trim_end_matches('\n').trim();
+                                let matches = filter_slash_commands(trimmed, &all_slash_cmds);
+                                let exact = matches.iter().any(|c| c.cmd.eq_ignore_ascii_case(trimmed));
+                                if !matches.is_empty() && !exact {
+                                    if let Some(chosen) = matches.get(state.slash_selected_idx % matches.len()) {
+                                        if chosen.inserts_prefix {
+                                            state.composer_text = format!("{} ", chosen.cmd);
+                                        } else {
+                                            state.composer_text = chosen.cmd.clone();
+                                            dispatch_chat_composer(state, &mut action, agents, active_agent, skills);
+                                        }
+                                    }
                                 } else {
-                                    state.composer_text.clear();
+                                    dispatch_chat_composer(state, &mut action, agents, active_agent, skills);
                                 }
                             }
                         });
@@ -938,20 +1147,22 @@ pub fn show_chat(
                             ui.label(egui::RichText::new(format!("Writes: {}", if ag.allow_writes { "Allowed" } else { "Ask" })).font(regular_font(11.5)).color(TEXT_SECONDARY()));
                         }
 
-                        // Workspace Folders.
+                        // Workspace Folders & Files (only from added projects).
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("TAGGED FOLDERS").font(bold_font(10.0)).color(TEXT_FAINT()));
+                            ui.label(egui::RichText::new("TAGGED FOLDERS & FILES").font(bold_font(10.0)).color(TEXT_FAINT()));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add(egui::Button::new(egui::RichText::new("+ Tag").font(regular_font(10.5)).color(ACCENT_BLUE())).frame(false)).on_hover_text("Tag a folder to this chat (laptop folders are shared through Local Link)").clicked() {
-                                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                        action.add_folder = Some(dir.to_string_lossy().to_string());
-                                    }
+                                if ui
+                                    .add(egui::Button::new(egui::RichText::new("+ Tag").font(regular_font(10.5)).color(ACCENT_BLUE())).frame(false))
+                                    .on_hover_text("Tag an added project folder or file inside it (online or Local PC)")
+                                    .clicked()
+                                {
+                                    action.open_tag_picker = true;
                                 }
                             });
                         });
                         if folders.is_empty() {
-                            ui.label(egui::RichText::new("No tagged folders. Use + Tag to give this chat access to a folder.").font(regular_font(11.0)).color(TEXT_MUTED()));
+                            ui.label(egui::RichText::new("No tagged folders or files. Use + Tag to choose an added project or file.").font(regular_font(11.0)).color(TEXT_MUTED()));
                         } else {
                             for f in folders {
                                 ui.horizontal(|ui| {
@@ -1038,6 +1249,204 @@ pub fn show_chat(
         if !comp_act.is_empty() {
             action.computer_action = Some(comp_act);
         }
+    }
+
+    // Sleek frameless Cowork '+' Menu popover (Files, Tag folder, /mission, dynamic / commands).
+    if state.plus_menu_open {
+        let mut close_now = ctx.input(|i| i.key_pressed(Key::Escape));
+        let pop_resp = egui::Window::new("chat_plus_menu_popover")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .pivot(Align2::LEFT_BOTTOM)
+            .fixed_pos(plus_btn_anchor)
+            .frame(
+                egui::Frame::NONE
+                    .fill(BG_CARD())
+                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(egui::Margin::same(10))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 12],
+                        blur: 32,
+                        spread: 0,
+                        color: crate::theme::popover_shadow().color,
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(264.0);
+                ui.label(egui::RichText::new("ATTACH & CONTEXT").font(bold_font(9.5)).color(TEXT_FAINT()));
+                ui.add_space(4.0);
+
+                // Attach files / images
+                let (fr, fresp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                if fresp.hovered() {
+                    ui.painter().rect_filled(fr, CornerRadius::same(8), BG_HOVER());
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                paint_plus(ui.painter(), pos2(fr.min.x + 14.0, fr.center().y), 10.5, ACCENT_COBALT());
+                ui.painter().text(pos2(fr.min.x + 28.0, fr.center().y), Align2::LEFT_CENTER, "Add files & images", medium_font(12.0), TEXT_PRIMARY());
+                if fresp.clicked() {
+                    if let Some(files) = rfd::FileDialog::new().pick_files() {
+                        state.attachments.extend(files);
+                    }
+                    close_now = true;
+                }
+
+                // Tag added project or file
+                let (tr, tresp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                if tresp.hovered() {
+                    ui.painter().rect_filled(tr, CornerRadius::same(8), BG_HOVER());
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                paint_plus(ui.painter(), pos2(tr.min.x + 14.0, tr.center().y), 10.5, ACCENT_GREEN());
+                ui.painter().text(pos2(tr.min.x + 28.0, tr.center().y), Align2::LEFT_CENTER, "Tag project or file", medium_font(12.0), TEXT_PRIMARY());
+                if tresp.clicked() {
+                    action.open_tag_picker = true;
+                    close_now = true;
+                }
+
+                ui.add_space(6.0);
+                let (dr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE());
+                ui.add_space(6.0);
+
+                ui.label(egui::RichText::new("ACTIONS & / COMMANDS").font(bold_font(9.5)).color(TEXT_FAINT()));
+                ui.add_space(4.0);
+
+                // Mission (/mission) — inserts /mission into the composer.
+                let (mr, mresp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+                if mresp.hovered() {
+                    ui.painter().rect_filled(mr, CornerRadius::same(8), BG_HOVER());
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                ui.painter().text(pos2(mr.min.x + 10.0, mr.min.y + 13.0), Align2::LEFT_CENTER, "Mission", bold_font(12.0), TEXT_PRIMARY());
+                ui.painter().text(pos2(mr.max.x - 10.0, mr.min.y + 13.0), Align2::RIGHT_CENTER, "/mission", mono_font(10.5), ACCENT_COBALT());
+                ui.painter().text(pos2(mr.min.x + 10.0, mr.min.y + 27.0), Align2::LEFT_CENTER, "Autonomous multi-step mission", regular_font(10.0), TEXT_MUTED());
+                if mresp.clicked() {
+                    state.composer_text = "/mission ".to_string();
+                    ctx.memory_mut(|m| m.request_focus(Id::new("chat_composer_input")));
+                    close_now = true;
+                }
+
+                // Dynamic slash commands preview
+                for item in all_slash_cmds.iter().skip(1).take(6) {
+                    let (cr, cresp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+                    if cresp.hovered() {
+                        ui.painter().rect_filled(cr, CornerRadius::same(7), BG_HOVER());
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    ui.painter().text(pos2(cr.min.x + 10.0, cr.center().y), Align2::LEFT_CENTER, &item.label, regular_font(11.5), TEXT_PRIMARY());
+                    ui.painter().text(pos2(cr.max.x - 10.0, cr.center().y), Align2::RIGHT_CENTER, &item.cmd, mono_font(10.5), TEXT_MUTED());
+                    if cresp.clicked() {
+                        if item.inserts_prefix {
+                            state.composer_text = format!("{} ", item.cmd);
+                            ctx.memory_mut(|m| m.request_focus(Id::new("chat_composer_input")));
+                        } else {
+                            state.composer_text = item.cmd.clone();
+                            dispatch_chat_composer(state, &mut action, agents, active_agent, skills);
+                        }
+                        close_now = true;
+                    }
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("Tip: Type / in the box for all commands & skills")
+                        .font(regular_font(10.0))
+                        .color(TEXT_FAINT()),
+                );
+            });
+        if let Some(inner) = pop_resp {
+            let pop_rect = inner.response.rect;
+            if ctx.input(|i| {
+                i.pointer.primary_clicked()
+                    && i.pointer.interact_pos().is_some_and(|p| !pop_rect.contains(p) && !plus_btn_rect.contains(p))
+            }) {
+                close_now = true;
+            }
+        }
+        if close_now {
+            state.plus_menu_open = false;
+        }
+    }
+
+    // Dynamic '/' Slash Command Autocomplete Popover (built-in commands + all server skills).
+    let slash_matches = filter_slash_commands(&state.composer_text, &all_slash_cmds);
+    if !slash_matches.is_empty() && !state.plus_menu_open && !state.model_picker_open {
+        let selected_i = state.slash_selected_idx % slash_matches.len();
+        egui::Window::new("chat_slash_autocomplete_popover")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .pivot(Align2::LEFT_BOTTOM)
+            .fixed_pos(slash_menu_anchor)
+            .frame(
+                egui::Frame::NONE
+                    .fill(BG_CARD())
+                    .stroke(Stroke::new(1.0, BORDER_STRONG()))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(egui::Margin::same(6))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 12],
+                        blur: 28,
+                        spread: 0,
+                        color: crate::theme::popover_shadow().color,
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(slash_menu_width);
+                egui::ScrollArea::vertical()
+                    .id_salt("chat_slash_list_scroll")
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        for (idx, item) in slash_matches.iter().enumerate() {
+                            let is_sel = idx == selected_i;
+                            let (rr, rresp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                            if is_sel {
+                                ui.painter().rect_filled(rr, CornerRadius::same(8), BG_ELEVATED());
+                            } else if rresp.hovered() {
+                                ui.painter().rect_filled(rr, CornerRadius::same(8), BG_HOVER());
+                            }
+                            if rresp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                state.slash_selected_idx = idx;
+                            }
+                            ui.painter().text(
+                                pos2(rr.min.x + 10.0, rr.center().y),
+                                Align2::LEFT_CENTER,
+                                &item.cmd,
+                                mono_font(11.5),
+                                if item.is_skill { ACCENT_GREEN() } else { ACCENT_COBALT() },
+                            );
+                            let cmd_px = (item.cmd.len() as f32 * 7.2 + 22.0).max(94.0);
+                            let desc_x = rr.min.x + cmd_px;
+                            let max_desc = (((rr.max.x - desc_x - 10.0) / 6.0) as usize).max(12);
+                            let desc_clip: String = if item.desc.chars().count() > max_desc {
+                                format!("{}…", item.desc.chars().take(max_desc.saturating_sub(1)).collect::<String>())
+                            } else {
+                                item.desc.clone()
+                            };
+                            ui.painter().text(
+                                pos2(desc_x, rr.center().y),
+                                Align2::LEFT_CENTER,
+                                desc_clip,
+                                regular_font(11.0),
+                                TEXT_MUTED(),
+                            );
+                            if rresp.clicked() {
+                                if item.inserts_prefix {
+                                    state.composer_text = format!("{} ", item.cmd);
+                                    ctx.memory_mut(|m| m.request_focus(Id::new("chat_composer_input")));
+                                } else {
+                                    state.composer_text = item.cmd.clone();
+                                    dispatch_chat_composer(state, &mut action, agents, active_agent, skills);
+                                }
+                            }
+                        }
+                    });
+            });
     }
 
     // Sleek frameless Model & Effort popover.
@@ -1851,5 +2260,42 @@ mod tests {
         let visible = visible_request_cards(&reqs, &dismissed);
         let ids: Vec<&str> = visible.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["r1"]);
+    }
+
+    #[test]
+    fn dynamic_slash_commands_include_mission_and_server_skills() {
+        let skills = vec![
+            crate::models::SkillItem {
+                name: "frontend-design".into(),
+                description: "Build rich interfaces".into(),
+                scope: "global".into(),
+                ..Default::default()
+            },
+            crate::models::SkillItem {
+                name: "seo-audit".into(),
+                description: "Audit organic traffic".into(),
+                scope: "project".into(),
+                ..Default::default()
+            },
+        ];
+        let cmds = super::build_dynamic_slash_commands(&skills);
+        assert!(cmds.iter().any(|c| c.cmd == "/mission"));
+        assert!(cmds.iter().any(|c| c.cmd == "/frontend-design" && c.is_skill));
+        assert!(cmds.iter().any(|c| c.cmd == "/seo-audit" && c.is_skill));
+
+        let m_matches = super::filter_slash_commands("/mis", &cmds);
+        assert_eq!(m_matches.len(), 1);
+        assert_eq!(m_matches[0].cmd, "/mission");
+
+        let s_matches = super::filter_slash_commands("/seo", &cmds);
+        assert_eq!(s_matches.len(), 1);
+        assert_eq!(s_matches[0].cmd, "/seo-audit");
+
+        let mut st = super::ChatState::new();
+        st.composer_text = "/mission Build a landing page".into();
+        let mut act = super::ChatAction::default();
+        super::dispatch_chat_composer(&mut st, &mut act, &[], None, &skills);
+        assert_eq!(act.start_mission.as_deref(), Some("Build a landing page"));
+        assert!(st.composer_text.is_empty());
     }
 }

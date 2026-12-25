@@ -137,21 +137,52 @@ pub fn show_workflows(
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.add_space(10.0);
-                    let (al, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-                    paint_arrow_left(ui.painter(), al.center(), 11.0, TEXT_FAINT());
-                    let (ar, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-                    paint_arrow_right(ui.painter(), ar.center(), 11.0, TEXT_FAINT());
+                    let can_prev = state.active_index > 0;
+                    let can_next = state.active_index + 1 < workflows.len();
+                    let (al, al_resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+                    if can_prev && al_resp.hovered() {
+                        ui.painter().rect_filled(al, CornerRadius::same(6), BG_CARD());
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    paint_arrow_left(ui.painter(), al.center(), 11.0, if can_prev { if al_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() } } else { TEXT_FAINT() });
+                    if can_prev && al_resp.on_hover_text("Previous workflow").clicked() {
+                        state.active_index = state.active_index.saturating_sub(1);
+                    }
+
+                    let (ar, ar_resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+                    if can_next && ar_resp.hovered() {
+                        ui.painter().rect_filled(ar, CornerRadius::same(6), BG_CARD());
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    paint_arrow_right(ui.painter(), ar.center(), 11.0, if can_next { if ar_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() } } else { TEXT_FAINT() });
+                    if can_next && ar_resp.on_hover_text("Next workflow").clicked() {
+                        state.active_index = (state.active_index + 1).min(workflows.len().saturating_sub(1));
+                    }
                     ui.add_space(4.0);
 
                     let active_name = workflows[state.active_index].name.clone();
-                    let tab_r = ui.allocate_exact_size(vec2(142.0, 28.0), Sense::hover()).0;
-                    ui.painter().rect_filled(tab_r, CornerRadius::same(8), BG_ELEVATED());
+                    let tab_label = if workflows.len() > 1 {
+                        format!("{active_name} ({}/{})", state.active_index + 1, workflows.len())
+                    } else {
+                        active_name
+                    };
+                    let (tab_r, tab_resp) = ui.allocate_exact_size(vec2(162.0, 28.0), Sense::click());
+                    ui.painter().rect_filled(tab_r, CornerRadius::same(8), if tab_resp.hovered() && workflows.len() > 1 { crate::theme::BG_HOVER() } else { BG_ELEVATED() });
                     paint_workflow_branch(ui.painter(), pos2(tab_r.min.x + 15.0, tab_r.center().y), 12.0, TEXT_MUTED());
-                    ui.painter().text(pos2(tab_r.min.x + 28.0, tab_r.center().y), Align2::LEFT_CENTER, &active_name, bold_font(12.0), TEXT_PRIMARY());
+                    ui.painter().text(pos2(tab_r.min.x + 28.0, tab_r.center().y), Align2::LEFT_CENTER, &tab_label, bold_font(12.0), TEXT_PRIMARY());
+                    if workflows.len() > 1 {
+                        if tab_resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if tab_resp.on_hover_text("Switch workflow").clicked() {
+                            state.active_index = (state.active_index + 1) % workflows.len();
+                        }
+                    }
 
                     let (pr, presp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
                     if presp.hovered() {
                         ui.painter().rect_filled(pr, CornerRadius::same(6), with_alpha(Color32::WHITE, 12));
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     paint_plus(ui.painter(), pr.center(), 11.0, if presp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
                     if presp.on_hover_text("New workflow").clicked() {
@@ -188,7 +219,7 @@ pub fn show_workflows(
                         action.dirty = true;
                     }
 
-                    // Right controls: Paused/Active toggle + play + white Run workflow pill.
+                    // Right controls: Paused/Active toggle + white Run workflow pill.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(12.0);
                         let wf = &mut workflows[state.active_index];
@@ -210,9 +241,6 @@ pub fn show_workflows(
                                 action.save_node_as_schedule = Some((wf.name.clone(), goal, rec, at));
                             }
                         }
-
-                        let (step_r, _) = ui.allocate_exact_size(vec2(24.0, 26.0), Sense::hover());
-                        paint_play(ui.painter(), step_r.center(), 11.0, TEXT_MUTED());
 
                         let status_r = ui.allocate_exact_size(vec2(72.0, 26.0), Sense::click());
                         let scol = if wf.enabled { ACCENT_GREEN() } else { TEXT_MUTED() };

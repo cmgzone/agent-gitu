@@ -692,6 +692,27 @@ export function findLocalPcProject(folderPath: string): { path: string; name: st
   return listLocalPcProjects().find((entry) => projectPathKey(entry.path) === key);
 }
 
+/** Find an added Local PC project matching either the root itself or any child folder/file inside it. */
+export function findEnclosingLocalPcProject(
+  targetPath: string,
+): { project: { path: string; name: string; peerId: string; deviceName?: string }; exact: boolean } | undefined {
+  const key = projectPathKey(targetPath);
+  if (!key) return undefined;
+  const list = listLocalPcProjects();
+  const exact = list.find((entry) => projectPathKey(entry.path) === key);
+  if (exact) return { project: exact, exact: true };
+  let best: { project: { path: string; name: string; peerId: string; deviceName?: string }; rootLen: number } | undefined;
+  for (const entry of list) {
+    const rootKey = projectPathKey(entry.path);
+    if (!rootKey) continue;
+    const prefix = rootKey === '/' ? '/' : `${rootKey}/`;
+    if (key.startsWith(prefix) && (!best || rootKey.length > best.rootLen)) {
+      best = { project: entry, rootLen: rootKey.length };
+    }
+  }
+  return best ? { project: best.project, exact: false } : undefined;
+}
+
 /** Remove an external local folder registration without deleting any files on disk. */
 export function unregisterProjectFolder(folderPath: string): boolean {
   const trimmed = String(folderPath ?? '').trim();

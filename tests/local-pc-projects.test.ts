@@ -410,4 +410,40 @@ describe('Local PC (laptop) cloud projects', () => {
 
     expect(seenRequests).toHaveLength(2);
   });
+
+  it('tags nested files inside an added Local PC project without duplicating projects', { timeout: 60_000 }, async () => {
+    const cloud = await createNode('cloud');
+    const local = await createNode('local');
+    cleanupNodes.push(cloud, local);
+
+    const laptopFolder = path.join(local.root, 'AppSuite');
+    mkdirSync(path.join(laptopFolder, 'docs'), { recursive: true });
+    const nestedFile = path.join(laptopFolder, 'docs', 'spec.md');
+    writeFileSync(nestedFile, '# Spec\n');
+    const peerId = await pairNodes(cloud, local, 'Work Laptop');
+    await apiJson(cloud.origin, '/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ path: laptopFolder, peerId }),
+    });
+
+    const svc = cloud.server as unknown as { cowork: () => CoworkStore };
+    const store = svc.cowork();
+    const agent = store.saveAgent({ name: 'DocsLead', systemPrompt: 'Docs.' });
+    const conv = store.saveConversation({ kind: 'dm', memberIds: [agent.id] });
+
+    const tagRes = await apiJson<{ ok: boolean; folder: { path: string; label: string } }>(
+      cloud.origin,
+      `/api/cowork/conversations/${conv.id}/folders`,
+      { method: 'POST', body: JSON.stringify({ path: nestedFile }) },
+    );
+    expect(tagRes.status).toBe(200);
+    expect(tagRes.data.ok).toBe(true);
+    expect(tagRes.data.folder.path.toLowerCase()).toBe(nestedFile.toLowerCase());
+    expect(tagRes.data.folder.label).toContain('spec.md');
+    expect(tagRes.data.folder.label).toContain('Work Laptop');
+
+    const projRes = await apiJson<{ projects: Array<{ path: string }> }>(cloud.origin, '/api/projects');
+    expect(projRes.status).toBe(200);
+    expect(projRes.data.projects.filter((p) => p.path.toLowerCase().includes('spec.md'))).toHaveLength(0);
+  });
 });

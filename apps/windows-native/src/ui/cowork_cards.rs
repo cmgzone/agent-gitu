@@ -138,13 +138,18 @@ fn render_app_connection_card(
     let scoped_to_agent = connected_apps.is_some_and(|ca| ca.agent_id.as_deref() == Some(req.agent_id.as_str()));
     let live_connected = scoped_to_agent
         && connected_apps.is_some_and(|ca| {
-            ca.accounts.iter().any(|a| {
+            ca.all_assigned_accounts().iter().any(|a| {
                 a.toolkit.eq_ignore_ascii_case(&svc_slug)
+                    && !a.disabled
                     && (a.status.eq_ignore_ascii_case("active") || a.status.eq_ignore_ascii_case("connected"))
             })
         });
     let available_acc = connected_apps.and_then(|ca| {
-        ca.available_accounts.iter().find(|a| a.toolkit.eq_ignore_ascii_case(&svc_slug))
+        ca.all_available_accounts().into_iter().find(|a| {
+            a.toolkit.eq_ignore_ascii_case(&svc_slug)
+                && !a.disabled
+                && (a.status.eq_ignore_ascii_case("active") || a.status.eq_ignore_ascii_case("connected"))
+        })
     });
     let is_connected = live_connected
         || req.status.eq_ignore_ascii_case("accepted")
@@ -200,7 +205,13 @@ fn render_app_connection_card(
                 open_url(link);
             }
         } else if let Some(avail) = available_acc {
-            let lbl = avail.label.as_deref().or(avail.alias.as_deref()).unwrap_or("existing account");
+            let lbl = avail
+                .address
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| avail.label.as_deref().filter(|s| !s.trim().is_empty()))
+                .or_else(|| avail.alias.as_deref().filter(|s| !s.trim().is_empty()))
+                .unwrap_or("existing account");
             if ui
                 .add(
                     egui::Button::new(egui::RichText::new(format!("Assign {lbl}")).font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT()))

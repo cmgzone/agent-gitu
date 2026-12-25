@@ -176,7 +176,7 @@ import { UniversalCapabilityRegistry } from '../connections/runtime/universal-re
 import type { ModelContextAttachment } from '../context/model-context.js';
 import type { CompletionReport, ProjectIdentity, ProjectLock, RiskTier, ToolResult } from '../types.js';
 import { nowIso, sha256, shortId } from '../util.js';
-import { createProject, ensureGituHome, findLocalPcProject, gituHomeRoot, isDriveRoot, isForeignAbsolutePath, listLocalPcProjects, listProjects, loadWorkspaceSettings, projectsDir, registerLocalPcProject, registerProjectFolder, resolveHostDesktopSettings, sanitizeCustomProviders, setWorkspaceFileLimit, unregisterProjectFolder, updateWorkspaceSettings, workspaceFileLimit } from '../workspace/home.js';
+import { createProject, ensureGituHome, findEnclosingLocalPcProject, findLocalPcProject, gituHomeRoot, isDriveRoot, isForeignAbsolutePath, listLocalPcProjects, listProjects, loadWorkspaceSettings, projectsDir, registerLocalPcProject, registerProjectFolder, resolveHostDesktopSettings, sanitizeCustomProviders, setWorkspaceFileLimit, unregisterProjectFolder, updateWorkspaceSettings, workspaceFileLimit } from '../workspace/home.js';
 import { INBOX_HTML, UI_HTML } from './ui.js';
 import { credentialChatInput } from './credential-chat.js';
 import { coworkActivityView } from './cowork-activity.js';
@@ -9288,13 +9288,22 @@ export class GituServer {
           if (!requested) throw new Error('Folder path is required');
           let resolved: string;
           let defaultLabel: string | undefined;
-          const linkedLaptop = findLocalPcProject(requested);
-          if (linkedLaptop) {
-            resolved = linkedLaptop.path;
-            defaultLabel = `${linkedLaptop.name} · ${linkedLaptop.deviceName ?? 'Laptop'}`;
+          const enclosed = findEnclosingLocalPcProject(requested);
+          if (enclosed) {
+            const { project, exact } = enclosed;
+            resolved = exact ? project.path : requested.replace(/[\\/]+$/, '');
+            const dev = project.deviceName ?? 'Laptop';
+            const leaf = resolved.split(/[\\/]/).filter(Boolean).pop() || project.name;
+            defaultLabel = exact ? `${project.name} · ${dev}` : `${leaf} · ${dev}`;
           } else {
             resolved = nodePath.resolve(requested);
-            if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
+            let st;
+            try {
+              st = statSync(resolved);
+            } catch {
+              st = undefined;
+            }
+            if (!st || (!st.isDirectory() && !st.isFile())) {
               // Not on this server: allow a folder on a linked Local PC (laptop),
               // sharing it over Local Link when needed.
               const created = this.registerLaptopProject(requested, undefined);
@@ -14720,7 +14729,10 @@ export class GituServer {
       }
       try {
         const folder = realpathSync(nodePath.resolve(selected));
-        if (!statSync(folder).isDirectory() || nodePath.parse(folder).root === folder) throw new Error('Choose a folder below a drive or filesystem root.');
+        const st = statSync(folder);
+        if ((!st.isDirectory() && !st.isFile()) || nodePath.parse(folder).root === folder) {
+          throw new Error('Choose a folder or file inside a project below a drive or filesystem root.');
+        }
         const root = session.worktreePath ?? session.projectPath ?? this.projectRoot() ?? this.config.cwd;
         const guard = ProjectGuard.detect(root, this.projectAccessOptions(root, Boolean(session.worktreePath ?? session.projectPath)));
         if (guard.isInsideProject(folder)) guard.assertReadable(folder);
@@ -14741,7 +14753,11 @@ export class GituServer {
         if (!session.taggedFolders.some((item) => (process.platform === 'win32' ? item.toLowerCase() : item) === key)) {
           session.taggedFolders = [...session.taggedFolders, folder];
           this.persistSession(session);
-          session.gitu?.noteTaggedFolderChange(`${folder} is now readable with read_file, list_files, and search_files using absolute paths. Keep all edits inside the active writable project.`);
+          session.gitu?.noteTaggedFolderChange(
+            st.isDirectory()
+              ? `${folder} is now readable with read_file, list_files, and search_files using absolute paths. Keep all edits inside the active writable project.`
+              : `${folder} (file) is now readable with read_file using its absolute path. Keep all edits inside the active writable project.`,
+          );
         }
         this.sendJson(res, 200, { folders: session.taggedFolders, writableFolders: session.writableFolders });
       } catch (error) {
@@ -14889,7 +14905,12 @@ export class GituServer {
           return;
         }
         const root = realpathSync(nodePath.resolve(requestedRoot));
-        const knownRoots = [this.config.cwd, this.projectRoot(), ...[...this.sessions.values()].flatMap(session => [session.projectPath, session.worktreePath])]
+        const knownRoots = [
+          this.config.cwd,
+          this.projectRoot(),
+          ...listProjects().map((project) => project.path),
+          ...[...this.sessions.values()].flatMap((session) => [session.projectPath, session.worktreePath]),
+        ]
           .filter((item): item is string => Boolean(item))
           .map(item => { try { return realpathSync(item); } catch { return nodePath.resolve(item); } });
         const managedRoot = realpathSync(projectsDir());

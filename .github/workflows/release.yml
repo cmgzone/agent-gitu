@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    name: Build ${{ matrix.platform }} installers
+    name: Build ${{ matrix.platform }} server archive
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -31,32 +31,10 @@ jobs:
       - run: npm run build
       - name: Package standalone local server archive
         run: npm run package:cli
-      - name: Build Windows installers
-        if: matrix.platform == 'windows'
-        run: npx electron-builder --win --publish never
-      - name: Build Linux packages
-        if: matrix.platform == 'linux'
-        run: npx electron-builder --linux --publish never
-      - name: Generate desktop installer checksums
-        shell: bash
-        run: |
-          shopt -s nullglob
-          for f in release/*.exe release/*.AppImage release/*.deb; do
-            sha256sum "$f" | awk -v name="$(basename "$f")" '{print $1 "  " name}' > "$f.sha256"
-          done
-          if [ -f scripts/install-desktop.sh ]; then
-            cp scripts/install-desktop.sh release/install-desktop.sh
-          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ matrix.platform }}
+          name: server-${{ matrix.platform }}
           path: |
-            release/*.exe
-            release/*.blockmap
-            release/*.sha256
-            release/*.AppImage
-            release/*.deb
-            release/install-desktop.sh
             .release/*.tar.gz
             .release/*.tar.gz.sha256
           if-no-files-found: error
@@ -69,7 +47,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: desktop-*
+          pattern: server-*
           merge-multiple: true
           path: release-assets
       - uses: softprops/action-gh-release@v2

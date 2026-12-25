@@ -1,4 +1,3 @@
-import { createRequire } from 'node:module';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,10 +9,87 @@ import { runConversationTurn } from '../src/cowork/runner.js';
 import type { CoworkStore } from '../src/cowork/store.js';
 import { executeCoworkTool, type CoworkComputerSwitchBridge, type CoworkToolPerms, type CoworkToolScope } from '../src/cowork/tools.js';
 import type { LlmClient, LlmTurnResult } from '../src/llm/llm.js';
+import { LocalLinkClient } from '../src/peer/local-link-client.js';
+import { LocalLinkExecutor } from '../src/peer/local-link-executor.js';
 import { LocalLinkHub } from '../src/peer/local-link-hub.js';
+import type { LocalLinkAction } from '../src/peer/local-link-protocol.js';
 import { GituServer } from '../src/server/server.js';
 
-const { createLocalPcBridge } = createRequire(import.meta.url)('../desktop/local-pc-bridge.cjs');
+function createTestLocalPcClient(options: {
+  homeDir: string;
+  deviceName?: string;
+  desktopWorker: ReturnType<typeof makeMockDesktopWorker>;
+}) {
+  let deviceName = options.deviceName ?? (os.hostname() || 'Local PC');
+  let client!: LocalLinkClient;
+  const executor = new LocalLinkExecutor({
+    getPolicy: () => client.getPolicy(),
+    getDeviceName: () => deviceName,
+    getDefaultWorkspace: () => path.join(options.homeDir, 'Workspace'),
+    getForbiddenDirs: () => [],
+    listAgents: () => [],
+    askLocalAgent: async () => ({ ok: false, error: 'Not implemented in test' }),
+    screenControlSupported: () => Boolean(options.desktopWorker?.supported),
+    desktopRpc: async (action: LocalLinkAction, params: Record<string, unknown>) => {
+      const w = options.desktopWorker;
+      const data =
+        action === 'desktop_ping'
+          ? await w.ping()
+          : action === 'desktop_capture'
+            ? await w.capture()
+            : action === 'desktop_list_windows'
+              ? await w.listWindows()
+              : action === 'desktop_focus_window'
+                ? await w.focusWindow()
+                : action === 'desktop_ui_tree'
+                  ? await w.uiTree()
+                  : action === 'desktop_click_element'
+                    ? await w.clickElement()
+                    : action === 'desktop_input'
+                      ? await w.input()
+                      : await w.cursor();
+      void params;
+      return { ok: true, output: `${action} completed`, data };
+    },
+  });
+  client = new LocalLinkClient({
+    settingsDir: options.homeDir,
+    executor,
+    listAgents: () => [],
+    screenControlSupported: () => Boolean(options.desktopWorker?.supported),
+  });
+  return {
+    async pairWithOrigin(cloudOrigin: string, policy?: Record<string, unknown>) {
+      const codeRes = await fetch(`${cloudOrigin}/api/local-link/pair-code`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const codeBody = (await codeRes.json()) as { ok: boolean; bundle: string };
+      expect(codeBody.ok).toBe(true);
+      const paired = await client.pairAndConnect({
+        bundle: codeBody.bundle,
+        deviceName,
+        policy: {
+          allowReadFiles: true,
+          allowWrites: true,
+          allowCommands: true,
+          allowOpenUrl: true,
+          allowScreenControl: true,
+          ...(policy ?? {}),
+        },
+      });
+      expect(paired.ok).toBe(true);
+    },
+    updateDeviceName(nextName: string) {
+      deviceName = nextName;
+      client.updatePolicy({ deviceName: nextName });
+    },
+    dispose() {
+      client.close();
+    },
+  };
+}
 
 const tempDirs: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -120,13 +196,12 @@ describe('autonomous agent computer switching', () => {
       },
     ]);
 
-    const pcBridge = createLocalPcBridge({
-      getConfigPath: () => path.join(pcHome, 'desktop-local-pc-bridge.json'),
-      getDefaultHome: () => pcHome,
+    const pcClient = createTestLocalPcClient({
+      homeDir: pcHome,
       desktopWorker: makeMockDesktopWorker('WorkLaptop'),
     });
-    cleanups.push(() => pcBridge.dispose());
-    await pcBridge.ensureAutoPaired(cloud.origin, (...args: Parameters<typeof fetch>) => fetch(...args));
+    cleanups.push(() => pcClient.dispose());
+    await pcClient.pairWithOrigin(cloud.origin);
 
     const store = cloud.svc.cowork();
     const agent = store.saveAgent({
@@ -243,22 +318,22 @@ describe('autonomous agent computer switching', () => {
     const workerA = makeMockDesktopWorker('PC-Alpha');
     const workerB = makeMockDesktopWorker('PC-Beta');
 
-    const bridgeA = createLocalPcBridge({
-      getConfigPath: () => path.join(pcHomeA, 'bridge.json'),
-      getDefaultHome: () => pcHomeA,
+    const bridgeA = createTestLocalPcClient({
+      homeDir: pcHomeA,
+      deviceName: 'PC-Alpha',
       desktopWorker: workerA,
     });
-    const bridgeB = createLocalPcBridge({
-      getConfigPath: () => path.join(pcHomeB, 'bridge.json'),
-      getDefaultHome: () => pcHomeB,
+    const bridgeB = createTestLocalPcClient({
+      homeDir: pcHomeB,
+      deviceName: 'PC-Beta',
       desktopWorker: workerB,
     });
     cleanups.push(() => bridgeA.dispose(), () => bridgeB.dispose());
 
-    await bridgeA.ensureAutoPaired(cloud.origin, (...args: Parameters<typeof fetch>) => fetch(...args));
-    await bridgeB.ensureAutoPaired(cloud.origin, (...args: Parameters<typeof fetch>) => fetch(...args));
-    bridgeA.updatePolicy({ deviceName: 'PC-Alpha' });
-    bridgeB.updatePolicy({ deviceName: 'PC-Beta' });
+    await bridgeA.pairWithOrigin(cloud.origin);
+    await bridgeB.pairWithOrigin(cloud.origin);
+    bridgeA.updateDeviceName('PC-Alpha');
+    bridgeB.updateDeviceName('PC-Beta');
 
     await vi.waitFor(() => {
       const peers = cloud.svc.localLinkHub.status().peers;

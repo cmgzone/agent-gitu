@@ -159,10 +159,8 @@ export interface HostDesktopBackend {
 }
 
 /**
- * Resolve the PowerShell desktop worker, preferring the copy shipped outside app.asar.
- * PowerShell cannot execute a script that lives inside an asar archive, so the packaged
- * build ships assets/host-desktop via electron-builder extraResources (see package.json)
- * and we resolve it through process.resourcesPath, mirroring voiceWorkerRoot.
+ * Resolve the PowerShell desktop worker, preferring a bundled copy alongside runtime
+ * resources when packaged outside the source tree.
  */
 export function hostDesktopWorkerPath(
   importMetaUrl: string = import.meta.url,

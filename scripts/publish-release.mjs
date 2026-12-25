@@ -24,25 +24,10 @@ const repo = 'agent-gitu';
 const tag = `v${version}`;
 const releaseName = `Agent Gitu v${version}`;
 
-const setupName = `Agent-Gitu-Setup-${version}.exe`;
-const portableName = `Agent-Gitu-Portable-${version}.exe`;
-const blockmapName = `${setupName}.blockmap`;
-const appImageName = `Agent-Gitu-${version}-x86_64.AppImage`;
-const debName = `Agent-Gitu-${version}-amd64.deb`;
-const installScriptName = 'install-desktop.sh';
-
 const winServerArchiveName = `agent-gitu-${version}-win32-x64.tar.gz`;
 const winServerShaName = `${winServerArchiveName}.sha256`;
 const linuxServerArchiveName = `agent-gitu-${version}-linux-x64.tar.gz`;
 const linuxServerShaName = `${linuxServerArchiveName}.sha256`;
-
-const setupPath = path.join('release', setupName);
-const portablePath = path.join('release', portableName);
-const blockmapPath = path.join('release', blockmapName);
-const appImagePath = path.join('release', appImageName);
-const debPath = path.join('release', debName);
-const installScriptPath = path.join('scripts', installScriptName);
-const sumsPath = path.join('release', 'SHA256SUMS.txt');
 
 const winServerArchivePath = path.join('.release', winServerArchiveName);
 const winServerShaPath = path.join('.release', winServerShaName);
@@ -174,56 +159,14 @@ async function fetchReleaseAssetsMap(headers, releaseId, fallbackMap) {
   }
 }
 
-const serverOnly = process.argv.includes('--server-only');
-
 async function main() {
-  if (!serverOnly) {
-    for (const required of [setupPath, portablePath, blockmapPath]) {
-      if (!existsSync(required)) throw new Error(`Missing release artifact: ${required}. Run npm run dist first.`);
-    }
-  } else {
-    for (const required of [winServerArchivePath, winServerShaPath]) {
-      if (!existsSync(required)) throw new Error(`Missing server release artifact: ${required}. Run npm run package:cli first.`);
-    }
+  for (const required of [winServerArchivePath, winServerShaPath]) {
+    if (!existsSync(required)) throw new Error(`Missing server release artifact: ${required}. Run npm run package:cli first.`);
   }
-
-  const desktopInstallers = serverOnly
-    ? []
-    : [
-        { name: setupName, file: setupPath, contentType: 'application/octet-stream' },
-        { name: portableName, file: portablePath, contentType: 'application/octet-stream' },
-        ...(existsSync(appImagePath) ? [{ name: appImageName, file: appImagePath, contentType: 'application/octet-stream' }] : []),
-        ...(existsSync(debPath) ? [{ name: debName, file: debPath, contentType: 'application/octet-stream' }] : []),
-      ];
 
   const checksumLines = [];
-  const generatedShaFiles = [];
-  const shaByName = new Map();
-
-  for (const item of desktopInstallers) {
-    const sha = await sha256File(item.file);
-    shaByName.set(item.name, sha);
-    const line = `${sha}  ${item.name}`;
-    checksumLines.push(line);
-    const shaPath = `${item.file}.sha256`;
-    writeFileSync(shaPath, `${line}\n`, 'utf8');
-    generatedShaFiles.push({ name: `${item.name}.sha256`, file: shaPath, contentType: 'text/plain; charset=utf-8' });
-  }
-
-  if (serverOnly) {
-    if (existsSync(winServerShaPath)) checksumLines.push(readFileSync(winServerShaPath, 'utf8').trim());
-    if (existsSync(linuxServerShaPath)) checksumLines.push(readFileSync(linuxServerShaPath, 'utf8').trim());
-  } else {
-    writeFileSync(sumsPath, `${checksumLines.join('\n')}\n`, 'utf8');
-  }
-
-  const linuxSection =
-    !serverOnly && (existsSync(appImagePath) || existsSync(debPath))
-      ? `
-### Linux x64 Downloads
-
-${existsSync(appImagePath) ? `- **AppImage:** \`${appImageName}\`\n` : ''}${existsSync(debPath) ? `- **Debian/Ubuntu (.deb):** \`${debName}\`\n` : ''}${existsSync(installScriptPath) ? `- **Installer Script:** \`curl -fsSL https://github.com/${owner}/${repo}/releases/latest/download/${installScriptName} | sh\`\n` : ''}`
-      : '';
+  if (existsSync(winServerShaPath)) checksumLines.push(readFileSync(winServerShaPath, 'utf8').trim());
+  if (existsSync(linuxServerShaPath)) checksumLines.push(readFileSync(linuxServerShaPath, 'utf8').trim());
 
   const serverSection =
     existsSync(winServerArchivePath) || existsSync(linuxServerArchivePath)
@@ -233,21 +176,10 @@ ${existsSync(appImagePath) ? `- **AppImage:** \`${appImageName}\`\n` : ''}${exis
 ${existsSync(winServerArchivePath) ? `- **Windows x64:** \`${winServerArchiveName}\` (+ \`.sha256\`)\n` : ''}${existsSync(linuxServerArchivePath) ? `- **Linux x64:** \`${linuxServerArchiveName}\` (+ \`.sha256\`)\n` : ''}`
       : '';
 
-  const desktopSection = serverOnly
-    ? ''
-    : `
-### Windows x64 Downloads
-
-- **Setup Installer:** \`${setupName}\`
-- **Portable Executable:** \`${portableName}\`
-`;
-
   const body = `## What's Changed in Agent Gitu v${version}
 
-- **Existing Folder & Local PC Projects:** \`POST /api/projects\` now registers existing local folders via \`registerProjectFolder\` and linked Local PC (laptop) folders via Local Link instead of only creating new blank project folders.
-- **Coding Reliability & Live Streaming:** Upfront Git worktree isolation for simultaneous same-project sessions, session recovery across worktree moves, live SSE streaming across web/mobile/desktop, inline coding screenshots, and project preview thumbnails.
-- **Server Release:** Includes the standalone Windows x64 local server archive (\`${winServerArchiveName}\`) and SHA-256 checksum. (Linux and desktop installer packages were not built in this release.)
-${desktopSection}${linuxSection}${serverSection}
+- **Standalone Local Server:** Includes the Windows x64 local server archive (\`${winServerArchiveName}\`) and SHA-256 checksum.
+${serverSection}
 ### Verification Checksums (SHA-256)
 \`\`\`
 ${checksumLines.join('\n')}
@@ -265,13 +197,6 @@ ${checksumLines.join('\n')}
   const existingAssets = new Map((release.assets || []).map((asset) => [asset.name, asset]));
 
   const files = [
-    ...desktopInstallers,
-    ...(!serverOnly ? [{ name: blockmapName, file: blockmapPath, contentType: 'application/octet-stream' }] : []),
-    ...generatedShaFiles,
-    ...(!serverOnly ? [{ name: 'SHA256SUMS.txt', file: sumsPath, contentType: 'text/plain; charset=utf-8' }] : []),
-    ...(!serverOnly && existsSync(installScriptPath)
-      ? [{ name: installScriptName, file: installScriptPath, contentType: 'text/x-shellscript; charset=utf-8' }]
-      : []),
     ...(existsSync(winServerArchivePath) && existsSync(winServerShaPath)
       ? [
           { name: winServerArchiveName, file: winServerArchivePath, contentType: 'application/gzip' },

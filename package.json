@@ -3,7 +3,6 @@
   "version": "0.4.23",
   "description": "Agent Gitu: an autonomous engineering agent with project guard, task ledger, evidence gates, specialist sub-agents, in-app browser and an animated voxel mascot",
   "type": "module",
-  "main": "desktop/main.cjs",
   "types": "dist/index.d.ts",
   "bin": {
     "agent-gitu": "dist/cli.js",
@@ -26,7 +25,6 @@
     "build:astryx": "node scripts/build-astryx-ui.mjs",
     "build": "node scripts/build-astryx-ui.mjs && tsc -p tsconfig.json && node scripts/build-ui-assets.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "generate:brand-icons": "electron scripts/generate-brand-icons.cjs",
     "test": "npm run test:full",
     "test:fast": "vitest run --exclude tests/agent-evals/** --exclude tests/reliability-*.test.ts --exclude tests/hermes.test.ts --exclude tests/server.test.ts --exclude tests/subagent*.test.ts --exclude tests/browser.test.ts --exclude tests/lsp.test.ts",
     "test:full": "vitest run",
@@ -40,79 +38,7 @@
     "eval:summary": "tsx scripts/eval-summary.ts",
     "gitu": "tsx src/cli.ts",
     "hermes": "npm run gitu",
-    "app": "npm run build && electron desktop/main.cjs",
-    "dist": "npm run generate:brand-icons && npm run build && electron-builder --win --publish never",
     "package:cli": "npm run build && node scripts/package-cli.mjs"
-  },
-  "build": {
-    "appId": "dev.agentgitu.desktop",
-    "productName": "Agent Gitu",
-    "asar": true,
-    "extraResources": [
-      {
-        "from": "assets/host-desktop",
-        "to": "host-desktop",
-        "filter": [
-          "win-worker.ps1"
-        ]
-      }
-    ],
-    "files": [
-      "desktop/**/*",
-      "assets/**/*",
-      "package.json",
-      "!node_modules/**/*",
-      "node_modules/ws/**/*"
-    ],
-    "directories": {
-      "output": "release"
-    },
-    "publish": null,
-    "icon": "assets/agent-gitu-icon.ico",
-    "win": {
-      "target": [
-        {
-          "target": "portable",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ]
-    },
-    "linux": {
-      "target": [
-        {
-          "target": "AppImage",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "deb",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "category": "Development",
-      "icon": "assets/agent-gitu-icon.png",
-      "artifactName": "Agent-Gitu-${version}-${arch}.${ext}",
-      "maintainer": "Agent Gitu <cmgmerlin@users.noreply.github.com>"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "artifactName": "Agent-Gitu-Setup-${version}.exe"
-    },
-    "portable": {
-      "artifactName": "Agent-Gitu-Portable-${version}.exe"
-    }
   },
   "engines": {
     "node": ">=22.22.3"
@@ -139,8 +65,6 @@
     "@types/ssh2": "^1.15.6",
     "@types/ws": "^8.18.2",
     "@vitest/coverage-v8": "^3.2.7",
-    "electron": "^43.4.0",
-    "electron-builder": "^26.15.3",
     "eslint": "^9.39.5",
     "eslint-config-prettier": "^10.1.8",
     "prettier": "^3.9.6",

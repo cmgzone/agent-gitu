@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LiveKitCloudWorker, voiceWorkerRoot, voiceWorkerSource } from '../src/voice/cloud-worker.js';
 
 const config = { url: 'wss://test-project.livekit.cloud', apiKey: 'test-key', apiSecret: 'test-secret-for-deployment-tests', agentName: 'gitu-voice' };
-it('resolves all four worker files from the installed Electron resources', () => {
+it('resolves all four worker files from bundled resources', () => {
   const resources = mkdtempSync(path.join(tmpdir(), 'gitu-worker-resources-')), worker = path.join(resources, 'voice-worker');
   try {
     mkdirSync(worker);
@@ -14,8 +14,7 @@ it('resolves all four worker files from the installed Electron resources', () =>
     expect(voiceWorkerRoot(resources)).toBe(worker);
     const archive = gunzipSync(voiceWorkerSource(voiceWorkerRoot(resources)).archive).toString();
     expect(archive).toContain('package-lock.json'); expect(archive).toContain('agent.mjs');
-    const configuration = JSON.parse(readFileSync('package.json', 'utf8')).build;
-    expect(configuration.extraResources).toContainEqual(expect.objectContaining({ from: 'voice-worker', to: 'voice-worker', filter: expect.arrayContaining(['package-lock.json']) }));
+    expect(voiceWorkerSource(path.resolve('voice-worker')).archive.byteLength).toBeGreaterThan(0);
   } finally { rmSync(resources, { recursive: true, force: true }); }
 });
 let home: string, oldHome: string | undefined;

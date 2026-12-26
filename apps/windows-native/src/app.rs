@@ -2810,10 +2810,10 @@ impl PikpamApp {
                     }
                 }
                 AppEvent::RunStarted(Err(e)) => {
-                    if e.contains("linked laptop") || e.contains("Cloud coding runtime can only execute") {
+                    if e.contains("Cloud coding runtime can only execute") {
                         self.show_toast_with_action(
-                            "Linked PC project",
-                            "This Cloud server needs an update to run linked-PC coding tasks remotely, or you can switch to your Local Server right now.",
+                            "Remote Cloud server outdated",
+                            "Your remote Cloud VPS server hasn't been redeployed with linked-PC coding support yet. Click Switch to Local to run this project on your PC right now.",
                             "Switch to Local",
                             PendingToastAction::SwitchToLocalServer,
                             true,
@@ -8382,7 +8382,7 @@ impl PikpamApp {
             let obs_ms = screen.observe_ms;
             let tx_line = tx.clone();
             let ctx_line = ctx.clone();
-            let result = client
+            let mut result = client
                 .pikfly_plan_stream(&payload, |line| {
                     streamed_count += 1;
                     let _ = tx_line.send(AppEvent::PikflyStreamedLine {
@@ -8395,6 +8395,37 @@ impl PikpamApp {
                     ctx_line.request_repaint();
                 })
                 .await;
+            // If connected to a remote Cloud VPS that hasn't deployed /api/pikfly/plan yet,
+            // automatically try the local server (if running) before reporting an actionable message.
+            if let Err(ref err) = result {
+                let lower_err = err.to_ascii_lowercase();
+                if lower_err.contains("not found") || lower_err.contains("404") {
+                    if let Some(local_url) = crate::local_server::running_local_server_url().await {
+                        let local_client = GituApiClient::new(&local_url);
+                        if let Ok(local_lines) = local_client
+                            .pikfly_plan_stream(&payload, |line| {
+                                streamed_count += 1;
+                                let _ = tx_line.send(AppEvent::PikflyStreamedLine {
+                                    generation: gen,
+                                    geo: geo_for_stream.clone(),
+                                    observe_ms: obs_ms,
+                                    first_token_ms: infer_start.elapsed().as_millis() as u64,
+                                    line,
+                                });
+                                ctx_line.request_repaint();
+                            })
+                            .await
+                        {
+                            result = Ok(local_lines);
+                        }
+                    }
+                    if result.is_err() {
+                        result = Err(
+                            "Server needs restart/update for Pikfly AI planner. Instant commands (\"open Calculator\", \"scroll down\", \"next tab\") work offline.".to_string(),
+                        );
+                    }
+                }
+            }
             let _ = tx.send(AppEvent::PikflyPlanResult {
                 generation: gen,
                 geo: screen.geo,

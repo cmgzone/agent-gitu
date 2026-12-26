@@ -2221,7 +2221,8 @@ fn show_room_settings_modal(
         return;
     }
     let mut close = crate::theme::paint_modal_backdrop(ctx, "inbox_room_settings_backdrop");
-    let max_h = (ctx.screen_rect().height() - 64.0).clamp(360.0, 640.0);
+    let max_h = (ctx.screen_rect().height() - 64.0).clamp(380.0, 620.0);
+    let modal_w = (ctx.screen_rect().width() - 48.0).clamp(340.0, 460.0);
 
     egui::Window::new("inbox_room_settings_modal")
         .title_bar(false)
@@ -2229,6 +2230,9 @@ fn show_room_settings_modal(
         .resizable(false)
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .default_width(modal_w)
+        .min_width(modal_w)
+        .max_width(modal_w)
         .max_height(max_h)
         .frame(
             egui::Frame::NONE
@@ -2239,7 +2243,8 @@ fn show_room_settings_modal(
                 .shadow(crate::theme::popover_shadow()),
         )
         .show(ctx, |ui| {
-            ui.set_width(440.0);
+            let inner_w = (modal_w - 36.0).max(280.0);
+            ui.set_width(inner_w);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Room Settings").font(bold_font(15.0)).color(TEXT_PRIMARY()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2257,90 +2262,189 @@ fn show_room_settings_modal(
             ui.add_space(10.0);
             egui::ScrollArea::vertical()
                 .id_salt("inbox_room_settings_scroll")
-                .max_height((max_h - 110.0).max(240.0))
+                .max_height((max_h - 120.0).max(220.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    ui.set_width(inner_w);
 
-            ui.label(egui::RichText::new("ROOM NAME").font(bold_font(9.5)).color(TEXT_FAINT()));
-            ui.horizontal(|ui| {
-                ui.add(TextEdit::singleline(&mut state.inbox_ui.edit_room_title).desired_width(310.0));
-                if ui.button("Save").clicked() && !state.inbox_ui.edit_room_title.trim().is_empty() {
-                    action.update_inbox_room = Some((room.id.clone(), json!({ "title": state.inbox_ui.edit_room_title.trim() })));
-                }
-            });
-
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new("AI REPLY MODE").font(bold_font(9.5)).color(TEXT_FAINT()));
-            ui.horizontal(|ui| {
-                for (m, lbl) in [("mention", "@mention only"), ("auto", "Auto reply"), ("watch", "Silent Watch")] {
-                    let sel = room.agent_trigger_mode.eq_ignore_ascii_case(m);
-                    if ui.selectable_label(sel, lbl).clicked() && !sel {
-                        action.update_inbox_room = Some((room.id.clone(), json!({ "agentTriggerMode": m })));
-                    }
-                }
-            });
-
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new("ACTIVE AI TEAMMATES").font(bold_font(9.5)).color(TEXT_FAINT()));
-            ui.horizontal_wrapped(|ui| {
-                for ag in &st.agents {
-                    let sel = room.active_agent_ids.contains(&ag.id);
-                    if ui.selectable_label(sel, &ag.name).clicked() {
-                        let mut next = room.active_agent_ids.clone();
-                        if sel {
-                            next.retain(|id| id != &ag.id);
-                        } else {
-                            next.push(ag.id.clone());
+                    ui.label(egui::RichText::new("ROOM NAME").font(bold_font(9.5)).color(TEXT_FAINT()));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let title_resp = ui.add(
+                            TextEdit::singleline(&mut state.inbox_ui.edit_room_title)
+                                .desired_width((inner_w - 74.0).max(160.0)),
+                        );
+                        let enter_save = title_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        let save_clicked = ui
+                            .add(
+                                egui::Button::new(egui::RichText::new("Save").font(medium_font(11.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                                    .fill(ACCENT_WHITE_BTN())
+                                    .corner_radius(CornerRadius::same(7))
+                                    .min_size(vec2(58.0, 26.0)),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked();
+                        if (save_clicked || enter_save) && !state.inbox_ui.edit_room_title.trim().is_empty() {
+                            action.update_inbox_room = Some((
+                                room.id.clone(),
+                                json!({ "title": state.inbox_ui.edit_room_title.trim() }),
+                            ));
                         }
-                        action.update_inbox_room = Some((room.id.clone(), json!({ "activeAgentIds": next })));
-                    }
-                }
-            });
+                    });
 
-            if !st.members.is_empty() {
-                ui.add_space(10.0);
-                ui.label(egui::RichText::new("ROOM COLLABORATORS").font(bold_font(9.5)).color(TEXT_FAINT()));
-                ui.horizontal_wrapped(|ui| {
-                    for mem in &st.members {
-                        if mem.status == "revoked" {
-                            continue;
-                        }
-                        let sel = room.member_ids.contains(&mem.id);
-                        if ui.selectable_label(sel, &mem.name).clicked() {
-                            let mut next = room.member_ids.clone();
-                            if sel {
-                                next.retain(|id| id != &mem.id);
-                            } else {
-                                next.push(mem.id.clone());
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new("AI REPLY MODE").font(bold_font(9.5)).color(TEXT_FAINT()));
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                        for (m, lbl) in [("mention", "@mention only"), ("auto", "Auto reply"), ("watch", "Silent Watch")] {
+                            let sel = room.agent_trigger_mode.eq_ignore_ascii_case(m);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(lbl)
+                                            .font(medium_font(11.2))
+                                            .color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() }),
+                                    )
+                                    .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                    .stroke(Stroke::new(1.0, if sel { BORDER_STRONG() } else { BORDER_HAIRLINE() }))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .min_size(vec2(0.0, 26.0)),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                                && !sel
+                            {
+                                action.update_inbox_room = Some((room.id.clone(), json!({ "agentTriggerMode": m })));
                             }
-                            action.update_inbox_room = Some((room.id.clone(), json!({ "memberIds": next })));
                         }
-                    }
-                });
-            }
+                    });
 
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new("COLLABORATIVE PROJECT").font(bold_font(9.5)).color(TEXT_FAINT()));
-            let curr_path = room.project_path.as_deref().unwrap_or("");
-            let curr_lbl = available_projects
-                .iter()
-                .find(|(_, p)| p == curr_path)
-                .map(|(n, _)| n.as_str())
-                .unwrap_or("None linked");
-            egui::ComboBox::from_id_salt(("inbox_settings_proj", &room.id))
-                .selected_text(curr_lbl)
-                .width(f32::INFINITY)
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(curr_path.is_empty(), "None").clicked() {
-                        action.update_inbox_room = Some((room.id.clone(), json!({ "projectPath": "", "projectCollaboration": false })));
-                    }
-                    for (name, path) in available_projects {
-                        if ui.selectable_label(curr_path == path, name).clicked() {
-                            action.update_inbox_room = Some((room.id.clone(), json!({ "projectPath": path, "projectCollaboration": true })));
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new("ACTIVE AI TEAMMATES").font(bold_font(9.5)).color(TEXT_FAINT()));
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                        for ag in &st.agents {
+                            let sel = room.active_agent_ids.contains(&ag.id);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(&ag.name)
+                                            .font(medium_font(11.2))
+                                            .color(if sel { ACCENT_BLUE() } else { TEXT_SECONDARY() }),
+                                    )
+                                    .fill(if sel { with_alpha(ACCENT_BLUE(), 28) } else { BG_INPUT() })
+                                    .stroke(Stroke::new(1.0, if sel { with_alpha(ACCENT_BLUE(), 110) } else { BORDER_HAIRLINE() }))
+                                    .corner_radius(CornerRadius::same(14))
+                                    .min_size(vec2(0.0, 26.0)),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                let mut next = room.active_agent_ids.clone();
+                                if sel {
+                                    next.retain(|id| id != &ag.id);
+                                } else {
+                                    next.push(ag.id.clone());
+                                }
+                                action.update_inbox_room = Some((room.id.clone(), json!({ "activeAgentIds": next })));
+                            }
                         }
+                    });
+
+                    if !st.members.is_empty() {
+                        ui.add_space(12.0);
+                        ui.label(egui::RichText::new("ROOM COLLABORATORS").font(bold_font(9.5)).color(TEXT_FAINT()));
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                            for mem in &st.members {
+                                if mem.status == "revoked" {
+                                    continue;
+                                }
+                                let sel = room.member_ids.contains(&mem.id);
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(&mem.name)
+                                                .font(medium_font(11.2))
+                                                .color(if sel { ACCENT_GREEN() } else { TEXT_SECONDARY() }),
+                                        )
+                                        .fill(if sel { with_alpha(ACCENT_GREEN(), 28) } else { BG_INPUT() })
+                                        .stroke(Stroke::new(1.0, if sel { with_alpha(ACCENT_GREEN(), 110) } else { BORDER_HAIRLINE() }))
+                                        .corner_radius(CornerRadius::same(14))
+                                        .min_size(vec2(0.0, 26.0)),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    let mut next = room.member_ids.clone();
+                                    if sel {
+                                        next.retain(|id| id != &mem.id);
+                                    } else {
+                                        next.push(mem.id.clone());
+                                    }
+                                    action.update_inbox_room = Some((room.id.clone(), json!({ "memberIds": next })));
+                                }
+                            }
+                        });
                     }
+
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new("COLLABORATIVE PROJECT").font(bold_font(9.5)).color(TEXT_FAINT()));
+                    ui.add_space(4.0);
+                    let curr_path = room.project_path.as_deref().unwrap_or("");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                        let none_sel = curr_path.is_empty();
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("None")
+                                        .font(medium_font(11.2))
+                                        .color(if none_sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_SECONDARY() }),
+                                )
+                                .fill(if none_sel { ACCENT_WHITE_BTN() } else { BG_INPUT() })
+                                .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                                .corner_radius(CornerRadius::same(8))
+                                .min_size(vec2(0.0, 26.0)),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                            && !none_sel
+                        {
+                            action.update_inbox_room = Some((
+                                room.id.clone(),
+                                json!({ "projectPath": "", "projectCollaboration": false }),
+                            ));
+                        }
+                        for (name, path) in available_projects {
+                            let sel = curr_path == path;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(name)
+                                            .font(medium_font(11.2))
+                                            .color(if sel { ACCENT_COBALT() } else { TEXT_SECONDARY() }),
+                                    )
+                                    .fill(if sel { with_alpha(ACCENT_COBALT(), 28) } else { BG_INPUT() })
+                                    .stroke(Stroke::new(1.0, if sel { with_alpha(ACCENT_COBALT(), 110) } else { BORDER_HAIRLINE() }))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .min_size(vec2(0.0, 26.0)),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                                && !sel
+                            {
+                                action.update_inbox_room = Some((
+                                    room.id.clone(),
+                                    json!({ "projectPath": path, "projectCollaboration": true }),
+                                ));
+                            }
+                        }
+                    });
                 });
-            });
 
             ui.add_space(14.0);
             ui.horizontal(|ui| {
@@ -2393,6 +2497,9 @@ fn show_people_invites_modal(
         .resizable(false)
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .default_width(516.0)
+        .min_width(516.0)
+        .max_width(516.0)
         .frame(
             egui::Frame::NONE
                 .fill(BG_CARD())
@@ -2456,7 +2563,7 @@ fn show_people_invites_modal(
                             let sel_r = st.rooms.iter().find(|r| r.id == state.inbox_ui.invite_room_id).map(|r| r.title.as_str()).unwrap_or("Pick a room…");
                             egui::ComboBox::from_id_salt("inbox_inv_room")
                                 .selected_text(sel_r)
-                                .width(f32::INFINITY)
+                                .width(440.0)
                                 .show_ui(ui, |ui| {
                                     for r in &st.rooms {
                                         ui.selectable_value(&mut state.inbox_ui.invite_room_id, r.id.clone(), &r.title);
@@ -2607,6 +2714,9 @@ fn show_new_room_modal(
         .resizable(false)
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .default_width(436.0)
+        .min_width(436.0)
+        .max_width(436.0)
         .frame(
             egui::Frame::NONE
                 .fill(BG_CARD())
@@ -2678,7 +2788,7 @@ fn show_new_room_modal(
                     .unwrap_or("None");
                 egui::ComboBox::from_id_salt("new_room_project")
                     .selected_text(sel_p)
-                    .width(f32::INFINITY)
+                    .width(380.0)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut state.inbox_ui.new_room_project, String::new(), "None");
                         for (name, path) in available_projects {
@@ -2835,5 +2945,58 @@ mod tests {
         assert_eq!(project_run_status_badge("completed"), (ACCENT_GREEN(), "Done"));
         assert_eq!(project_run_status_badge("running"), (ACCENT_COBALT(), "Working"));
         assert_eq!(project_run_status_badge("failed"), (ACCENT_RED(), "Failed"));
+    }
+
+    #[test]
+    fn room_settings_modal_stays_centered_within_viewport_and_does_not_overflow() {
+        let ctx = egui::Context::default();
+        crate::theme::configure_style_and_fonts(&ctx);
+        let mut state = SecondaryViewState::default();
+        state.inbox_ui.room_settings_open = true;
+        state.inbox_ui.edit_room_title = "Design Room".to_string();
+
+        let room = InboxRoom {
+            id: "room-1".into(),
+            kind: "group".into(),
+            title: "Design Room".into(),
+            agent_trigger_mode: "mention".into(),
+            active_agent_ids: vec!["agent-1".into()],
+            ..Default::default()
+        };
+        let st = InboxStateResponse {
+            agents: vec![
+                crate::models::InboxAgentBrief {
+                    id: "agent-1".into(),
+                    name: "Nova".into(),
+                    ..Default::default()
+                },
+                crate::models::InboxAgentBrief {
+                    id: "agent-2".into(),
+                    name: "Scout".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let projects = vec![
+            ("api-router".to_string(), r"C:\Users\Admin\Documents\api router".to_string()),
+            ("agentgitu".to_string(), r"C:\Users\Admin\Documents\monez\agentgitu".to_string()),
+        ];
+
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0)));
+        let mut action = SecondaryAction::default();
+        for _ in 0..2 {
+            let _ = ctx.run(raw.clone(), |ctx| {
+                show_room_settings_modal(ctx, &mut state, &st, &room, &projects, &mut action);
+            });
+        }
+
+        let rect = ctx
+            .memory(|m| m.area_rect(Id::new("inbox_room_settings_modal")))
+            .expect("room settings modal area rect should exist");
+        assert!(rect.width() >= 340.0 && rect.width() <= 490.0, "unexpected modal width: {}", rect.width());
+        assert!(rect.min.x >= 0.0 && rect.max.x <= 1280.0, "modal overflowed horizontally: {rect:?}");
+        assert!(rect.min.y >= 0.0 && rect.max.y <= 720.0, "modal overflowed vertically: {rect:?}");
     }
 }

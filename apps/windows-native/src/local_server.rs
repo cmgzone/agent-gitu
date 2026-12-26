@@ -293,16 +293,26 @@ fn downloaded_server() -> Option<ServerManifest> {
     Some(manifest)
 }
 
+fn entry_mtime(manifest: &ServerManifest) -> Option<std::time::SystemTime> {
+    let entry = server_entry(Path::new(&manifest.app_dir))?;
+    std::fs::metadata(entry).ok()?.modified().ok()
+}
+
 pub fn pick_newer_manifest(
     downloaded: Option<ServerManifest>,
     bundled: Option<ServerManifest>,
 ) -> Option<ServerManifest> {
     match (downloaded, bundled) {
         (Some(dl), Some(bn)) => {
-            if is_newer_version(&bn.version, &dl.version) {
-                Some(bn)
-            } else {
-                Some(dl)
+            match compare_versions(&bn.version, &dl.version) {
+                std::cmp::Ordering::Greater => Some(bn),
+                std::cmp::Ordering::Less => Some(dl),
+                std::cmp::Ordering::Equal => {
+                    match (entry_mtime(&bn), entry_mtime(&dl)) {
+                        (Some(bt), Some(dt)) if bt > dt => Some(bn),
+                        _ => Some(dl),
+                    }
+                }
             }
         }
         (Some(dl), None) => Some(dl),
@@ -904,9 +914,8 @@ async fn fast_tcp_open(port: u16) -> bool {
 
 /// Probes `/healthz` on a loopback port.
 /// Returns `None` if no Gitu server answered `{"status":"ok"}`.
-/// Returns `Some(version_opt)` when healthy, with `version_opt` extracted from
-/// the `X-Agent-Gitu-Version` header (`None` for legacy servers <= 0.4.23).
-pub async fn gitu_health_version(port: u16) -> Option<Option<String>> {
+/// Returns `Some((version_opt, uptime_secs_opt))` when healthy.
+async fn gitu_health_details(port: u16) -> Option<(Option<String>, Option<f64>)> {
     if !fast_tcp_open(port).await {
         return None;
     }
@@ -923,15 +932,41 @@ pub async fn gitu_health_version(port: u16) -> Option<Option<String>> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(String::from);
-            let ok = res
-                .json::<Value>()
-                .await
-                .map(|value| value.get("status").and_then(Value::as_str) == Some("ok"))
-                .unwrap_or(false);
-            if ok { Some(version) } else { None }
+            let value = res.json::<Value>().await.ok()?;
+            let ok = value.get("status").and_then(Value::as_str) == Some("ok");
+            let uptime = value.get("uptime").and_then(Value::as_f64);
+            if ok { Some((version, uptime)) } else { None }
         }
         _ => None,
     }
+}
+
+/// Probes `/healthz` on a loopback port.
+/// Returns `None` if no Gitu server answered `{"status":"ok"}`.
+/// Returns `Some(version_opt)` when healthy, with `version_opt` extracted from
+/// the `X-Agent-Gitu-Version` header (`None` for legacy servers <= 0.4.23).
+pub async fn gitu_health_version(port: u16) -> Option<Option<String>> {
+    gitu_health_details(port).await.map(|(ver, _)| ver)
+}
+
+/// True when the installed `cli.js` was modified strictly after the running
+/// local server started (based on `/healthz` `uptime`), meaning a same-version
+/// patch or rebuild was installed and the old background Node process is stale.
+pub fn running_server_older_than_entry(
+    manifest: &ServerManifest,
+    uptime_secs: Option<f64>,
+) -> bool {
+    let Some(uptime) = uptime_secs.filter(|u| u.is_finite() && *u > 15.0) else {
+        return false;
+    };
+    let Some(mtime) = entry_mtime(manifest) else {
+        return false;
+    };
+    let Ok(entry_age) = std::time::SystemTime::now().duration_since(mtime) else {
+        return false;
+    };
+    // Add a 10-second safety margin to avoid clock/fs-timestamp jitter.
+    uptime > entry_age.as_secs_f64() + 10.0
 }
 
 /// True when a Gitu server answers the public liveness probe on this port.
@@ -1025,16 +1060,22 @@ pub fn is_loopback_url(raw: &str) -> bool {
     )
 }
 
-/// If a Gitu server is already answering on a loopback candidate port, return
-/// its URL and optional reported version.
-pub async fn running_local_server_info() -> Option<(String, Option<String>)> {
+async fn running_local_server_details() -> Option<(String, Option<String>, Option<f64>)> {
     let checks = join_all(PORT_CANDIDATES.iter().map(|&port| async move {
-        (port, gitu_health_version(port).await)
+        (port, gitu_health_details(port).await)
     }))
     .await;
     checks
         .into_iter()
-        .find_map(|(port, ver)| ver.map(|v| (format!("http://127.0.0.1:{port}"), v)))
+        .find_map(|(port, info)| info.map(|(ver, uptime)| (format!("http://127.0.0.1:{port}"), ver, uptime)))
+}
+
+/// If a Gitu server is already answering on a loopback candidate port, return
+/// its URL and optional reported version.
+pub async fn running_local_server_info() -> Option<(String, Option<String>)> {
+    running_local_server_details()
+        .await
+        .map(|(url, ver, _)| (url, ver))
 }
 
 /// If a Gitu server is already answering on a loopback candidate port, return its URL.
@@ -1044,13 +1085,15 @@ pub async fn running_local_server_url() -> Option<String> {
 }
 
 async fn start_server_with_manifest(manifest: &ServerManifest) -> Result<String, String> {
-    if let Some((url, running_ver)) = running_local_server_info().await {
-        if !running_server_needs_restart(running_ver.as_deref(), &manifest.version) {
+    if let Some((url, running_ver, uptime)) = running_local_server_details().await {
+        if !running_server_needs_restart(running_ver.as_deref(), &manifest.version)
+            && !running_server_older_than_entry(manifest, uptime)
+        {
             return Ok(url);
         }
-        // A stale local server (e.g. v0.4.22 before existing-folder support) is
-        // still holding the loopback port. Shut down managed processes so we
-        // launch the newer installed/bundled manifest instead of reusing it.
+        // A stale local server (older version or started before a newly installed
+        // cli.js bundle) is still holding the loopback port. Shut down managed
+        // processes so we launch the newer installed/bundled manifest instead.
         stop_managed_server_processes().await;
     }
 
@@ -1124,8 +1167,10 @@ pub async fn ensure_or_update_local_server<F: FnMut(ServerDownloadProgress)>(
 ) -> Result<String, String> {
     if !check_for_updates {
         if let Some(manifest) = installed_server() {
-            if let Some((url, running_ver)) = running_local_server_info().await {
-                if !running_server_needs_restart(running_ver.as_deref(), &manifest.version) {
+            if let Some((url, running_ver, uptime)) = running_local_server_details().await {
+                if !running_server_needs_restart(running_ver.as_deref(), &manifest.version)
+                    && !running_server_older_than_entry(&manifest, uptime)
+                {
                     return Ok(url);
                 }
             }

@@ -14645,7 +14645,7 @@ export class GituServer {
       if (await this.spaceRoutes(req, res, path, method)) return;
     }
 
-    if (path.startsWith('/api/cowork/')) {
+    if (path.startsWith('/api/cowork/') || path.startsWith('/api/pikfly/')) {
       if (await this.coworkRoutes(req, res, path, method)) return;
     }
 
@@ -15301,13 +15301,30 @@ export class GituServer {
       const projectPath = typeof body['projectPath'] === 'string' && body['projectPath'].trim() ? body['projectPath'].trim() : undefined;
       let remoteLaptop: { peerId: string; deviceName?: string; path: string; name: string } | undefined;
       if (projectPath) {
+        const allPeers = this.localLinkHub.status().peers;
+        const normPath = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+        const targetNorm = normPath(projectPath);
+        const peerSharesPath = (p: LocalLinkPeerStatus) =>
+          (p.sharedFolders ?? []).some((f) => {
+            const fn = normPath(f);
+            return fn && (targetNorm === fn || targetNorm.startsWith(`${fn}/`));
+          });
         const laptopProject = findLocalPcProject(projectPath);
         if (laptopProject) {
-          const livePeer = this.localLinkHub.status().peers.find((p) => p.id === laptopProject.peerId);
+          const livePeer =
+            allPeers.find((p) => p.online && p.id === laptopProject.peerId) ??
+            allPeers.find(
+              (p) =>
+                p.online &&
+                laptopProject.deviceName &&
+                p.deviceName?.toLowerCase() === laptopProject.deviceName.toLowerCase(),
+            ) ??
+            allPeers.find((p) => p.online && peerSharesPath(p)) ??
+            (allPeers.filter((p) => p.online).length === 1 ? allPeers.find((p) => p.online) : undefined);
           if (livePeer?.online) {
             remoteLaptop = {
-              peerId: laptopProject.peerId,
-              deviceName: laptopProject.deviceName ?? livePeer.deviceName,
+              peerId: livePeer.id,
+              deviceName: livePeer.deviceName ?? laptopProject.deviceName,
               path: laptopProject.path,
               name: laptopProject.name,
             };
@@ -15319,6 +15336,18 @@ export class GituServer {
               });
               return;
             }
+          }
+        } else if (isForeignAbsolutePath(projectPath)) {
+          const livePeer =
+            allPeers.find((p) => p.online && peerSharesPath(p)) ??
+            (allPeers.filter((p) => p.online).length === 1 ? allPeers.find((p) => p.online) : undefined);
+          if (livePeer?.online) {
+            remoteLaptop = {
+              peerId: livePeer.id,
+              deviceName: livePeer.deviceName,
+              path: projectPath,
+              name: projectPath.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() || 'Laptop Project',
+            };
           }
         }
       }

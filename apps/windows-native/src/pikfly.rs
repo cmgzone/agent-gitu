@@ -1848,7 +1848,7 @@ fn paint_overlay_pill(painter: &egui::Painter, anchor: Pos2, text: &str, accent:
     painter.galley(rect.min + pad, galley, Color32::WHITE);
 }
 
-/// Renders the always-on-top native floating Pikfly companion window when Pikfly is enabled.
+/// Renders the always-on-top native floating Pikfly companion capsule when Pikfly is enabled.
 #[allow(clippy::too_many_arguments)]
 pub fn show_pikfly_floating_viewport(
     ctx: &egui::Context,
@@ -1864,18 +1864,19 @@ pub fn show_pikfly_floating_viewport(
     let mut action = PikflyAction::default();
     let has_confirm = state.pending_confirm.is_some();
     let has_steps = !state.steps.is_empty();
+    let visible_steps = state.steps.len().min(3);
+    let width = if state.collapsed { 196.0 } else { 424.0 };
     let height = if state.collapsed {
-        56.0
+        48.0
     } else if state.show_clocks {
-        318.0
+        262.0
     } else if has_confirm {
-        332.0
+        268.0
     } else if has_steps {
-        304.0
+        134.0 + (visible_steps as f32 * 30.0)
     } else {
-        186.0
+        132.0
     };
-    let width = if state.collapsed { 250.0 } else { 472.0 };
 
     let vp_id = ViewportId::from_hash_of("pikfly_floating_dock");
     let builder = ViewportBuilder::default()
@@ -1912,13 +1913,14 @@ pub fn show_pikfly_floating_viewport(
                     .stroke(Stroke::new(1.0, BORDER_STRONG()))
                     .corner_radius(CornerRadius::same(16))
                     .shadow(popover_shadow())
-                    .inner_margin(egui::Margin::symmetric(12, 10))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
                     .show(ui, |ui| {
-                        ui.set_min_size(vec2((outer.width() - 24.0).max(160.0), (outer.height() - 20.0).max(32.0)));
+                        ui.set_min_size(vec2((outer.width() - 20.0).max(140.0), (outer.height() - 16.0).max(28.0)));
 
-                        // Header bar (draggable native OS window)
+                        // Compact single-row header (draggable native floating capsule)
                         let header_resp = ui.horizontal(|ui| {
-                            let (orb_r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (orb_r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
                             if let Some(ag) = active_agent {
                                 let aura_col = match state.phase {
                                     PikflyPhase::Idle => parse_hex_color(ag.avatar.color.as_deref(), ACCENT_COBALT()),
@@ -1932,7 +1934,7 @@ pub fn show_pikfly_floating_viewport(
                                     )
                                 {
                                     let pulse = (t * 4.5).sin() * 0.5 + 0.5;
-                                    ui.painter().circle_stroke(orb_r.center(), 13.0 + pulse * 2.5, Stroke::new(1.5, with_alpha(aura_col, 150)));
+                                    ui.painter().circle_stroke(orb_r.center(), 11.5 + pulse * 2.0, Stroke::new(1.5, with_alpha(aura_col, 150)));
                                 }
                                 let expr = match state.phase {
                                     PikflyPhase::Thinking | PikflyPhase::Working | PikflyPhase::Listening => AvatarExpression::Thinking,
@@ -1941,74 +1943,54 @@ pub fn show_pikfly_floating_viewport(
                                 paint_agent_avatar(
                                     vp_ctx,
                                     ui.painter(),
-                                    Rect::from_center_size(orb_r.center(), vec2(24.0, 24.0)),
+                                    Rect::from_center_size(orb_r.center(), vec2(22.0, 22.0)),
                                     Some(ag),
                                     expr,
                                     time,
                                     0.0,
                                 );
                             } else {
-                                paint_pikfly_orb(ui.painter(), orb_r.center(), 9.5, state.phase, time);
+                                paint_pikfly_orb(ui.painter(), orb_r.center(), 8.5, state.phase, time);
                             }
 
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("Pikfly").font(bold_font(13.0)).color(TEXT_PRIMARY()));
-                                    if let Some(ag) = active_agent {
-                                        let ag_col = parse_hex_color(ag.avatar.color.as_deref(), ACCENT_COBALT());
-                                        let chip_lbl = if agents.len() > 1 { format!("{} ▾", ag.name) } else { ag.name.clone() };
-                                        let resp = ui
-                                            .add(
-                                                egui::Button::new(egui::RichText::new(chip_lbl).font(medium_font(10.0)).color(ag_col))
-                                                    .fill(with_alpha(ag_col, 24))
-                                                    .stroke(Stroke::new(1.0, with_alpha(ag_col, 80)))
-                                                    .corner_radius(CornerRadius::same(6))
-                                                    .min_size(vec2(0.0, 18.0)),
-                                            )
-                                            .on_hover_cursor(CursorIcon::PointingHand)
-                                            .on_hover_text(format!("Using {}'s brain, memory & skills (click to switch)", ag.name));
-                                        if resp.clicked() && agents.len() > 1 {
-                                            let cur_idx = agents.iter().position(|a| a.id == ag.id).unwrap_or(0);
-                                            action.select_agent_id = Some(agents[(cur_idx + 1) % agents.len()].id.clone());
-                                        }
+                            ui.label(egui::RichText::new("Pikfly").font(bold_font(12.5)).color(TEXT_PRIMARY()));
+
+                            // Active teammate brain chip (zero missing Unicode glyphs!)
+                            if !state.collapsed {
+                                if let Some(ag) = active_agent {
+                                    let ag_col = parse_hex_color(ag.avatar.color.as_deref(), ACCENT_COBALT());
+                                    let resp = ui
+                                        .add(
+                                            egui::Button::new(egui::RichText::new(&ag.name).font(medium_font(10.0)).color(ag_col))
+                                                .fill(with_alpha(ag_col, 24))
+                                                .stroke(Stroke::new(1.0, with_alpha(ag_col, 80)))
+                                                .corner_radius(CornerRadius::same(6))
+                                                .min_size(vec2(0.0, 19.0)),
+                                        )
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .on_hover_text(format!("Using {}'s brain, memory & skills — click to switch teammate", ag.name));
+                                    if resp.clicked() && agents.len() > 1 {
+                                        let cur_idx = agents.iter().position(|a| a.id == ag.id).unwrap_or(0);
+                                        action.select_agent_id = Some(agents[(cur_idx + 1) % agents.len()].id.clone());
                                     }
-                                    if !private_app.trim().is_empty() {
-                                        ui.label(
-                                            egui::RichText::new(format!("Private: {}", private_app.trim()))
-                                                .font(medium_font(9.5))
-                                                .color(ACCENT_AMBER()),
-                                        );
-                                    }
-                                    ui.label(
-                                        egui::RichText::new(state.phase.label())
-                                            .font(medium_font(10.5))
-                                            .color(state.phase.color()),
-                                    );
-                                });
-                                if !state.collapsed {
-                                    let sub = if state.status_line.is_empty() {
-                                        "Global Ctrl+Space to talk · Esc × 2 anywhere stops".to_string()
-                                    } else {
-                                        state.status_line.clone()
-                                    };
-                                    let clip: String = if sub.chars().count() > 46 {
-                                        format!("{}…", sub.chars().take(45).collect::<String>())
-                                    } else {
-                                        sub
-                                    };
-                                    ui.label(egui::RichText::new(clip).font(regular_font(10.0)).color(TEXT_MUTED()));
                                 }
-                            });
+                            }
+
+                            // Crisp live status dot + short phase label
+                            let (dot_r, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
+                            ui.painter().circle_filled(dot_r.center(), 3.0, state.phase.color());
+                            if !state.collapsed {
+                                ui.label(egui::RichText::new(state.phase.label()).font(medium_font(10.0)).color(state.phase.color()));
+                            }
 
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                let (xr, xresp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+                                let (xr, xresp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
                                 if xresp.hovered() {
                                     ui.painter().rect_filled(xr, CornerRadius::same(6), with_alpha(ACCENT_RED(), 32));
                                     vp_ctx.set_cursor_icon(CursorIcon::PointingHand);
                                 }
-                                paint_close(ui.painter(), xr.center(), 8.5, if xresp.hovered() { ACCENT_RED() } else { TEXT_MUTED() });
+                                paint_close(ui.painter(), xr.center(), 8.0, if xresp.hovered() { ACCENT_RED() } else { TEXT_MUTED() });
                                 if xresp.on_hover_text("Turn off Pikfly").clicked() {
                                     action.turn_off = true;
                                 }
@@ -2016,11 +1998,11 @@ pub fn show_pikfly_floating_viewport(
                                 let col_lbl = if state.collapsed { "Open" } else { "Mini" };
                                 if ui
                                     .add(
-                                        egui::Button::new(egui::RichText::new(col_lbl).font(medium_font(10.0)).color(TEXT_SECONDARY()))
+                                        egui::Button::new(egui::RichText::new(col_lbl).font(medium_font(9.8)).color(TEXT_SECONDARY()))
                                             .fill(BG_ELEVATED())
                                             .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                             .corner_radius(CornerRadius::same(6))
-                                            .min_size(vec2(34.0, 22.0)),
+                                            .min_size(vec2(32.0, 20.0)),
                                     )
                                     .on_hover_cursor(CursorIcon::PointingHand)
                                     .clicked()
@@ -2029,39 +2011,37 @@ pub fn show_pikfly_floating_viewport(
                                 }
 
                                 if !state.collapsed {
-                                    // Live always-on voice + change-gated stream toggle
                                     let live_col = if live_mode { pikfly_violet() } else { TEXT_FAINT() };
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                egui::RichText::new(if live_mode { "● Live" } else { "Live" })
-                                                    .font(medium_font(10.0))
+                                                egui::RichText::new(if live_mode { "Live ON" } else { "Live" })
+                                                    .font(medium_font(9.8))
                                                     .color(live_col),
                                             )
                                             .fill(if live_mode { with_alpha(pikfly_violet(), 28) } else { BG_ELEVATED() })
                                             .stroke(Stroke::new(1.0, if live_mode { with_alpha(pikfly_violet(), 110) } else { BORDER_SUBTLE() }))
                                             .corner_radius(CornerRadius::same(6))
-                                            .min_size(vec2(40.0, 22.0)),
+                                            .min_size(vec2(34.0, 20.0)),
                                         )
                                         .on_hover_cursor(CursorIcon::PointingHand)
-                                        .on_hover_text("Always-on voice + change-gated screen stream (say \"stop\" to barge in)")
+                                        .on_hover_text("Always-on voice + change-gated screen stream")
                                         .clicked()
                                     {
                                         action.toggle_live = true;
                                     }
 
-                                    // 6-Clock Replay toggle
                                     let clk_col = if state.show_clocks { ACCENT_COBALT() } else { TEXT_FAINT() };
                                     if ui
                                         .add(
-                                            egui::Button::new(egui::RichText::new("Clocks").font(medium_font(10.0)).color(clk_col))
+                                            egui::Button::new(egui::RichText::new("Log").font(medium_font(9.8)).color(clk_col))
                                                 .fill(if state.show_clocks { with_alpha(ACCENT_COBALT(), 24) } else { BG_ELEVATED() })
                                                 .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                                 .corner_radius(CornerRadius::same(6))
-                                                .min_size(vec2(44.0, 22.0)),
+                                                .min_size(vec2(30.0, 20.0)),
                                         )
                                         .on_hover_cursor(CursorIcon::PointingHand)
-                                        .on_hover_text("Six-clock timing replay table (pikfly-runs.jsonl)")
+                                        .on_hover_text("Six-clock timing replay table")
                                         .clicked()
                                     {
                                         state.show_clocks = !state.show_clocks;
@@ -2070,22 +2050,21 @@ pub fn show_pikfly_floating_viewport(
                                         }
                                     }
 
-                                    // Speak replies toggle
                                     let spk_col = if speak_replies { ACCENT_GREEN() } else { TEXT_FAINT() };
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                egui::RichText::new(if speak_replies { "Speak On" } else { "Speak" })
-                                                    .font(medium_font(10.0))
+                                                egui::RichText::new(if speak_replies { "TTS" } else { "Mute" })
+                                                    .font(medium_font(9.8))
                                                     .color(spk_col),
                                             )
                                             .fill(if speak_replies { with_alpha(ACCENT_GREEN(), 24) } else { BG_ELEVATED() })
                                             .stroke(Stroke::new(1.0, if speak_replies { with_alpha(ACCENT_GREEN(), 85) } else { BORDER_SUBTLE() }))
                                             .corner_radius(CornerRadius::same(6))
-                                            .min_size(vec2(44.0, 22.0)),
+                                            .min_size(vec2(34.0, 20.0)),
                                         )
                                         .on_hover_cursor(CursorIcon::PointingHand)
-                                        .on_hover_text("Speak Pikfly replies aloud locally")
+                                        .on_hover_text("Toggle spoken replies")
                                         .clicked()
                                     {
                                         action.toggle_speak = true;
@@ -2103,66 +2082,26 @@ pub fn show_pikfly_floating_viewport(
                             return;
                         }
 
-                        ui.add_space(8.0);
+                        ui.add_space(6.0);
 
-                        // Mode selector row
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            for mode in [PikflyMode::DryRun, PikflyMode::Guide, PikflyMode::Background, PikflyMode::Drive] {
-                                let sel = state.mode == mode;
-                                let fill = if sel {
-                                    if mode == PikflyMode::Drive { with_alpha(ACCENT_AMBER(), 32) } else { BG_ELEVATED() }
-                                } else {
-                                    BG_INPUT()
-                                };
-                                let stroke_col = if sel {
-                                    if mode == PikflyMode::Drive { ACCENT_AMBER() } else { BORDER_STRONG() }
-                                } else {
-                                    BORDER_HAIRLINE()
-                                };
-                                let txt_col = if sel {
-                                    if mode == PikflyMode::Drive { ACCENT_AMBER() } else { TEXT_PRIMARY() }
-                                } else {
-                                    TEXT_MUTED()
-                                };
-                                let lbl = if mode == PikflyMode::Drive && !allow_drive { "Drive · Ask" } else { mode.label() };
-                                if ui
-                                    .add(
-                                        egui::Button::new(egui::RichText::new(lbl).font(medium_font(10.5)).color(txt_col))
-                                            .fill(fill)
-                                            .stroke(Stroke::new(1.0, stroke_col))
-                                            .corner_radius(CornerRadius::same(7))
-                                            .min_size(vec2(0.0, 24.0)),
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .on_hover_text(mode.description())
-                                    .clicked()
-                                {
-                                    action.set_mode = Some(mode);
-                                }
-                            }
-                        });
-
-                        ui.add_space(8.0);
-
-                        // Command input bar
+                        // Sleek command input capsule (Talk or Type)
                         egui::Frame::NONE
                             .fill(BG_INPUT())
                             .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                             .corner_radius(CornerRadius::same(11))
-                            .inner_margin(egui::Margin::symmetric(8, 6))
+                            .inner_margin(egui::Margin::symmetric(8, 5))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     let busy = matches!(
                                         state.phase,
                                         PikflyPhase::Listening | PikflyPhase::Thinking | PikflyPhase::Working
                                     );
-                                    let edit_w = (ui.available_width() - 68.0).max(120.0);
+                                    let edit_w = (ui.available_width() - 62.0).max(120.0);
                                     let ed = ui.add(
                                         TextEdit::singleline(&mut state.input)
                                             .id(Id::new("pikfly_prompt_input"))
                                             .hint_text(
-                                                egui::RichText::new("Say (Ctrl+Space) or type: \"open Calculator\", \"scroll down\"…")
+                                                egui::RichText::new("Talk (Ctrl+Space) or type a command…")
                                                     .color(TEXT_FAINT()),
                                             )
                                             .frame(false)
@@ -2170,11 +2109,11 @@ pub fn show_pikfly_floating_viewport(
                                     );
                                     let enter_submit = ed.lost_focus() && vp_ctx.input(|i| i.key_pressed(Key::Enter));
 
-                                    let (mr, mresp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                                    let (mr, mresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
                                     let mic_active = state.phase == PikflyPhase::Listening;
                                     ui.painter().rect_filled(
                                         mr,
-                                        CornerRadius::same(13),
+                                        CornerRadius::same(12),
                                         if mic_active {
                                             with_alpha(pikfly_violet(), 46)
                                         } else if mresp.hovered() {
@@ -2183,7 +2122,7 @@ pub fn show_pikfly_floating_viewport(
                                             BG_ELEVATED()
                                         },
                                     );
-                                    paint_mic(ui.painter(), mr.center(), 12.0, if mic_active { pikfly_violet() } else { TEXT_PRIMARY() });
+                                    paint_mic(ui.painter(), mr.center(), 11.5, if mic_active { pikfly_violet() } else { TEXT_PRIMARY() });
                                     if mresp.hovered() {
                                         vp_ctx.set_cursor_icon(CursorIcon::PointingHand);
                                     }
@@ -2191,11 +2130,11 @@ pub fn show_pikfly_floating_viewport(
                                         action.start_voice = true;
                                     }
 
-                                    let (sr, sresp) = ui.allocate_exact_size(vec2(28.0, 26.0), Sense::click());
+                                    let (sr, sresp) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::click());
                                     if busy {
-                                        ui.painter().rect_filled(sr, CornerRadius::same(13), with_alpha(ACCENT_RED(), 38));
-                                        ui.painter().rect_stroke(sr, CornerRadius::same(13), Stroke::new(1.0, ACCENT_RED()), StrokeKind::Inside);
-                                        paint_stop_square(ui.painter(), sr.center(), 9.0, ACCENT_RED());
+                                        ui.painter().rect_filled(sr, CornerRadius::same(12), with_alpha(ACCENT_RED(), 38));
+                                        ui.painter().rect_stroke(sr, CornerRadius::same(12), Stroke::new(1.0, ACCENT_RED()), StrokeKind::Inside);
+                                        paint_stop_square(ui.painter(), sr.center(), 8.5, ACCENT_RED());
                                         if sresp.hovered() {
                                             vp_ctx.set_cursor_icon(CursorIcon::PointingHand);
                                         }
@@ -2206,13 +2145,13 @@ pub fn show_pikfly_floating_viewport(
                                         let can_send = !state.input.trim().is_empty();
                                         ui.painter().rect_filled(
                                             sr,
-                                            CornerRadius::same(13),
+                                            CornerRadius::same(12),
                                             if can_send { ACCENT_WHITE_BTN() } else { BG_ELEVATED() },
                                         );
                                         paint_send_arrow(
                                             ui.painter(),
                                             sr.center(),
-                                            11.0,
+                                            10.5,
                                             if can_send { ACCENT_WHITE_BTN_TEXT() } else { TEXT_FAINT() },
                                         );
                                         if can_send && sresp.hovered() {
@@ -2228,39 +2167,100 @@ pub fn show_pikfly_floating_viewport(
                                 });
                             });
 
-                        // Safety confirmation card with 30s countdown ("no answer means no")
+                        ui.add_space(6.0);
+
+                        // Compact mode bar + Clear / Private badge on one clean line
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for mode in [PikflyMode::DryRun, PikflyMode::Guide, PikflyMode::Background, PikflyMode::Drive] {
+                                let sel = state.mode == mode;
+                                let fill = if sel {
+                                    if mode == PikflyMode::Drive { with_alpha(ACCENT_AMBER(), 32) } else { BG_ELEVATED() }
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                let stroke_col = if sel {
+                                    if mode == PikflyMode::Drive { ACCENT_AMBER() } else { BORDER_STRONG() }
+                                } else {
+                                    BORDER_HAIRLINE()
+                                };
+                                let txt_col = if sel {
+                                    if mode == PikflyMode::Drive { ACCENT_AMBER() } else { TEXT_PRIMARY() }
+                                } else {
+                                    TEXT_MUTED()
+                                };
+                                let lbl = if mode == PikflyMode::Drive && !allow_drive { "Drive*" } else { mode.label() };
+                                if ui
+                                    .add(
+                                        egui::Button::new(egui::RichText::new(lbl).font(medium_font(10.0)).color(txt_col))
+                                            .fill(fill)
+                                            .stroke(Stroke::new(1.0, stroke_col))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .min_size(vec2(0.0, 21.0)),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text(mode.description())
+                                    .clicked()
+                                {
+                                    action.set_mode = Some(mode);
+                                }
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if !state.steps.is_empty() {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(egui::RichText::new("Clear").font(regular_font(9.8)).color(TEXT_FAINT()))
+                                                .frame(false),
+                                        )
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        state.steps.clear();
+                                        state.status_line.clear();
+                                        state.phase = PikflyPhase::Idle;
+                                    }
+                                }
+                                if !private_app.trim().is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(format!("Lock: {}", private_app.trim()))
+                                            .font(medium_font(9.5))
+                                            .color(ACCENT_AMBER()),
+                                    );
+                                } else {
+                                    ui.label(egui::RichText::new("Esc × 2 stops").font(regular_font(9.5)).color(TEXT_FAINT()));
+                                }
+                            });
+                        });
+
+                        // Safety confirmation card with 30s countdown
                         if let Some(pending) = state.pending_confirm.clone() {
                             let rem_secs = (pending.expires_at - time).max(0.0).ceil() as i32;
                             if time >= pending.expires_at {
                                 action.cancel_confirm = true;
                             }
-                            ui.add_space(8.0);
+                            ui.add_space(6.0);
                             egui::Frame::NONE
                                 .fill(with_alpha(ACCENT_AMBER(), 22))
                                 .stroke(Stroke::new(1.0, with_alpha(ACCENT_AMBER(), 110)))
-                                .corner_radius(CornerRadius::same(11))
-                                .inner_margin(egui::Margin::symmetric(10, 8))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(egui::Margin::symmetric(10, 7))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.label(egui::RichText::new("Confirm action").font(bold_font(11.5)).color(ACCENT_AMBER()));
+                                        ui.label(egui::RichText::new("Confirm action").font(bold_font(11.0)).color(ACCENT_AMBER()));
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            ui.label(
-                                                egui::RichText::new(format!("Auto-cancel in {rem_secs}s"))
-                                                    .font(mono_font(10.0))
-                                                    .color(ACCENT_AMBER()),
-                                            );
+                                            ui.label(egui::RichText::new(format!("{rem_secs}s")).font(mono_font(10.0)).color(ACCENT_AMBER()));
                                         });
                                     });
-                                    ui.label(egui::RichText::new(pending.command.describe()).font(medium_font(11.5)).color(TEXT_PRIMARY()));
-                                    ui.label(egui::RichText::new(&pending.reason).font(regular_font(10.5)).color(TEXT_SECONDARY()));
-                                    ui.add_space(6.0);
+                                    ui.label(egui::RichText::new(pending.command.describe()).font(medium_font(11.0)).color(TEXT_PRIMARY()));
+                                    ui.label(egui::RichText::new(&pending.reason).font(regular_font(10.0)).color(TEXT_SECONDARY()));
+                                    ui.add_space(5.0);
                                     ui.horizontal(|ui| {
                                         if ui
                                             .add(
-                                                egui::Button::new(egui::RichText::new("Approve Now").font(bold_font(11.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                                                egui::Button::new(egui::RichText::new("Approve").font(bold_font(10.5)).color(ACCENT_WHITE_BTN_TEXT()))
                                                     .fill(ACCENT_AMBER())
                                                     .corner_radius(CornerRadius::same(7))
-                                                    .min_size(vec2(96.0, 26.0)),
+                                                    .min_size(vec2(78.0, 24.0)),
                                             )
                                             .on_hover_cursor(CursorIcon::PointingHand)
                                             .clicked()
@@ -2269,11 +2269,11 @@ pub fn show_pikfly_floating_viewport(
                                         }
                                         if ui
                                             .add(
-                                                egui::Button::new(egui::RichText::new("Cancel").font(medium_font(11.0)).color(TEXT_SECONDARY()))
+                                                egui::Button::new(egui::RichText::new("Cancel").font(medium_font(10.5)).color(TEXT_SECONDARY()))
                                                     .fill(BG_ELEVATED())
                                                     .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                                     .corner_radius(CornerRadius::same(7))
-                                                    .min_size(vec2(64.0, 26.0)),
+                                                    .min_size(vec2(60.0, 24.0)),
                                             )
                                             .on_hover_cursor(CursorIcon::PointingHand)
                                             .clicked()
@@ -2284,42 +2284,32 @@ pub fn show_pikfly_floating_viewport(
                                 });
                         }
 
-                        // Six-Clock Timing Replay table OR Live Step Timeline
+                        // Six-Clock Timing Replay table OR compact recent steps (max 3 clean rows)
                         if state.show_clocks {
-                            ui.add_space(8.0);
-                            ui.label(
-                                egui::RichText::new("Six-Clock Timing Replay (obs · xport · infer · disp · app · fb · total)")
-                                    .font(medium_font(10.0))
-                                    .color(TEXT_MUTED()),
-                            );
-                            ui.add_space(4.0);
+                            ui.add_space(6.0);
+                            ui.label(egui::RichText::new("Six-Clock Timing (obs/xport/infer/disp/app/fb)").font(medium_font(9.8)).color(TEXT_MUTED()));
+                            ui.add_space(3.0);
                             egui::ScrollArea::vertical()
                                 .id_salt("pikfly_clocks_scroll")
-                                .max_height(116.0)
+                                .max_height(102.0)
                                 .stick_to_bottom(true)
                                 .show(ui, |ui| {
                                     if state.recent_clocks.is_empty() {
                                         ui.label(egui::RichText::new("No recorded runs yet.").font(regular_font(10.5)).color(TEXT_FAINT()));
                                     } else {
                                         for c in &state.recent_clocks {
-                                            let cmd_short: String = if c.command.chars().count() > 26 {
-                                                format!("{}…", c.command.chars().take(25).collect::<String>())
+                                            let cmd_short: String = if c.command.chars().count() > 24 {
+                                                format!("{}…", c.command.chars().take(23).collect::<String>())
                                             } else {
                                                 c.command.clone()
                                             };
                                             ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new(cmd_short).font(regular_font(10.5)).color(TEXT_PRIMARY()));
+                                                ui.label(egui::RichText::new(cmd_short).font(regular_font(10.0)).color(TEXT_PRIMARY()));
                                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                     ui.label(
                                                         egui::RichText::new(format!(
-                                                            "{}/{}/{}/{}/{}/{} = {}ms",
-                                                            c.observe_ms,
-                                                            c.transport_ms,
-                                                            c.inference_ms,
-                                                            c.dispatch_ms,
-                                                            c.app_response_ms,
-                                                            c.feedback_ms,
-                                                            c.total_ms
+                                                            "{}/{}/{}/{} = {}ms",
+                                                            c.observe_ms, c.inference_ms, c.dispatch_ms, c.feedback_ms, c.total_ms
                                                         ))
                                                         .font(mono_font(9.5))
                                                         .color(TEXT_SECONDARY()),
@@ -2330,32 +2320,35 @@ pub fn show_pikfly_floating_viewport(
                                     }
                                 });
                         } else if !state.steps.is_empty() {
-                            ui.add_space(8.0);
-                            egui::ScrollArea::vertical()
-                                .id_salt("pikfly_steps_scroll")
-                                .max_height(112.0)
-                                .stick_to_bottom(true)
-                                .show(ui, |ui| {
-                                    for step in &state.steps {
-                                        ui.horizontal(|ui| {
-                                            let dot_col = match step.status {
-                                                "done" => ACCENT_GREEN(),
-                                                "preview" => ACCENT_COBALT(),
-                                                "blocked" => ACCENT_AMBER(),
-                                                _ => ACCENT_RED(),
-                                            };
-                                            let (dr, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
-                                            ui.painter().circle_filled(dr.center(), 3.0, dot_col);
-                                            ui.label(egui::RichText::new(&step.label).font(regular_font(11.0)).color(TEXT_PRIMARY()));
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                ui.label(egui::RichText::new(format!("{}ms", step.latency_ms)).font(mono_font(9.5)).color(TEXT_FAINT()));
-                                            });
-                                        });
-                                        if !step.detail.is_empty() && step.detail != step.label {
-                                            ui.label(egui::RichText::new(format!("   {}", step.detail)).font(regular_font(10.0)).color(TEXT_MUTED()));
-                                        }
-                                    }
+                            ui.add_space(6.0);
+                            let start_idx = state.steps.len().saturating_sub(3);
+                            for step in &state.steps[start_idx..] {
+                                ui.horizontal(|ui| {
+                                    let dot_col = match step.status {
+                                        "done" => ACCENT_GREEN(),
+                                        "preview" => ACCENT_COBALT(),
+                                        "blocked" => ACCENT_AMBER(),
+                                        _ => ACCENT_RED(),
+                                    };
+                                    let (dr, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
+                                    ui.painter().circle_filled(dr.center(), 3.0, dot_col);
+                                    let detail_txt = if !step.detail.is_empty() && step.detail != step.label {
+                                        format!("{} — {}", step.label, step.detail)
+                                    } else {
+                                        step.label.clone()
+                                    };
+                                    let clipped: String = if detail_txt.chars().count() > 46 {
+                                        format!("{}…", detail_txt.chars().take(45).collect::<String>())
+                                    } else {
+                                        detail_txt
+                                    };
+                                    ui.label(egui::RichText::new(clipped).font(regular_font(10.5)).color(TEXT_PRIMARY()))
+                                        .on_hover_text(&step.detail);
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(egui::RichText::new(format!("{}ms", step.latency_ms)).font(mono_font(9.2)).color(TEXT_FAINT()));
+                                    });
                                 });
+                            }
                         }
                     });
             });

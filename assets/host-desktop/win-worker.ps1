@@ -122,6 +122,18 @@ namespace GituHostDesktop {
     static extern bool GetCursorPos(out POINT lpPoint);
 
     [DllImport("user32.dll")]
+    static extern bool SetCursorPos(int X, int Y);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+    [DllImport("user32.dll")]
+    static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("kernel32.dll")]
+    static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
     static extern short GetAsyncKeyState(int vKey);
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -306,6 +318,40 @@ namespace GituHostDesktop {
       return outList;
     }
 
+    static bool IsPikpamOrOverlayWindow(IntPtr hwnd) {
+      if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
+      var info = DescribeWindow(hwnd);
+      if (info == null) return false;
+      string proc = ((string)info["processName"]).ToLowerInvariant();
+      string title = ((string)info["title"]).ToLowerInvariant();
+      if (proc == "pikpam" || proc == "cua-driver") return true;
+      if (title == "pikfly" || title == "pikfly overlay") return true;
+      return false;
+    }
+
+    public static IntPtr FindBestTargetWindow(long hwndVal, bool skipPikpam) {
+      if (hwndVal != 0) {
+        IntPtr h = new IntPtr(hwndVal);
+        if (IsWindow(h)) return h;
+      }
+      IntPtr fg = GetForegroundWindow();
+      if (fg != IntPtr.Zero && IsWindow(fg) && (!skipPikpam || !IsPikpamOrOverlayWindow(fg))) {
+        return fg;
+      }
+      var wins = ListWindows();
+      foreach (var w in wins) {
+        bool minimized = (bool)w["minimized"];
+        if (minimized) continue;
+        string proc = ((string)w["processName"]).ToLowerInvariant();
+        string title = ((string)w["title"]).ToLowerInvariant();
+        if (skipPikpam && (proc == "pikpam" || proc == "cua-driver" || title == "pikfly" || title == "pikfly overlay")) {
+          continue;
+        }
+        return new IntPtr(Convert.ToInt64(w["hwnd"]));
+      }
+      return fg;
+    }
+
     public static Dictionary<string, object> FocusWindow(long hwndVal, string titleFilter, string appFilter) {
       IntPtr target = hwndVal != 0 ? new IntPtr(hwndVal) : IntPtr.Zero;
       if (target == IntPtr.Zero) {
@@ -331,9 +377,24 @@ namespace GituHostDesktop {
       } else {
         ShowWindow(target, SW_SHOW);
       }
-      BringWindowToTop(target);
-      SetForegroundWindow(target);
-      Thread.Sleep(80);
+      IntPtr fg = GetForegroundWindow();
+      uint fgPid = 0;
+      uint fgTid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out fgPid) : 0;
+      uint tgtPid = 0;
+      uint tgtTid = GetWindowThreadProcessId(target, out tgtPid);
+      uint curTid = GetCurrentThreadId();
+      bool attachedFg = false;
+      bool attachedTgt = false;
+      try {
+        if (fgTid != 0 && fgTid != curTid) attachedFg = AttachThreadInput(curTid, fgTid, true);
+        if (tgtTid != 0 && tgtTid != curTid && tgtTid != fgTid) attachedTgt = AttachThreadInput(curTid, tgtTid, true);
+        BringWindowToTop(target);
+        SetForegroundWindow(target);
+      } finally {
+        if (attachedTgt) AttachThreadInput(curTid, tgtTid, false);
+        if (attachedFg) AttachThreadInput(curTid, fgTid, false);
+      }
+      Thread.Sleep(110);
       var info = DescribeWindow(target);
       if (info != null) info["active"] = (GetForegroundWindow() == target);
       return info;
@@ -360,7 +421,40 @@ namespace GituHostDesktop {
       return true;
     }
 
-    public static Dictionary<string, object> CaptureScreen(string mode, long hwndVal, int monitorIndex, int maxWidth, int quality, string format) {
+    static void DrawCoordinateGrid(Bitmap bmp) {
+      int w = bmp.Width;
+      int h = bmp.Height;
+      using (Graphics g = Graphics.FromImage(bmp)) {
+        g.SmoothingMode = SmoothingMode.None;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.SingleBitPerPixelGridFit;
+        using (Pen darkPen = new Pen(Color.FromArgb(40, 0, 0, 0), 1f))
+        using (Pen lightPen = new Pen(Color.FromArgb(46, 255, 255, 255), 1f))
+        using (Brush bgBrush = new SolidBrush(Color.FromArgb(185, 10, 12, 18)))
+        using (Brush txtBrush = new SolidBrush(Color.FromArgb(245, 255, 224, 102)))
+        using (Font font = new Font("Consolas", 9f, FontStyle.Bold, GraphicsUnit.Pixel)) {
+          for (int x = 100; x < w; x += 100) {
+            g.DrawLine(darkPen, x - 1, 0, x - 1, h);
+            g.DrawLine(lightPen, x, 0, x, h);
+            string lbl = x.ToString();
+            g.FillRectangle(bgBrush, x - 14, 1, 28, 12);
+            g.DrawString(lbl, font, txtBrush, x - 13, 2);
+            if (h > 40) {
+              g.FillRectangle(bgBrush, x - 14, h - 13, 28, 12);
+              g.DrawString(lbl, font, txtBrush, x - 13, h - 12);
+            }
+          }
+          for (int y = 100; y < h; y += 100) {
+            g.DrawLine(darkPen, 0, y - 1, w, y - 1);
+            g.DrawLine(lightPen, 0, y, w, y);
+            string lbl = y.ToString();
+            g.FillRectangle(bgBrush, 1, y - 6, 26, 12);
+            g.DrawString(lbl, font, txtBrush, 2, y - 5);
+          }
+        }
+      }
+    }
+
+    public static Dictionary<string, object> CaptureScreen(string mode, long hwndVal, int monitorIndex, int maxWidth, int quality, string format, bool drawGrid, bool skipPikpam) {
       Rectangle capRect;
       Dictionary<string, object> targetInfo = null;
       Bitmap rawBmp = null;
@@ -445,6 +539,14 @@ namespace GituHostDesktop {
           }
         }
 
+        if (drawGrid) {
+          if (!createdScaled) {
+            encodedBmp = new Bitmap(rawBmp);
+            createdScaled = true;
+          }
+          DrawCoordinateGrid(encodedBmp);
+        }
+
         string b64;
         string mimeType;
         try {
@@ -472,7 +574,7 @@ namespace GituHostDesktop {
           if (createdScaled && encodedBmp != null) encodedBmp.Dispose();
         }
 
-        IntPtr fg = GetForegroundWindow();
+        IntPtr fg = skipPikpam ? FindBestTargetWindow(0, true) : GetForegroundWindow();
         var activeInfo = DescribeWindow(fg);
 
         return new Dictionary<string, object> {
@@ -585,8 +687,8 @@ namespace GituHostDesktop {
       }
     }
 
-    public static Dictionary<string, object> GetUiTree(long hwndVal, string search, int maxDepth, int maxNodes, int budgetMs) {
-      IntPtr target = hwndVal != 0 ? new IntPtr(hwndVal) : GetForegroundWindow();
+    public static Dictionary<string, object> GetUiTree(long hwndVal, string search, int maxDepth, int maxNodes, int budgetMs, bool skipPikpam) {
+      IntPtr target = FindBestTargetWindow(hwndVal, skipPikpam);
       if (target == IntPtr.Zero || !IsWindow(target)) {
         throw new Exception("No target window for UI tree inspection.");
       }
@@ -668,20 +770,23 @@ namespace GituHostDesktop {
       double ctrlX = midX + (-dy * invLen) * arc;
       double ctrlY = midY + (dx * invLen) * arc;
 
+      int prevPlacedX = start.X;
+      int prevPlacedY = start.Y;
       int lastPlacedX = start.X;
       int lastPlacedY = start.Y;
-      bool checkedOnce = false;
+      int stepCount = 0;
       var sw = Stopwatch.StartNew();
       timeBeginPeriod(1);
       try {
         while (true) {
           double elapsed = sw.Elapsed.TotalMilliseconds;
           double u = Math.Min(1.0, elapsed / ms);
-          if (checkedOnce) {
+          if (stepCount >= 3) {
             POINT actual;
             GetCursorPos(out actual);
-            double dev = Math.Sqrt(Math.Pow(actual.X - lastPlacedX, 2) + Math.Pow(actual.Y - lastPlacedY, 2));
-            if (dev > 42.0) {
+            double devLast = Math.Sqrt(Math.Pow(actual.X - lastPlacedX, 2) + Math.Pow(actual.Y - lastPlacedY, 2));
+            double devPrev = Math.Sqrt(Math.Pow(actual.X - prevPlacedX, 2) + Math.Pow(actual.Y - prevPlacedY, 2));
+            if (Math.Min(devLast, devPrev) > 110.0) {
               return false;
             }
           }
@@ -690,32 +795,41 @@ namespace GituHostDesktop {
           double oneMinusE = 1.0 - e;
           int nx = (int)Math.Round(oneMinusE * oneMinusE * start.X + 2.0 * oneMinusE * e * ctrlX + e * e * targetX);
           int ny = (int)Math.Round(oneMinusE * oneMinusE * start.Y + 2.0 * oneMinusE * e * ctrlY + e * e * targetY);
+          SetCursorPos(nx, ny);
           SendMouseMove(nx, ny);
+          prevPlacedX = lastPlacedX;
+          prevPlacedY = lastPlacedY;
           lastPlacedX = nx;
           lastPlacedY = ny;
-          checkedOnce = true;
+          stepCount++;
           if (u >= 1.0) break;
           Thread.Sleep(8);
         }
       } finally {
         timeEndPeriod(1);
       }
+      SetCursorPos(targetX, targetY);
+      SendMouseMove(targetX, targetY);
       return true;
     }
 
     public static bool MouseMove(int x, int y, bool smooth) {
       if (smooth) return SmoothMoveMouse(x, y, 220);
+      SetCursorPos(x, y);
       SendMouseMove(x, y);
       return true;
     }
 
     public static bool MouseClick(int x, int y, int button, bool doubleClick, bool smooth) {
       if (smooth) {
-        if (!SmoothMoveMouse(x, y, 240)) return false;
+        if (!SmoothMoveMouse(x, y, 220)) return false;
       } else {
+        SetCursorPos(x, y);
         SendMouseMove(x, y);
       }
-      Thread.Sleep(18);
+      SetCursorPos(x, y);
+      SendMouseMove(x, y);
+      Thread.Sleep(28);
       uint downFlag = MOUSEEVENTF_LEFTDOWN;
       uint upFlag = MOUSEEVENTF_LEFTUP;
       if (button == 2) { downFlag = MOUSEEVENTF_MIDDLEDOWN; upFlag = MOUSEEVENTF_MIDDLEUP; }
@@ -723,9 +837,9 @@ namespace GituHostDesktop {
       int reps = doubleClick ? 2 : 1;
       for (int i = 0; i < reps; i++) {
         SendMouseButton(downFlag, 0);
-        Thread.Sleep(12);
+        Thread.Sleep(35);
         SendMouseButton(upFlag, 0);
-        if (i < reps - 1) Thread.Sleep(45);
+        if (i < reps - 1) Thread.Sleep(55);
       }
       return true;
     }
@@ -973,37 +1087,129 @@ namespace GituHostDesktop {
       }
     }
 
-    public static Dictionary<string, object> ClickElement(long hwndVal, string automationId, string name, string controlType, int index, bool preferInvoke, bool smooth) {
-      IntPtr target = hwndVal != 0 ? new IntPtr(hwndVal) : GetForegroundWindow();
-      if (target == IntPtr.Zero || !IsWindow(target)) throw new Exception("No target window for click_element.");
-      var tree = GetUiTree(target.ToInt64(), "", 7, 220, 1200);
-      var elements = (List<Dictionary<string, object>>)tree["elements"];
+    static AutomationElement FindElementNode(AutomationElement root, string idLow, string nameLow, string typeLow, int maxDepth, long deadlineTicks) {
+      if (root == null || DateTime.UtcNow.Ticks > deadlineTicks) return null;
+      var queue = new Queue<Tuple<AutomationElement, int>>();
+      queue.Enqueue(Tuple.Create(root, 0));
+      AutomationElement partialMatch = null;
+      int visited = 0;
+      while (queue.Count > 0 && visited < 260 && DateTime.UtcNow.Ticks <= deadlineTicks) {
+        var pair = queue.Dequeue();
+        var node = pair.Item1;
+        int depth = pair.Item2;
+        visited++;
+        try {
+          var cur = node.Current;
+          if (!cur.IsOffscreen) {
+            string elType = (cur.ControlType != null ? cur.ControlType.ProgrammaticName.Replace("ControlType.", "") : "").ToLowerInvariant();
+            string elId = (cur.AutomationId ?? "").Trim().ToLowerInvariant();
+            string elName = (cur.Name ?? "").Trim().ToLowerInvariant();
+            bool typeOk = string.IsNullOrEmpty(typeLow) || elType == typeLow;
+            bool idOk = string.IsNullOrEmpty(idLow) || elId == idLow;
+            if (typeOk && idOk && !string.IsNullOrEmpty(nameLow)) {
+              if (elName == nameLow) return node;
+              if (partialMatch == null && elName.Contains(nameLow)) partialMatch = node;
+            } else if (typeOk && idOk && string.IsNullOrEmpty(nameLow) && !string.IsNullOrEmpty(idLow)) {
+              return node;
+            }
+          }
+        } catch { }
+        if (depth >= maxDepth) continue;
+        AutomationElement child = null;
+        try { child = TreeWalker.ControlViewWalker.GetFirstChild(node); } catch { child = null; }
+        while (child != null && visited < 260 && DateTime.UtcNow.Ticks <= deadlineTicks) {
+          queue.Enqueue(Tuple.Create(child, depth + 1));
+          try { child = TreeWalker.ControlViewWalker.GetNextSibling(child); } catch { child = null; }
+        }
+      }
+      return partialMatch;
+    }
 
-      var matches = new List<Dictionary<string, object>>();
+    public static Dictionary<string, object> ClickElement(long hwndVal, string automationId, string name, string controlType, int index, bool preferInvoke, bool smooth) {
+      IntPtr target = FindBestTargetWindow(hwndVal, true);
+      if (target == IntPtr.Zero || !IsWindow(target)) throw new Exception("No target window for click_element.");
+
       string idLow = (automationId ?? "").Trim().ToLowerInvariant();
       string nameLow = (name ?? "").Trim().ToLowerInvariant();
       string typeLow = (controlType ?? "").Trim().ToLowerInvariant();
 
-      foreach (var el in elements) {
-        string elId = ((string)el["automationId"]).ToLowerInvariant();
-        string elName = ((string)el["name"]).ToLowerInvariant();
-        string elType = ((string)el["controlType"]).ToLowerInvariant();
-        if (!string.IsNullOrEmpty(typeLow) && elType != typeLow) continue;
-        if (!string.IsNullOrEmpty(idLow) && elId != idLow) continue;
-        if (!string.IsNullOrEmpty(nameLow) && elName != nameLow && !elName.Contains(nameLow)) continue;
-        matches.Add(el);
+      // When preferInvoke is true (Background mode), try native UI Automation Invoke/Selection/Toggle first.
+      if (preferInvoke) {
+        IntPtr[] rootsToTry = new IntPtr[] { target, FindWindow("Shell_TrayWnd", null) };
+        foreach (IntPtr rh in rootsToTry) {
+          if (rh == IntPtr.Zero || !IsWindow(rh)) continue;
+          try {
+            AutomationElement root = AutomationElement.FromHandle(rh);
+            long deadline = DateTime.UtcNow.Ticks + TimeSpan.FromMilliseconds(900).Ticks;
+            AutomationElement found = FindElementNode(root, idLow, nameLow, typeLow, 7, deadline);
+            if (found != null) {
+              System.Windows.Rect br = found.Current.BoundingRectangle;
+              int fx = !br.IsEmpty ? (int)Math.Round(br.X + br.Width / 2.0) : 0;
+              int fy = !br.IsEmpty ? (int)Math.Round(br.Y + br.Height / 2.0) : 0;
+              object pat;
+              bool invoked = false;
+              if (found.TryGetCurrentPattern(InvokePattern.Pattern, out pat)) {
+                ((InvokePattern)pat).Invoke();
+                invoked = true;
+              } else if (found.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pat)) {
+                ((SelectionItemPattern)pat).Select();
+                invoked = true;
+              } else if (found.TryGetCurrentPattern(TogglePattern.Pattern, out pat)) {
+                ((TogglePattern)pat).Toggle();
+                invoked = true;
+              }
+              if (invoked) {
+                return new Dictionary<string, object> {
+                  { "clicked", new Dictionary<string, object> { { "name", found.Current.Name ?? name }, { "invoked", true } } },
+                  { "x", fx },
+                  { "y", fy },
+                  { "abortedByUser", false },
+                  { "cursor", GetCursorState() }
+                };
+              }
+            }
+          } catch { }
+        }
       }
 
-      if (matches.Count == 0) {
+      IntPtr[] searchWindows = new IntPtr[] { target, FindWindow("Shell_TrayWnd", null) };
+      IntPtr matchedWindow = IntPtr.Zero;
+      Dictionary<string, object> chosen = null;
+
+      foreach (IntPtr sw in searchWindows) {
+        if (sw == IntPtr.Zero || !IsWindow(sw)) continue;
+        try {
+          var tree = GetUiTree(sw.ToInt64(), "", 7, 220, 1000, false);
+          var elements = (List<Dictionary<string, object>>)tree["elements"];
+          var matches = new List<Dictionary<string, object>>();
+          foreach (var el in elements) {
+            string elId = ((string)el["automationId"]).ToLowerInvariant();
+            string elName = ((string)el["name"]).ToLowerInvariant();
+            string elType = ((string)el["controlType"]).ToLowerInvariant();
+            if (!string.IsNullOrEmpty(typeLow) && elType != typeLow) continue;
+            if (!string.IsNullOrEmpty(idLow) && elId != idLow) continue;
+            if (!string.IsNullOrEmpty(nameLow) && elName != nameLow && !elName.Contains(nameLow)) continue;
+            matches.Add(el);
+          }
+          if (matches.Count > 0) {
+            int pick = Math.Max(0, Math.Min(matches.Count - 1, index));
+            chosen = matches[pick];
+            matchedWindow = sw;
+            break;
+          }
+        } catch { }
+      }
+
+      if (chosen == null) {
         throw new Exception("UI element not found matching criteria.");
       }
-      int pick = Math.Max(0, Math.Min(matches.Count - 1, index));
-      var chosen = matches[pick];
       var center = (Dictionary<string, object>)chosen["center"];
       int cx = (int)center["x"];
       int cy = (int)center["y"];
 
-      FocusWindow(target.ToInt64(), null, null);
+      if (matchedWindow != IntPtr.Zero && matchedWindow != FindWindow("Shell_TrayWnd", null)) {
+        FocusWindow(matchedWindow.ToInt64(), null, null);
+      }
       bool ok = MouseClick(cx, cy, 1, false, smooth);
 
       return new Dictionary<string, object> {
@@ -1013,6 +1219,34 @@ namespace GituHostDesktop {
         { "abortedByUser", !ok },
         { "cursor", GetCursorState() }
       };
+    }
+
+    public static Dictionary<string, object> OpenUrl(string url) {
+      string clean = (url ?? "").Trim();
+      if (!(clean.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || clean.StartsWith("http://", StringComparison.OrdinalIgnoreCase))) {
+        throw new Exception("URL must start with http:// or https://");
+      }
+      if (clean.IndexOfAny(new char[] { '"', '\r', '\n', '`', '|' }) >= 0) {
+        throw new Exception("Unsafe characters in URL.");
+      }
+      var psi = new ProcessStartInfo {
+        FileName = clean,
+        UseShellExecute = true
+      };
+      Process.Start(psi);
+      return new Dictionary<string, object> {
+        { "openedUrl", clean }
+      };
+    }
+
+    public static void EnsureNonPikpamFocus() {
+      IntPtr fg = GetForegroundWindow();
+      if (IsPikpamOrOverlayWindow(fg)) {
+        IntPtr target = FindBestTargetWindow(0, true);
+        if (target != IntPtr.Zero && target != fg) {
+          try { FocusWindow(target.ToInt64(), null, null); } catch { }
+        }
+      }
     }
 
     public static Dictionary<string, object> LaunchApp(string app) {
@@ -1108,7 +1342,9 @@ while ($running) {
         $maxW = if ($p -and $null -ne $p.maxWidth) { [int]$p.maxWidth } else { 1280 }
         $qual = if ($p -and $null -ne $p.quality) { [int]$p.quality } else { 72 }
         $fmt = if ($p -and $p.format) { [string]$p.format } else { 'jpeg' }
-        $shot = [GituHostDesktop.NativeHelper]::CaptureScreen($mode, $hwnd, $monIdx, $maxW, $qual, $fmt)
+        $drawGrid = if ($p -and $null -ne $p.drawGrid) { [bool]$p.drawGrid } else { $false }
+        $skipPikpam = if ($p -and $null -ne $p.skipPikpam) { [bool]$p.skipPikpam } else { $false }
+        $shot = [GituHostDesktop.NativeHelper]::CaptureScreen($mode, $hwnd, $monIdx, $maxW, $qual, $fmt, $drawGrid, $skipPikpam)
         Write-Response $reqId $true $shot $null
       }
       'ui_tree' {
@@ -1117,7 +1353,8 @@ while ($running) {
         $maxDepth = if ($p -and $null -ne $p.maxDepth) { [int]$p.maxDepth } else { 6 }
         $maxNodes = if ($p -and $null -ne $p.maxNodes) { [int]$p.maxNodes } else { 120 }
         $budgetMs = if ($p -and $null -ne $p.budgetMs) { [int]$p.budgetMs } else { 800 }
-        $tree = [GituHostDesktop.NativeHelper]::GetUiTree($hwnd, $search, $maxDepth, $maxNodes, $budgetMs)
+        $skipPikpam = if ($p -and $null -ne $p.skipPikpam) { [bool]$p.skipPikpam } else { $false }
+        $tree = [GituHostDesktop.NativeHelper]::GetUiTree($hwnd, $search, $maxDepth, $maxNodes, $budgetMs, $skipPikpam)
         Write-Response $reqId $true $tree $null
       }
       'click_element' {
@@ -1166,13 +1403,18 @@ while ($running) {
             if (-not $ok) { $aborted = $true }
           }
           'type' {
+            if ($p -and $p.skipPikpam) { [GituHostDesktop.NativeHelper]::EnsureNonPikpamFocus() }
             [GituHostDesktop.NativeHelper]::TypeUnicodeText([string]$p.text)
           }
           'key' {
+            if ($p -and $p.skipPikpam) { [GituHostDesktop.NativeHelper]::EnsureNonPikpamFocus() }
             [GituHostDesktop.NativeHelper]::SendKeyCombo([string]$p.key)
           }
           'launch' {
             $launched = [GituHostDesktop.NativeHelper]::LaunchApp([string]$p.app)
+          }
+          'open_url' {
+            $launched = [GituHostDesktop.NativeHelper]::OpenUrl([string]$p.url)
           }
           default {
             throw "Unsupported input action: $act"

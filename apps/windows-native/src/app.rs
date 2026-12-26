@@ -8288,6 +8288,8 @@ impl PikpamApp {
         self.pikfly.active_task_prompt = trimmed.clone();
         self.pikfly.completed_task_steps.clear();
         self.pikfly.verify_round = 0;
+        self.pikfly.saw_done = false;
+        self.pikfly.acted_this_round = false;
         self.pikfly.last_observe_ms = 0;
         self.pikfly.last_inference_ms = 0;
 
@@ -8343,11 +8345,21 @@ impl PikpamApp {
         let prior_steps = self.pikfly.completed_task_steps.clone();
 
         self.pikfly.plan_streaming = true;
+        self.pikfly.acted_this_round = false;
+        self.pikfly.saw_done = false;
         self.pikfly.phase = crate::pikfly::PikflyPhase::Thinking;
-        self.pikfly.status_line = format!("{agent_name} is reading screen & streaming plan…");
+        self.pikfly.status_line = if self.pikfly.verify_round > 0 {
+            format!("{agent_name} is checking screen (step {})…", self.pikfly.verify_round + 1)
+        } else {
+            format!("{agent_name} is reading screen…")
+        };
+        let settle_before_capture = self.pikfly.verify_round > 0;
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         self.rt.spawn(async move {
+            if settle_before_capture {
+                tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+            }
             let screen = crate::pikfly::capture_screen_context_with_privacy(&private_app, &excluded_apps).await;
             if let Some(blocked) = screen.excluded_reason {
                 let _ = tx.send(AppEvent::PikflyPlanResult {
@@ -8371,6 +8383,7 @@ impl PikpamApp {
                 "mimeType": screen.mime_type,
                 "screenSize": screen.screen_size,
                 "activeWindow": screen.active_window,
+                "openWindows": screen.open_windows,
                 "uiSummary": screen.ui_summary,
                 "appNotes": matched_notes,
                 "sttLanguage": stt_lang,
@@ -8524,7 +8537,18 @@ impl PikpamApp {
         while !self.pikfly.queue.is_empty() {
             let cmd = self.pikfly.queue.remove(0);
             if let crate::pikfly::PikflyCommand::Handoff { task } = cmd {
+                self.pikfly.saw_done = true;
                 self.handoff_pikfly_to_agent(task);
+                continue;
+            }
+            if let crate::pikfly::PikflyCommand::Done { ref summary } = cmd {
+                self.pikfly.saw_done = true;
+                let msg = if summary.is_empty() { "Done.".to_string() } else { summary.clone() };
+                self.pikfly.push_step("Done".into(), msg.clone(), "done", 0);
+                self.pikfly.status_line = msg.clone();
+                if self.prefs.pikfly_speak_replies {
+                    self.speak_voice_text(&msg);
+                }
                 continue;
             }
             if let crate::pikfly::PikflyCommand::Scroll { ref direction, amount } = cmd {
@@ -8532,7 +8556,14 @@ impl PikpamApp {
             }
             match crate::pikfly::evaluate_safety(&cmd, self.pikfly.mode, self.prefs.pikfly_allow_drive) {
                 crate::pikfly::SafetyDecision::Allow => {
-                    self.pikfly.add_overlay_for_command(&cmd, now);
+                    if cmd.is_acting() {
+                        self.pikfly.acted_this_round = true;
+                    }
+                    // Only paint full-screen overlay annotations in Guide/DryRun modes so Drive/Background
+                    // clicks and typing are never intercepted by a floating overlay HWND.
+                    if !matches!(self.pikfly.mode, crate::pikfly::PikflyMode::Drive | crate::pikfly::PikflyMode::Background) {
+                        self.pikfly.add_overlay_for_command(&cmd, now);
+                    }
                     self.run_pikfly_command(cmd);
                     return;
                 }
@@ -8576,44 +8607,21 @@ impl PikpamApp {
             }
         }
         if self.pikfly.pending_confirm.is_none() && !self.pikfly.plan_streaming {
-            // Optional multi-turn verification via fast decision endpoint in acting modes
-            let should_verify = self.prefs.pikfly_verify_steps
+            // Multi-step vision loop: whenever we executed an acting step in Drive/Background mode
+            // and the planner has NOT emitted `done`, capture a fresh screenshot and continue up to 8 rounds!
+            const MAX_PIKFLY_ROUNDS: u8 = 7;
+            let should_continue = self.prefs.pikfly_verify_steps
+                && !self.pikfly.saw_done
+                && self.pikfly.acted_this_round
                 && matches!(self.pikfly.mode, crate::pikfly::PikflyMode::Background | crate::pikfly::PikflyMode::Drive)
-                && self.pikfly.verify_round < 2
-                && !self.pikfly.completed_task_steps.is_empty()
+                && self.pikfly.verify_round < MAX_PIKFLY_ROUNDS
                 && !self.pikfly.active_task_prompt.is_empty()
                 && crate::pikfly::parse_instant_command(&self.pikfly.active_task_prompt, None).is_none();
-            if should_verify {
-                if let Some(client) = self.gitu_client.clone() {
-                    let gen = self.pikfly.generation;
-                    let prompt = self.pikfly.active_task_prompt.clone();
-                    let last_step = self.pikfly.completed_task_steps.last().cloned().unwrap_or_default();
-                    let priv_app = self.prefs.pikfly_private_app.clone();
-                    let excluded = self.prefs.pikfly_excluded_apps.clone();
-                    self.pikfly.phase = crate::pikfly::PikflyPhase::Thinking;
-                    self.pikfly.status_line = "Verifying result on screen…".into();
-                    let tx = self.tx.clone();
-                    let ctx = self.egui_ctx.clone();
-                    self.rt.spawn(async move {
-                        let sc = crate::pikfly::capture_screen_context_with_privacy(&priv_app, &excluded).await;
-                        let payload = json!({
-                            "question": "done",
-                            "prompt": prompt,
-                            "lastStep": last_step,
-                            "activeWindow": sc.active_window,
-                            "uiSummary": sc.ui_summary,
-                            "imageBase64": sc.image_base64,
-                            "mimeType": sc.mime_type,
-                        });
-                        let (done, reason) = client
-                            .pikfly_decide(&payload)
-                            .await
-                            .unwrap_or((true, "Completed.".to_string()));
-                        let _ = tx.send(AppEvent::PikflyVerifyResult { generation: gen, done, reason });
-                        ctx.request_repaint();
-                    });
-                    return;
-                }
+            if should_continue {
+                self.pikfly.verify_round += 1;
+                let follow = self.pikfly.active_task_prompt.clone();
+                self.spawn_pikfly_stream_plan(follow);
+                return;
             }
             self.pikfly.phase = crate::pikfly::PikflyPhase::Done;
         }

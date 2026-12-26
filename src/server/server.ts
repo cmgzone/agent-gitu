@@ -8697,15 +8697,19 @@ export class GituServer {
       const activeWindow = typeof body['activeWindow'] === 'string' ? body['activeWindow'].slice(0, 260) : '';
       const screenSize = typeof body['screenSize'] === 'string' ? body['screenSize'].slice(0, 64) : '';
       const uiSummary = typeof body['uiSummary'] === 'string' ? body['uiSummary'].slice(0, 6000) : '';
+      const openWindows = Array.isArray(body['openWindows'])
+        ? (body['openWindows'] as unknown[]).filter((n): n is string => typeof n === 'string' && n.trim().length > 0).slice(0, 14)
+        : [];
       const sttLanguage = typeof body['sttLanguage'] === 'string' ? body['sttLanguage'].trim().slice(0, 16) : '';
       const appNotes = Array.isArray(body['appNotes'])
         ? (body['appNotes'] as unknown[]).filter((n): n is string => typeof n === 'string' && n.trim().length > 0).slice(0, 5)
         : [];
       const priorSteps = Array.isArray(body['priorSteps'])
-        ? (body['priorSteps'] as unknown[]).filter((n): n is string => typeof n === 'string' && n.trim().length > 0).slice(-6)
+        ? (body['priorSteps'] as unknown[]).filter((n): n is string => typeof n === 'string' && n.trim().length > 0).slice(-10)
         : [];
 
-      // Connect Pikfly to the selected Cowork agent's full brain (model, persona, memory, skills & recent chat).
+      // Connect Pikfly to the selected Cowork agent's persona & user memory WITHOUT injecting
+      // unrelated Cowork chat transcripts or cloud-runtime prompts that could hijack live desktop control.
       const store = this.cowork();
       const agents = store.listAgents();
       const requestedAgentId = typeof body['agentId'] === 'string' ? body['agentId'].trim() : '';
@@ -8717,36 +8721,15 @@ export class GituServer {
       const agentBrainLines: string[] = [];
       let resolvedConvId: string | undefined;
       if (targetAgent) {
-        agentBrainLines.push(`Active teammate brain: ${targetAgent.name}${targetAgent.tagline ? ` — ${targetAgent.tagline}` : ''}.`);
-        if (targetAgent.systemPrompt?.trim()) {
-          agentBrainLines.push(`Agent instructions:\n${targetAgent.systemPrompt.trim().slice(0, 800)}`);
-        }
+        agentBrainLines.push(`Active teammate voice: ${targetAgent.name}${targetAgent.tagline ? ` — ${targetAgent.tagline}` : ''}.`);
         const mem = this.chiefMemoryContext(targetAgent.id, prompt);
         if (mem) {
-          agentBrainLines.push(`Memory & user context:\n${mem}`);
-        }
-        const skillNames = new Set<string>(targetAgent.skills ?? []);
-        try {
-          for (const s of this.coworkTools.get(this.coworkRuntimeKey(targetAgent.id))?.skills?.list() ?? []) {
-            if (s.name) skillNames.add(s.name);
-          }
-        } catch {
-          // Skills optional
-        }
-        if (skillNames.size > 0) {
-          agentBrainLines.push(`Agent skills: ${[...skillNames].slice(0, 12).join(', ')}`);
+          agentBrainLines.push(`Relevant user preferences/facts:\n${mem.slice(0, 900)}`);
         }
         const conv = (requestedConvId ? store.getConversation(requestedConvId) : undefined)
           ?? store.listConversations().find((c) => c.kind === 'dm' && c.memberIds.includes(targetAgent.id));
         if (conv) {
           resolvedConvId = conv.id;
-          const recent = store.messages(conv.id)
-            .filter((m) => m.text && m.text.trim().length > 0)
-            .slice(-4)
-            .map((m) => `${m.role === 'user' ? 'User' : (m.agentName || targetAgent.name)}: ${m.text.trim().slice(0, 220)}`);
-          if (recent.length > 0) {
-            agentBrainLines.push(`Recent conversation:\n${recent.join('\n')}`);
-          }
         }
       }
       if (appNotes.length > 0) {
@@ -8756,45 +8739,53 @@ export class GituServer {
         );
       }
       if (sttLanguage && sttLanguage.toLowerCase() !== 'auto') {
-        agentBrainLines.push(`User speech language hint: ${sttLanguage}. Understand their language; keep command keywords in English and write say "..." in their language.`);
+        agentBrainLines.push(`User speech language hint: ${sttLanguage}. Understand their language; keep command keywords in English and write say/done "..." in their language.`);
       }
 
       const system = [
-        `You are Pikfly powered by ${targetAgent ? `${targetAgent.name}'s` : 'Pikpam’s'} brain — a fast desktop voice-and-screen companion.`,
+        `You are Pikfly (${targetAgent ? `${targetAgent.name}` : 'Pikpam'}) — a precision live Windows desktop automation agent.`,
         `Current mode: ${mode}.`,
+        'IMPORTANT: You ARE running directly on the user’s live Windows PC right now with FULL mouse, keyboard, and window control. Never say laptop control is paused or mention any Turn panel or Resume button. Always act on what you actually see in the attached LIVE screenshot right now.',
         ...agentBrainLines,
-        'Write ONE command per line — no markdown fences, no commentary outside commands.',
+        'Write ONE command per line — NO markdown fences, NO explanations outside commands.',
         'Allowed commands:',
-        '  click <x> <y> [label]',
+        '  focus "<partial window title>"                (PREFERRED to bring an already-open window to front!)',
+        '  open_url "<https://...>"                      (PREFERRED to open any website directly in the browser!)',
+        '  launch "<App name>"                           (open a desktop app like Chrome, Calculator, Notepad, Settings)',
+        '  click_element "<exact UI element name>"       (PREFERRED when element name appears in Visible UI elements)',
+        '  click <x> <y> [label]                         (left-click exact pixel x,y on the attached screenshot)',
         '  double_click <x> <y> [label]',
         '  right_click <x> <y> [label]',
-        '  click_element "<exact UI element name>"',
-        '  type "<text to type>"',
-        '  press <key-or-combo>   (e.g. ctrl+t, enter, escape, alt+f4, ctrl+c)',
+        '  type "<text to type>"                         (types into the currently focused field)',
+        '  press <key-or-combo>                          (e.g. enter, tab, escape, ctrl+l, ctrl+t, ctrl+a, ctrl+c, ctrl+v)',
         '  scroll <down|up|left|right> [amount]',
         '  drag <x1> <y1> <x2> <y2>',
-        '  launch "<App name>"',
-        '  focus "<Window title>"',
-        '  point <x> <y> "<short guide label>"           (Guide overlay: companion flies & points)',
-        '  circle <x> <y> <radius> "<short guide label>" (Guide overlay: draw pulsing circle)',
-        '  arrow <x1> <y1> <x2> <y2> "<label>"           (Guide overlay: draw directional arrow)',
-        '  highlight <x> <y> <w> <h> "<label>"           (Guide overlay: highlight a UI region)',
-        '  handoff "<task>"                              (delegate deep multi-step tool/email/research/coding work to the agent in Chat)',
-        '  say "<concise 1-2 sentence reply in the agent’s voice>"',
-        'Rules:',
-        '- Coordinates (x, y) must match the screenshot pixel coordinates when a screenshot is provided.',
-        '- Prefer click_element "<name>" when the element appears in the UI tree.',
-        '- In guide mode, ONLY emit point, circle, arrow, highlight, handoff, and say commands; never emit click/type/press/launch.',
-        '- If the user asks for work better done by the agent’s tools (writing code, researching the web, checking/sending email, creating schedules/widgets, summarizing files), emit handoff "<clear task>" and a brief say "...".',
-        '- Keep plans short (1 to 6 lines) and always end with a concise say "..." line.',
+        '  wait <ms>                                     (wait 300-2000ms for a page or app to load)',
+        '  done "<concise confirmation of what is done>" (emit ONLY when the user’s goal is visually finished on this screenshot)',
+        '  point <x> <y> "<short guide label>"           (Guide mode: companion flies & points)',
+        '  circle <x> <y> <radius> "<short guide label>" (Guide mode: pulsing circle)',
+        '  arrow <x1> <y1> <x2> <y2> "<label>"           (Guide mode: directional arrow)',
+        '  highlight <x> <y> <w> <h> "<label>"           (Guide mode: highlight region)',
+        '  handoff "<task>"                              (ONLY if user explicitly asks for coding/file/email/research agent tools, NOT for desktop clicks)',
+        '  say "<brief 1-sentence status or answer>"',
+        'Precision Rules (FOLLOW STRICTLY):',
+        '1. COORDINATE GRID: The attached screenshot has a subtle 100px pixel grid with yellow edge rulers (0..width across top/bottom, 0..height down left). Read the rulers carefully to pick the EXACT center (x, y) of any button/input/icon!',
+        '2. ALL coordinates in Visible UI elements @(x,y) are ALREADY in the EXACT same screenshot pixel space as the rulers.',
+        '3. SWITCHING APPS / WEBSITES: Check "Open windows" first. If the needed app/tab is already open, emit `focus "<title>"` instead of clicking tiny taskbar icons. To visit a website (e.g. Facebook, YouTube, Gmail), emit `open_url "https://..."`.',
+        '4. STEP-BY-STEP LOOP: Emit ONLY the 1–3 immediate actions visible on THIS screenshot (e.g. `click x y` then `type "..."` then `press enter`, OR just `focus "..."` / `open_url "..."`). After they execute, you will AUTOMATICALLY receive a brand-new screenshot for the next step!',
+        '5. NEVER GUESS BLINDLY: Never click coordinates on a page/window that is not open yet. Wait for the next screenshot after `focus` / `open_url` / `launch` / `click`.',
+        '6. NEVER REPEAT A FAILED CLICK: Check "Steps already completed". If a click did not work, DO NOT repeat the exact same (x, y) — re-read the yellow rulers carefully, or use `focus`, `open_url`, `click_element`, or keyboard shortcuts.',
+        '7. GUIDE MODE: In guide mode, ONLY emit point, circle, arrow, highlight, and say; never emit acting commands.',
+        '8. COMPLETION: Emit `done "<short summary>"` ONLY when you visually confirm on this screenshot that the task is finished (or clearly state what user sign-in/input is blocking it).',
       ].join('\n');
 
       const contextText = [
         `User request: ${prompt}`,
-        activeWindow ? `Active window: ${activeWindow}` : '',
-        screenSize ? `Screenshot dimensions: ${screenSize}` : '',
+        activeWindow ? `Target foreground window: ${activeWindow}` : '',
+        screenSize ? `Screenshot dimensions (with 100px yellow pixel rulers): ${screenSize}` : '',
+        openWindows.length > 0 ? `Open windows (use \`focus "<title>"\` to switch):\n${openWindows.map((w) => `- ${w}`).join('\n')}` : '',
         priorSteps.length > 0 ? `Steps already completed in this task:\n${priorSteps.map((s) => `- ${s}`).join('\n')}` : '',
-        uiSummary ? `Visible UI elements:\n${uiSummary}` : '',
+        uiSummary ? `Visible UI elements (coordinates already match screenshot pixels):\n${uiSummary}` : '',
       ].filter(Boolean).join('\n\n');
 
       try {

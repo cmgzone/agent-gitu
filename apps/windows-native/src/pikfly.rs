@@ -176,8 +176,17 @@ pub enum PikflyCommand {
     LaunchApp {
         app: String,
     },
+    OpenUrl {
+        url: String,
+    },
     FocusWindow {
         title: String,
+    },
+    Wait {
+        ms: u64,
+    },
+    Done {
+        summary: String,
     },
     PointGuide {
         x: i32,
@@ -243,7 +252,16 @@ impl PikflyCommand {
             Self::Scroll { direction, amount } => format!("Scroll {direction} ({amount})"),
             Self::Drag { x, y, end_x, end_y } => format!("Drag ({x},{y}) → ({end_x},{end_y})"),
             Self::LaunchApp { app } => format!("Open {app}"),
+            Self::OpenUrl { url } => format!("Open {url}"),
             Self::FocusWindow { title } => format!("Focus \"{title}\""),
+            Self::Wait { ms } => format!("Wait {ms}ms"),
+            Self::Done { summary } => {
+                if summary.is_empty() {
+                    "Task complete".to_string()
+                } else {
+                    summary.clone()
+                }
+            }
             Self::PointGuide { x, y, label } => {
                 if label.is_empty() {
                     format!("Point to ({x}, {y})")
@@ -263,6 +281,7 @@ impl PikflyCommand {
         !matches!(
             self,
             Self::Say { .. }
+                | Self::Done { .. }
                 | Self::PointGuide { .. }
                 | Self::CircleGuide { .. }
                 | Self::ArrowGuide { .. }
@@ -557,7 +576,17 @@ pub fn parse_planned_commands(lines: &[String]) -> Vec<PikflyCommand> {
             "launch" | "open" => {
                 let app = unquote(rest);
                 if !app.is_empty() {
-                    out.push(PikflyCommand::LaunchApp { app });
+                    if app.starts_with("http://") || app.starts_with("https://") {
+                        out.push(PikflyCommand::OpenUrl { url: app });
+                    } else {
+                        out.push(PikflyCommand::LaunchApp { app });
+                    }
+                }
+            }
+            "open_url" | "url" | "navigate" => {
+                let url = unquote(rest);
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    out.push(PikflyCommand::OpenUrl { url });
                 }
             }
             "focus" => {
@@ -565,6 +594,19 @@ pub fn parse_planned_commands(lines: &[String]) -> Vec<PikflyCommand> {
                 if !title.is_empty() {
                     out.push(PikflyCommand::FocusWindow { title });
                 }
+            }
+            "wait" | "sleep" => {
+                let ms = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(600)
+                    .clamp(150, 3000);
+                out.push(PikflyCommand::Wait { ms });
+            }
+            "done" | "finish" | "complete" => {
+                let summary = unquote(rest);
+                out.push(PikflyCommand::Done { summary });
             }
             "point" => {
                 let tokens: Vec<&str> = rest.splitn(3, char::is_whitespace).collect();
@@ -1018,9 +1060,22 @@ impl ScreenGeometry {
     pub fn map_point(&self, x: i32, y: i32) -> (i32, i32) {
         let sx = if self.scale_x.is_finite() && self.scale_x > 0.0 { self.scale_x } else { 1.0 };
         let sy = if self.scale_y.is_finite() && self.scale_y > 0.0 { self.scale_y } else { 1.0 };
+        let min_x = self.origin_x;
+        let min_y = self.origin_y;
+        let max_x = self.origin_x + self.capture_width.max(1) - 1;
+        let max_y = self.origin_y + self.capture_height.max(1) - 1;
         (
-            self.origin_x + (x as f64 * sx).round() as i32,
-            self.origin_y + (y as f64 * sy).round() as i32,
+            (self.origin_x + (x as f64 * sx).round() as i32).clamp(min_x, max_x),
+            (self.origin_y + (y as f64 * sy).round() as i32).clamp(min_y, max_y),
+        )
+    }
+
+    pub fn screen_to_image(&self, sx: i32, sy: i32) -> (i32, i32) {
+        let scale_x = if self.scale_x.is_finite() && self.scale_x > 0.0 { self.scale_x } else { 1.0 };
+        let scale_y = if self.scale_y.is_finite() && self.scale_y > 0.0 { self.scale_y } else { 1.0 };
+        (
+            (((sx - self.origin_x) as f64) / scale_x).round() as i32,
+            (((sy - self.origin_y) as f64) / scale_y).round() as i32,
         )
     }
 }
@@ -1031,13 +1086,15 @@ pub struct PikflyScreenContext {
     pub mime_type: String,
     pub screen_size: String,
     pub active_window: String,
+    pub open_windows: Vec<String>,
     pub ui_summary: String,
     pub geo: ScreenGeometry,
     pub excluded_reason: Option<String>,
     pub observe_ms: u64,
 }
 
-/// Captures a desktop frame + active window + UI tree respecting Private Single-App mode and Excluded Apps.
+/// Captures a desktop frame + active window + open windows + image-aligned UI tree
+/// respecting Private Single-App mode and Excluded Apps.
 pub async fn capture_screen_context_with_privacy(
     private_app: &str,
     excluded_apps: &[String],
@@ -1048,6 +1105,7 @@ pub async fn capture_screen_context_with_privacy(
         mime_type: "image/jpeg".to_string(),
         screen_size: String::new(),
         active_window: String::new(),
+        open_windows: Vec::new(),
         ui_summary: String::new(),
         geo: ScreenGeometry::default(),
         excluded_reason: None,
@@ -1056,55 +1114,50 @@ pub async fn capture_screen_context_with_privacy(
 
     let mut target_hwnd: Option<i64> = None;
     let priv_trimmed = private_app.trim();
-    if !priv_trimmed.is_empty() {
-        let needle = priv_trimmed.to_ascii_lowercase();
-        if let Ok(win_res) = call_local_desktop_worker("windows", &json!({}), 8).await {
-            if let Some(arr) = win_res.get("windows").and_then(Value::as_array) {
-                for w in arr {
-                    let title = w.get("title").and_then(Value::as_str).unwrap_or("");
-                    let proc_name = w.get("processName").and_then(Value::as_str).unwrap_or("");
-                    let minimized = w.get("minimized").and_then(Value::as_bool).unwrap_or(false);
-                    if !minimized
-                        && (title.to_ascii_lowercase().contains(&needle)
-                            || proc_name.to_ascii_lowercase().contains(&needle))
-                    {
-                        target_hwnd = w.get("hwnd").and_then(Value::as_i64);
-                        ctx.active_window = format!("{proc_name}: {title}");
-                        break;
-                    }
+    if let Ok(win_res) = call_local_desktop_worker("windows", &json!({}), 8).await {
+        if let Some(arr) = win_res.get("windows").and_then(Value::as_array) {
+            let needle = priv_trimmed.to_ascii_lowercase();
+            for w in arr {
+                let title = w.get("title").and_then(Value::as_str).unwrap_or("").trim();
+                let proc_name = w.get("processName").and_then(Value::as_str).unwrap_or("").trim();
+                let minimized = w.get("minimized").and_then(Value::as_bool).unwrap_or(false);
+                let proc_low = proc_name.to_ascii_lowercase();
+                let title_low = title.to_ascii_lowercase();
+                if proc_low == "pikpam"
+                    || proc_low == "cua-driver"
+                    || title_low == "pikfly"
+                    || title_low == "pikfly overlay"
+                {
+                    continue;
                 }
-            }
-        }
-        // Private mode NEVER falls back to sharing the full display.
-        if target_hwnd.is_none() {
-            ctx.excluded_reason = Some(format!(
-                "Private mode is locked to \"{priv_trimmed}\", but no visible window for that app was found."
-            ));
-            ctx.observe_ms = started.elapsed().as_millis() as u64;
-            return ctx;
-        }
-    } else if !excluded_apps.is_empty() {
-        if let Ok(cur) = call_local_desktop_worker("cursor", &json!({}), 5).await {
-            if let Some(aw) = cur.get("activeWindow") {
-                let title = aw.get("title").and_then(Value::as_str).unwrap_or("");
-                let proc_name = aw.get("processName").and_then(Value::as_str).unwrap_or("");
-                let label = format!("{proc_name}: {title}");
-                if is_app_excluded(&label, excluded_apps) {
-                    ctx.active_window = label;
-                    ctx.excluded_reason = Some(format!(
-                        "Capture skipped: foreground app ({proc_name}) is in your Excluded Apps list."
-                    ));
-                    ctx.observe_ms = started.elapsed().as_millis() as u64;
-                    return ctx;
+                if !title.is_empty() && ctx.open_windows.len() < 14 {
+                    let state_tag = if minimized { " (minimized)" } else { "" };
+                    ctx.open_windows.push(format!("\"{title}\" [{proc_name}]{state_tag}"));
+                }
+                if !needle.is_empty()
+                    && target_hwnd.is_none()
+                    && !minimized
+                    && (title_low.contains(&needle) || proc_low.contains(&needle))
+                {
+                    target_hwnd = w.get("hwnd").and_then(Value::as_i64);
+                    ctx.active_window = format!("{proc_name}: {title}");
                 }
             }
         }
     }
+    if !priv_trimmed.is_empty() && target_hwnd.is_none() {
+        // Private mode NEVER falls back to sharing the full display.
+        ctx.excluded_reason = Some(format!(
+            "Private mode is locked to \"{priv_trimmed}\", but no visible window for that app was found."
+        ));
+        ctx.observe_ms = started.elapsed().as_millis() as u64;
+        return ctx;
+    }
 
     let cap_params = if let Some(hwnd) = target_hwnd {
-        json!({ "mode": "window", "hwnd": hwnd, "maxWidth": 1024, "quality": 65, "format": "jpeg" })
+        json!({ "mode": "window", "hwnd": hwnd, "maxWidth": 1280, "quality": 78, "format": "jpeg", "drawGrid": true, "skipPikpam": true })
     } else {
-        json!({ "mode": "screen", "maxWidth": 1024, "quality": 65, "format": "jpeg" })
+        json!({ "mode": "screen", "maxWidth": 1280, "quality": 78, "format": "jpeg", "drawGrid": true, "skipPikpam": true })
     };
 
     if let Ok(shot) = call_local_desktop_worker("capture", &cap_params, 12).await {
@@ -1148,22 +1201,24 @@ pub async fn capture_screen_context_with_privacy(
     }
 
     let tree_params = if let Some(hwnd) = target_hwnd {
-        json!({ "hwnd": hwnd, "maxDepth": 4, "maxNodes": 45, "budgetMs": 450 })
+        json!({ "hwnd": hwnd, "maxDepth": 5, "maxNodes": 60, "budgetMs": 500, "skipPikpam": true })
     } else {
-        json!({ "maxDepth": 4, "maxNodes": 45, "budgetMs": 450 })
+        json!({ "maxDepth": 5, "maxNodes": 60, "budgetMs": 500, "skipPikpam": true })
     };
     if let Ok(tree) = call_local_desktop_worker("ui_tree", &tree_params, 8).await {
         if let Some(elems) = tree.get("elements").and_then(Value::as_array) {
             let mut lines = Vec::new();
-            for el in elems.iter().take(40) {
+            for el in elems.iter().take(50) {
                 let name = el.get("name").and_then(Value::as_str).unwrap_or("").trim();
                 let kind = el.get("controlType").and_then(Value::as_str).unwrap_or("");
                 if name.is_empty() {
                     continue;
                 }
-                let cx = el.pointer("/center/x").and_then(Value::as_i64).unwrap_or(0);
-                let cy = el.pointer("/center/y").and_then(Value::as_i64).unwrap_or(0);
-                lines.push(format!("- [{kind}] \"{name}\" @({cx},{cy})"));
+                let raw_x = el.pointer("/center/x").and_then(Value::as_i64).unwrap_or(0) as i32;
+                let raw_y = el.pointer("/center/y").and_then(Value::as_i64).unwrap_or(0) as i32;
+                // Convert physical screen coordinates into the EXACT screenshot coordinate space!
+                let (ix, iy) = ctx.geo.screen_to_image(raw_x, raw_y);
+                lines.push(format!("- [{kind}] \"{name}\" @({ix},{iy})"));
             }
             ctx.ui_summary = lines.join("\n");
         }
@@ -1192,6 +1247,16 @@ pub async fn execute_pikfly_command(
     mode: PikflyMode,
     geo: &ScreenGeometry,
 ) -> Result<PikflyStepOutcome, String> {
+    if let PikflyCommand::Done { summary } = cmd {
+        let msg = if summary.is_empty() { "Done.".to_string() } else { summary.clone() };
+        return Ok(PikflyStepOutcome {
+            summary: msg.clone(),
+            spoken: Some(msg),
+            aborted_by_user: false,
+            dry_run_only: false,
+            screen_point: None,
+        });
+    }
     if let PikflyCommand::Say { text } = cmd {
         return Ok(PikflyStepOutcome {
             summary: text.clone(),
@@ -1266,6 +1331,7 @@ pub async fn execute_pikfly_command(
                 10,
             )
             .await?;
+            tokio::time::sleep(Duration::from_millis(280)).await;
             let aborted = res.get("abortedByUser").and_then(Value::as_bool).unwrap_or(false);
             let pt = res
                 .get("x")
@@ -1289,6 +1355,7 @@ pub async fn execute_pikfly_command(
                 )
                 .await
                 {
+                    tokio::time::sleep(Duration::from_millis(280)).await;
                     let aborted = res.get("abortedByUser").and_then(Value::as_bool).unwrap_or(false);
                     let pt = res
                         .get("x")
@@ -1327,6 +1394,7 @@ pub async fn execute_pikfly_command(
                 10,
             )
             .await?;
+            tokio::time::sleep(Duration::from_millis(280)).await;
             let aborted = res.get("abortedByUser").and_then(Value::as_bool).unwrap_or(false);
             Ok(PikflyStepOutcome {
                 summary: cmd.describe(),
@@ -1337,7 +1405,8 @@ pub async fn execute_pikfly_command(
             })
         }
         PikflyCommand::TypeText { text } => {
-            call_local_desktop_worker("input", &json!({ "action": "type", "text": text }), 10).await?;
+            call_local_desktop_worker("input", &json!({ "action": "type", "text": text, "skipPikpam": true }), 10).await?;
+            tokio::time::sleep(Duration::from_millis(160)).await;
             Ok(PikflyStepOutcome {
                 summary: cmd.describe(),
                 spoken: None,
@@ -1347,7 +1416,8 @@ pub async fn execute_pikfly_command(
             })
         }
         PikflyCommand::PressKey { key } => {
-            call_local_desktop_worker("input", &json!({ "action": "key", "key": key }), 8).await?;
+            call_local_desktop_worker("input", &json!({ "action": "key", "key": key, "skipPikpam": true }), 8).await?;
+            tokio::time::sleep(Duration::from_millis(240)).await;
             Ok(PikflyStepOutcome {
                 summary: cmd.describe(),
                 spoken: None,
@@ -1401,6 +1471,7 @@ pub async fn execute_pikfly_command(
         }
         PikflyCommand::LaunchApp { app } => {
             call_local_desktop_worker("input", &json!({ "action": "launch", "app": app }), 10).await?;
+            tokio::time::sleep(Duration::from_millis(1000)).await;
             Ok(PikflyStepOutcome {
                 summary: format!("Opened {app}"),
                 spoken: Some(format!("Opened {app}")),
@@ -1409,10 +1480,32 @@ pub async fn execute_pikfly_command(
                 screen_point: None,
             })
         }
+        PikflyCommand::OpenUrl { url } => {
+            call_local_desktop_worker("input", &json!({ "action": "open_url", "url": url }), 10).await?;
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            Ok(PikflyStepOutcome {
+                summary: format!("Opened {url}"),
+                spoken: None,
+                aborted_by_user: false,
+                dry_run_only: false,
+                screen_point: None,
+            })
+        }
         PikflyCommand::FocusWindow { title } => {
             call_local_desktop_worker("focus_window", &json!({ "title": title }), 8).await?;
+            tokio::time::sleep(Duration::from_millis(240)).await;
             Ok(PikflyStepOutcome {
                 summary: format!("Focused {title}"),
+                spoken: None,
+                aborted_by_user: false,
+                dry_run_only: false,
+                screen_point: None,
+            })
+        }
+        PikflyCommand::Wait { ms } => {
+            tokio::time::sleep(Duration::from_millis((*ms).clamp(150, 3000))).await;
+            Ok(PikflyStepOutcome {
+                summary: format!("Waited {ms}ms"),
                 spoken: None,
                 aborted_by_user: false,
                 dry_run_only: false,
@@ -1424,6 +1517,7 @@ pub async fn execute_pikfly_command(
         | PikflyCommand::ArrowGuide { .. }
         | PikflyCommand::HighlightGuide { .. }
         | PikflyCommand::Say { .. }
+        | PikflyCommand::Done { .. }
         | PikflyCommand::Handoff { .. } => unreachable!(),
     }
 }
@@ -1486,6 +1580,8 @@ pub struct PikflyState {
     pub completed_task_steps: Vec<String>,
     pub verify_round: u8,
     pub plan_streaming: bool,
+    pub saw_done: bool,
+    pub acted_this_round: bool,
     pub last_observe_ms: u64,
     pub last_inference_ms: u64,
     // Continuous Live mode tracking
@@ -1511,6 +1607,8 @@ impl PikflyState {
         self.pending_confirm = None;
         self.plan_streaming = false;
         self.verify_round = 0;
+        self.saw_done = false;
+        self.acted_this_round = false;
         self.completed_task_steps.clear();
         self.esc_detector.reset();
         self.companion_visible_until = 0.0;
@@ -1685,6 +1783,15 @@ pub fn show_pikfly_screen_overlay(
     if !state.has_active_overlay(time) {
         return;
     }
+    // Never render a full-screen always-on-top overlay while Drive or Background mode
+    // is actively capturing, clicking, or typing, so Windows focus, screenshots,
+    // and mouse input are never intercepted.
+    if matches!(state.mode, PikflyMode::Drive | PikflyMode::Background)
+        && matches!(state.phase, PikflyPhase::Working | PikflyPhase::Thinking)
+        && state.pending_confirm.is_none()
+    {
+        return;
+    }
 
     // Spring-glide the flying companion toward target
     if let Some(target) = state.companion_target {
@@ -1716,6 +1823,7 @@ pub fn show_pikfly_screen_overlay(
         .with_position([mon_x, mon_y])
         .with_inner_size([mon_w, mon_h])
         .with_always_on_top()
+        .with_active(false)
         .with_decorations(false)
         .with_transparent(true)
         .with_mouse_passthrough(true)
@@ -2461,5 +2569,33 @@ mod tests {
         f3.push_str(&"B".repeat(548));
         assert_eq!(frame_diff_ratio(&f1, &f2), 0.0);
         assert!(frame_diff_ratio(&f1, &f3) > 0.2);
+    }
+
+    #[test]
+    fn screen_geometry_maps_and_clamps_coordinates_between_image_and_screen() {
+        let geo = ScreenGeometry {
+            origin_x: 0,
+            origin_y: 0,
+            capture_width: 1600,
+            capture_height: 900,
+            scale_x: 1.25,
+            scale_y: 1.25,
+        };
+        assert_eq!(geo.screen_to_image(800, 450), (640, 360));
+        assert_eq!(geo.map_point(640, 360), (800, 450));
+        // Out-of-bounds image coordinates clamp cleanly to monitor bounds
+        assert_eq!(geo.map_point(9999, 9999), (1599, 899));
+        assert_eq!(geo.map_point(-50, -50), (0, 0));
+
+        let cmds = parse_planned_commands(&[
+            "open_url \"https://facebook.com\"".to_string(),
+            "wait 700".to_string(),
+            "done \"Opened Facebook\"".to_string(),
+        ]);
+        assert_eq!(cmds.len(), 3);
+        assert_eq!(cmds[0], PikflyCommand::OpenUrl { url: "https://facebook.com".into() });
+        assert_eq!(cmds[1], PikflyCommand::Wait { ms: 700 });
+        assert_eq!(cmds[2], PikflyCommand::Done { summary: "Opened Facebook".into() });
+        assert!(!cmds[2].is_acting());
     }
 }

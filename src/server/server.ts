@@ -132,7 +132,7 @@ import { TaskLedger } from '../ledger/task-ledger.js';
 import { samePath } from '../ledger/project-identity.js';
 import { acquireTaskLock } from '../ledger/task-lock.js';
 import { gitExec, isGitRepo } from '../git/git.js';
-import type { LlmClient, LlmMessage, LlmUsage } from '../llm/llm.js';
+import type { LlmClient, LlmMessage, LlmOptions, LlmToolCall, LlmToolDefinition, LlmTurnResult, LlmUsage } from '../llm/llm.js';
 import { LlmError, UsageTrackingClient, extractLastJsonObject } from '../llm/llm.js';
 import { CoworkStore, MAX_ARTIFACT_BYTES, type CoworkBudgetData, type CoworkConversation, type CoworkMessage, type CoworkAgent, type CoworkWidget, type CoworkWidgetKind, type CoworkMission, type CoworkRequest, type SubAgentInstance } from '../cowork/store.js';
 import { CoworkMemory } from '../cowork/memory.js';
@@ -400,6 +400,9 @@ interface RunSession {
   inboxRoomId?: string;
   inboxStartedByName?: string;
   inboxBroadcast?: boolean;
+  localPcPeer?: { peerId: string; deviceName?: string; path: string; name: string };
+  remoteAbort?: AbortController;
+  remoteMessages?: LlmMessage[];
   executionGeneration?: number;
   runId: string;
   goal: string;
@@ -8678,6 +8681,392 @@ export class GituServer {
 
     // A small helper that tightens a draft before it is sent or saved: the
     // chat message the user is writing, or a teammate's instructions.
+    if ((path === '/api/pikfly/plan' || path === '/api/pikfly/plan/stream') && method === 'POST') {
+      const streaming = path === '/api/pikfly/plan/stream';
+      const body = await this.readBody(req, 6 * 1024 * 1024);
+      const prompt = String(body['prompt'] ?? '').trim().slice(0, 4000);
+      if (!prompt) {
+        this.sendJson(res, 400, { error: 'Ask Pikfly to do something first.' });
+        return true;
+      }
+      const mode = String(body['mode'] ?? 'dry-run').trim().toLowerCase();
+      const imageBase64 = typeof body['imageBase64'] === 'string' ? body['imageBase64'].trim() : '';
+      const mimeType = typeof body['mimeType'] === 'string' && body['mimeType'].startsWith('image/')
+        ? body['mimeType'].trim()
+        : 'image/jpeg';
+      const activeWindow = typeof body['activeWindow'] === 'string' ? body['activeWindow'].slice(0, 260) : '';
+      const screenSize = typeof body['screenSize'] === 'string' ? body['screenSize'].slice(0, 64) : '';
+      const uiSummary = typeof body['uiSummary'] === 'string' ? body['uiSummary'].slice(0, 6000) : '';
+      const sttLanguage = typeof body['sttLanguage'] === 'string' ? body['sttLanguage'].trim().slice(0, 16) : '';
+      const appNotes = Array.isArray(body['appNotes'])
+        ? (body['appNotes'] as unknown[]).filter((n): n is string => typeof n === 'string' && n.trim().length > 0).slice(0, 5)
+        : [];
+      const priorSteps = Array.isArray(body['priorSteps'])
+        ? (body['priorSteps'] as unknown[]).filter((n): n is string => typeof n === 'string' && n.trim().length > 0).slice(-6)
+        : [];
+
+      // Connect Pikfly to the selected Cowork agent's full brain (model, persona, memory, skills & recent chat).
+      const store = this.cowork();
+      const agents = store.listAgents();
+      const requestedAgentId = typeof body['agentId'] === 'string' ? body['agentId'].trim() : '';
+      const requestedConvId = typeof body['conversationId'] === 'string' ? body['conversationId'].trim() : '';
+      const targetAgent = (requestedAgentId ? store.getAgent(requestedAgentId) : undefined)
+        ?? agents.find((a) => a.chiefOfStaff)
+        ?? agents[0];
+
+      const agentBrainLines: string[] = [];
+      let resolvedConvId: string | undefined;
+      if (targetAgent) {
+        agentBrainLines.push(`Active teammate brain: ${targetAgent.name}${targetAgent.tagline ? ` — ${targetAgent.tagline}` : ''}.`);
+        if (targetAgent.systemPrompt?.trim()) {
+          agentBrainLines.push(`Agent instructions:\n${targetAgent.systemPrompt.trim().slice(0, 800)}`);
+        }
+        const mem = this.chiefMemoryContext(targetAgent.id, prompt);
+        if (mem) {
+          agentBrainLines.push(`Memory & user context:\n${mem}`);
+        }
+        const skillNames = new Set<string>(targetAgent.skills ?? []);
+        try {
+          for (const s of this.coworkTools.get(this.coworkRuntimeKey(targetAgent.id))?.skills?.list() ?? []) {
+            if (s.name) skillNames.add(s.name);
+          }
+        } catch {
+          // Skills optional
+        }
+        if (skillNames.size > 0) {
+          agentBrainLines.push(`Agent skills: ${[...skillNames].slice(0, 12).join(', ')}`);
+        }
+        const conv = (requestedConvId ? store.getConversation(requestedConvId) : undefined)
+          ?? store.listConversations().find((c) => c.kind === 'dm' && c.memberIds.includes(targetAgent.id));
+        if (conv) {
+          resolvedConvId = conv.id;
+          const recent = store.messages(conv.id)
+            .filter((m) => m.text && m.text.trim().length > 0)
+            .slice(-4)
+            .map((m) => `${m.role === 'user' ? 'User' : (m.agentName || targetAgent.name)}: ${m.text.trim().slice(0, 220)}`);
+          if (recent.length > 0) {
+            agentBrainLines.push(`Recent conversation:\n${recent.join('\n')}`);
+          }
+        }
+      }
+      if (appNotes.length > 0) {
+        agentBrainLines.push(
+          `Per-app notes for this active app only (follow them, but never bypass safety confirmations):\n` +
+          appNotes.map((n) => `- ${n.trim().slice(0, 240)}`).join('\n'),
+        );
+      }
+      if (sttLanguage && sttLanguage.toLowerCase() !== 'auto') {
+        agentBrainLines.push(`User speech language hint: ${sttLanguage}. Understand their language; keep command keywords in English and write say "..." in their language.`);
+      }
+
+      const system = [
+        `You are Pikfly powered by ${targetAgent ? `${targetAgent.name}'s` : 'Pikpam’s'} brain — a fast desktop voice-and-screen companion.`,
+        `Current mode: ${mode}.`,
+        ...agentBrainLines,
+        'Write ONE command per line — no markdown fences, no commentary outside commands.',
+        'Allowed commands:',
+        '  click <x> <y> [label]',
+        '  double_click <x> <y> [label]',
+        '  right_click <x> <y> [label]',
+        '  click_element "<exact UI element name>"',
+        '  type "<text to type>"',
+        '  press <key-or-combo>   (e.g. ctrl+t, enter, escape, alt+f4, ctrl+c)',
+        '  scroll <down|up|left|right> [amount]',
+        '  drag <x1> <y1> <x2> <y2>',
+        '  launch "<App name>"',
+        '  focus "<Window title>"',
+        '  point <x> <y> "<short guide label>"           (Guide overlay: companion flies & points)',
+        '  circle <x> <y> <radius> "<short guide label>" (Guide overlay: draw pulsing circle)',
+        '  arrow <x1> <y1> <x2> <y2> "<label>"           (Guide overlay: draw directional arrow)',
+        '  highlight <x> <y> <w> <h> "<label>"           (Guide overlay: highlight a UI region)',
+        '  handoff "<task>"                              (delegate deep multi-step tool/email/research/coding work to the agent in Chat)',
+        '  say "<concise 1-2 sentence reply in the agent’s voice>"',
+        'Rules:',
+        '- Coordinates (x, y) must match the screenshot pixel coordinates when a screenshot is provided.',
+        '- Prefer click_element "<name>" when the element appears in the UI tree.',
+        '- In guide mode, ONLY emit point, circle, arrow, highlight, handoff, and say commands; never emit click/type/press/launch.',
+        '- If the user asks for work better done by the agent’s tools (writing code, researching the web, checking/sending email, creating schedules/widgets, summarizing files), emit handoff "<clear task>" and a brief say "...".',
+        '- Keep plans short (1 to 6 lines) and always end with a concise say "..." line.',
+      ].join('\n');
+
+      const contextText = [
+        `User request: ${prompt}`,
+        activeWindow ? `Active window: ${activeWindow}` : '',
+        screenSize ? `Screenshot dimensions: ${screenSize}` : '',
+        priorSteps.length > 0 ? `Steps already completed in this task:\n${priorSteps.map((s) => `- ${s}`).join('\n')}` : '',
+        uiSummary ? `Visible UI elements:\n${uiSummary}` : '',
+      ].filter(Boolean).join('\n\n');
+
+      try {
+        const llm = targetAgent
+          ? this.coworkLlm(targetAgent)
+          : (this.config.llm ?? resolveLlm({ workingDirectory: this.projectRoot() ?? this.config.cwd }).client);
+        const userMessage: LlmMessage = imageBase64
+          ? {
+              role: 'user',
+              content: [
+                { type: 'text', text: contextText },
+                { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
+              ],
+            }
+          : { role: 'user', content: contextText };
+
+        const cleanLine = (rawLine: string): string => rawLine.trim().replace(/^```[\w-]*$/, '').trim();
+
+        if (streaming) {
+          res.writeHead(200, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-cache, no-transform',
+            connection: 'keep-alive',
+          });
+          const emit = (event: string, data: Record<string, unknown>) => {
+            if (!res.writableEnded) {
+              res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+            }
+          };
+          emit('meta', {
+            agentId: targetAgent?.id ?? null,
+            agentName: targetAgent?.name ?? null,
+            conversationId: resolvedConvId ?? null,
+          });
+          let lineBuf = '';
+          const emittedLines: string[] = [];
+          const flushCompleteLines = (final = false) => {
+            const parts = lineBuf.split(/\r?\n/);
+            lineBuf = final ? '' : (parts.pop() ?? '');
+            for (const part of parts) {
+              const cleaned = cleanLine(part);
+              if (cleaned && !cleaned.startsWith('#') && !cleaned.startsWith('```')) {
+                emittedLines.push(cleaned);
+                emit('cmd', { line: cleaned });
+              }
+            }
+          };
+          if (llm.completeStream) {
+            await llm.completeStream(
+              [{ role: 'system', content: system }, userMessage],
+              { temperature: 0.1, effort: 'low', outputBudgetTokens: 600 },
+              (delta) => {
+                lineBuf += delta;
+                flushCompleteLines(false);
+              },
+            );
+            flushCompleteLines(true);
+          } else {
+            const raw = await llm.complete(
+              [{ role: 'system', content: system }, userMessage],
+              { temperature: 0.1, effort: 'low', outputBudgetTokens: 600 },
+            );
+            lineBuf = raw;
+            flushCompleteLines(true);
+          }
+          emit('done', { ok: true, count: emittedLines.length });
+          res.end();
+          return true;
+        }
+
+        const raw = await llm.complete(
+          [{ role: 'system', content: system }, userMessage],
+          { temperature: 0.1, effort: 'low', outputBudgetTokens: 600 },
+        );
+        const lines = raw
+          .replace(/^```[\w-]*\s*/gm, '')
+          .replace(/\s*```$/gm, '')
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l.length > 0 && !l.startsWith('#'));
+        this.sendJson(res, 200, {
+          ok: true,
+          lines,
+          agentId: targetAgent?.id ?? null,
+          agentName: targetAgent?.name ?? null,
+          conversationId: resolvedConvId ?? null,
+          raw: raw.trim(),
+        });
+      } catch (error) {
+        if (streaming && res.headersSent) {
+          res.write(`event: error\ndata: ${JSON.stringify({ error: (error as Error).message || 'Pikfly planner failed.' })}\n\n`);
+          res.end();
+        } else {
+          this.sendJson(res, 502, { error: (error as Error).message || 'Pikfly planner failed.' });
+        }
+      }
+      return true;
+    }
+
+    if (path === '/api/pikfly/decide' && method === 'POST') {
+      const body = await this.readBody(req, 4 * 1024 * 1024);
+      const question = String(body['question'] ?? 'done').trim().toLowerCase();
+      const prompt = String(body['prompt'] ?? '').trim().slice(0, 1200);
+      const lastStep = String(body['lastStep'] ?? '').trim().slice(0, 600);
+      const activeWindow = String(body['activeWindow'] ?? '').trim().slice(0, 260);
+      const uiSummary = String(body['uiSummary'] ?? '').trim().slice(0, 3000);
+      const imageBase64 = typeof body['imageBase64'] === 'string' ? body['imageBase64'].trim() : '';
+      const mimeType = typeof body['mimeType'] === 'string' && body['mimeType'].startsWith('image/')
+        ? body['mimeType'].trim()
+        : 'image/jpeg';
+
+      // Fast deterministic heuristic floor for obvious risky / stop phrases
+      if (question === 'risky' && /\b(send|delete|remove|pay|buy|purchase|checkout|password|secret|format|rm\s+-rf|alt\+f4)\b/i.test(`${prompt} ${lastStep}`)) {
+        this.sendJson(res, 200, { ok: true, answer: true, confidence: 0.99, reason: 'Matched high-risk action heuristic.' });
+        return true;
+      }
+
+      try {
+        const llm = this.config.llm ?? resolveLlm({ workingDirectory: this.projectRoot() ?? this.config.cwd }).client;
+        const sys = [
+          'You are a fast, strict binary decision classifier for Pikfly desktop automation.',
+          'Respond ONLY with compact JSON: {"answer": true|false, "confidence": 0.0-1.0, "reason": "short 1-sentence reason"}.',
+          question === 'done'
+            ? 'Question: Has the user’s requested desktop task been completed on the current screen?'
+            : question === 'for_me'
+              ? 'Question: Is the user’s speech directed at the desktop assistant (true) or background chatter/not for the assistant (false)?'
+              : 'Question: Would executing the proposed step cause an irreversible, financial, credential, send, or destructive action requiring user confirmation?',
+        ].join('\n');
+        const txt = [
+          `Task/Speech: ${prompt}`,
+          lastStep ? `Last/Proposed step: ${lastStep}` : '',
+          activeWindow ? `Active window: ${activeWindow}` : '',
+          uiSummary ? `Visible UI:\n${uiSummary}` : '',
+        ].filter(Boolean).join('\n');
+        const userMsg: LlmMessage = imageBase64
+          ? { role: 'user', content: [{ type: 'text', text: txt }, { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } }] }
+          : { role: 'user', content: txt };
+        const raw = await llm.complete([{ role: 'system', content: sys }, userMsg], { temperature: 0, effort: 'low', outputBudgetTokens: 140 });
+        const jsonMatch = raw.match(/\{[\s\S]*\}/);
+        const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) as Record<string, unknown> : {};
+        const answer = typeof parsed['answer'] === 'boolean' ? parsed['answer'] : (question === 'risky');
+        const confidence = typeof parsed['confidence'] === 'number' ? Math.max(0, Math.min(1, parsed['confidence'])) : 0.7;
+        const reason = typeof parsed['reason'] === 'string' && parsed['reason'].trim() ? parsed['reason'].trim() : raw.trim().slice(0, 140);
+        this.sendJson(res, 200, { ok: true, answer, confidence, reason });
+      } catch (error) {
+        // Fail-safe defaults: risky=true (ask user), done=true (stop looping), for_me=true
+        const fallback = question === 'risky' || question === 'done' || question === 'for_me';
+        this.sendJson(res, 200, {
+          ok: true,
+          answer: fallback,
+          confidence: 0.4,
+          reason: `Fallback decision (${(error as Error).message || 'unavailable'}).`,
+        });
+      }
+      return true;
+    }
+
+    if (path === '/api/pikfly/mcp' && method === 'POST') {
+      const body = await this.readBody(req, 2 * 1024 * 1024);
+      const rpcId = body['id'] ?? null;
+      const rpcMethod = String(body['method'] ?? '');
+      const rpcParams = (body['params'] && typeof body['params'] === 'object' ? body['params'] : {}) as Record<string, unknown>;
+      const okRpc = (result: unknown) => this.sendJson(res, 200, { jsonrpc: '2.0', id: rpcId, result });
+      const errRpc = (code: number, message: string) => this.sendJson(res, 200, { jsonrpc: '2.0', id: rpcId, error: { code, message } });
+
+      if (rpcMethod === 'initialize') {
+        okRpc({
+          protocolVersion: '2024-11-05',
+          serverInfo: { name: 'pikfly-mcp', version: '1.0.0' },
+          capabilities: { tools: {} },
+        });
+        return true;
+      }
+      if (rpcMethod === 'tools/list') {
+        okRpc({
+          tools: [
+            {
+              name: 'pikfly_observe',
+              description: 'Capture the latest local PC screen frame and active window metadata.',
+              inputSchema: { type: 'object', properties: { peer: { type: 'string' }, maxWidth: { type: 'number' } } },
+            },
+            {
+              name: 'pikfly_act',
+              description: 'Run one or more Pikfly commands on the user’s PC through Pikfly’s Safety Gate and active mode.',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  command: { type: 'string' },
+                  commands: { type: 'array', items: { type: 'string' } },
+                  mode: { type: 'string', enum: ['dry-run', 'guide', 'background', 'drive'] },
+                  peer: { type: 'string' },
+                },
+              },
+            },
+            {
+              name: 'pikfly_decide',
+              description: 'Ask the fast Pikfly decision classifier whether a task is done, risky, or addressed to the assistant.',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  question: { type: 'string', enum: ['done', 'risky', 'for_me'] },
+                  prompt: { type: 'string' },
+                  lastStep: { type: 'string' },
+                },
+                required: ['question', 'prompt'],
+              },
+            },
+            {
+              name: 'pikfly_status',
+              description: 'List linked Local PCs and Host Desktop availability for Pikfly.',
+              inputSchema: { type: 'object', properties: {} },
+            },
+          ],
+        });
+        return true;
+      }
+      if (rpcMethod === 'tools/call') {
+        const toolName = String(rpcParams['name'] ?? '');
+        const args = (rpcParams['arguments'] && typeof rpcParams['arguments'] === 'object' ? rpcParams['arguments'] : {}) as Record<string, unknown>;
+        try {
+          if (toolName === 'pikfly_status') {
+            okRpc({
+              content: [{
+                type: 'text',
+                text: JSON.stringify({
+                  hostDesktop: this.hostDesktop.status(),
+                  peers: this.localLinkHub.status().peers,
+                }, null, 2),
+              }],
+            });
+            return true;
+          }
+          if (toolName === 'pikfly_observe') {
+            const maxWidth = typeof args['maxWidth'] === 'number' ? args['maxWidth'] : 1024;
+            const shot = await this.hostDesktop.captureStreamFrame({ maxWidth, quality: 70 });
+            okRpc({
+              content: [
+                { type: 'text', text: JSON.stringify({ width: shot.width, height: shot.height, mimeType: shot.mimeType, activeWindow: shot.activeWindow ?? null }) },
+                { type: 'image', data: shot.base64, mimeType: shot.mimeType },
+              ],
+            });
+            return true;
+          }
+          if (toolName === 'pikfly_act') {
+            const peer = typeof args['peer'] === 'string' && args['peer'].trim() ? args['peer'].trim() : undefined;
+            const rpcRes = await this.localLinkHub.request('pikfly', args, { ...(peer ? { peer } : {}) });
+            okRpc({
+              isError: !rpcRes.ok,
+              content: [{ type: 'text', text: rpcRes.output || rpcRes.error || (rpcRes.ok ? 'OK' : 'Pikfly action failed.') }],
+            });
+            return true;
+          }
+          if (toolName === 'pikfly_decide') {
+            const q = String(args['question'] ?? 'risky');
+            const p = String(args['prompt'] ?? '');
+            const l = String(args['lastStep'] ?? '');
+            const risky = /\b(send|delete|remove|pay|buy|purchase|checkout|password|secret|alt\+f4)\b/i.test(`${p} ${l}`);
+            okRpc({
+              content: [{ type: 'text', text: JSON.stringify({ question: q, answer: q === 'risky' ? risky : true }) }],
+            });
+            return true;
+          }
+          errRpc(-32601, `Unknown Pikfly MCP tool: ${toolName}`);
+        } catch (error) {
+          okRpc({ isError: true, content: [{ type: 'text', text: (error as Error).message || 'Tool failed.' }] });
+        }
+        return true;
+      }
+      errRpc(-32601, `Unsupported MCP method: ${rpcMethod}`);
+      return true;
+    }
+
     if (path === '/api/cowork/refine' && method === 'POST') {
       const body = await this.readBody(req);
       const text = String(body['text'] ?? '').trim().slice(0, 8000);
@@ -9080,6 +9469,33 @@ export class GituServer {
           void computer.start().catch(() => {});
           this.sendJson(res, 202, { computer: status(), agent: targetAgent }); return true;
         }
+        if (body['action'] === 'use-host') {
+          const inUse = this.coworkComputerBusy(targetAgent.id);
+          if (inUse) { this.sendJson(res, 409, { error: 'Wait for this teammate to finish, or stop its task before changing computers.' }); return true; }
+          if (!this.hostDesktop.supported) {
+            const msg = process.platform === 'win32'
+              ? 'Local PC live preview is unavailable on this host.'
+              : 'No Windows PC with screen preview enabled is currently linked. Open Pikpam on your Windows PC and link it to Cloud with Screen Control enabled.';
+            this.sendJson(res, 400, { error: msg, computer: status() }); return true;
+          }
+          targetAgent = store.saveAgent({ ...targetAgent, useHostComputer: true });
+          this.coworkTools.get(this.coworkRuntimeKey(targetAgent.id))?.mcp?.killAll();
+          this.coworkTools.delete(this.coworkRuntimeKey(targetAgent.id));
+          if (!this.hostDesktop.enabled) {
+            this.hostDesktop.setEnabled(true);
+            updateWorkspaceSettings({
+              hostDesktop: { ...resolveHostDesktopSettings(loadWorkspaceSettings().hostDesktop), enabled: true },
+            });
+          }
+          try {
+            await this.hostDesktop.start();
+            this.triggerHostDesktopStreamNow();
+            this.sendJson(res, 200, { computer: status(), agent: targetAgent });
+          } catch (error) {
+            this.sendJson(res, 400, { error: (error as Error).message, computer: status(), agent: targetAgent });
+          }
+          return true;
+        }
         if (targetAgent.useHostComputer) {
           const act = String(body['action'] ?? '');
           try {
@@ -9310,7 +9726,7 @@ export class GituServer {
           if (targetAgent.useHostComputer) { this.sendJson(res, 409, { error: 'Choose Use private desktop before starting this teammate’s desktop.' }); return true; }
           // Image installation can take minutes. Status is polled by the UI.
           void computer.start().catch(() => {});
-        } else { this.sendJson(res, 400, { error: 'action must be start, stop, sleep, take-control, return-control, desktop, input, use-private, screenshot, teach-start, teach-input, teach-stop or teach-cancel' }); return true; }
+        } else { this.sendJson(res, 400, { error: 'action must be start, stop, sleep, take-control, return-control, desktop, input, use-private, use-host, screenshot, teach-start, teach-input, teach-stop or teach-cancel' }); return true; }
         this.sendJson(res, 202, { computer: status(), agent: targetAgent }); return true;
       }
     }
@@ -14883,13 +15299,27 @@ export class GituServer {
       const autoLearn = body['autoLearn'] !== false;
       const effort = body['effort'] === 'low' || body['effort'] === 'medium' || body['effort'] === 'high' || body['effort'] === 'max' ? body['effort'] : undefined;
       const projectPath = typeof body['projectPath'] === 'string' && body['projectPath'].trim() ? body['projectPath'].trim() : undefined;
+      let remoteLaptop: { peerId: string; deviceName?: string; path: string; name: string } | undefined;
       if (projectPath) {
         const laptopProject = findLocalPcProject(projectPath);
         if (laptopProject) {
-          this.sendJson(res, 400, {
-            error: `"${laptopProject.name}" is on your linked laptop (${laptopProject.deviceName ?? laptopProject.peerId}). The Cloud coding runtime can only execute on the cloud server: ask your Cloud Agent in Chat to work on this laptop project through Local Link, or connect this app to the local Agent Gitu server on that PC to run the coding agent there.`,
-          });
-          return;
+          const livePeer = this.localLinkHub.status().peers.find((p) => p.id === laptopProject.peerId);
+          if (livePeer?.online) {
+            remoteLaptop = {
+              peerId: laptopProject.peerId,
+              deviceName: laptopProject.deviceName ?? livePeer.deviceName,
+              path: laptopProject.path,
+              name: laptopProject.name,
+            };
+          } else {
+            const existsLocallyHere = !isForeignAbsolutePath(projectPath) && existsSync(projectPath);
+            if (!existsLocallyHere) {
+              this.sendJson(res, 400, {
+                error: `"${laptopProject.name}" is on your linked PC (${laptopProject.deviceName ?? laptopProject.peerId}), which is currently offline. Open Pikpam on that PC to reconnect Local Link, then try again.`,
+              });
+              return;
+            }
+          }
         }
       }
       const review = mode === 'agent' ? body['review'] === true : body['review'] !== false;
@@ -14917,9 +15347,10 @@ export class GituServer {
         : undefined;
       let llm = this.config.llm;
       let resolvedInfo: { providerId: string; model: string; toolMode?: 'auto' | 'native' | 'structured_text' | 'text' } | undefined;
+      const localWorkingDir = remoteLaptop ? (this.projectRoot() ?? this.config.cwd) : (projectPath ?? this.projectRoot() ?? this.config.cwd);
       if (!llm) {
         try {
-          const resolved = resolveLlm({ provider: requestedProvider, model, workingDirectory: projectPath ?? this.projectRoot() ?? this.config.cwd });
+          const resolved = resolveLlm({ provider: requestedProvider, model, workingDirectory: localWorkingDir });
           llm = resolved.client;
           resolvedInfo = { providerId: resolved.providerId, model: resolved.model, toolMode: resolved.toolMode };
         } catch (err) {
@@ -14933,7 +15364,13 @@ export class GituServer {
         }
       }
 
-      if(provider&&model)saveRuntimeSelection({provider,model,...projectPath&&{projectPath:realpathSync(projectPath)}});
+      if (provider && model) {
+        saveRuntimeSelection({
+          provider,
+          model,
+          ...(projectPath && !remoteLaptop ? { projectPath: realpathSync(projectPath) } : {}),
+        });
+      }
       const session: RunSession = {
         runId: shortId('run'),
         goal,
@@ -14948,7 +15385,9 @@ export class GituServer {
         requestedModel: resolvedInfo?.model ?? model,
         activeProvider: resolvedInfo?.providerId ?? requestedProvider,
         activeModel: resolvedInfo?.model ?? model,
+        project: remoteLaptop?.name,
         projectPath,
+        ...(remoteLaptop ? { localPcPeer: remoteLaptop } : {}),
         taggedFolders: [],
         writableFolders: [],
         mode,
@@ -14962,7 +15401,7 @@ export class GituServer {
       this.sessions.set(session.runId, session);
       let stored: ReturnType<GituServer['storeUserFiles']> = { files: [], attachments: [], images: [] };
       try {
-        stored = this.storeUserFiles(session, rawFiles, projectPath ?? this.projectRoot() ?? this.config.cwd);
+        stored = this.storeUserFiles(session, rawFiles, localWorkingDir);
       } catch (err) {
         this.removeSessionFileStorage(session);
         this.sessions.delete(session.runId);
@@ -14976,7 +15415,7 @@ export class GituServer {
       this.recordOwnerDeployment(session, goal);
       for (const file of stored.files) this.pushEvent(session, `file ${JSON.stringify(this.fileView(file))}`);
       const credentialReady = credentialInput.detected ? this.requestChatCredential(session, credentialInput) : Promise.resolve(true);
-      this.sendJson(res, 202, { runId: session.runId, mode, safeText: goal, credentialRequired: credentialInput.detected });
+      this.sendJson(res, 202, { runId: session.runId, mode, safeText: goal, credentialRequired: credentialInput.detected, ...(remoteLaptop ? { remotePeer: remoteLaptop.deviceName ?? remoteLaptop.peerId } : {}) });
       void credentialReady.then((saved) => {
         if (!saved || this.sessions.get(session.runId) !== session) return;
         // A supplied key may be replacing an already-stored key. Re-resolve
@@ -14985,7 +15424,7 @@ export class GituServer {
         let runLlm = credentialInput.detected && !this.config.llm ? undefined : llm;
         if (!runLlm) {
           try {
-            const resolved = resolveLlm({ provider: session.provider, model: session.model, workingDirectory: projectPath ?? this.projectRoot() ?? this.config.cwd });
+            const resolved = resolveLlm({ provider: session.provider, model: session.model, workingDirectory: localWorkingDir });
             runLlm = resolved.client;
             resolvedInfo = { providerId: resolved.providerId, model: resolved.model, toolMode: resolved.toolMode };
             session.provider = resolved.providerId;
@@ -15004,6 +15443,15 @@ export class GituServer {
         session.status = 'running';
         session.workingSince = nowIso();
         session.finishedAt = undefined;
+        if (remoteLaptop) {
+          return this.executeRemoteLaptopRun(session, runLlm, remoteLaptop, {
+            goal,
+            mode,
+            effort,
+            images: modelImages.length ? modelImages : undefined,
+            attachments: stored.attachments,
+          });
+        }
         return this.executeRun(session, runLlm, {
         goal,
         criteria,
@@ -15091,9 +15539,15 @@ export class GituServer {
       } catch (error) {
         const laptop = findLocalPcProject(selected);
         if (laptop) {
-          this.sendJson(res, 400, {
-            error: `"${laptop.name}" is on your linked laptop (${laptop.deviceName ?? laptop.peerId}). The Cloud coding runtime can only tag folders on the cloud server: ask your Cloud Agent in Chat to work on this laptop project through Local Link, or connect this app to the local Agent Gitu server on that PC.`,
-          });
+          const key = laptop.path.toLowerCase();
+          if (!session.taggedFolders.some((item) => item.toLowerCase() === key)) {
+            session.taggedFolders = [...session.taggedFolders, laptop.path];
+          }
+          if (body['writable'] && !session.writableFolders.some((item) => item.toLowerCase() === key)) {
+            session.writableFolders = [...session.writableFolders, laptop.path];
+          }
+          this.persistSession(session);
+          this.sendJson(res, 200, { folders: session.taggedFolders, writableFolders: session.writableFolders });
           return;
         }
         this.sendJson(res, 400, { error: (error as Error).message });
@@ -15572,6 +16026,8 @@ export class GituServer {
       // could resolve a gate for a run the user has stopped.
       session.runtime = undefined;
       session.lsp = undefined;
+      session.remoteAbort?.abort();
+      session.remoteAbort = undefined;
       gitu?.stop();
       lsp?.shutdown().catch(() => {});
 
@@ -15625,6 +16081,60 @@ export class GituServer {
           this.sendJson(res, 202, await this.messageScopedCodingAgent(session, body));
         } catch (error) { this.sendJson(res, 400, { error: (error as Error).message }); }
         return;
+      }
+      if (session.localPcPeer || (session.projectPath && findLocalPcProject(session.projectPath) && (isForeignAbsolutePath(session.projectPath) || !existsSync(session.projectPath)))) {
+        const laptop = session.localPcPeer ?? (() => {
+          const found = findLocalPcProject(session.projectPath!);
+          return found ? { peerId: found.peerId, deviceName: found.deviceName, path: found.path, name: found.name } : undefined;
+        })();
+        if (laptop) {
+          session.localPcPeer = laptop;
+          const prevStatus = session.status;
+          const wasRunning = prevStatus === 'running';
+          try {
+            const body = await this.readBody(req);
+            const text = credentialChatInput(typeof body['text'] === 'string' ? body['text'].trim() : '').safeText;
+            if (!text) {
+              this.sendJson(res, 400, { error: 'text is required' });
+              return;
+            }
+            if (wasRunning) {
+              (session.queuedUserMessages ??= []).push({ text, attachmentContext: '' });
+              this.pushEvent(session, `queued  "${text}" — will be delivered when the current step completes`);
+              this.sendJson(res, 200, { ok: true, queued: true, safeText: text });
+              return;
+            }
+            const livePeer = this.localLinkHub.status().peers.find((p) => p.id === laptop.peerId);
+            if (!livePeer?.online) {
+              this.sendJson(res, 400, {
+                error: `"${laptop.name}" is on ${laptop.deviceName ?? laptop.peerId}, which is currently offline. Open Pikpam on that PC to reconnect Local Link, then try again.`,
+              });
+              return;
+            }
+            const resolvedLlm = this.config.llm ?? resolveLlm({
+              provider: typeof body['provider'] === 'string' && body['provider'].trim() ? body['provider'].trim() : session.provider,
+              model: typeof body['model'] === 'string' && body['model'].trim() ? body['model'].trim() : session.model,
+              workingDirectory: this.projectRoot() ?? this.config.cwd,
+            }).client;
+            const effort = body['effort'] === 'low' || body['effort'] === 'medium' || body['effort'] === 'high' || body['effort'] === 'max' ? body['effort'] : undefined;
+            session.status = 'running';
+            session.workingSince = nowIso();
+            session.finishedAt = undefined;
+            session.error = undefined;
+            this.pushEvent(session, `user-msg ${text}`);
+            this.pushEvent(session, `continue — working on ${laptop.name} (${laptop.deviceName ?? laptop.peerId}) via Local Link`);
+            void this.executeRemoteLaptopRun(session, resolvedLlm, laptop, {
+              goal: text,
+              mode: session.mode ?? 'agent',
+              effort,
+            });
+            this.sendJson(res, 200, { ok: true, resumed: true, runId: session.runId, safeText: text });
+          } catch (error) {
+            session.status = prevStatus;
+            this.sendJson(res, 400, { error: (error as Error).message });
+          }
+          return;
+        }
       }
       // Synchronously reserve the session BEFORE any await. The setup below
       // yields many times (body read, env validation, worktree checks, LLM
@@ -16844,6 +17354,331 @@ export class GituServer {
       this.pushEvent(session, `run finished: ${session.status}`);
       if(session.coworkTask&&session.status!=='running'&&session.status!=='waiting_for_model')this.notifyCodingOutcome(session.runId);
       this.saveRegistry();
+    }
+  }
+
+  /**
+   * Execute a Coding Agent run against a project on a linked Local PC (laptop)
+   * by routing file, search, edit, and shell tools through `LocalLinkHub`.
+   */
+  private async executeRemoteLaptopRun(
+    session: RunSession,
+    llm: LlmClient,
+    peer: { peerId: string; deviceName?: string; path: string; name: string },
+    opts: {
+      goal: string;
+      mode: 'agent' | 'fast' | 'standard' | 'chat';
+      effort?: 'low' | 'medium' | 'high' | 'max';
+      images?: { name: string; dataUrl: string }[];
+      attachments?: ModelContextAttachment[];
+    },
+  ): Promise<void> {
+    const generation = (session.executionGeneration ?? 0) + 1;
+    session.executionGeneration = generation;
+    const isCurrent = () => session.executionGeneration === generation && this.sessions.get(session.runId) === session;
+    const abort = new AbortController();
+    session.remoteAbort = abort;
+
+    const sep = peer.path.includes('\\') && !peer.path.startsWith('/') ? '\\' : '/';
+    const rootClean = peer.path.replace(/[\\/]+$/, '');
+    const joinRemote = (raw?: string): string => {
+      const p = String(raw ?? '').trim();
+      if (!p || p === '.' || p === './') return rootClean;
+      if (/^[a-zA-Z]:[\\/]/.test(p) || p.startsWith('/') || p.startsWith('\\\\')) return p;
+      const parts = p.replace(/\\/g, '/').replace(/^\/+/, '').split('/').filter((s) => s && s !== '.');
+      if (parts.includes('..')) throw new Error('Path traversal outside project root is not allowed.');
+      return `${rootClean}${sep}${parts.join(sep)}`;
+    };
+
+    const tools: LlmToolDefinition[] = [
+      {
+        name: 'list_files',
+        description: `List files and folders inside the linked PC project "${peer.name}" (${peer.path}).`,
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'Optional path relative to the project root (defaults to project root).' },
+          },
+        },
+      },
+      {
+        name: 'read_file',
+        description: 'Read a text file from the linked PC project.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'File path relative to the project root (or absolute path inside it).' },
+            startLine: { type: 'number', description: 'Optional 1-based start line.' },
+            endLine: { type: 'number', description: 'Optional 1-based end line.' },
+          },
+          required: ['path'],
+        },
+      },
+      {
+        name: 'search_files',
+        description: 'Search text across files inside the linked PC project.',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: 'Search text or pattern.' },
+            path: { type: 'string', description: 'Optional subfolder relative to the project root.' },
+          },
+          required: ['query'],
+        },
+      },
+      {
+        name: 'write_file',
+        description: 'Create or overwrite a file in the linked PC project (requires allowWrites enabled on that PC).',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'File path relative to the project root.' },
+            content: { type: 'string', description: 'Complete file content to write.' },
+          },
+          required: ['path', 'content'],
+        },
+      },
+      {
+        name: 'edit_file',
+        description: 'Replace an exact text snippet in a file on the linked PC project (requires allowWrites enabled on that PC).',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'File path relative to the project root.' },
+            oldText: { type: 'string', description: 'Exact existing text to replace.' },
+            newText: { type: 'string', description: 'Replacement text.' },
+          },
+          required: ['path', 'oldText', 'newText'],
+        },
+      },
+      {
+        name: 'run_command',
+        description: 'Run a shell command in the linked PC project directory (requires allowCommands enabled on that PC).',
+        parameters: {
+          type: 'object',
+          properties: {
+            command: { type: 'string', description: 'Shell command to execute.' },
+            cwd: { type: 'string', description: 'Optional working directory relative to project root.' },
+          },
+          required: ['command'],
+        },
+      },
+    ];
+
+    const deviceLabel = peer.deviceName ?? peer.peerId;
+    const systemPrompt =
+      `You are Agent Gitu, a senior software engineer working remotely on the user's linked PC (${deviceLabel}) via Local Link.\n` +
+      `Active project: "${peer.name}" at ${peer.path}.\n` +
+      `Use the provided tools (list_files, read_file, search_files, write_file, edit_file, run_command) to inspect, edit, and verify code directly on that PC.\n` +
+      `If write_file/edit_file or run_command reports that writes or commands are disabled on the PC, clearly tell the user they can toggle Allow Writes / Allow Commands in Settings -> Local Link & Host.\n` +
+      `Be concise, accurate, and always verify changes when possible.`;
+
+    const messages: LlmMessage[] = session.remoteMessages?.length
+      ? [...session.remoteMessages]
+      : [{ role: 'system', content: systemPrompt }];
+
+    const attachmentNote = opts.attachments?.length ? `\n\n${this.attachmentContext(opts.attachments)}` : '';
+    const userPrompt = `${opts.goal}${attachmentNote}`;
+    if (opts.images?.length) {
+      messages.push({
+        role: 'user',
+        content: [
+          { type: 'text', text: userPrompt },
+          ...opts.images.map((im) => ({ type: 'image_url' as const, image_url: { url: im.dataUrl } })),
+        ],
+      });
+    } else {
+      messages.push({ role: 'user', content: userPrompt });
+    }
+
+    this.pushEvent(session, `status Connected to ${deviceLabel} via Local Link (${peer.name})`);
+
+    const executeTool = async (call: LlmToolCall): Promise<string> => {
+      const args = call.arguments ?? {};
+      const targetLabel = String(args['path'] ?? args['query'] ?? args['command'] ?? '').slice(0, 120);
+      this.pushEvent(session, `run ${call.name} ${targetLabel}`.trim());
+      try {
+        if (call.name === 'list_files') {
+          const abs = joinRemote(typeof args['path'] === 'string' ? args['path'] : undefined);
+          const res = await this.localLinkHub.request('list_files', { path: abs }, { peer: peer.peerId, signal: abort.signal });
+          if (!res.ok) throw new Error(res.error || 'list_files failed');
+          this.pushEvent(session, `ok ${targetLabel || peer.name}`);
+          return res.output || '(empty)';
+        }
+        if (call.name === 'read_file') {
+          const abs = joinRemote(String(args['path'] ?? ''));
+          const params: Record<string, unknown> = { path: abs };
+          if (typeof args['startLine'] === 'number') params['startLine'] = args['startLine'];
+          if (typeof args['endLine'] === 'number') params['endLine'] = args['endLine'];
+          const res = await this.localLinkHub.request('read_file', params, { peer: peer.peerId, signal: abort.signal });
+          if (!res.ok) throw new Error(res.error || 'read_file failed');
+          this.pushEvent(session, `ok ${targetLabel}`);
+          return res.output || '';
+        }
+        if (call.name === 'search_files') {
+          const abs = joinRemote(typeof args['path'] === 'string' ? args['path'] : undefined);
+          const res = await this.localLinkHub.request('search_files', { path: abs, query: String(args['query'] ?? '') }, { peer: peer.peerId, signal: abort.signal });
+          if (!res.ok) throw new Error(res.error || 'search_files failed');
+          this.pushEvent(session, `ok ${targetLabel}`);
+          return res.output || '(no matches)';
+        }
+        if (call.name === 'write_file') {
+          const abs = joinRemote(String(args['path'] ?? ''));
+          const content = String(args['content'] ?? '');
+          const res = await this.localLinkHub.request('write_file', { path: abs, content }, { peer: peer.peerId, signal: abort.signal });
+          if (!res.ok) throw new Error(res.error || 'write_file failed');
+          this.pushEvent(session, `ok ${targetLabel}`);
+          return res.output || `Wrote ${targetLabel}`;
+        }
+        if (call.name === 'edit_file') {
+          const abs = joinRemote(String(args['path'] ?? ''));
+          const oldText = String(args['oldText'] ?? '');
+          const newText = String(args['newText'] ?? '');
+          const readRes = await this.localLinkHub.request(
+            'browse_files',
+            { mode: 'read', root: rootClean, path: abs },
+            { peer: peer.peerId, signal: abort.signal },
+          );
+          if (!readRes.ok || typeof readRes.data?.['content'] !== 'string') {
+            throw new Error(readRes.error || `Could not read ${targetLabel}`);
+          }
+          const current = readRes.data['content'] as string;
+          if (!current.includes(oldText)) {
+            throw new Error(`oldText was not found in ${targetLabel}. Re-read the file and match exact text.`);
+          }
+          const updated = current.replace(oldText, newText);
+          const writeRes = await this.localLinkHub.request(
+            'browse_files',
+            { mode: 'write', root: rootClean, path: abs, content: updated, revision: readRes.data['revision'] },
+            { peer: peer.peerId, signal: abort.signal },
+          );
+          if (!writeRes.ok) throw new Error(writeRes.error || `Could not write ${targetLabel}`);
+          this.pushEvent(session, `ok ${targetLabel}`);
+          return writeRes.output || `Edited ${targetLabel}`;
+        }
+        if (call.name === 'run_command') {
+          const abs = joinRemote(typeof args['cwd'] === 'string' ? args['cwd'] : undefined);
+          const command = String(args['command'] ?? '').trim();
+          const res = await this.localLinkHub.request('run_command', { command, cwd: abs }, { peer: peer.peerId, signal: abort.signal, timeoutMs: 120_000 });
+          if (!res.ok) throw new Error(res.error || 'run_command failed');
+          this.pushEvent(session, `ok ${command.slice(0, 80)}`);
+          return res.output || '(no output)';
+        }
+        throw new Error(`Unknown tool: ${call.name}`);
+      } catch (err) {
+        const msg = (err as Error).message || String(err);
+        this.pushEvent(session, `err ${msg}`);
+        return `ERROR: ${msg}`;
+      }
+    };
+
+    try {
+      let finalReply = '';
+      const maxRounds = opts.mode === 'chat' ? 6 : 24;
+      for (let round = 0; round < maxRounds; round += 1) {
+        if (!isCurrent() || abort.signal.aborted) return;
+        this.pushEvent(session, 'activity reasoning');
+        let streamedText = '';
+        const llmOpts: LlmOptions = {
+          signal: abort.signal,
+          effort: opts.effort,
+          tools: opts.mode === 'chat' ? tools.slice(0, 3) : tools,
+          toolChoice: 'auto',
+          onActivity: (ev) => {
+            if (!isCurrent()) return;
+            if (ev.type === 'reasoning') this.pushEvent(session, 'activity reasoning');
+            else if (ev.type === 'content') this.pushEvent(session, 'activity content');
+          },
+          onReasoningDelta: (delta) => {
+            if (isCurrent() && delta) this.pushEvent(session, `activity reasoning-delta ${JSON.stringify(delta)}`);
+          },
+          onUsage: (u) => {
+            const usage = (session.usage ??= { inputTokens: 0, outputTokens: 0, cachedTokens: 0, messages: 0 });
+            usage.messages += 1;
+            usage.inputTokens += u.inputTokens ?? 0;
+            usage.outputTokens += u.outputTokens ?? 0;
+            usage.cachedTokens += u.cachedTokens ?? 0;
+          },
+        };
+        const onDelta = (delta: string) => {
+          if (!isCurrent() || !delta) return;
+          streamedText += delta;
+          this.pushEvent(session, `tdelta ${JSON.stringify(delta)}`);
+        };
+
+        let turn: LlmTurnResult;
+        if (llm.completeTurnStream) {
+          turn = await llm.completeTurnStream(messages, llmOpts, onDelta);
+        } else if (llm.completeTurn) {
+          turn = await llm.completeTurn(messages, llmOpts);
+        } else if (llm.completeStream) {
+          const text = await llm.completeStream(messages, llmOpts, onDelta);
+          turn = { kind: 'text', text, metadata: {} };
+        } else {
+          const text = await llm.complete(messages, llmOpts);
+          turn = { kind: 'text', text, metadata: {} };
+        }
+        if (!isCurrent() || abort.signal.aborted) return;
+
+        if (turn.kind === 'tool_calls' && turn.calls.length > 0) {
+          messages.push({
+            role: 'assistant',
+            content: turn.preamble || streamedText || '',
+            toolCalls: turn.calls,
+            ...(turn.metadata.reasoning ? { reasoningContent: turn.metadata.reasoning } : {}),
+          });
+          for (const call of turn.calls) {
+            if (!isCurrent() || abort.signal.aborted) return;
+            const out = await executeTool(call);
+            messages.push({
+              role: 'tool',
+              toolCallId: call.id ?? call.name,
+              content: out.slice(0, 24_000),
+            });
+          }
+          continue;
+        }
+
+        finalReply = turn.kind === 'text'
+          ? (turn.text || streamedText)
+          : turn.kind === 'refusal'
+            ? turn.reason
+            : streamedText;
+        messages.push({ role: 'assistant', content: finalReply });
+        break;
+      }
+
+      if (!isCurrent()) return;
+      session.remoteMessages = messages.slice(-60);
+      if (finalReply.trim()) {
+        this.pushEvent(session, `say ${finalReply.trim()}`);
+      }
+      session.status = 'completed';
+      session.finishedAt = nowIso();
+      this.pushEvent(session, 'run finished: completed');
+      this.saveRegistry();
+
+      const queued = session.queuedUserMessages ?? [];
+      if (queued.length > 0 && isCurrent()) {
+        session.queuedUserMessages = [];
+        const nextText = queued.map((q) => q.text).join('\n\n');
+        session.status = 'running';
+        session.workingSince = nowIso();
+        session.finishedAt = undefined;
+        this.pushEvent(session, `user-msg ${nextText}`);
+        void this.executeRemoteLaptopRun(session, llm, peer, { goal: nextText, mode: opts.mode, effort: opts.effort });
+      }
+    } catch (err) {
+      if (!isCurrent()) return;
+      if (abort.signal.aborted) return;
+      session.status = 'failed';
+      session.error = (err as Error).message || String(err);
+      session.finishedAt = nowIso();
+      this.pushEvent(session, `fatal: ${session.error}`);
+      this.pushEvent(session, 'run finished: failed');
+      this.saveRegistry();
+    } finally {
+      if (session.remoteAbort === abort) session.remoteAbort = undefined;
     }
   }
 

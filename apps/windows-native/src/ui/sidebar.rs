@@ -224,7 +224,7 @@ pub fn show_sidebar(
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
                 ui.add(
                     TextEdit::singleline(&mut state.search)
-                        .hint_text(egui::RichText::new("Search conversations").color(TEXT_FAINT()))
+                        .hint_text(egui::RichText::new("Search chats...").color(TEXT_FAINT()))
                         .frame(false)
                         .desired_width(edit_rect.width()),
                 );
@@ -769,14 +769,36 @@ fn group_conv_row(
             });
 
         let text_x = rect.min.x + 52.0;
-        let title_clip: String = title.chars().take(17).collect();
-        ui.painter().text(
-            pos2(text_x, rect.min.y + 19.0),
-            Align2::LEFT_CENTER,
-            title_clip,
+        let ts_w = if waiting {
+            24.0
+        } else if !ts.is_empty() {
+            ui.painter()
+                .layout_no_wrap(ts.clone(), regular_font(10.5), TEXT_FAINT())
+                .size()
+                .x
+                + 16.0
+        } else {
+            10.0
+        };
+        let title_max_x = (rect.max.x - ts_w).max(text_x + 24.0);
+        let title_clip = fit_single_line_text(
+            ui.painter(),
+            title,
             bold_font(12.5),
-            TEXT_PRIMARY(),
+            (title_max_x - text_x).max(20.0),
         );
+        ui.painter()
+            .with_clip_rect(Rect::from_min_max(
+                pos2(text_x, rect.min.y),
+                pos2(title_max_x, rect.max.y),
+            ))
+            .text(
+                pos2(text_x, rect.min.y + 19.0),
+                Align2::LEFT_CENTER,
+                title_clip,
+                bold_font(12.5),
+                TEXT_PRIMARY(),
+            );
 
         if waiting {
             let bc = pos2(rect.max.x - 14.0, rect.min.y + 19.0);
@@ -792,14 +814,26 @@ fn group_conv_row(
             );
         }
 
-        let prev_clip: String = preview.replace('\n', " ").chars().take(22).collect();
-        ui.painter().text(
-            pos2(text_x, rect.min.y + 38.0),
-            Align2::LEFT_CENTER,
-            prev_clip,
+        let prev_clean = strip_preview_markdown(&preview);
+        let prev_max_x = (if row_hot { xr.min.x - 6.0 } else { rect.max.x - 10.0 }).max(text_x + 24.0);
+        let prev_clip = fit_single_line_text(
+            ui.painter(),
+            &prev_clean,
             regular_font(11.2),
-            if waiting { ACCENT_AMBER() } else { TEXT_MUTED() },
+            (prev_max_x - text_x).max(20.0),
         );
+        ui.painter()
+            .with_clip_rect(Rect::from_min_max(
+                pos2(text_x, rect.min.y),
+                pos2(prev_max_x, rect.max.y),
+            ))
+            .text(
+                pos2(text_x, rect.min.y + 38.0),
+                Align2::LEFT_CENTER,
+                prev_clip,
+                regular_font(11.2),
+                if waiting { ACCENT_AMBER() } else { TEXT_MUTED() },
+            );
 
         if row_hot {
             if xresp.hovered() {
@@ -904,14 +938,36 @@ fn conv_row(
             });
 
         let text_x = rect.min.x + 52.0;
-        let title_clip: String = title.chars().take(17).collect();
-        ui.painter().text(
-            pos2(text_x, rect.min.y + 19.0),
-            Align2::LEFT_CENTER,
-            title_clip,
+        let ts_w = if waiting {
+            24.0
+        } else if !ts.is_empty() {
+            ui.painter()
+                .layout_no_wrap(ts.clone(), regular_font(10.5), TEXT_FAINT())
+                .size()
+                .x
+                + 16.0
+        } else {
+            10.0
+        };
+        let title_max_x = (rect.max.x - ts_w).max(text_x + 24.0);
+        let title_clip = fit_single_line_text(
+            ui.painter(),
+            title,
             bold_font(12.5),
-            TEXT_PRIMARY(),
+            (title_max_x - text_x).max(20.0),
         );
+        ui.painter()
+            .with_clip_rect(Rect::from_min_max(
+                pos2(text_x, rect.min.y),
+                pos2(title_max_x, rect.max.y),
+            ))
+            .text(
+                pos2(text_x, rect.min.y + 19.0),
+                Align2::LEFT_CENTER,
+                title_clip,
+                bold_font(12.5),
+                TEXT_PRIMARY(),
+            );
 
         if waiting {
             let bc = pos2(rect.max.x - 14.0, rect.min.y + 19.0);
@@ -927,14 +983,26 @@ fn conv_row(
             );
         }
 
-        let prev_clip: String = preview.replace('\n', " ").chars().take(22).collect();
-        ui.painter().text(
-            pos2(text_x, rect.min.y + 37.0),
-            Align2::LEFT_CENTER,
-            prev_clip,
+        let prev_clean = strip_preview_markdown(&preview);
+        let prev_max_x = (if row_hot { xr.min.x - 6.0 } else { rect.max.x - 10.0 }).max(text_x + 24.0);
+        let prev_clip = fit_single_line_text(
+            ui.painter(),
+            &prev_clean,
             regular_font(11.5),
-            if waiting { ACCENT_AMBER() } else { TEXT_MUTED() },
+            (prev_max_x - text_x).max(20.0),
         );
+        ui.painter()
+            .with_clip_rect(Rect::from_min_max(
+                pos2(text_x, rect.min.y),
+                pos2(prev_max_x, rect.max.y),
+            ))
+            .text(
+                pos2(text_x, rect.min.y + 37.0),
+                Align2::LEFT_CENTER,
+                prev_clip,
+                regular_font(11.5),
+                if waiting { ACCENT_AMBER() } else { TEXT_MUTED() },
+            );
 
         if row_hot {
             if xresp.hovered() {
@@ -957,6 +1025,74 @@ fn conv_row(
         }
     })
     .inner
+}
+
+fn strip_preview_markdown(raw: &str) -> String {
+    let cleaned = raw
+        .replace(['\r', '\n'], " ")
+        .replace("**", "")
+        .replace("__", "")
+        .replace('`', "");
+    let trimmed = cleaned.trim().trim_start_matches(['#', '-', '•', '*']).trim();
+    let mut out = String::with_capacity(trimmed.len());
+    let mut prev_space = false;
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    out
+}
+
+fn fit_single_line_text(
+    painter: &egui::Painter,
+    text: &str,
+    font: egui::FontId,
+    max_width: f32,
+) -> String {
+    if text.is_empty() || max_width <= 4.0 {
+        return String::new();
+    }
+    if painter
+        .layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
+        .size()
+        .x
+        <= max_width
+    {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let candidate: String = chars[..mid].iter().collect::<String>() + "…";
+        let w = painter
+            .layout_no_wrap(candidate, font.clone(), Color32::WHITE)
+            .size()
+            .x;
+        if w <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if lo == 0 {
+        "…".to_string()
+    } else {
+        let mut s: String = chars[..lo].iter().collect();
+        while s.ends_with(' ') {
+            s.pop();
+        }
+        s.push('…');
+        s
+    }
 }
 
 fn format_short_time(iso: &str) -> String {
@@ -991,6 +1127,10 @@ mod tests {
         assert!(is_group_conv(&conv("group", &["a1"], "Solo Group")));
         assert!(is_group_conv(&conv("dm", &["a1", "a2"], "Two Members")));
         assert!(!is_group_conv(&conv("dm", &["a1"], "Direct Chat")));
+        assert_eq!(
+            strip_preview_markdown("**Laptop DESKTOP-UQTR6MC**\n- C: drive"),
+            "Laptop DESKTOP-UQTR6MC - C: drive"
+        );
     }
 
     #[test]

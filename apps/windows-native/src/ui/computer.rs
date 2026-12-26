@@ -41,6 +41,7 @@ pub struct ComputerPanelAction {
     pub start: Option<String>,
     pub stop: Option<String>,
     pub use_private: Option<String>,
+    pub use_host: Option<String>,
     pub take_control: Option<String>,
     pub return_control: Option<String>,
     pub fetch_frame: Option<String>,
@@ -55,6 +56,7 @@ impl ComputerPanelAction {
         self.start.is_none()
             && self.stop.is_none()
             && self.use_private.is_none()
+            && self.use_host.is_none()
             && self.take_control.is_none()
             && self.return_control.is_none()
             && self.fetch_frame.is_none()
@@ -310,7 +312,13 @@ pub fn show_computer_panel(
     let user_has_control = control.eq_ignore_ascii_case("user") || handoff.is_some() || state.control_mode;
 
     // Auto-refresh frame when panel is open & running (back off on consecutive errors).
-    let frame_interval = if state.consecutive_errors > 0 { 4.0 } else { 1.2 };
+    let frame_interval = if state.consecutive_errors > 0 {
+        4.0
+    } else if use_host {
+        0.85
+    } else {
+        1.2
+    };
     if state.open && is_running && !agent_id.is_empty() && !state.in_flight && (time - state.last_fetch_at > frame_interval) {
         state.last_fetch_at = time;
         state.in_flight = true;
@@ -350,7 +358,7 @@ pub fn show_computer_panel(
                         ui.label(egui::RichText::new(format!("{agent_name} · Computer")).font(bold_font(13.0)).color(TEXT_PRIMARY()));
                         paint_status_pill(ui, state_label, dot_col);
                     });
-                    let mode_txt = if use_host { "My Laptop" } else { "Private Desktop" };
+                    let mode_txt = if use_host { "My PC · Live Preview" } else { "Private Desktop" };
                     ui.label(egui::RichText::new(mode_txt).font(regular_font(10.5)).color(TEXT_FAINT()));
                 });
 
@@ -769,9 +777,10 @@ pub fn show_computer_panel(
                         action.stop = Some(agent_id.clone());
                     }
                 } else {
+                    let start_lbl = if use_host { "Start My PC Live" } else { "Start Computer" };
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("Start Computer").font(medium_font(11.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                            egui::Button::new(egui::RichText::new(start_lbl).font(medium_font(11.5)).color(ACCENT_WHITE_BTN_TEXT()))
                                 .fill(ACCENT_WHITE_BTN())
                                 .corner_radius(CornerRadius::same(8))
                                 .min_size(vec2(108.0, 28.0)),
@@ -783,21 +792,40 @@ pub fn show_computer_panel(
                         state.last_status_poll_at = time;
                         action.start = Some(agent_id.clone());
                     }
-                    if use_host
-                        && ui
-                            .add(
-                                egui::Button::new(egui::RichText::new("Use Private").font(medium_font(11.5)).color(TEXT_PRIMARY()))
-                                    .fill(BG_ELEVATED())
-                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-                                    .corner_radius(CornerRadius::same(8))
-                                    .min_size(vec2(84.0, 28.0)),
-                            )
-                            .clicked()
+                }
+
+                // Switch between Private Desktop and Local PC Live Preview
+                if use_host {
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("Use Private").font(medium_font(11.5)).color(TEXT_PRIMARY()))
+                                .fill(BG_ELEVATED())
+                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                .corner_radius(CornerRadius::same(8))
+                                .min_size(vec2(84.0, 28.0)),
+                        )
+                        .on_hover_text("Switch this agent back to its private virtual desktop")
+                        .clicked()
                     {
                         state.last_error = None;
                         state.consecutive_errors = 0;
                         action.use_private = Some(agent_id.clone());
                     }
+                } else if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("My PC Live").font(medium_font(11.5)).color(ACCENT_BLUE()))
+                            .fill(with_alpha(ACCENT_BLUE(), 20))
+                            .stroke(Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 70)))
+                            .corner_radius(CornerRadius::same(8))
+                            .min_size(vec2(86.0, 28.0)),
+                    )
+                    .on_hover_text("Stream a live preview of your local PC screen in this panel")
+                    .clicked()
+                {
+                    state.last_error = None;
+                    state.consecutive_errors = 0;
+                    state.last_status_poll_at = time;
+                    action.use_host = Some(agent_id.clone());
                 }
 
                 // Open full desktop button

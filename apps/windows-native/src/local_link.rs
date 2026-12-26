@@ -494,7 +494,7 @@ impl NativeLocalLink {
             "policy": policy,
             "sharedFolders": shared_folders,
             "agents": [],
-            "screenControlSupported": false,
+            "screenControlSupported": cfg!(target_os = "windows"),
         });
         send_json(write, &frame).await
     }
@@ -1583,15 +1583,337 @@ async fn execute_action(
             Err("Asking a local agent is not available in the Pikpam Windows app. Use the Agent Gitu desktop app or local server for ask_local_agent.".to_string())
         }
 
+        "pikfly" => {
+            if !policy.allow_screen_control {
+                Err("Pikfly screen control is disabled on this PC (allowScreenControl = false). Turn on Pikfly or enable Screen Control in Settings → Local Link.".to_string())
+            } else {
+                execute_remote_pikfly_action(params, device_name).await
+            }
+        }
+
         action if action.starts_with("desktop_") => {
             if !policy.allow_screen_control {
                 Err("Screen control is disabled on this PC (allowScreenControl = false).".to_string())
             } else {
-                Err("Screen control is not available from the Pikpam Windows app yet. Use the Agent Gitu desktop app or local server for screen control.".to_string())
+                execute_desktop_action(action, params, device_name).await
             }
         }
 
         other => Err(format!("Unsupported local-link action: {other}")),
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win_desktop_worker {
+    use super::*;
+    use std::sync::OnceLock;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::process::{Child, ChildStdin, ChildStdout};
+
+    const EMBEDDED_WIN_WORKER_PS1: &str = include_str!("../../../assets/host-desktop/win-worker.ps1");
+
+    struct WorkerProc {
+        child: Child,
+        stdin: ChildStdin,
+        stdout: BufReader<ChildStdout>,
+        seq: u64,
+    }
+
+    static WORKER: OnceLock<tokio::sync::Mutex<Option<WorkerProc>>> = OnceLock::new();
+
+    fn ensure_worker_script() -> Result<PathBuf, String> {
+        let dir = app_data_dir().join("host-desktop");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Could not create host-desktop dir: {e}"))?;
+        let script_path = dir.join("win-worker.ps1");
+        let needs_write = std::fs::read_to_string(&script_path)
+            .map(|existing| existing != EMBEDDED_WIN_WORKER_PS1)
+            .unwrap_or(true);
+        if needs_write {
+            std::fs::write(&script_path, EMBEDDED_WIN_WORKER_PS1)
+                .map_err(|e| format!("Could not write win-worker.ps1: {e}"))?;
+        }
+        Ok(script_path)
+    }
+
+    fn spawn_worker() -> Result<WorkerProc, String> {
+        let script_path = ensure_worker_script()?;
+        let mut cmd = tokio::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-STA",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&script_path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to start Windows desktop worker: {e}"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "Windows desktop worker stdin unavailable.".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Windows desktop worker stdout unavailable.".to_string())?;
+        Ok(WorkerProc {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            seq: 0,
+        })
+    }
+
+    pub async fn call(cmd_name: &str, params: &Value, timeout_secs: u64) -> Result<Value, String> {
+        let lock = WORKER.get_or_init(|| tokio::sync::Mutex::new(None));
+        let mut slot = lock.lock().await;
+
+        let needs_spawn = match slot.as_mut() {
+            Some(proc_ref) => proc_ref.child.try_wait().ok().flatten().is_some(),
+            None => true,
+        };
+        if needs_spawn {
+            *slot = Some(spawn_worker()?);
+        }
+
+        let proc_ref = slot
+            .as_mut()
+            .ok_or_else(|| "Windows desktop worker unavailable.".to_string())?;
+        proc_ref.seq = proc_ref.seq.wrapping_add(1);
+        let req_id = proc_ref.seq.to_string();
+        let line = format!(
+            "{}\n",
+            json!({ "id": req_id, "cmd": cmd_name, "params": params })
+        );
+
+        let write_res = tokio::time::timeout(
+            Duration::from_secs(5),
+            async {
+                proc_ref.stdin.write_all(line.as_bytes()).await?;
+                proc_ref.stdin.flush().await
+            },
+        )
+        .await;
+        if write_res.is_err() || write_res.as_ref().is_ok_and(|r| r.is_err()) {
+            *slot = None;
+            return Err("Failed to send command to Windows desktop worker.".to_string());
+        }
+
+        let read_res = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+            let mut buf = String::new();
+            loop {
+                buf.clear();
+                let n = proc_ref
+                    .stdout
+                    .read_line(&mut buf)
+                    .await
+                    .map_err(|e| format!("Windows desktop worker read error: {e}"))?;
+                if n == 0 {
+                    return Err("Windows desktop worker closed unexpectedly.".to_string());
+                }
+                let trimmed = buf.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let parsed: Value = match serde_json::from_str(trimmed) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
+                if parsed.get("id").and_then(Value::as_str) != Some(req_id.as_str()) {
+                    continue;
+                }
+                if parsed.get("ok").and_then(Value::as_bool) == Some(true) {
+                    return Ok(parsed.get("data").cloned().unwrap_or_else(|| json!({})));
+                }
+                let msg = parsed
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Windows desktop operation failed.");
+                return Err(msg.to_string());
+            }
+        })
+        .await;
+
+        match read_res {
+            Ok(Ok(data)) => Ok(data),
+            Ok(Err(e)) => {
+                if e.contains("closed unexpectedly") || e.contains("read error") {
+                    *slot = None;
+                }
+                Err(e)
+            }
+            Err(_) => {
+                *slot = None;
+                Err(format!("Windows desktop {cmd_name} timed out."))
+            }
+        }
+    }
+}
+
+/// Public bridge so local features (like Pikfly) can reuse the persistent Windows
+/// desktop automation worker (`win-worker.ps1`) without spawning duplicate processes.
+pub async fn call_local_desktop_worker(
+    cmd_name: &str,
+    params: &Value,
+    timeout_secs: u64,
+) -> Result<Value, String> {
+    #[cfg(target_os = "windows")]
+    {
+        win_desktop_worker::call(cmd_name, params, timeout_secs).await
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (cmd_name, params, timeout_secs);
+        Err("Pikfly desktop control currently requires Windows.".to_string())
+    }
+}
+
+async fn execute_remote_pikfly_action(
+    params: &Value,
+    device_name: &str,
+) -> Result<(String, Option<Value>), String> {
+    let prefs = crate::storage::load_prefs();
+    if !prefs.pikfly_enabled {
+        return Err(format!(
+            "Pikfly is currently turned OFF on {device_name}. Turn on Pikfly in the Pikpam top bar or Settings so your Cloud Agent can use it."
+        ));
+    }
+
+    let mode = params
+        .get("mode")
+        .and_then(Value::as_str)
+        .map(crate::pikfly::PikflyMode::from_str)
+        .unwrap_or_else(|| crate::pikfly::PikflyMode::from_str(&prefs.pikfly_mode));
+
+    let mut commands = Vec::new();
+    if let Some(arr) = params.get("commands").and_then(Value::as_array) {
+        let lines: Vec<String> = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect();
+        commands.extend(crate::pikfly::parse_planned_commands(&lines));
+    }
+    if commands.is_empty() {
+        let raw_cmd = params
+            .get("command")
+            .or_else(|| params.get("prompt"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if raw_cmd.is_empty() {
+            return Err("pikfly requires a \"command\" string or \"commands\" array.".to_string());
+        }
+        if let Some(instant) = crate::pikfly::parse_instant_command(raw_cmd, None) {
+            commands.push(instant);
+        } else {
+            let lines: Vec<String> = raw_cmd.lines().map(String::from).collect();
+            commands.extend(crate::pikfly::parse_planned_commands(&lines));
+        }
+    }
+    if commands.is_empty() {
+        return Err("No valid Pikfly commands found. Use instant commands like \"open Calculator\", \"scroll down\", or command lines like \"click_element \\\"Search\\\"\".".to_string());
+    }
+
+    let needs_geo = commands.iter().any(|c| {
+        matches!(
+            c,
+            crate::pikfly::PikflyCommand::Click { x: Some(_), y: Some(_), .. }
+                | crate::pikfly::PikflyCommand::Drag { .. }
+        )
+    });
+    let geo = if needs_geo && matches!(mode, crate::pikfly::PikflyMode::Background | crate::pikfly::PikflyMode::Drive) {
+        crate::pikfly::capture_screen_context().await.geo
+    } else {
+        crate::pikfly::ScreenGeometry::default()
+    };
+
+    let mut summaries = Vec::new();
+    let mut step_items = Vec::new();
+    for cmd in commands {
+        match crate::pikfly::evaluate_safety(&cmd, mode, prefs.pikfly_allow_drive) {
+            crate::pikfly::SafetyDecision::Deny { reason } => {
+                let msg = format!("[Guide] {} — {reason}", cmd.describe());
+                summaries.push(msg.clone());
+                step_items.push(json!({ "command": cmd.describe(), "status": "blocked", "detail": reason }));
+            }
+            crate::pikfly::SafetyDecision::DryRunOnly => {
+                let msg = format!("[Dry-run] Would run: {}", cmd.describe());
+                summaries.push(msg.clone());
+                step_items.push(json!({ "command": cmd.describe(), "status": "preview", "detail": msg }));
+            }
+            crate::pikfly::SafetyDecision::RequireConfirm { reason } => {
+                let msg = format!("[Confirm required] {} — {reason}", cmd.describe());
+                summaries.push(msg.clone());
+                step_items.push(json!({ "command": cmd.describe(), "status": "confirm_required", "detail": reason }));
+                break;
+            }
+            crate::pikfly::SafetyDecision::Allow => {
+                let outcome = crate::pikfly::execute_pikfly_command(&cmd, mode, &geo).await?;
+                summaries.push(outcome.summary.clone());
+                step_items.push(json!({
+                    "command": cmd.describe(),
+                    "status": if outcome.dry_run_only { "preview" } else { "done" },
+                    "detail": outcome.summary,
+                    "abortedByUser": outcome.aborted_by_user,
+                }));
+                if outcome.aborted_by_user {
+                    summaries.push("Paused — user moved the mouse.".to_string());
+                    break;
+                }
+            }
+        }
+    }
+
+    let summary_text = format!(
+        "Pikfly ({}) on {device_name}:\n{}",
+        mode.label(),
+        summaries.join("\n")
+    );
+    Ok((
+        summary_text,
+        Some(json!({
+            "mode": mode.as_str(),
+            "device": device_name,
+            "steps": step_items,
+        })),
+    ))
+}
+
+async fn execute_desktop_action(
+    action: &str,
+    params: &Value,
+    device_name: &str,
+) -> Result<(String, Option<Value>), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let (cmd_name, timeout_secs) = match action {
+            "desktop_ping" => ("ping", 25),
+            "desktop_capture" => ("capture", 15),
+            "desktop_cursor" => ("cursor", 6),
+            "desktop_list_windows" => ("windows", 10),
+            "desktop_focus_window" => ("focus_window", 10),
+            "desktop_ui_tree" => ("ui_tree", 12),
+            "desktop_click_element" => ("click_element", 12),
+            "desktop_input" => ("input", 12),
+            other => return Err(format!("Unsupported desktop action: {other}")),
+        };
+        let data = win_desktop_worker::call(cmd_name, params, timeout_secs).await?;
+        Ok((format!("{action} completed on {device_name}."), Some(data)))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (action, params, device_name);
+        Err("Live desktop preview and control over Local Link is currently supported on Windows PCs.".to_string())
     }
 }
 
@@ -1817,6 +2139,9 @@ mod tests {
         assert!(ask.is_err());
         let desktop = execute_action("desktop_capture", &json!({}), &full, "Test Laptop").await;
         assert!(desktop.is_err());
+        let pikfly_denied = execute_action("pikfly", &json!({ "command": "scroll down" }), &full, "Test Laptop").await;
+        assert!(pikfly_denied.is_err());
+        assert!(pikfly_denied.unwrap_err().contains("allowScreenControl"));
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1895,7 +2220,7 @@ mod tests {
             let hello = read_json(&mut read).await;
             assert_eq!(hello["type"], "hello");
             assert_eq!(hello["protocol"], 1);
-            assert_eq!(hello["screenControlSupported"], false);
+            assert_eq!(hello["screenControlSupported"], cfg!(target_os = "windows"));
             let shared = hello["sharedFolders"].as_array().cloned().unwrap_or_default();
             assert!(shared.iter().any(|f| f.as_str() == Some(expected_project.as_str())));
             assert_eq!(hello["policy"]["allowReadFiles"], true);

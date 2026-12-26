@@ -1288,6 +1288,122 @@ impl GituApiClient {
         .await
     }
 
+    pub async fn pikfly_plan(&self, payload: &Value) -> Result<Vec<String>, String> {
+        let res: Value = self
+            .request(Method::POST, "/api/pikfly/plan", Some(payload))
+            .await?;
+        let lines = res
+            .get("lines")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        Ok(lines)
+    }
+
+    /// Streams one Pikfly command line at a time via SSE (`POST /api/pikfly/plan/stream`),
+    /// falling back to `POST /api/pikfly/plan` if talking to an older server.
+    pub async fn pikfly_plan_stream<F>(
+        &self,
+        payload: &Value,
+        mut on_line: F,
+    ) -> Result<Vec<String>, String>
+    where
+        F: FnMut(String),
+    {
+        use futures_util::StreamExt;
+
+        let url = format!("{}/api/pikfly/plan/stream", self.base_url);
+        let resp = self
+            .http
+            .post(&url)
+            .headers(self.build_auth_headers())
+            .json(payload)
+            .send()
+            .await;
+
+        let resp = match resp {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) if r.status().as_u16() == 404 => {
+                let fallback = self.pikfly_plan(payload).await?;
+                for l in &fallback {
+                    on_line(l.clone());
+                }
+                return Ok(fallback);
+            }
+            Ok(r) => {
+                let code = r.status();
+                let body = r.text().await.unwrap_or_default();
+                return Err(format!("Pikfly stream failed ({code}): {body}"));
+            }
+            Err(_) => {
+                let fallback = self.pikfly_plan(payload).await?;
+                for l in &fallback {
+                    on_line(l.clone());
+                }
+                return Ok(fallback);
+            }
+        };
+
+        let mut stream = resp.bytes_stream();
+        let mut buf = String::new();
+        let mut collected = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk.map_err(|e| format!("Pikfly stream read error: {e}"))?;
+            buf.push_str(&String::from_utf8_lossy(&bytes));
+            while let Some(pos) = buf.find("\n\n") {
+                let frame = buf[..pos].to_string();
+                buf.drain(..pos + 2);
+                let mut event_name = String::new();
+                let mut data_str = String::new();
+                for raw_l in frame.lines() {
+                    if let Some(ev) = raw_l.strip_prefix("event:") {
+                        event_name = ev.trim().to_string();
+                    } else if let Some(d) = raw_l.strip_prefix("data:") {
+                        data_str.push_str(d.trim());
+                    }
+                }
+                if event_name == "error" {
+                    let msg = serde_json::from_str::<Value>(&data_str)
+                        .ok()
+                        .and_then(|v| v.get("error").and_then(Value::as_str).map(String::from))
+                        .unwrap_or_else(|| "Pikfly stream error".to_string());
+                    return Err(msg);
+                }
+                if event_name == "cmd" {
+                    if let Ok(v) = serde_json::from_str::<Value>(&data_str) {
+                        if let Some(line) = v.get("line").and_then(Value::as_str) {
+                            let clean = line.trim().to_string();
+                            if !clean.is_empty() {
+                                collected.push(clean.clone());
+                                on_line(clean);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(collected)
+    }
+
+    pub async fn pikfly_decide(&self, payload: &Value) -> Result<(bool, String), String> {
+        let res: Value = self
+            .request(Method::POST, "/api/pikfly/decide", Some(payload))
+            .await?;
+        let answer = res.get("answer").and_then(Value::as_bool).unwrap_or(true);
+        let reason = res
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        Ok((answer, reason))
+    }
+
     pub async fn refine_prompt(&self, text: &str, kind: &str) -> Result<String, String> {
         let res: RefinePromptResponse = self
             .request(
@@ -1484,6 +1600,7 @@ impl GituApiClient {
         text: &str,
         thread_id: &str,
         files: Vec<(String, String, String)>, // (name, mime, data_url)
+        referenced_ids: &[String],
     ) -> Result<(), String> {
         let encoded = urlencoding_component(conv_id);
         let mut obj = serde_json::Map::new();
@@ -1491,6 +1608,9 @@ impl GituApiClient {
         obj.insert("text".into(), json!(text));
         if !thread_id.is_empty() && thread_id != "main" {
             obj.insert("threadId".into(), json!(thread_id));
+        }
+        if !referenced_ids.is_empty() {
+            obj.insert("referencedMessageIds".into(), json!(referenced_ids));
         }
         if !files.is_empty() {
             let arr: Vec<Value> = files

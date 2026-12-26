@@ -167,6 +167,7 @@ pub struct PikpamApp {
 
     // UI overlays & system metrics
     voice_state: VoiceState,
+    pikfly: crate::pikfly::PikflyState,
     tts_child: Option<std::process::Child>,
     setup_wizard: SetupWizardState,
     tag_picker: TagPickerState,
@@ -225,10 +226,11 @@ impl Default for AddWidgetModalState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum PendingToastAction {
     UpdateLocalServer,
     InstallAppUpdate,
+    SwitchToLocalServer,
 }
 
 impl PikpamApp {
@@ -312,6 +314,7 @@ impl PikpamApp {
         if preview_wizard {
             setup_wizard.open_for_onboarding(None);
         }
+        let initial_pikfly_mode = crate::pikfly::PikflyMode::from_str(&prefs.pikfly_mode);
         let mut app = Self {
             rt,
             tx,
@@ -413,6 +416,10 @@ impl PikpamApp {
             computers_cancel: None,
             workflow_run_cancel: None,
             voice_state: VoiceState::default(),
+            pikfly: crate::pikfly::PikflyState {
+                mode: initial_pikfly_mode,
+                ..Default::default()
+            },
             tts_child: None,
             setup_wizard,
             tag_picker: TagPickerState::default(),
@@ -451,6 +458,13 @@ impl PikpamApp {
         }
         if preview_env.is_none() {
             app.schedule_startup_app_update_check();
+            if app.prefs.pikfly_enabled {
+                app.pikfly.hotkey_watcher = Some(crate::pikfly::GlobalHotkeyWatcher::start(
+                    app.tx.clone(),
+                    app.egui_ctx.clone(),
+                ));
+                app.pikfly.recent_clocks = crate::pikfly::load_recent_six_clocks(20);
+            }
         }
         if matches!(
             preview_env.as_deref(),
@@ -1676,6 +1690,8 @@ impl PikpamApp {
         }
         self.active_conv_id = Some(conv_id.clone());
         self.active_thread_id = thread_id.clone();
+        self.chat_state.referenced_messages.clear();
+        self.chat_state.open_msg_menu = None;
         self.active_tab = RailTab::Chat;
 
         if let Some(c) = self.conv_cancel.take() {
@@ -2767,6 +2783,9 @@ impl PikpamApp {
                 }
                 AppEvent::ComputerActionResult { agent_id, status, message, error } => {
                     if let Some(st) = status {
+                        if let Some(ag) = self.agents.iter_mut().find(|a| a.id == agent_id) {
+                            ag.use_host_computer = st.use_host_computer;
+                        }
                         self.agent_computers.insert(agent_id, st);
                     }
                     if let Some(err) = error {
@@ -2790,7 +2809,19 @@ impl PikpamApp {
                         });
                     }
                 }
-                AppEvent::RunStarted(Err(e)) => self.show_toast("Coding run failed", e, true),
+                AppEvent::RunStarted(Err(e)) => {
+                    if e.contains("linked laptop") || e.contains("Cloud coding runtime can only execute") {
+                        self.show_toast_with_action(
+                            "Linked PC project",
+                            "This Cloud server needs an update to run linked-PC coding tasks remotely, or you can switch to your Local Server right now.",
+                            "Switch to Local",
+                            PendingToastAction::SwitchToLocalServer,
+                            true,
+                        );
+                    } else {
+                        self.show_toast("Coding run failed", e, true);
+                    }
+                }
                 AppEvent::RunChatLoadFailed { run_id, error } => {
                     if self.coding_state.active_run_id.as_deref() == Some(run_id.as_str()) {
                         self.coding_state.chat_load_error = Some(format!("Could not load coding chat: {error}"));
@@ -3982,6 +4013,181 @@ impl PikpamApp {
                         self.voice_state.reset_call();
                     }
                 }
+                AppEvent::PikflyGlobalHotkeyTalk => {
+                    if self.prefs.pikfly_enabled {
+                        self.stop_tts();
+                        self.start_pikfly_voice(false);
+                    }
+                }
+                AppEvent::PikflyGlobalHotkeyStop => {
+                    if self.prefs.pikfly_enabled {
+                        self.pikfly.stop_all("Stopped globally via Esc × 2.");
+                        self.stop_tts();
+                    }
+                }
+                AppEvent::PikflyLiveFrameTick { changed, active_window, geo } => {
+                    self.pikfly.live_frame_in_flight = false;
+                    self.pikfly.last_geo = geo;
+                    if changed {
+                        self.pikfly.live_frames_changed += 1;
+                        if self.pikfly.phase == crate::pikfly::PikflyPhase::Idle && !active_window.is_empty() {
+                            self.pikfly.status_line = format!("Live · watching {active_window}");
+                        }
+                    }
+                }
+                AppEvent::PikflyVoiceResult { generation, from_live, result } => {
+                    self.pikfly.live_listen_in_flight = false;
+                    if generation != self.pikfly.generation {
+                        continue;
+                    }
+                    match result {
+                        Ok(Some(text)) => {
+                            if crate::pikfly::is_voice_stop_phrase(&text) {
+                                self.pikfly.stop_all("Stopped by your voice command.");
+                                self.stop_tts();
+                                continue;
+                            }
+                            self.pikfly.status_line = format!("Heard: \"{text}\"");
+                            self.submit_pikfly_prompt(text);
+                        }
+                        Ok(None) => {
+                            if self.pikfly.phase == crate::pikfly::PikflyPhase::Listening {
+                                self.pikfly.phase = crate::pikfly::PikflyPhase::Idle;
+                            }
+                            if !from_live {
+                                self.pikfly.status_line = "No speech detected — try again or type.".into();
+                            }
+                        }
+                        Err(err) => {
+                            if from_live {
+                                self.prefs.pikfly_live_mode = false;
+                                let _ = save_prefs(&self.prefs);
+                            }
+                            self.pikfly.phase = crate::pikfly::PikflyPhase::Error;
+                            self.pikfly.status_line = format!("Mic unavailable: {err}");
+                        }
+                    }
+                }
+                AppEvent::PikflyStreamedLine { generation, geo, observe_ms, first_token_ms, line } => {
+                    if generation != self.pikfly.generation {
+                        continue;
+                    }
+                    self.pikfly.last_geo = geo;
+                    self.pikfly.last_observe_ms = observe_ms;
+                    self.pikfly.last_inference_ms = first_token_ms;
+                    let cmds = crate::pikfly::parse_planned_commands(&[line]);
+                    if !cmds.is_empty() {
+                        let idle_exec = !matches!(
+                            self.pikfly.phase,
+                            crate::pikfly::PikflyPhase::Working | crate::pikfly::PikflyPhase::Confirm
+                        );
+                        self.pikfly.queue.extend(cmds);
+                        if idle_exec {
+                            self.advance_pikfly_queue();
+                        }
+                    }
+                }
+                AppEvent::PikflyPlanResult { generation, geo, observe_ms, latency_ms, streamed_count, result } => {
+                    if generation != self.pikfly.generation {
+                        continue;
+                    }
+                    self.pikfly.plan_streaming = false;
+                    self.pikfly.last_geo = geo;
+                    self.pikfly.last_observe_ms = observe_ms;
+                    self.pikfly.last_inference_ms = latency_ms;
+                    match result {
+                        Ok(lines) => {
+                            if streamed_count == 0 {
+                                let cmds = crate::pikfly::parse_planned_commands(&lines);
+                                if cmds.is_empty() {
+                                    self.pikfly.phase = crate::pikfly::PikflyPhase::Done;
+                                    self.pikfly.status_line = "Planner returned no actions.".into();
+                                    self.pikfly.push_step("No actions needed".into(), lines.join(" "), "done", latency_ms);
+                                } else {
+                                    self.pikfly.status_line = format!("Planned {} step(s) in {latency_ms}ms", cmds.len());
+                                    self.pikfly.queue.extend(cmds);
+                                    self.advance_pikfly_queue();
+                                }
+                            } else if self.pikfly.queue.is_empty()
+                                && self.pikfly.pending_confirm.is_none()
+                                && self.pikfly.phase != crate::pikfly::PikflyPhase::Working
+                            {
+                                self.advance_pikfly_queue();
+                            }
+                        }
+                        Err(err) => {
+                            self.pikfly.phase = crate::pikfly::PikflyPhase::Error;
+                            self.pikfly.status_line = err.clone();
+                            self.pikfly.push_step("Planning failed".into(), err, "error", latency_ms);
+                        }
+                    }
+                }
+                AppEvent::PikflyStepDone { generation, cmd_label, dispatch_ms, result } => {
+                    if generation != self.pikfly.generation {
+                        continue;
+                    }
+                    let now = self.egui_ctx.input(|i| i.time);
+                    match result {
+                        Ok(outcome) => {
+                            let status = if outcome.dry_run_only { "preview" } else { "done" };
+                            if let Some((sx, sy)) = outcome.screen_point {
+                                self.pikfly.fly_to(sx, sy, now, 3.0);
+                            }
+                            self.pikfly.push_step(cmd_label.clone(), outcome.summary.clone(), status, dispatch_ms);
+                            self.pikfly.completed_task_steps.push(outcome.summary.clone());
+                            let total_ms = self.pikfly.last_observe_ms + self.pikfly.last_inference_ms + dispatch_ms;
+                            self.pikfly.record_clocks(crate::pikfly::PikflySixClocks {
+                                timestamp: chrono::Utc::now().to_rfc3339(),
+                                command: cmd_label,
+                                mode: self.pikfly.mode.as_str().to_string(),
+                                status: status.to_string(),
+                                observe_ms: self.pikfly.last_observe_ms,
+                                transport_ms: 0,
+                                inference_ms: self.pikfly.last_inference_ms,
+                                dispatch_ms,
+                                app_response_ms: 0,
+                                feedback_ms: 0,
+                                total_ms,
+                            });
+                            self.pikfly.status_line = outcome.summary.clone();
+                            if self.prefs.pikfly_speak_replies {
+                                if let Some(spoken) = outcome.spoken {
+                                    self.speak_voice_text(&spoken);
+                                }
+                            }
+                            if outcome.aborted_by_user {
+                                self.pikfly.stop_all("Paused — you moved the mouse.");
+                            } else {
+                                self.advance_pikfly_queue();
+                            }
+                        }
+                        Err(err) => {
+                            self.pikfly.push_step(cmd_label, err.clone(), "error", dispatch_ms);
+                            self.pikfly.phase = crate::pikfly::PikflyPhase::Error;
+                            self.pikfly.status_line = err;
+                            self.pikfly.queue.clear();
+                            self.pikfly.plan_streaming = false;
+                        }
+                    }
+                }
+                AppEvent::PikflyVerifyResult { generation, done, reason } => {
+                    if generation != self.pikfly.generation {
+                        continue;
+                    }
+                    if done || self.pikfly.verify_round >= 2 {
+                        self.pikfly.phase = crate::pikfly::PikflyPhase::Done;
+                        self.pikfly.status_line = if reason.is_empty() {
+                            "Verified complete.".into()
+                        } else {
+                            format!("Verified: {reason}")
+                        };
+                    } else {
+                        self.pikfly.verify_round += 1;
+                        let follow = self.pikfly.active_task_prompt.clone();
+                        self.pikfly.status_line = format!("Step check: {reason} — continuing (round {})…", self.pikfly.verify_round);
+                        self.spawn_pikfly_stream_plan(follow);
+                    }
+                }
                 AppEvent::SetupWizardCompleted { mode, created_count, error } => {
                     self.setup_wizard.busy = false;
                     self.setup_wizard.status_message = None;
@@ -4308,7 +4514,18 @@ impl eframe::App for PikpamApp {
             },
             _ => TopBarMode::Minimal,
         };
-        let chrome_action = show_title_bar(ctx, &island, &top_bar_mode, self.connected, self.connecting, time);
+        let chrome_action = show_title_bar(
+            ctx,
+            &island,
+            &top_bar_mode,
+            self.connected,
+            self.connecting,
+            self.prefs.pikfly_enabled,
+            time,
+        );
+        if chrome_action.toggle_pikfly {
+            self.toggle_pikfly(!self.prefs.pikfly_enabled);
+        }
         if let Some(cid) = chrome_action.clicked_island_conv {
             self.screen = AppScreen::Workspace;
             self.select_conversation(cid);
@@ -4529,9 +4746,13 @@ impl eframe::App for PikpamApp {
                     acc_email,
                     &self.session.server_url,
                     self.connected,
+                    self.prefs.pikfly_enabled,
                     &mut self.rail_more_open,
                     &mut self.rail_account_open,
                 );
+                if rail_act.toggle_pikfly {
+                    self.toggle_pikfly(!self.prefs.pikfly_enabled);
+                }
                 if let Some(t) = rail_act.selected_tab {
                     self.agent_editor.open = false;
                     self.active_tab = t;
@@ -5051,8 +5272,8 @@ impl eframe::App for PikpamApp {
                                     });
                                 }
                             }
-                            if let Some((text, files)) = ca.send_message {
-                                self.send_chat_message(text, files);
+                            if let Some((text, files, ref_ids)) = ca.send_message {
+                                self.send_chat_message(text, files, ref_ids);
                             }
                             if let Some(text) = ca.refine_prompt {
                                 if let Some(c) = self.gitu_client.clone() {
@@ -5485,11 +5706,20 @@ impl eframe::App for PikpamApp {
                                         self.show_toast("Offline", "Connect to a server to open the full desktop.", true);
                                     }
                                 }
+                                let mut wait_for_link_hello = false;
+                                if comp_act.use_host.is_some() && crate::local_link::is_cloud_mode(&self.session.server_mode) {
+                                    let link_st = self.native_local_link.status();
+                                    if link_st.configured && !link_st.policy.allow_screen_control {
+                                        self.native_local_link.update_policy_bool("allowScreenControl", true);
+                                        wait_for_link_hello = true;
+                                    }
+                                }
                                 let simple_act = comp_act
                                     .start
                                     .map(|a| (a, "start", "Starting computer..."))
                                     .or_else(|| comp_act.stop.map(|a| (a, "stop", "Computer stopped.")))
                                     .or_else(|| comp_act.use_private.map(|a| (a, "use-private", "Switched to private desktop.")))
+                                    .or_else(|| comp_act.use_host.map(|a| (a, "use-host", "Live PC preview started.")))
                                     .or_else(|| comp_act.take_control.map(|a| (a, "take-control", "You now have control.")))
                                     .or_else(|| comp_act.return_control.map(|a| (a, "return-control", "Returned control to agent.")));
                                 if let Some((aid, act_name, ok_msg)) = simple_act {
@@ -5498,8 +5728,11 @@ impl eframe::App for PikpamApp {
                                         let ctx_c = ctx.clone();
                                         let aid_ev = aid.clone();
                                         let msg = ok_msg.to_string();
-                                        let should_refresh = matches!(act_name, "start" | "take-control" | "return-control");
+                                        let should_refresh = matches!(act_name, "start" | "use-host" | "take-control" | "return-control");
                                         self.rt.spawn(async move {
+                                            if wait_for_link_hello {
+                                                tokio::time::sleep(Duration::from_millis(450)).await;
+                                            }
                                             match c.agent_computer_action(&aid, json!({ "action": act_name })).await {
                                                 Ok(resp) => {
                                                     let is_now_running = resp
@@ -6568,6 +6801,22 @@ impl eframe::App for PikpamApp {
                             self.secondary_state.app_update_ready = self.app_update_ready.clone();
                             self.secondary_state.app_update_checking = self.app_update_checking;
                             self.secondary_state.app_update_applying = self.app_update_applying;
+                            self.secondary_state.pikfly_enabled = self.prefs.pikfly_enabled;
+                            self.secondary_state.pikfly_mode = self.prefs.pikfly_mode.clone();
+                            self.secondary_state.pikfly_allow_drive = self.prefs.pikfly_allow_drive;
+                            self.secondary_state.pikfly_speak_replies = self.prefs.pikfly_speak_replies;
+                            self.secondary_state.pikfly_live_mode = self.prefs.pikfly_live_mode;
+                            self.secondary_state.pikfly_verify_steps = self.prefs.pikfly_verify_steps;
+                            self.secondary_state.pikfly_stt_provider = self.prefs.pikfly_stt_provider.clone();
+                            if self.secondary_state.pikfly_whisper_url.is_empty() {
+                                self.secondary_state.pikfly_whisper_url = self.prefs.pikfly_whisper_url.clone();
+                            }
+                            self.secondary_state.pikfly_stt_language = self.prefs.pikfly_stt_language.clone();
+                            if self.secondary_state.pikfly_private_app.is_empty() && !self.prefs.pikfly_private_app.is_empty() {
+                                self.secondary_state.pikfly_private_app = self.prefs.pikfly_private_app.clone();
+                            }
+                            self.secondary_state.pikfly_excluded_apps = self.prefs.pikfly_excluded_apps.clone();
+                            self.secondary_state.pikfly_app_notes = self.prefs.pikfly_app_notes.clone();
                             let sa = show_settings_view(
                                 ctx,
                                 &mut self.secondary_state,
@@ -7056,8 +7305,14 @@ impl eframe::App for PikpamApp {
                 }
             }
             if let Some(path) = tpa.tag_path {
+                let mention = crate::ui::tag_picker::format_tag_mention(&path, &self.projects);
                 match self.tag_picker.context {
                     TagContextKind::CoworkChat => {
+                        crate::ui::tag_picker::insert_tag_mention(
+                            &mut self.chat_state.composer_text,
+                            &mention,
+                        );
+                        ctx.memory_mut(|m| m.request_focus(Id::new("chat_composer_input")));
                         if let (Some(c), Some(cid)) =
                             (self.gitu_client.clone(), self.active_conv_id.clone())
                         {
@@ -7086,6 +7341,11 @@ impl eframe::App for PikpamApp {
                         }
                     }
                     TagContextKind::CodingRun => {
+                        crate::ui::tag_picker::insert_tag_mention(
+                            &mut self.coding_state.composer_text,
+                            &mention,
+                        );
+                        ctx.memory_mut(|m| m.request_focus(Id::new("code_composer_input")));
                         if let Some(rid) = self.coding_state.active_run_id.clone() {
                             if let Some(c) = self.gitu_client.clone() {
                                 let tx = self.tx.clone();
@@ -7152,6 +7412,14 @@ impl eframe::App for PikpamApp {
                             self.check_and_download_app_update(false);
                         }
                     }
+                    Some(PendingToastAction::SwitchToLocalServer) => {
+                        let local_url = if self.prefs.last_local_url.trim().is_empty() {
+                            "http://127.0.0.1:8321".to_string()
+                        } else {
+                            self.prefs.last_local_url.clone()
+                        };
+                        self.connect_local_server(local_url, String::new(), String::new(), String::new());
+                    }
                     None => {}
                 }
             }
@@ -7182,6 +7450,60 @@ impl eframe::App for PikpamApp {
         if self.voice_state.config_modal_open {
             let vma = show_voice_config_modal(ctx, &mut self.voice_state);
             self.handle_voice_action(vma);
+        }
+
+        // Pikfly floating always-on-top voice & screen companion + click-through flying screen overlay
+        if self.prefs.pikfly_enabled {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.pikfly.esc_detector.record_press(time) {
+                self.pikfly.stop_all("Stopped via Esc × 2.");
+                self.stop_tts();
+            }
+            // Continuous Live mode: change-gated screen ticks + continuous voice listening
+            if self.prefs.pikfly_live_mode {
+                if !self.pikfly.live_frame_in_flight && (time - self.pikfly.last_live_poll_at >= 1.5) {
+                    self.pikfly.last_live_poll_at = time;
+                    self.pikfly.live_frame_in_flight = true;
+                    let prev_b64 = self.pikfly.last_live_frame_b64.clone();
+                    let priv_app = self.prefs.pikfly_private_app.clone();
+                    let excluded = self.prefs.pikfly_excluded_apps.clone();
+                    let tx = self.tx.clone();
+                    let ctx_c = ctx.clone();
+                    self.rt.spawn(async move {
+                        let sc = crate::pikfly::capture_screen_context_with_privacy(&priv_app, &excluded).await;
+                        let changed = sc
+                            .image_base64
+                            .as_deref()
+                            .map(|b| crate::pikfly::frame_diff_ratio(&prev_b64, b) >= 0.025)
+                            .unwrap_or(false);
+                        let _ = tx.send(AppEvent::PikflyLiveFrameTick {
+                            changed,
+                            active_window: sc.active_window,
+                            geo: sc.geo,
+                        });
+                        ctx_c.request_repaint();
+                    });
+                }
+                if !self.pikfly.live_listen_in_flight
+                    && matches!(self.pikfly.phase, crate::pikfly::PikflyPhase::Idle | crate::pikfly::PikflyPhase::Done)
+                {
+                    self.start_pikfly_voice(true);
+                }
+            }
+
+            let pf_agent = self.resolved_pikfly_agent().cloned();
+            crate::pikfly::show_pikfly_screen_overlay(ctx, &mut self.pikfly, pf_agent.as_ref(), time);
+            let pfa = crate::pikfly::show_pikfly_floating_viewport(
+                ctx,
+                &mut self.pikfly,
+                &self.agents,
+                pf_agent.as_ref(),
+                self.prefs.pikfly_allow_drive,
+                self.prefs.pikfly_speak_replies,
+                self.prefs.pikfly_live_mode,
+                &self.prefs.pikfly_private_app,
+                time,
+            );
+            self.handle_pikfly_action(pfa);
         }
 
         // Sync native embedded WebView2 host for interactive kind="app" widgets.
@@ -7796,6 +8118,498 @@ impl PikpamApp {
         }
     }
 
+    fn resolved_pikfly_agent(&self) -> Option<&Teammate> {
+        if let Some(aid) = self.pikfly.selected_agent_id.as_deref() {
+            if let Some(a) = self.agents.iter().find(|a| a.id == aid) {
+                return Some(a);
+            }
+        }
+        if let Some(aid) = self.selected_chat_agent_id() {
+            if let Some(a) = self.agents.iter().find(|a| a.id == aid) {
+                return Some(a);
+            }
+        }
+        self.agents
+            .iter()
+            .find(|a| a.chief_of_staff)
+            .or_else(|| self.agents.first())
+    }
+
+    fn toggle_pikfly(&mut self, enabled: bool) {
+        self.prefs.pikfly_enabled = enabled;
+        let _ = save_prefs(&self.prefs);
+        if enabled {
+            if crate::local_link::is_cloud_mode(&self.session.server_mode) {
+                let link_st = self.native_local_link.status();
+                if link_st.configured && !link_st.policy.allow_screen_control {
+                    self.native_local_link.update_policy_bool("allowScreenControl", true);
+                }
+            }
+            self.pikfly.mode = crate::pikfly::PikflyMode::from_str(&self.prefs.pikfly_mode);
+            self.pikfly.phase = crate::pikfly::PikflyPhase::Idle;
+            self.pikfly.collapsed = false;
+            if self.pikfly.hotkey_watcher.is_none() {
+                self.pikfly.hotkey_watcher = Some(crate::pikfly::GlobalHotkeyWatcher::start(
+                    self.tx.clone(),
+                    self.egui_ctx.clone(),
+                ));
+            }
+            self.pikfly.recent_clocks = crate::pikfly::load_recent_six_clocks(20);
+            let brain_name = self
+                .resolved_pikfly_agent()
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| "Pikpam".to_string());
+            self.pikfly.status_line = format!(
+                "{brain_name}'s brain · {} · Global Ctrl+Space or type",
+                self.pikfly.mode.label()
+            );
+            self.show_toast(
+                "Pikfly enabled",
+                format!("Floating voice & screen companion using {brain_name}'s brain. Global Ctrl+Space talks, Esc × 2 anywhere stops."),
+                false,
+            );
+        } else {
+            if let Some(w) = self.pikfly.hotkey_watcher.take() {
+                w.stop();
+            }
+            self.prefs.pikfly_live_mode = false;
+            let _ = save_prefs(&self.prefs);
+            self.pikfly.stop_all("Pikfly turned off.");
+            self.stop_tts();
+            self.show_toast("Pikfly turned off", "Floating companion & global hotkeys stopped.", false);
+        }
+    }
+
+    fn handle_pikfly_action(&mut self, act: crate::pikfly::PikflyAction) {
+        if act.turn_off {
+            self.toggle_pikfly(false);
+            return;
+        }
+        if act.stop_all {
+            self.pikfly.stop_all("Stopped by you (Esc × 2).");
+            self.stop_tts();
+            return;
+        }
+        if let Some(aid) = act.select_agent_id {
+            self.pikfly.selected_agent_id = Some(aid.clone());
+            let name = self
+                .agents
+                .iter()
+                .find(|a| a.id == aid)
+                .map(|a| a.name.as_str())
+                .unwrap_or("Agent");
+            self.pikfly.status_line = format!("Switched to {name}'s brain, memory & skills.");
+        }
+        if let Some(mode) = act.set_mode {
+            self.pikfly.mode = mode;
+            self.prefs.pikfly_mode = mode.as_str().to_string();
+            let _ = save_prefs(&self.prefs);
+            self.pikfly.status_line = format!("Mode: {} — {}", mode.label(), mode.description());
+        }
+        if act.toggle_speak {
+            self.prefs.pikfly_speak_replies = !self.prefs.pikfly_speak_replies;
+            let _ = save_prefs(&self.prefs);
+            if !self.prefs.pikfly_speak_replies {
+                self.stop_tts();
+            }
+        }
+        if act.toggle_live {
+            self.prefs.pikfly_live_mode = !self.prefs.pikfly_live_mode;
+            let _ = save_prefs(&self.prefs);
+            if self.prefs.pikfly_live_mode {
+                self.pikfly.status_line = "Live mode ON — change-gated screen + continuous voice.".into();
+            } else {
+                self.pikfly.stop_all("Live mode turned off.");
+            }
+        }
+        if act.start_voice {
+            self.start_pikfly_voice(false);
+        }
+        if let Some(prompt) = act.submit_prompt {
+            self.submit_pikfly_prompt(prompt);
+        }
+        if act.approve_confirm {
+            if let Some(pending) = self.pikfly.pending_confirm.take() {
+                if pending.enable_drive_on_approve {
+                    self.prefs.pikfly_allow_drive = true;
+                    let _ = save_prefs(&self.prefs);
+                }
+                self.run_pikfly_command(pending.command);
+            }
+        }
+        if act.cancel_confirm {
+            self.pikfly.pending_confirm = None;
+            self.pikfly.queue.clear();
+            self.pikfly.phase = crate::pikfly::PikflyPhase::Paused;
+            self.pikfly.status_line = "Cancelled sensitive action.".into();
+            self.pikfly.push_step("Cancelled".into(), "Action skipped by user.".into(), "blocked", 0);
+        }
+    }
+
+    fn start_pikfly_voice(&mut self, from_live: bool) {
+        self.stop_tts();
+        if !from_live {
+            self.pikfly.generation = self.pikfly.generation.wrapping_add(1);
+        }
+        let gen = self.pikfly.generation;
+        self.pikfly.live_listen_in_flight = true;
+        self.pikfly.phase = crate::pikfly::PikflyPhase::Listening;
+        if !from_live {
+            self.pikfly.status_line = format!(
+                "Listening ({}, {})…",
+                self.prefs.pikfly_stt_provider, self.prefs.pikfly_stt_language
+            );
+        }
+        let provider = self.prefs.pikfly_stt_provider.clone();
+        let whisper_url = self.prefs.pikfly_whisper_url.clone();
+        let lang = self.prefs.pikfly_stt_language.clone();
+        let timeout = if from_live { 5 } else { 10 };
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn_blocking(move || {
+            let result = crate::pikfly::listen_pikfly_voice_blocking(&provider, &whisper_url, &lang, timeout);
+            let _ = tx.send(AppEvent::PikflyVoiceResult {
+                generation: gen,
+                from_live,
+                result,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn submit_pikfly_prompt(&mut self, prompt: String) {
+        let trimmed = prompt.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.pikfly.generation = self.pikfly.generation.wrapping_add(1);
+        self.pikfly.queue.clear();
+        self.pikfly.pending_confirm = None;
+        self.pikfly.active_task_prompt = trimmed.clone();
+        self.pikfly.completed_task_steps.clear();
+        self.pikfly.verify_round = 0;
+        self.pikfly.last_observe_ms = 0;
+        self.pikfly.last_inference_ms = 0;
+
+        // 1. Instant <1ms local command grammar (no LLM or network needed!)
+        let last_scroll = self.pikfly.last_scroll.as_ref().map(|(d, a)| (d.as_str(), *a));
+        let t0 = std::time::Instant::now();
+        if let Some(cmd) = crate::pikfly::parse_instant_command(&trimmed, last_scroll) {
+            if let crate::pikfly::PikflyCommand::Scroll { ref direction, amount } = cmd {
+                self.pikfly.last_scroll = Some((direction.clone(), amount));
+            }
+            let elapsed_ms = t0.elapsed().as_millis() as u64;
+            self.pikfly.status_line = format!("Instant command ({elapsed_ms}ms): {}", cmd.describe());
+            self.pikfly.queue.push(cmd);
+            self.advance_pikfly_queue();
+            return;
+        }
+
+        // 2. Per-line streaming AI planner with Privacy, Per-App Notes & Agent Brain
+        self.spawn_pikfly_stream_plan(trimmed);
+    }
+
+    fn spawn_pikfly_stream_plan(&mut self, trimmed: String) {
+        let Some(client) = self.gitu_client.clone() else {
+            self.pikfly.phase = crate::pikfly::PikflyPhase::Error;
+            self.pikfly.status_line =
+                "Offline — connect to Local or Cloud server for AI screen planning (instant commands work offline).".into();
+            return;
+        };
+        let gen = self.pikfly.generation;
+        let mode_str = self.pikfly.mode.as_str().to_string();
+        let target_agent = self.resolved_pikfly_agent().cloned();
+        let agent_id = target_agent.as_ref().map(|a| a.id.clone());
+        let agent_name = target_agent.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| "Pikfly".to_string());
+        let conv_id = agent_id
+            .as_deref()
+            .and_then(|aid| {
+                self.active_conv_id
+                    .as_deref()
+                    .and_then(|cid| self.conversations.iter().find(|c| c.id == cid && conv_agent_id(c) == Some(aid)))
+                    .or_else(|| {
+                        self.conversations
+                            .iter()
+                            .filter(|c| conv_agent_id(c) == Some(aid) && !is_group_conv(c))
+                            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                    })
+                    .map(|c| c.id.clone())
+            })
+            .or_else(|| self.active_conv_id.clone());
+        let private_app = self.prefs.pikfly_private_app.clone();
+        let excluded_apps = self.prefs.pikfly_excluded_apps.clone();
+        let app_notes_map = self.prefs.pikfly_app_notes.clone();
+        let stt_lang = self.prefs.pikfly_stt_language.clone();
+        let prior_steps = self.pikfly.completed_task_steps.clone();
+
+        self.pikfly.plan_streaming = true;
+        self.pikfly.phase = crate::pikfly::PikflyPhase::Thinking;
+        self.pikfly.status_line = format!("{agent_name} is reading screen & streaming plan…");
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let screen = crate::pikfly::capture_screen_context_with_privacy(&private_app, &excluded_apps).await;
+            if let Some(blocked) = screen.excluded_reason {
+                let _ = tx.send(AppEvent::PikflyPlanResult {
+                    generation: gen,
+                    geo: screen.geo,
+                    observe_ms: screen.observe_ms,
+                    latency_ms: screen.observe_ms,
+                    streamed_count: 0,
+                    result: Err(blocked),
+                });
+                ctx.request_repaint();
+                return;
+            }
+            let matched_notes = crate::pikfly::match_app_notes(&screen.active_window, &app_notes_map);
+            let payload = json!({
+                "prompt": trimmed,
+                "mode": mode_str,
+                "agentId": agent_id,
+                "conversationId": conv_id,
+                "imageBase64": screen.image_base64,
+                "mimeType": screen.mime_type,
+                "screenSize": screen.screen_size,
+                "activeWindow": screen.active_window,
+                "uiSummary": screen.ui_summary,
+                "appNotes": matched_notes,
+                "sttLanguage": stt_lang,
+                "priorSteps": prior_steps,
+            });
+            let infer_start = std::time::Instant::now();
+            let mut streamed_count = 0usize;
+            let geo_for_stream = screen.geo.clone();
+            let obs_ms = screen.observe_ms;
+            let tx_line = tx.clone();
+            let ctx_line = ctx.clone();
+            let result = client
+                .pikfly_plan_stream(&payload, |line| {
+                    streamed_count += 1;
+                    let _ = tx_line.send(AppEvent::PikflyStreamedLine {
+                        generation: gen,
+                        geo: geo_for_stream.clone(),
+                        observe_ms: obs_ms,
+                        first_token_ms: infer_start.elapsed().as_millis() as u64,
+                        line,
+                    });
+                    ctx_line.request_repaint();
+                })
+                .await;
+            let _ = tx.send(AppEvent::PikflyPlanResult {
+                generation: gen,
+                geo: screen.geo,
+                observe_ms: obs_ms,
+                latency_ms: infer_start.elapsed().as_millis() as u64,
+                streamed_count,
+                result,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn handoff_pikfly_to_agent(&mut self, task: String) {
+        let Some(client) = self.gitu_client.clone() else {
+            self.pikfly.push_step("Handoff failed".into(), "Not connected to a server.".into(), "error", 0);
+            return;
+        };
+        let target_agent = self.resolved_pikfly_agent().cloned();
+        let agent_name = target_agent
+            .as_ref()
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| "Agent".to_string());
+        let target_conv = target_agent
+            .as_ref()
+            .and_then(|ag| {
+                self.active_conv_id
+                    .as_deref()
+                    .and_then(|cid| self.conversations.iter().find(|c| c.id == cid && conv_agent_id(c) == Some(ag.id.as_str())))
+                    .or_else(|| {
+                        self.conversations
+                            .iter()
+                            .filter(|c| conv_agent_id(c) == Some(ag.id.as_str()) && !is_group_conv(c))
+                            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                    })
+                    .map(|c| c.id.clone())
+            })
+            .or_else(|| self.active_conv_id.clone());
+
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        let task_clone = task.clone();
+        let agent_id_opt = target_agent.as_ref().map(|a| a.id.clone());
+        let agent_name_clone = agent_name.clone();
+        self.rt.spawn(async move {
+            let conv_id = match target_conv {
+                Some(cid) => Ok(cid),
+                None => match agent_id_opt {
+                    Some(aid) => client
+                        .create_conversation(&agent_name_clone, vec![aid], "dm")
+                        .await
+                        .map(|c| c.id),
+                    None => Err("No agent available for handoff.".to_string()),
+                },
+            };
+            match conv_id {
+                Ok(cid) => {
+                    let msg_id = format!("msg-{}", uuid::Uuid::new_v4().simple());
+                    let res = client
+                        .send_team_message_with_files(&cid, &msg_id, &task_clone, "main", Vec::new(), &[])
+                        .await;
+                    if let Err(err) = res {
+                        let _ = tx.send(AppEvent::Toast {
+                            title: "Pikfly handoff failed".into(),
+                            message: err,
+                            is_error: true,
+                        });
+                    } else if let Ok(chat) = client.team_chat(&cid, "main").await {
+                        let _ = tx.send(AppEvent::TeamChatLoaded {
+                            conv_id: cid,
+                            result: Ok(chat),
+                        });
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.send(AppEvent::Toast {
+                        title: "Pikfly handoff failed".into(),
+                        message: err,
+                        is_error: true,
+                    });
+                }
+            }
+            ctx.request_repaint();
+        });
+
+        self.pikfly.push_step(
+            format!("Handed off to {agent_name}"),
+            task,
+            "done",
+            0,
+        );
+        self.pikfly.status_line = format!("Sent to {agent_name} in Chat.");
+    }
+
+    fn advance_pikfly_queue(&mut self) {
+        let now = self.egui_ctx.input(|i| i.time);
+        while !self.pikfly.queue.is_empty() {
+            let cmd = self.pikfly.queue.remove(0);
+            if let crate::pikfly::PikflyCommand::Handoff { task } = cmd {
+                self.handoff_pikfly_to_agent(task);
+                continue;
+            }
+            if let crate::pikfly::PikflyCommand::Scroll { ref direction, amount } = cmd {
+                self.pikfly.last_scroll = Some((direction.clone(), amount));
+            }
+            match crate::pikfly::evaluate_safety(&cmd, self.pikfly.mode, self.prefs.pikfly_allow_drive) {
+                crate::pikfly::SafetyDecision::Allow => {
+                    self.pikfly.add_overlay_for_command(&cmd, now);
+                    self.run_pikfly_command(cmd);
+                    return;
+                }
+                crate::pikfly::SafetyDecision::DryRunOnly => {
+                    let desc = cmd.describe();
+                    self.pikfly.add_overlay_for_command(&cmd, now);
+                    self.pikfly.push_step(
+                        format!("[Dry-run] {desc}"),
+                        "No mouse or keyboard input posted.".into(),
+                        "preview",
+                        0,
+                    );
+                    self.pikfly.status_line = format!("Dry-run preview: {desc}");
+                }
+                crate::pikfly::SafetyDecision::Deny { reason } => {
+                    let desc = cmd.describe();
+                    self.pikfly.add_overlay_for_command(&cmd, now);
+                    self.pikfly.push_step(format!("[Guide] {desc}"), reason.clone(), "blocked", 0);
+                    self.pikfly.status_line = reason;
+                }
+                crate::pikfly::SafetyDecision::RequireConfirm { reason } => {
+                    let enable_drive =
+                        self.pikfly.mode == crate::pikfly::PikflyMode::Drive && !self.prefs.pikfly_allow_drive;
+                    let screen_point = cmd
+                        .target_image_point()
+                        .map(|(ix, iy)| self.pikfly.last_geo.map_point(ix, iy));
+                    if let Some((sx, sy)) = screen_point {
+                        self.pikfly.fly_to(sx, sy, now, crate::pikfly::CONFIRM_TIMEOUT_SECS);
+                    }
+                    self.pikfly.phase = crate::pikfly::PikflyPhase::Confirm;
+                    self.pikfly.status_line = "Waiting for your approval (30s timeout)…".into();
+                    self.pikfly.pending_confirm = Some(crate::pikfly::PikflyPendingConfirm {
+                        command: cmd,
+                        reason,
+                        enable_drive_on_approve: enable_drive,
+                        expires_at: now + crate::pikfly::CONFIRM_TIMEOUT_SECS,
+                        screen_point,
+                    });
+                    return;
+                }
+            }
+        }
+        if self.pikfly.pending_confirm.is_none() && !self.pikfly.plan_streaming {
+            // Optional multi-turn verification via fast decision endpoint in acting modes
+            let should_verify = self.prefs.pikfly_verify_steps
+                && matches!(self.pikfly.mode, crate::pikfly::PikflyMode::Background | crate::pikfly::PikflyMode::Drive)
+                && self.pikfly.verify_round < 2
+                && !self.pikfly.completed_task_steps.is_empty()
+                && !self.pikfly.active_task_prompt.is_empty()
+                && crate::pikfly::parse_instant_command(&self.pikfly.active_task_prompt, None).is_none();
+            if should_verify {
+                if let Some(client) = self.gitu_client.clone() {
+                    let gen = self.pikfly.generation;
+                    let prompt = self.pikfly.active_task_prompt.clone();
+                    let last_step = self.pikfly.completed_task_steps.last().cloned().unwrap_or_default();
+                    let priv_app = self.prefs.pikfly_private_app.clone();
+                    let excluded = self.prefs.pikfly_excluded_apps.clone();
+                    self.pikfly.phase = crate::pikfly::PikflyPhase::Thinking;
+                    self.pikfly.status_line = "Verifying result on screen…".into();
+                    let tx = self.tx.clone();
+                    let ctx = self.egui_ctx.clone();
+                    self.rt.spawn(async move {
+                        let sc = crate::pikfly::capture_screen_context_with_privacy(&priv_app, &excluded).await;
+                        let payload = json!({
+                            "question": "done",
+                            "prompt": prompt,
+                            "lastStep": last_step,
+                            "activeWindow": sc.active_window,
+                            "uiSummary": sc.ui_summary,
+                            "imageBase64": sc.image_base64,
+                            "mimeType": sc.mime_type,
+                        });
+                        let (done, reason) = client
+                            .pikfly_decide(&payload)
+                            .await
+                            .unwrap_or((true, "Completed.".to_string()));
+                        let _ = tx.send(AppEvent::PikflyVerifyResult { generation: gen, done, reason });
+                        ctx.request_repaint();
+                    });
+                    return;
+                }
+            }
+            self.pikfly.phase = crate::pikfly::PikflyPhase::Done;
+        }
+    }
+
+    fn run_pikfly_command(&mut self, cmd: crate::pikfly::PikflyCommand) {
+        let gen = self.pikfly.generation;
+        let mode = self.pikfly.mode;
+        let geo = self.pikfly.last_geo.clone();
+        let label = cmd.describe();
+        self.pikfly.phase = crate::pikfly::PikflyPhase::Working;
+        self.pikfly.status_line = label.clone();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let started = std::time::Instant::now();
+            let result = crate::pikfly::execute_pikfly_command(&cmd, mode, &geo).await;
+            let _ = tx.send(AppEvent::PikflyStepDone {
+                generation: gen,
+                cmd_label: label,
+                dispatch_ms: started.elapsed().as_millis() as u64,
+                result,
+            });
+            ctx.request_repaint();
+        });
+    }
+
     fn start_voice_dictation(&mut self) {
         if self.voice_state.dictation_active {
             self.voice_state.dictation_active = false;
@@ -7991,7 +8805,7 @@ impl PikpamApp {
         }
     }
 
-    fn send_chat_message(&mut self, text: String, files: Vec<(String, String, String)>) {
+    fn send_chat_message(&mut self, text: String, files: Vec<(String, String, String)>, referenced_ids: Vec<String>) {
         let Some(cid) = self.active_conv_id.clone() else {
             self.show_toast("No active chat", "Select or create a conversation first.", true);
             return;
@@ -8031,6 +8845,7 @@ impl PikpamApp {
             status: "sending".into(),
             via: None,
             artifact_ids: if pending_art_ids.is_empty() { None } else { Some(pending_art_ids) },
+            referenced_message_ids: if referenced_ids.is_empty() { None } else { Some(referenced_ids.clone()) },
         });
         let Some(client) = self.gitu_client.clone() else {
             self.show_toast("Offline", "Message queued locally (connect to send).", false);
@@ -8040,7 +8855,7 @@ impl PikpamApp {
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         self.rt.spawn(async move {
-            let res = client.send_team_message_with_files(&cid, &msg_id, &text, &tid, files).await;
+            let res = client.send_team_message_with_files(&cid, &msg_id, &text, &tid, files, &referenced_ids).await;
             let _ = tx.send(AppEvent::SendMessageResult { conv_id: cid, result: res });
             ctx.request_repaint();
         });
@@ -8685,6 +9500,83 @@ impl PikpamApp {
         }
         if let Some(scale) = sa.set_ui_scale {
             self.set_ui_scale(&scale);
+        }
+        if let Some(enabled) = sa.toggle_pikfly {
+            self.toggle_pikfly(enabled);
+        }
+        if let Some(mode) = sa.set_pikfly_mode {
+            let parsed = crate::pikfly::PikflyMode::from_str(&mode);
+            self.pikfly.mode = parsed;
+            self.prefs.pikfly_mode = parsed.as_str().to_string();
+            let _ = save_prefs(&self.prefs);
+        }
+        if let Some(allow) = sa.set_pikfly_allow_drive {
+            self.prefs.pikfly_allow_drive = allow;
+            let _ = save_prefs(&self.prefs);
+        }
+        if let Some(speak) = sa.set_pikfly_speak {
+            self.prefs.pikfly_speak_replies = speak;
+            let _ = save_prefs(&self.prefs);
+        }
+        if let Some(live) = sa.set_pikfly_live {
+            self.prefs.pikfly_live_mode = live;
+            let _ = save_prefs(&self.prefs);
+        }
+        if let Some(verify) = sa.set_pikfly_verify {
+            self.prefs.pikfly_verify_steps = verify;
+            let _ = save_prefs(&self.prefs);
+        }
+        if let Some((prov, url, lang)) = sa.set_pikfly_stt {
+            if prov.eq_ignore_ascii_case("whisper-local") {
+                if let Err(err) = crate::pikfly::validate_loopback_whisper_url(&url) {
+                    self.show_toast("Local Whisper URL rejected", err, true);
+                } else {
+                    self.prefs.pikfly_stt_provider = prov;
+                    self.prefs.pikfly_whisper_url = url;
+                    self.prefs.pikfly_stt_language = lang;
+                    let _ = save_prefs(&self.prefs);
+                    self.show_toast("Pikfly STT updated", "Local Whisper loopback endpoint saved.", false);
+                }
+            } else {
+                self.prefs.pikfly_stt_provider = prov;
+                self.prefs.pikfly_stt_language = lang;
+                let _ = save_prefs(&self.prefs);
+            }
+        }
+        if let Some(app_name) = sa.set_pikfly_private_app {
+            self.prefs.pikfly_private_app = app_name.clone();
+            self.secondary_state.pikfly_private_app = app_name;
+            let _ = save_prefs(&self.prefs);
+        }
+        if let Some(ex) = sa.add_pikfly_excluded_app {
+            if !self.prefs.pikfly_excluded_apps.iter().any(|s| s.eq_ignore_ascii_case(&ex)) {
+                self.prefs.pikfly_excluded_apps.push(ex);
+                let _ = save_prefs(&self.prefs);
+            }
+        }
+        if let Some(ex) = sa.remove_pikfly_excluded_app {
+            self.prefs.pikfly_excluded_apps.retain(|s| !s.eq_ignore_ascii_case(&ex));
+            let _ = save_prefs(&self.prefs);
+        }
+        if let Some((app_name, note)) = sa.add_pikfly_app_note {
+            if self.prefs.pikfly_app_notes.len() < 10 || self.prefs.pikfly_app_notes.contains_key(&app_name) {
+                let entry = self.prefs.pikfly_app_notes.entry(app_name).or_default();
+                if entry.len() < 5 {
+                    entry.push(note);
+                    let _ = save_prefs(&self.prefs);
+                }
+            }
+        }
+        if let Some((app_name, idx)) = sa.remove_pikfly_app_note {
+            if let Some(list) = self.prefs.pikfly_app_notes.get_mut(&app_name) {
+                if idx < list.len() {
+                    list.remove(idx);
+                }
+                if list.is_empty() {
+                    self.prefs.pikfly_app_notes.remove(&app_name);
+                }
+                let _ = save_prefs(&self.prefs);
+            }
         }
         if sa.open_setup_wizard {
             self.open_setup_wizard(true);

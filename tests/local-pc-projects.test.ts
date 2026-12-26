@@ -242,13 +242,17 @@ describe('Local PC (laptop) cloud projects', () => {
     expect(staleRes.status).toBe(400);
     expect(String(staleRes.data.error)).toContain('changed');
 
-    // The cloud coding runtime refuses to execute on a laptop folder with a clear hint.
-    const runRes = await apiJson<{ error?: string }>(cloud.origin, '/api/runs', {
+    // The cloud coding runtime now executes on an online linked laptop folder over Local Link
+    // (returns 202 with remotePeer when an LLM is available, or 400 only if no model provider is configured).
+    const runRes = await apiJson<{ runId?: string; remotePeer?: string; error?: string }>(cloud.origin, '/api/runs', {
       method: 'POST',
       body: JSON.stringify({ goal: 'Edit index.ts', projectPath: laptopFolder }),
     });
-    expect(runRes.status).toBe(400);
-    expect(String(runRes.data.error)).toContain('linked laptop');
+    expect(String(runRes.data.error ?? '')).not.toContain('can only execute on the cloud server');
+    if (runRes.status === 202) {
+      expect(runRes.data.runId).toBeTruthy();
+      expect(runRes.data.remotePeer).toBe('My Laptop');
+    }
 
     // Removing the project unregisters it without touching the laptop files.
     const delRes = await apiJson(cloud.origin, '/api/projects', {

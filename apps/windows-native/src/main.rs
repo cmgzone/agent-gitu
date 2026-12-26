@@ -6,6 +6,7 @@ mod app_updater;
 mod local_link;
 mod local_server;
 mod models;
+mod pikfly;
 mod storage;
 mod system;
 mod theme;

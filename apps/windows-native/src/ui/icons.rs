@@ -353,6 +353,7 @@ pub fn paint_check(p: &Painter, c: Pos2, s: f32, col: Color32) {
     p.line_segment([p2, p3], st);
 }
 
+#[allow(dead_code)]
 pub fn paint_retry(p: &Painter, c: Pos2, s: f32, col: Color32) {
     let st = Stroke::new(1.35, col);
     let r = s * 0.36;

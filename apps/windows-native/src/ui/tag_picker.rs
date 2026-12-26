@@ -9,8 +9,7 @@ use crate::theme::{
 use crate::ui::a2ui::doc_badge_for_name;
 use crate::ui::icons::{paint_arrow_left, paint_check, paint_close, paint_code_brackets};
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, Key, Sense, Stroke,
-    TextEdit,
+    self, pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, Sense, Stroke, TextEdit,
 };
 use std::path::Path;
 
@@ -313,23 +312,12 @@ pub fn show_tag_picker_modal(
         return action;
     }
 
-    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+    let is_cloud = is_cloud_mode(server_mode);
+    let screen = ctx.screen_rect();
+    if crate::theme::paint_modal_backdrop(ctx, "tag_picker_backdrop") {
         state.close();
         return action;
     }
-
-    let is_cloud = is_cloud_mode(server_mode);
-    let screen = ctx.screen_rect();
-    egui::Area::new(egui::Id::new("tag_picker_backdrop"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            let resp = ui.allocate_rect(screen, Sense::click());
-            ui.painter().rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(175));
-            if resp.clicked() {
-                state.close();
-            }
-        });
 
     let modal_w = (screen.width() - 48.0).clamp(440.0, 620.0);
     let mut close_now = false;
@@ -427,8 +415,7 @@ pub fn show_tag_picker_modal(
                 ui.add_space(8.0);
             }
 
-            let blocked_cloud_coding_local =
-                is_cloud && state.context == TagContextKind::CodingRun && state.source == TagSourceKind::LocalPc;
+            let blocked_cloud_coding_local = false;
             if blocked_cloud_coding_local {
                 egui::Frame::NONE
                     .fill(with_alpha(ACCENT_BLUE(), 22))
@@ -888,6 +875,215 @@ pub fn show_tag_picker_modal(
     action
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComposerTokenKind {
+    Normal,
+    TagMention,
+    SlashCommand,
+}
+
+/// Formats a tagged project, folder, or file path into a concise `@mention` token for the composer.
+pub fn format_tag_mention(path: &str, projects: &[Project]) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let pk = path_key(trimmed);
+    let mut label = String::new();
+    for proj in projects {
+        let root_key = path_key(&proj.path);
+        if root_key.is_empty() {
+            continue;
+        }
+        if pk == root_key {
+            label = if proj.name.trim().is_empty() {
+                basename_of(trimmed)
+            } else {
+                proj.name.trim().to_string()
+            };
+            break;
+        }
+        let prefix = format!("{root_key}/");
+        if let Some(rel_raw) = pk.strip_prefix(&prefix) {
+            let proj_label = if proj.name.trim().is_empty() {
+                basename_of(&proj.path)
+            } else {
+                proj.name.trim().to_string()
+            };
+            // Recover original-case relative path from `trimmed` using matching suffix length.
+            let norm_trimmed = trimmed.replace('\\', "/");
+            let rel = norm_trimmed
+                .get(norm_trimmed.len().saturating_sub(rel_raw.len())..)
+                .unwrap_or(rel_raw)
+                .trim_start_matches('/');
+            let combined = format!("{proj_label}/{rel}");
+            label = if combined.chars().count() <= 38 {
+                combined
+            } else {
+                basename_of(trimmed)
+            };
+            break;
+        }
+    }
+    if label.is_empty() {
+        label = basename_of(trimmed);
+    }
+    let clean = label.trim().trim_start_matches('@');
+    if clean.is_empty() {
+        return String::new();
+    }
+    if clean.chars().any(char::is_whitespace) {
+        format!("@\"{clean}\"")
+    } else {
+        format!("@{clean}")
+    }
+}
+
+fn basename_of(path: &str) -> String {
+    path.trim()
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path.trim())
+        .to_string()
+}
+
+/// Inserts a `@mention` token into `composer_text` if not already present.
+pub fn insert_tag_mention(composer_text: &mut String, mention: &str) {
+    let token = mention.trim();
+    if token.is_empty() {
+        return;
+    }
+    let hay = composer_text.to_ascii_lowercase();
+    let needle = token.to_ascii_lowercase();
+    if hay.contains(&needle) {
+        return;
+    }
+    if !composer_text.is_empty() && !composer_text.ends_with(char::is_whitespace) {
+        composer_text.push(' ');
+    }
+    composer_text.push_str(token);
+    composer_text.push(' ');
+}
+
+/// Splits composer text into highlighted spans (`@tag`, `@"tag with spaces"`, and leading `/cmd`).
+pub fn highlight_composer_spans(text: &str) -> Vec<(usize, usize, ComposerTokenKind)> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut spans = Vec::new();
+    let mut i = 0usize;
+    let mut plain_start = 0usize;
+
+    let is_boundary = |idx: usize| -> bool {
+        if idx == 0 {
+            return true;
+        }
+        let prev = bytes[idx - 1];
+        prev.is_ascii_whitespace() || matches!(prev, b'(' | b'[' | b'{' | b',' | b':' | b';')
+    };
+
+    while i < len {
+        let b = bytes[i];
+        // 1. @mention (quoted `@"..."` or unquoted `@path/file.ext`), avoiding emails like `a@b.com`.
+        if b == b'@' && is_boundary(i) && i + 1 < len {
+            let end = if bytes[i + 1] == b'"' {
+                let mut j = i + 2;
+                while j < len && bytes[j] != b'"' && bytes[j] != b'\n' {
+                    j += 1;
+                }
+                if j < len && bytes[j] == b'"' && j > i + 2 {
+                    Some(j + 1)
+                } else {
+                    None
+                }
+            } else if !bytes[i + 1].is_ascii_whitespace() {
+                let mut j = i + 1;
+                while j < len && !bytes[j].is_ascii_whitespace() && !matches!(bytes[j], b',' | b';' | b')' | b']' | b'}') {
+                    j += 1;
+                }
+                if j > i + 1 { Some(j) } else { None }
+            } else {
+                None
+            };
+            if let Some(end_idx) = end {
+                if plain_start < i {
+                    spans.push((plain_start, i, ComposerTokenKind::Normal));
+                }
+                spans.push((i, end_idx, ComposerTokenKind::TagMention));
+                i = end_idx;
+                plain_start = i;
+                continue;
+            }
+        }
+        // 2. Leading `/command` at start of text or line.
+        if b == b'/' && (i == 0 || bytes[i - 1] == b'\n') && i + 1 < len && bytes[i + 1].is_ascii_alphabetic() {
+            let mut j = i + 1;
+            while j < len && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'_' | b'-')) {
+                j += 1;
+            }
+            if plain_start < i {
+                spans.push((plain_start, i, ComposerTokenKind::Normal));
+            }
+            spans.push((i, j, ComposerTokenKind::SlashCommand));
+            i = j;
+            plain_start = i;
+            continue;
+        }
+        // Advance to next UTF-8 char boundary.
+        let ch_len = text[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+        i += ch_len;
+    }
+    if plain_start < len {
+        spans.push((plain_start, len, ComposerTokenKind::Normal));
+    }
+    spans
+}
+
+/// Custom egui `TextEdit` layouter that highlights tagged files, folders, projects (`@tag`)
+/// and slash commands (`/mission`, `/plan`, etc.) right inside the composer.
+pub fn layout_highlighted_composer(
+    ui: &egui::Ui,
+    text: &str,
+    wrap_width: f32,
+    tag_accent: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = wrap_width.max(40.0);
+
+    let normal_fmt = egui::TextFormat {
+        font_id: regular_font(13.5),
+        color: TEXT_PRIMARY(),
+        ..Default::default()
+    };
+    let tag_fmt = egui::TextFormat {
+        font_id: medium_font(13.5),
+        color: tag_accent,
+        background: with_alpha(tag_accent, 42),
+        ..Default::default()
+    };
+    let cmd_fmt = egui::TextFormat {
+        font_id: medium_font(13.5),
+        color: ACCENT_COBALT(),
+        background: with_alpha(ACCENT_COBALT(), 34),
+        ..Default::default()
+    };
+
+    if text.is_empty() {
+        job.append("", 0.0, normal_fmt);
+    } else {
+        for (start, end, kind) in highlight_composer_spans(text) {
+            let slice = &text[start..end];
+            let fmt = match kind {
+                ComposerTokenKind::Normal => normal_fmt.clone(),
+                ComposerTokenKind::TagMention => tag_fmt.clone(),
+                ComposerTokenKind::SlashCommand => cmd_fmt.clone(),
+            };
+            job.append(slice, 0.0, fmt);
+        }
+    }
+    ui.fonts(|f| f.layout_job(job))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -961,5 +1157,50 @@ mod tests {
 
         assert!(list_local_project_dir(&root_str, "../etc").is_err());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn formats_inserts_and_highlights_tagged_mentions_in_composer() {
+        let projects = vec![
+            mk_project("api router", r"C:\Users\Admin\Documents\api router", true),
+            mk_project("CloudApi", "/srv/projects/cloud-api", false),
+        ];
+
+        assert_eq!(
+            format_tag_mention(r"C:\Users\Admin\Documents\api router", &projects),
+            "@\"api router\""
+        );
+        assert_eq!(
+            format_tag_mention(r"C:\Users\Admin\Documents\api router\src\index.ts", &projects),
+            "@\"api router/src/index.ts\""
+        );
+        assert_eq!(
+            format_tag_mention("/srv/projects/cloud-api/app.ts", &projects),
+            "@CloudApi/app.ts"
+        );
+        assert_eq!(
+            format_tag_mention(r"C:\Users\Admin\report.pdf", &projects),
+            "@report.pdf"
+        );
+
+        let mut buf = "Please review".to_string();
+        insert_tag_mention(&mut buf, "@CloudApi/app.ts");
+        insert_tag_mention(&mut buf, "@CloudApi/app.ts"); // deduped
+        assert_eq!(buf, "Please review @CloudApi/app.ts ");
+
+        let sample = "/plan Check @\"api router\" and @CloudApi/app.ts (not user@example.com)";
+        let spans = highlight_composer_spans(sample);
+        let tagged: Vec<&str> = spans
+            .iter()
+            .filter(|(_, _, k)| *k == ComposerTokenKind::TagMention)
+            .map(|(s, e, _)| &sample[*s..*e])
+            .collect();
+        let cmds: Vec<&str> = spans
+            .iter()
+            .filter(|(_, _, k)| *k == ComposerTokenKind::SlashCommand)
+            .map(|(s, e, _)| &sample[*s..*e])
+            .collect();
+        assert_eq!(tagged, vec!["@\"api router\"", "@CloudApi/app.ts"]);
+        assert_eq!(cmds, vec!["/plan"]);
     }
 }

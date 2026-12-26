@@ -413,7 +413,7 @@ export const COWORK_TOOLS: CoworkToolDoc[] = [
   },
   {
     name: 'local_pc',
-    doc: 'Run a fast, lightweight action directly on a linked Local PC (no local LLM turn). params: {"action":"status"} | {"action":"list_files","path":""} | {"action":"read_file","path":"..."} | {"action":"search_files","pattern":"...","path":"."} | {"action":"pull_file","path":"..."} | {"action":"write_file","path":"...","content":"..."} | {"action":"drop_file","path":"...","content":"..."} | {"action":"open_url","url":"https://..."} | {"action":"run_command","command":"..."}. Optional "peer" selects a specific linked PC.',
+    doc: 'Run a fast, lightweight action directly on a linked Local PC (no local LLM turn). params: {"action":"status"} | {"action":"list_files","path":""} | {"action":"read_file","path":"..."} | {"action":"search_files","pattern":"...","path":"."} | {"action":"pull_file","path":"..."} | {"action":"write_file","path":"...","content":"..."} | {"action":"drop_file","path":"...","content":"..."} | {"action":"open_url","url":"https://..."} | {"action":"run_command","command":"..."} | {"action":"pikfly","command":"open Calculator"} | {"action":"pikfly","commands":["click_element \"Search\"","type \"hello\"","press enter"],"mode":"background|drive|dry-run|guide"}. Optional "peer" selects a specific linked PC.',
   },
   {
     name: 'ask_local_agent',
@@ -436,6 +436,7 @@ const LOCAL_PC_ACTIONS = new Set<LocalLinkAction>([
   'drop_file',
   'open_url',
   'run_command',
+  'pikfly',
 ]);
 
 /** The grants one access decision reads, in the catalog's shape. */
@@ -928,7 +929,7 @@ async function executeAuthorizedCoworkTool(ctx: ToolContext, tool: string, param
       if (scope.isSubAgent) {
         return { ok: false, output: 'local_pc is unavailable to a sub-agent. Report the blocker to your parent agent instead.' };
       }
-      const localReadActions = new Set<LocalLinkAction>(['status', 'list_files', 'read_file', 'search_files', 'pull_file']);
+      const localReadActions = new Set<LocalLinkAction>(['status', 'list_files', 'read_file', 'search_files', 'pull_file', 'pikfly']);
       const localWriteActions = new Set<LocalLinkAction>(['write_file', 'drop_file']);
       const requestedPath = String(params['path'] ?? params['file'] ?? params['filePath'] ?? params['cwd'] ?? '').trim();
       const folderPath = folderSuggestionFromPath(requestedPath);

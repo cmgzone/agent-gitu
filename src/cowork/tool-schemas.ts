@@ -153,7 +153,7 @@ const schemas: Record<string, { fields: Fields; required?: string[] }> = {
     fields: {
       action: {
         type: 'string',
-        enum: ['status', 'list_files', 'read_file', 'search_files', 'write_file', 'pull_file', 'drop_file', 'open_url', 'run_command'],
+        enum: ['status', 'list_files', 'read_file', 'search_files', 'write_file', 'pull_file', 'drop_file', 'open_url', 'run_command', 'pikfly'],
       },
       peer: text,
       path: text,
@@ -162,6 +162,7 @@ const schemas: Record<string, { fields: Fields; required?: string[] }> = {
       dataBase64: text,
       url: text,
       command: text,
+      commands: strings,
       cwd: text,
       offset: number,
       limit: number,

@@ -21,6 +21,7 @@ pub struct RailAction {
     pub open_help: bool,
     pub toggle_theme: bool,
     pub open_setup_wizard: bool,
+    pub toggle_pikfly: bool,
 }
 
 pub fn format_credits_compact(raw: &str) -> String {
@@ -104,6 +105,7 @@ pub fn show_rail(
     account_email: &str,
     server_url: &str,
     connected: bool,
+    pikfly_enabled: bool,
     more_open: &mut bool,
     account_open: &mut bool,
 ) -> RailAction {
@@ -461,6 +463,19 @@ pub fn show_rail(
             )
             .show(ctx, |ui| {
                 ui.set_width(214.0);
+                if menu_row(
+                    ui,
+                    if pikfly_enabled { "Pikfly · ON" } else { "Pikfly · OFF" },
+                    if pikfly_enabled {
+                        "Voice & screen companion active"
+                    } else {
+                        "Turn on floating voice & screen agent"
+                    },
+                    pikfly_enabled,
+                ) {
+                    action.toggle_pikfly = true;
+                    close_now = true;
+                }
                 if menu_row(ui, "Widgets", "Open & interact with created widgets", false) {
                     action.open_widgets = true;
                     close_now = true;

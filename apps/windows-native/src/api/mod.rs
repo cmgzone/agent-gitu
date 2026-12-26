@@ -382,6 +382,46 @@ pub enum AppEvent {
     },
     ServerOnboardingLoaded(Result<crate::models::OnboardingPrefsResponse, String>),
 
+    // Pikfly voice + screen companion
+    PikflyVoiceResult {
+        generation: u64,
+        from_live: bool,
+        result: Result<Option<String>, String>,
+    },
+    PikflyStreamedLine {
+        generation: u64,
+        geo: crate::pikfly::ScreenGeometry,
+        observe_ms: u64,
+        first_token_ms: u64,
+        line: String,
+    },
+    PikflyPlanResult {
+        generation: u64,
+        geo: crate::pikfly::ScreenGeometry,
+        observe_ms: u64,
+        latency_ms: u64,
+        streamed_count: usize,
+        result: Result<Vec<String>, String>,
+    },
+    PikflyStepDone {
+        generation: u64,
+        cmd_label: String,
+        dispatch_ms: u64,
+        result: Result<crate::pikfly::PikflyStepOutcome, String>,
+    },
+    PikflyVerifyResult {
+        generation: u64,
+        done: bool,
+        reason: String,
+    },
+    PikflyLiveFrameTick {
+        changed: bool,
+        active_window: String,
+        geo: crate::pikfly::ScreenGeometry,
+    },
+    PikflyGlobalHotkeyTalk,
+    PikflyGlobalHotkeyStop,
+
     // Open an external URL in the browser.
     OpenExternalUrl(String),
 

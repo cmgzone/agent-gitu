@@ -3083,6 +3083,14 @@ pub fn show_coding_view(
                 };
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
                     ui.visuals_mut().extreme_bg_color = Color32::TRANSPARENT;
+                    let mut code_layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+                        crate::ui::tag_picker::layout_highlighted_composer(
+                            ui,
+                            text,
+                            wrap_width,
+                            ACCENT_COBALT(),
+                        )
+                    };
                     egui::ScrollArea::vertical()
                         .id_salt("code_composer_scroll")
                         .auto_shrink([false, false])
@@ -3093,6 +3101,7 @@ pub fn show_coding_view(
                                     .hint_text(egui::RichText::new(hint).color(TEXT_FAINT()))
                                     .frame(false)
                                     .background_color(Color32::TRANSPARENT)
+                                    .layouter(&mut code_layouter)
                                     .desired_rows(est_lines)
                                     .desired_width(edit_rect.width()),
                             );
@@ -3662,6 +3671,10 @@ pub fn show_coding_view(
                 ui.painter().text(pos2(fr.min.x + 28.0, fr.min.y + 25.0), Align2::LEFT_CENTER, "PNG, JPG, PDF, code or docs", regular_font(10.0), TEXT_MUTED());
                 if fresp.clicked() {
                     if let Some(files) = rfd::FileDialog::new().pick_files() {
+                        for f in &files {
+                            let mention = crate::ui::tag_picker::format_tag_mention(&f.to_string_lossy(), &[]);
+                            crate::ui::tag_picker::insert_tag_mention(&mut state.composer_text, &mention);
+                        }
                         state.attachments.extend(files);
                     }
                     close_now = true;

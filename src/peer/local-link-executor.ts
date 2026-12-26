@@ -644,6 +644,16 @@ export class LocalLinkExecutor {
           return await this.deps.desktopRpc(action, params, meta.signal);
         }
 
+        case 'pikfly': {
+          if (!policy.allowScreenControl) {
+            return { ok: false, error: 'Pikfly screen control is disabled on this PC (allowScreenControl = false).' };
+          }
+          return {
+            ok: false,
+            error: 'Pikfly runs in the Pikpam desktop app on Windows. Open Pikpam and turn on Pikfly in the top bar.',
+          };
+        }
+
         default: {
           return { ok: false, error: `Unsupported local-link action: ${String(action)}` };
         }

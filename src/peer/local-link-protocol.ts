@@ -22,7 +22,8 @@ export type LocalLinkAction =
   | 'desktop_ui_tree'
   | 'desktop_click_element'
   | 'desktop_input'
-  | 'desktop_cursor';
+  | 'desktop_cursor'
+  | 'pikfly';
 
 export interface LocalLinkPolicy {
   allowReadFiles: boolean;

@@ -389,6 +389,7 @@ pub struct TeamMessage {
     pub status: String,
     pub via: Option<String>,
     pub artifact_ids: Option<Vec<String>>,
+    pub referenced_message_ids: Option<Vec<String>>,
 }
 
 impl TeamMessage {
@@ -2686,6 +2687,50 @@ pub struct AppPrefs {
     pub last_local_url: String,
     pub saved_workflows: Vec<WorkflowGraph>,
     pub pinned_agent_ids: Vec<String>,
+    #[serde(default)]
+    pub pikfly_enabled: bool,
+    #[serde(default = "default_pikfly_mode")]
+    pub pikfly_mode: String, // "dry-run" | "guide" | "background" | "drive"
+    #[serde(default)]
+    pub pikfly_speak_replies: bool,
+    #[serde(default)]
+    pub pikfly_allow_drive: bool,
+    #[serde(default)]
+    pub pikfly_live_mode: bool,
+    #[serde(default = "default_pikfly_stt_provider")]
+    pub pikfly_stt_provider: String, // "windows" | "whisper-local"
+    #[serde(default = "default_pikfly_whisper_url")]
+    pub pikfly_whisper_url: String,
+    #[serde(default = "default_pikfly_stt_language")]
+    pub pikfly_stt_language: String, // "auto" | ISO 639-1
+    #[serde(default)]
+    pub pikfly_private_app: String,
+    #[serde(default)]
+    pub pikfly_excluded_apps: Vec<String>,
+    #[serde(default)]
+    pub pikfly_app_notes: HashMap<String, Vec<String>>,
+    #[serde(default = "default_true")]
+    pub pikfly_verify_steps: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_pikfly_mode() -> String {
+    "dry-run".to_string()
+}
+
+fn default_pikfly_stt_provider() -> String {
+    "windows".to_string()
+}
+
+fn default_pikfly_whisper_url() -> String {
+    "http://127.0.0.1:8178/v1".to_string()
+}
+
+fn default_pikfly_stt_language() -> String {
+    "auto".to_string()
 }
 
 impl Default for AppPrefs {
@@ -2704,6 +2749,18 @@ impl Default for AppPrefs {
             last_local_url: "http://127.0.0.1:8321".to_string(),
             saved_workflows: vec![WorkflowGraph::default_morning_brief()],
             pinned_agent_ids: Vec::new(),
+            pikfly_enabled: false,
+            pikfly_mode: default_pikfly_mode(),
+            pikfly_speak_replies: false,
+            pikfly_allow_drive: false,
+            pikfly_live_mode: false,
+            pikfly_stt_provider: default_pikfly_stt_provider(),
+            pikfly_whisper_url: default_pikfly_whisper_url(),
+            pikfly_stt_language: default_pikfly_stt_language(),
+            pikfly_private_app: String::new(),
+            pikfly_excluded_apps: Vec::new(),
+            pikfly_app_notes: HashMap::new(),
+            pikfly_verify_steps: true,
         }
     }
 }

@@ -73,6 +73,21 @@ pub struct SecondaryViewState {
     pub app_update_ready: Option<crate::app_updater::ReadyAppUpdate>,
     pub app_update_checking: bool,
     pub app_update_applying: bool,
+    pub pikfly_enabled: bool,
+    pub pikfly_mode: String,
+    pub pikfly_allow_drive: bool,
+    pub pikfly_speak_replies: bool,
+    pub pikfly_live_mode: bool,
+    pub pikfly_verify_steps: bool,
+    pub pikfly_stt_provider: String,
+    pub pikfly_whisper_url: String,
+    pub pikfly_stt_language: String,
+    pub pikfly_private_app: String,
+    pub pikfly_excluded_input: String,
+    pub pikfly_excluded_apps: Vec<String>,
+    pub pikfly_note_app_input: String,
+    pub pikfly_note_text_input: String,
+    pub pikfly_app_notes: HashMap<String, Vec<String>>,
 
     // Chief rules inputs
     pub chief_answer_pattern: String,
@@ -221,6 +236,20 @@ pub struct SecondaryAction {
     pub save_custom_provider: Option<(String, String, String, String, String, String, String)>, // (id, label, base_url, model, env_var, api_key, tool_mode)
     pub delete_custom_provider: Option<String>,
     pub test_custom_provider: Option<String>,
+
+    // Pikfly companion settings actions
+    pub toggle_pikfly: Option<bool>,
+    pub set_pikfly_mode: Option<String>,
+    pub set_pikfly_allow_drive: Option<bool>,
+    pub set_pikfly_speak: Option<bool>,
+    pub set_pikfly_live: Option<bool>,
+    pub set_pikfly_verify: Option<bool>,
+    pub set_pikfly_stt: Option<(String, String, String)>, // (provider, whisper_url, language)
+    pub set_pikfly_private_app: Option<String>,
+    pub add_pikfly_excluded_app: Option<String>,
+    pub remove_pikfly_excluded_app: Option<String>,
+    pub add_pikfly_app_note: Option<(String, String)>,
+    pub remove_pikfly_app_note: Option<(String, usize)>,
 }
 
 // ---------------------------------------------------------------------------
@@ -3014,6 +3043,218 @@ pub fn show_settings_view(
                                                 ui.add_space(4.0);
                                                 ui.label(egui::RichText::new("No server yet? Installs or updates the local server from the latest GitHub release and starts it automatically.").font(regular_font(11.5)).color(TEXT_MUTED()));
                                             }
+                                        });
+                                        ui.add_space(12.0);
+
+                                        settings_section(ui, "Pikfly · Voice & Screen Companion", |ui| {
+                                            ui.label(
+                                                egui::RichText::new("Native Rust voice + screen companion (full Freefall feature set + your Agent’s brain). Global Ctrl+Space to talk and Esc × 2 anywhere to stop.")
+                                                    .font(regular_font(11.5))
+                                                    .color(TEXT_MUTED()),
+                                            );
+                                            ui.add_space(8.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                let enabled = state.pikfly_enabled;
+                                                let btn_lbl = if enabled { "Pikfly: ON (Turn Off)" } else { "Pikfly: OFF (Turn On)" };
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new(btn_lbl)
+                                                                .font(bold_font(12.0))
+                                                                .color(if enabled { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() }),
+                                                        )
+                                                        .fill(if enabled { ACCENT_GREEN() } else { BG_ELEVATED() })
+                                                        .corner_radius(CornerRadius::same(8)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action.toggle_pikfly = Some(!enabled);
+                                                }
+                                                let mut allow_drive = state.pikfly_allow_drive;
+                                                if ui.checkbox(&mut allow_drive, "Allow Drive mode").changed() {
+                                                    action.set_pikfly_allow_drive = Some(allow_drive);
+                                                }
+                                                let mut speak = state.pikfly_speak_replies;
+                                                if ui.checkbox(&mut speak, "Speak replies").changed() {
+                                                    action.set_pikfly_speak = Some(speak);
+                                                }
+                                                let mut live = state.pikfly_live_mode;
+                                                if ui.checkbox(&mut live, "Live voice & stream").changed() {
+                                                    action.set_pikfly_live = Some(live);
+                                                }
+                                                let mut verify = state.pikfly_verify_steps;
+                                                if ui.checkbox(&mut verify, "Auto-verify steps").changed() {
+                                                    action.set_pikfly_verify = Some(verify);
+                                                }
+                                            });
+                                            ui.add_space(6.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label(egui::RichText::new("Mode:").font(medium_font(11.5)).color(TEXT_SECONDARY()));
+                                                for (val, lbl) in [
+                                                    ("dry-run", "Dry-run"),
+                                                    ("guide", "Guide"),
+                                                    ("background", "Background"),
+                                                    ("drive", "Drive"),
+                                                ] {
+                                                    let sel = state.pikfly_mode.eq_ignore_ascii_case(val);
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new(lbl)
+                                                                    .color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() }),
+                                                            )
+                                                            .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() }),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        action.set_pikfly_mode = Some(val.to_string());
+                                                    }
+                                                }
+                                            });
+
+                                            ui.add_space(10.0);
+                                            ui.label(egui::RichText::new("Voice Recognition (STT) & Language").font(bold_font(11.5)).color(TEXT_PRIMARY()));
+                                            ui.add_space(4.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                for (val, lbl) in [("windows", "Windows Offline Dictation"), ("whisper-local", "Local Whisper (127.0.0.1 only)")] {
+                                                    let sel = state.pikfly_stt_provider.eq_ignore_ascii_case(val);
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(egui::RichText::new(lbl).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() }))
+                                                                .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() }),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        state.pikfly_stt_provider = val.to_string();
+                                                        action.set_pikfly_stt = Some((
+                                                            state.pikfly_stt_provider.clone(),
+                                                            state.pikfly_whisper_url.clone(),
+                                                            state.pikfly_stt_language.clone(),
+                                                        ));
+                                                    }
+                                                }
+                                            });
+                                            if state.pikfly_stt_provider.eq_ignore_ascii_case("whisper-local") {
+                                                ui.add_space(4.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.add(
+                                                        TextEdit::singleline(&mut state.pikfly_whisper_url)
+                                                            .hint_text("http://127.0.0.1:8178/v1")
+                                                            .desired_width(240.0),
+                                                    );
+                                                    if ui.button("Save Whisper URL").clicked() {
+                                                        action.set_pikfly_stt = Some((
+                                                            state.pikfly_stt_provider.clone(),
+                                                            state.pikfly_whisper_url.clone(),
+                                                            state.pikfly_stt_language.clone(),
+                                                        ));
+                                                    }
+                                                });
+                                            }
+                                            ui.add_space(4.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label(egui::RichText::new("Language:").font(regular_font(11.5)).color(TEXT_MUTED()));
+                                                for (code, label) in crate::pikfly::PIKFLY_LANGUAGES {
+                                                    let sel = state.pikfly_stt_language.eq_ignore_ascii_case(code);
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(egui::RichText::new(*label).font(regular_font(11.0)).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_SECONDARY() }))
+                                                                .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() }),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        state.pikfly_stt_language = (*code).to_string();
+                                                        action.set_pikfly_stt = Some((
+                                                            state.pikfly_stt_provider.clone(),
+                                                            state.pikfly_whisper_url.clone(),
+                                                            state.pikfly_stt_language.clone(),
+                                                        ));
+                                                    }
+                                                }
+                                            });
+
+                                            ui.add_space(10.0);
+                                            ui.label(egui::RichText::new("Privacy: Single-App Lock & Excluded Apps").font(bold_font(11.5)).color(TEXT_PRIMARY()));
+                                            ui.add_space(4.0);
+                                            ui.horizontal(|ui| {
+                                                ui.add(
+                                                    TextEdit::singleline(&mut state.pikfly_private_app)
+                                                        .hint_text("Lock capture to one app (e.g. Chrome, Excel — blank = full screen)")
+                                                        .desired_width(300.0),
+                                                );
+                                                if ui.button("Apply").clicked() {
+                                                    action.set_pikfly_private_app = Some(state.pikfly_private_app.trim().to_string());
+                                                }
+                                                if !state.pikfly_private_app.trim().is_empty() && ui.button("Clear").clicked() {
+                                                    state.pikfly_private_app.clear();
+                                                    action.set_pikfly_private_app = Some(String::new());
+                                                }
+                                            });
+                                            ui.add_space(4.0);
+                                            ui.horizontal(|ui| {
+                                                ui.add(
+                                                    TextEdit::singleline(&mut state.pikfly_excluded_input)
+                                                        .hint_text("Hide app from capture (e.g. 1Password, KeePass)...")
+                                                        .desired_width(260.0),
+                                                );
+                                                if ui.button("+ Exclude").clicked() && !state.pikfly_excluded_input.trim().is_empty() {
+                                                    let v = std::mem::take(&mut state.pikfly_excluded_input).trim().to_string();
+                                                    action.add_pikfly_excluded_app = Some(v);
+                                                }
+                                            });
+                                            if !state.pikfly_excluded_apps.is_empty() {
+                                                ui.add_space(4.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    for ex in &state.pikfly_excluded_apps {
+                                                        if ui.button(format!("{ex} ×")).on_hover_text("Remove excluded app").clicked() {
+                                                            action.remove_pikfly_excluded_app = Some(ex.clone());
+                                                        }
+                                                    }
+                                                });
+                                            }
+
+                                            ui.add_space(10.0);
+                                            ui.label(egui::RichText::new("Per-App Notes (sent only when that app is active)").font(bold_font(11.5)).color(TEXT_PRIMARY()));
+                                            ui.add_space(4.0);
+                                            ui.horizontal(|ui| {
+                                                ui.add(
+                                                    TextEdit::singleline(&mut state.pikfly_note_app_input)
+                                                        .hint_text("App (e.g. Mail)")
+                                                        .desired_width(110.0),
+                                                );
+                                                ui.add(
+                                                    TextEdit::singleline(&mut state.pikfly_note_text_input)
+                                                        .hint_text("Rule (e.g. Sign emails with 'Best, Sam')")
+                                                        .desired_width(240.0),
+                                                );
+                                                if ui.button("+ Add Note").clicked()
+                                                    && !state.pikfly_note_app_input.trim().is_empty()
+                                                    && !state.pikfly_note_text_input.trim().is_empty()
+                                                {
+                                                    let a = state.pikfly_note_app_input.trim().to_string();
+                                                    let n = std::mem::take(&mut state.pikfly_note_text_input).trim().to_string();
+                                                    action.add_pikfly_app_note = Some((a, n));
+                                                }
+                                            });
+                                            for (app_name, notes) in &state.pikfly_app_notes {
+                                                for (idx, note) in notes.iter().enumerate() {
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(egui::RichText::new(format!("{app_name}:")).font(bold_font(11.0)).color(TEXT_SECONDARY()));
+                                                        ui.label(egui::RichText::new(note).font(regular_font(11.0)).color(TEXT_MUTED()));
+                                                        if ui.small_button("×").clicked() {
+                                                            action.remove_pikfly_app_note = Some((app_name.clone(), idx));
+                                                        }
+                                                    });
+                                                }
+                                            }
+
+                                            ui.add_space(8.0);
+                                            let mcp_url = format!("{}/api/pikfly/mcp", server_url.trim_end_matches('/'));
+                                            ui.label(
+                                                egui::RichText::new(format!("MCP endpoint for Claude Code / Cursor / Codex: POST {mcp_url}"))
+                                                    .font(mono_font(10.5))
+                                                    .color(TEXT_FAINT()),
+                                            );
                                         });
                                         ui.add_space(12.0);
 

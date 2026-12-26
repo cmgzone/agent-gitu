@@ -85,6 +85,7 @@ pub struct ChromeAction {
     pub toggle_coding_drawer: Option<RightDrawerTab>,
     pub select_thread_id: Option<String>,
     pub open_new_thread: bool,
+    pub toggle_pikfly: bool,
 }
 
 /// Invisible 6px border resize handles for all 8 edges/corners on frameless Windows window.
@@ -129,6 +130,7 @@ pub fn show_title_bar(
     mode: &TopBarMode,
     connected: bool,
     connecting: bool,
+    pikfly_enabled: bool,
     _time: f64,
 ) -> ChromeAction {
     let mut action = ChromeAction::default();
@@ -158,11 +160,17 @@ pub fn show_title_bar(
                 "Offline"
             };
 
-            // Right: clean native-style Minimize / Maximize / Close controls.
+            // Right: clean native-style Minimize / Maximize / Close controls + global Pikfly On/Off pill.
             let btn_w = 38.0;
             let close_rect = Rect::from_min_max(pos2(full.max.x - btn_w, full.min.y), pos2(full.max.x, full.max.y));
             let max_rect = Rect::from_min_max(pos2(close_rect.min.x - btn_w, full.min.y), pos2(close_rect.min.x, full.max.y));
             let min_rect = Rect::from_min_max(pos2(max_rect.min.x - btn_w, full.min.y), pos2(max_rect.min.x, full.max.y));
+            let pikfly_w = 72.0;
+            let pikfly_rect = Rect::from_center_size(
+                pos2(min_rect.min.x - pikfly_w * 0.5 - 8.0, full.center().y),
+                vec2(pikfly_w, 24.0),
+            );
+            let right_edge_x = pikfly_rect.min.x - 6.0;
 
             match mode {
                 TopBarMode::Minimal => {
@@ -214,7 +222,7 @@ pub fn show_title_bar(
                     // Split top bar into Left (breadcrumb + thread-only tabs outside chat) and Right (actions).
                     let content_rect = Rect::from_min_max(
                         pos2(full.min.x + RAIL_WIDTH + 6.0, full.min.y),
-                        pos2(min_rect.min.x - 8.0, full.max.y),
+                        pos2(right_edge_x, full.max.y),
                     );
                     let w_label = if *widgets_count > 0 {
                         format!("Widgets ({widgets_count})")
@@ -498,7 +506,7 @@ pub fn show_title_bar(
 
                     let content_rect = Rect::from_min_max(
                         pos2(full.min.x + RAIL_WIDTH + 6.0, full.min.y),
-                        pos2(min_rect.min.x - 8.0, full.max.y),
+                        pos2(right_edge_x, full.max.y),
                     );
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(content_rect), |ui| {
                         ui.horizontal_centered(|ui| {
@@ -588,6 +596,49 @@ pub fn show_title_bar(
                         });
                     });
                 }
+            }
+
+            // Global Pikfly On/Off pill (available across every screen)
+            let pf_resp = ui
+                .interact(pikfly_rect, Id::new("chrome_pikfly_toggle"), Sense::click())
+                .on_hover_text(if pikfly_enabled {
+                    "Pikfly is ON — click to turn off floating voice & screen companion"
+                } else {
+                    "Turn ON Pikfly — floating voice & screen companion (Talk, it clicks)"
+                });
+            let pf_bg = if pikfly_enabled {
+                with_alpha(ACCENT_GREEN(), 28)
+            } else if pf_resp.hovered() {
+                BG_HOVER()
+            } else {
+                BG_CARD()
+            };
+            let pf_border = if pikfly_enabled {
+                with_alpha(ACCENT_GREEN(), 120)
+            } else if pf_resp.hovered() {
+                BORDER_STRONG()
+            } else {
+                BORDER_SUBTLE()
+            };
+            ui.painter().rect_filled(pikfly_rect, CornerRadius::same(8), pf_bg);
+            ui.painter().rect_stroke(pikfly_rect, CornerRadius::same(8), Stroke::new(1.0, pf_border), StrokeKind::Inside);
+            ui.painter().circle_filled(
+                pos2(pikfly_rect.min.x + 12.0, pikfly_rect.center().y),
+                3.2,
+                if pikfly_enabled { ACCENT_GREEN() } else { TEXT_FAINT() },
+            );
+            ui.painter().text(
+                pos2(pikfly_rect.min.x + 21.0, pikfly_rect.center().y),
+                Align2::LEFT_CENTER,
+                "Pikfly",
+                medium_font(11.0),
+                if pikfly_enabled { ACCENT_GREEN() } else if pf_resp.hovered() { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
+            );
+            if pf_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if pf_resp.clicked() {
+                action.toggle_pikfly = true;
             }
 
             let min_resp = ui.interact(min_rect, Id::new("win_min"), Sense::click());

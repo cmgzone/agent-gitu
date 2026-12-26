@@ -166,9 +166,23 @@ export function hostDesktopWorkerPath(
   importMetaUrl: string = import.meta.url,
   resourcesPath: string | undefined = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath,
 ): string {
+  const candidates: string[] = [];
+  if (resourcesPath) {
+    candidates.push(path.join(resourcesPath, 'host-desktop', 'win-worker.ps1'));
+  }
   const source = fileURLToPath(new URL('../../assets/host-desktop/win-worker.ps1', importMetaUrl));
-  const bundled = resourcesPath ? path.join(resourcesPath, 'host-desktop', 'win-worker.ps1') : '';
-  return bundled && existsSync(bundled) ? bundled : source;
+  candidates.push(source);
+  for (const rel of ['../assets/host-desktop/win-worker.ps1', './assets/host-desktop/win-worker.ps1']) {
+    try {
+      candidates.push(fileURLToPath(new URL(rel, importMetaUrl)));
+    } catch {
+      // Ignore invalid relative URL.
+    }
+  }
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) return candidate;
+  }
+  return source;
 }
 
 const DEFAULT_WORKER_PATH = hostDesktopWorkerPath();

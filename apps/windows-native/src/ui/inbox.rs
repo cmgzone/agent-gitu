@@ -1247,7 +1247,22 @@ pub fn show_inbox_view(
                                                         .inner_margin(egui::Margin::symmetric(13, 8))
                                                         .show(ui, |ui| {
                                                             ui.set_max_width(max_bw);
-                                                            ui.add(egui::Label::new(egui::RichText::new(&m.text).font(regular_font(13.0)).color(TEXT_PRIMARY())).selectable(true).wrap());
+                                                            ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                                                                let md_style = MarkdownStyle {
+                                                                    body_size: 13.0,
+                                                                    text_color: TEXT_PRIMARY(),
+                                                                    muted_color: TEXT_MUTED(),
+                                                                    accent_color: ACCENT_COBALT(),
+                                                                    code_bg: BG_CARD(),
+                                                                    code_fg: TEXT_PRIMARY(),
+                                                                    quote_bg: BG_CARD(),
+                                                                    link_color: ACCENT_BLUE(),
+                                                                    highlight_bg: with_alpha(ACCENT_BLUE(), 30),
+                                                                    highlight_fg: TEXT_PRIMARY(),
+                                                                    thick_body: false,
+                                                                };
+                                                                render_rich_markdown(ui, &m.text, &md_style, (max_bw - 26.0).max(160.0));
+                                                            });
                                                         });
                                                 },
                                             );
@@ -1579,11 +1594,14 @@ pub fn show_inbox_view(
                         });
                 });
             }
-
-            show_room_settings_modal(ctx, state, st, room, &available_projects, &mut action);
         });
 
     if let Some(st) = inbox {
+        if let Some(room) = st.rooms.iter().find(|r| Some(r.id.as_str()) == state.selected_inbox_room_id.as_deref()) {
+            show_room_settings_modal(ctx, state, st, room, &available_projects, &mut action);
+        } else {
+            state.inbox_ui.room_settings_open = false;
+        }
         show_new_room_modal(ctx, state, st, &available_projects, &mut action);
         show_people_invites_modal(ctx, state, st, &mut action);
     }
@@ -2202,18 +2220,8 @@ fn show_room_settings_modal(
     if !state.inbox_ui.room_settings_open {
         return;
     }
-    let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
-    let screen = ctx.screen_rect();
-    egui::Area::new(Id::new("inbox_room_settings_backdrop"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            let bg = ui.allocate_response(screen.size(), Sense::click());
-            ui.painter().rect_filled(screen, CornerRadius::ZERO, crate::theme::modal_scrim());
-            if bg.clicked() {
-                close = true;
-            }
-        });
+    let mut close = crate::theme::paint_modal_backdrop(ctx, "inbox_room_settings_backdrop");
+    let max_h = (ctx.screen_rect().height() - 64.0).clamp(360.0, 640.0);
 
     egui::Window::new("inbox_room_settings_modal")
         .title_bar(false)
@@ -2221,26 +2229,37 @@ fn show_room_settings_modal(
         .resizable(false)
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .max_height(max_h)
         .frame(
             egui::Frame::NONE
                 .fill(BG_CARD())
                 .stroke(Stroke::new(1.0, BORDER_STRONG()))
                 .corner_radius(CornerRadius::same(14))
-                .inner_margin(egui::Margin::same(18)),
+                .inner_margin(egui::Margin::same(18))
+                .shadow(crate::theme::popover_shadow()),
         )
         .show(ctx, |ui| {
-            ui.set_width(420.0);
+            ui.set_width(440.0);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Room Settings").font(bold_font(15.0)).color(TEXT_PRIMARY()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (xr, xresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                    paint_close(ui.painter(), xr.center(), 9.5, TEXT_MUTED());
+                    if xresp.hovered() {
+                        ui.painter().rect_filled(xr, CornerRadius::same(6), BG_ELEVATED());
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    paint_close(ui.painter(), xr.center(), 9.5, if xresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
                     if xresp.clicked() {
                         close = true;
                     }
                 });
             });
-            ui.add_space(12.0);
+            ui.add_space(10.0);
+            egui::ScrollArea::vertical()
+                .id_salt("inbox_room_settings_scroll")
+                .max_height((max_h - 110.0).max(240.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
 
             ui.label(egui::RichText::new("ROOM NAME").font(bold_font(9.5)).color(TEXT_FAINT()));
             ui.horizontal(|ui| {
@@ -2321,6 +2340,7 @@ fn show_room_settings_modal(
                         }
                     }
                 });
+            });
 
             ui.add_space(14.0);
             ui.horizontal(|ui| {
@@ -2365,18 +2385,7 @@ fn show_people_invites_modal(
     if !state.inbox_ui.people_modal_open {
         return;
     }
-    let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
-    let screen = ctx.screen_rect();
-    egui::Area::new(Id::new("inbox_people_backdrop"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            let bg = ui.allocate_response(screen.size(), Sense::click());
-            ui.painter().rect_filled(screen, CornerRadius::ZERO, crate::theme::modal_scrim());
-            if bg.clicked() {
-                close = true;
-            }
-        });
+    let mut close = crate::theme::paint_modal_backdrop(ctx, "inbox_people_backdrop");
 
     egui::Window::new("inbox_people_modal")
         .title_bar(false)
@@ -2389,7 +2398,8 @@ fn show_people_invites_modal(
                 .fill(BG_CARD())
                 .stroke(Stroke::new(1.0, BORDER_STRONG()))
                 .corner_radius(CornerRadius::same(14))
-                .inner_margin(egui::Margin::same(18)),
+                .inner_margin(egui::Margin::same(18))
+                .shadow(crate::theme::popover_shadow()),
         )
         .show(ctx, |ui| {
             ui.set_width(480.0);
@@ -2588,20 +2598,8 @@ fn show_new_room_modal(
     if !state.inbox_new_room_open {
         return;
     }
-    let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
+    let mut close = crate::theme::paint_modal_backdrop(ctx, "inbox_new_room_backdrop");
     let mut submit = false;
-    let screen = ctx.screen_rect();
-
-    egui::Area::new(Id::new("inbox_new_room_backdrop"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            let bg = ui.allocate_response(screen.size(), Sense::click());
-            ui.painter().rect_filled(screen, CornerRadius::ZERO, crate::theme::modal_scrim());
-            if bg.clicked() {
-                close = true;
-            }
-        });
 
     egui::Window::new("inbox_new_room_modal")
         .title_bar(false)

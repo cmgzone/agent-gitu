@@ -18,8 +18,8 @@ use crate::ui::a2ui::{
 use crate::ui::computer::{show_computer_panel, ComputerPanelAction, ComputerPanelState};
 use crate::ui::cowork_cards::{show_cowork_request_card, CardAction, CardInteractionState};
 use crate::ui::icons::{
-    paint_check, paint_chevron_down, paint_close, paint_copy, paint_mic, paint_plus, paint_retry,
-    paint_send_arrow, paint_sparkle, paint_stop_square, paint_trash, paint_wand, paint_waveform,
+    paint_check, paint_chevron_down, paint_close, paint_mic, paint_plus,
+    paint_send_arrow, paint_sparkle, paint_stop_square, paint_wand, paint_waveform,
 };
 use crate::ui::markdown::{
     measure_markdown_width, render_rich_markdown, strip_protocol_noise, MarkdownStyle,
@@ -48,6 +48,10 @@ pub struct ChatState {
     pub widget_webview_rect: Option<Rect>,
     pub widget_webview_error: Option<String>,
     pub attachments: Vec<PathBuf>,
+    /// Quoted/referenced messages attached to the next outgoing chat message: `(msg_id, sender_name, snippet)`.
+    pub referenced_messages: Vec<(String, String, String)>,
+    /// Currently open `⋯` action popover on a chat bubble: `(msg_id, trigger_pos, is_user)`.
+    pub open_msg_menu: Option<(String, egui::Pos2, bool)>,
     pub selected_effort: String,
     pub show_reasoning: bool,
     pub new_thread_open: bool,
@@ -77,7 +81,7 @@ impl ChatState {
 pub struct ChatAction {
     pub toggle_sidebar: bool,
     pub create_thread: Option<String>,
-    pub send_message: Option<(String, Vec<(String, String, String)>)>,
+    pub send_message: Option<(String, Vec<(String, String, String)>, Vec<String>)>, // (text, files, referenced_msg_ids)
     pub refine_prompt: Option<String>,
     pub start_mission: Option<String>,
     pub run_slash_nav: Option<String>, // "schedule" | "connect" | "profile" | "clear"
@@ -310,9 +314,10 @@ fn dispatch_chat_composer(
                 } else {
                     format!("Summarize our progress and compact context focusing on: {rest}")
                 };
-                action.send_message = Some((prompt, files));
+                action.send_message = Some((prompt, files, state.referenced_messages.iter().map(|(id, _, _)| id.clone()).collect()));
                 state.composer_text.clear();
                 state.attachments.clear();
+                state.referenced_messages.clear();
                 return;
             }
             "/handoff" => {
@@ -327,9 +332,10 @@ fn dispatch_chat_composer(
                     format!("{prefix}Handoff request — {rest}")
                 };
                 let files = encode_attachments(&state.attachments);
-                action.send_message = Some((prompt, files));
+                action.send_message = Some((prompt, files, state.referenced_messages.iter().map(|(id, _, _)| id.clone()).collect()));
                 state.composer_text.clear();
                 state.attachments.clear();
+                state.referenced_messages.clear();
                 return;
             }
             "/compare" => {
@@ -340,9 +346,10 @@ fn dispatch_chat_composer(
                     format!("{names} Compare approaches and provide independent recommendations for: {rest}").trim().to_string()
                 };
                 let files = encode_attachments(&state.attachments);
-                action.send_message = Some((prompt, files));
+                action.send_message = Some((prompt, files, state.referenced_messages.iter().map(|(id, _, _)| id.clone()).collect()));
                 state.composer_text.clear();
                 state.attachments.clear();
+                state.referenced_messages.clear();
                 return;
             }
             "/schedule" => {
@@ -379,18 +386,22 @@ fn dispatch_chat_composer(
                         format!("Use the `{}` skill: {rest}", sk.name)
                     };
                     let files = encode_attachments(&state.attachments);
-                    action.send_message = Some((prompt, files));
+                    let ref_ids: Vec<String> = state.referenced_messages.iter().map(|(id, _, _)| id.clone()).collect();
+                    action.send_message = Some((prompt, files, ref_ids));
                     state.composer_text.clear();
                     state.attachments.clear();
+                    state.referenced_messages.clear();
                     return;
                 }
             }
         }
     }
     let files = encode_attachments(&state.attachments);
-    action.send_message = Some((raw, files));
+    let ref_ids: Vec<String> = state.referenced_messages.iter().map(|(id, _, _)| id.clone()).collect();
+    action.send_message = Some((raw, files, ref_ids));
     state.composer_text.clear();
     state.attachments.clear();
+    state.referenced_messages.clear();
 }
 
 /// Open request cards the user has not acted on yet.
@@ -521,6 +532,7 @@ pub fn show_chat(
             let pill_h = 56.0 + chat_rows as f32 * 20.0;
             let composer_h = pill_h + 30.0
                 + if state.attachments.is_empty() { 0.0 } else { 30.0 }
+                + if state.referenced_messages.is_empty() { 0.0 } else { 32.0 }
                 + if voice_h > 0.0 { voice_h + 8.0 } else { 0.0 };
             model_btn_anchor = pos2(chat_col.center().x - composer_col_w * 0.5 + 48.0, chat_col.max.y - 60.0);
             let composer_rect = Rect::from_min_max(pos2(chat_col.min.x, chat_col.max.y - composer_h), chat_col.max);
@@ -632,6 +644,7 @@ pub fn show_chat(
                                     ui,
                                     state,
                                     msg,
+                                    messages,
                                     msg_agent,
                                     artifacts,
                                     row_w,
@@ -640,7 +653,7 @@ pub fn show_chat(
                                     &mut triggered_a2ui,
                                 );
                                 if let Some(txt) = triggered_a2ui {
-                                    action.send_message = Some((txt, Vec::new()));
+                                    action.send_message = Some((txt, Vec::new(), Vec::new()));
                                 }
                             });
                             ui.add_space(8.0);
@@ -884,6 +897,34 @@ pub fn show_chat(
                         action.voice_action = Some(va);
                     }
                 }
+                if !state.referenced_messages.is_empty() {
+                    let comp_left_ref = composer_rect.center().x - composer_col_w * 0.5;
+                    ui.horizontal(|ui| {
+                        ui.add_space((comp_left_ref - composer_rect.min.x).max(20.0));
+                        let mut remove_ref = None;
+                        for (i, (_rid, sender, snippet)) in state.referenced_messages.iter().enumerate() {
+                            egui::Frame::NONE
+                                .fill(BG_CARD())
+                                .stroke(Stroke::new(1.0, with_alpha(ACCENT_COBALT(), 110)))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(egui::Margin::symmetric(8, 3))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 5.0;
+                                        ui.label(egui::RichText::new(format!("↩ {sender}:")).font(medium_font(10.8)).color(ACCENT_COBALT()));
+                                        ui.label(egui::RichText::new(snippet).font(regular_font(10.8)).color(TEXT_SECONDARY()));
+                                        if ui.add(egui::Button::new(egui::RichText::new("×").color(TEXT_MUTED())).frame(false)).clicked() {
+                                            remove_ref = Some(i);
+                                        }
+                                    });
+                                });
+                        }
+                        if let Some(idx) = remove_ref {
+                            state.referenced_messages.remove(idx);
+                        }
+                    });
+                    ui.add_space(4.0);
+                }
                 if !state.attachments.is_empty() {
                     ui.horizontal(|ui| {
                         ui.add_space(22.0);
@@ -1103,6 +1144,13 @@ pub fn show_chat(
                 };
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
                     ui.visuals_mut().extreme_bg_color = Color32::TRANSPARENT;
+                    let tag_accent = crate::theme::parse_hex_color(
+                        active_agent.and_then(|a| a.avatar.color.as_deref()),
+                        ACCENT_COBALT(),
+                    );
+                    let mut composer_layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+                        crate::ui::tag_picker::layout_highlighted_composer(ui, text, wrap_width, tag_accent)
+                    };
                     egui::ScrollArea::vertical()
                         .id_salt("chat_composer_scroll")
                         .auto_shrink([false, false])
@@ -1113,6 +1161,7 @@ pub fn show_chat(
                                     .hint_text(egui::RichText::new(hint).color(TEXT_FAINT()))
                                     .frame(false)
                                     .background_color(Color32::TRANSPARENT)
+                                    .layouter(&mut composer_layouter)
                                     .desired_rows(chat_rows)
                                     .desired_width(edit_rect.width()),
                             );
@@ -1511,6 +1560,10 @@ pub fn show_chat(
                 ui.painter().text(pos2(fr.min.x + 28.0, fr.center().y), Align2::LEFT_CENTER, "Add files & images", medium_font(12.0), TEXT_PRIMARY());
                 if fresp.clicked() {
                     if let Some(files) = rfd::FileDialog::new().pick_files() {
+                        for f in &files {
+                            let mention = crate::ui::tag_picker::format_tag_mention(&f.to_string_lossy(), &[]);
+                            crate::ui::tag_picker::insert_tag_mention(&mut state.composer_text, &mention);
+                        }
                         state.attachments.extend(files);
                     }
                     close_now = true;
@@ -1851,6 +1904,104 @@ pub fn show_chat(
         }
     }
 
+    // Floating `⋯` Message Action Popover (Reference / Copy / Retry / Delete)
+    if let Some((menu_msg_id, anchor, is_user_msg)) = state.open_msg_menu.clone() {
+        let mut close_menu = ctx.input(|i| i.key_pressed(Key::Escape));
+        if let Some(target_msg) = messages.iter().find(|m| m.id == menu_msg_id) {
+            let menu_w = 152.0;
+            let screen = ctx.screen_rect();
+            let pos_x = if is_user_msg {
+                (anchor.x - menu_w + 22.0).clamp(screen.min.x + 8.0, (screen.max.x - menu_w - 8.0).max(screen.min.x + 8.0))
+            } else {
+                anchor.x.clamp(screen.min.x + 8.0, (screen.max.x - menu_w - 8.0).max(screen.min.x + 8.0))
+            };
+            let est_h = if is_user_msg { 98.0 } else { 128.0 };
+            let pos_y = if anchor.y + est_h + 12.0 > screen.max.y {
+                (anchor.y - est_h - 6.0).max(screen.min.y + 8.0)
+            } else {
+                anchor.y + 4.0
+            };
+            let area_resp = egui::Area::new(Id::new("chat_msg_action_menu"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(pos2(pos_x, pos_y))
+                .show(ctx, |ui| {
+                    egui::Frame::NONE
+                        .fill(BG_CARD())
+                        .stroke(Stroke::new(1.0, BORDER_STRONG()))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::same(5))
+                        .shadow(crate::theme::popover_shadow())
+                        .show(ui, |ui| {
+                            ui.set_width(menu_w - 10.0);
+                            let menu_row = |ui: &mut egui::Ui, id_suffix: &str, label: &str, col: Color32| -> bool {
+                                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(r, CornerRadius::same(6), BG_ELEVATED());
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                ui.painter().text(pos2(r.min.x + 10.0, r.center().y), Align2::LEFT_CENTER, label, medium_font(11.8), col);
+                                let _ = id_suffix;
+                                resp.clicked()
+                            };
+
+                            if menu_row(ui, "ref", "↩  Reference", TEXT_PRIMARY()) {
+                                let sender = if target_msg.role == "user" {
+                                    "You".to_string()
+                                } else {
+                                    target_msg
+                                        .agent_name
+                                        .clone()
+                                        .filter(|s| !s.trim().is_empty())
+                                        .or_else(|| {
+                                            target_msg
+                                                .agent_id
+                                                .as_deref()
+                                                .and_then(|aid| agents.iter().find(|a| a.id == aid))
+                                                .map(|a| a.name.clone())
+                                        })
+                                        .unwrap_or_else(|| "Assistant".to_string())
+                                };
+                                let raw_snip = strip_protocol_noise(&target_msg.text);
+                                let clean_line = raw_snip.split_whitespace().collect::<Vec<_>>().join(" ");
+                                let snippet = if clean_line.chars().count() > 44 {
+                                    format!("{}…", clean_line.chars().take(43).collect::<String>())
+                                } else if clean_line.is_empty() {
+                                    "Attachment".to_string()
+                                } else {
+                                    clean_line
+                                };
+                                if !state.referenced_messages.iter().any(|(id, _, _)| id == &target_msg.id) {
+                                    state.referenced_messages.push((target_msg.id.clone(), sender, snippet));
+                                }
+                                ctx.memory_mut(|m| m.request_focus(Id::new("chat_composer_input")));
+                                close_menu = true;
+                            }
+                            if menu_row(ui, "copy", "Copy", TEXT_PRIMARY()) {
+                                ui.ctx().copy_text(target_msg.text.clone());
+                                state.copied_hint = Some((target_msg.id.clone(), time));
+                                close_menu = true;
+                            }
+                            if !is_user_msg && menu_row(ui, "retry", "Retry", TEXT_PRIMARY()) {
+                                action.retry_message = Some((target_msg.id.clone(), target_msg.attempt + 1));
+                                close_menu = true;
+                            }
+                            if menu_row(ui, "del", "Delete", ACCENT_RED()) {
+                                action.delete_message = Some(target_msg.id.clone());
+                                close_menu = true;
+                            }
+                        });
+                });
+            if ctx.input(|i| i.pointer.any_pressed()) && !area_resp.response.contains_pointer() {
+                close_menu = true;
+            }
+        } else {
+            close_menu = true;
+        }
+        if close_menu {
+            state.open_msg_menu = None;
+        }
+    }
+
     // In-App Widget Viewer (renders all widget kinds natively + live embedded WebView2 for kind="app").
     if let Some((owner_cid, wid)) = state.active_widget_viewer.clone() {
         let found_widget = widgets
@@ -2126,7 +2277,7 @@ pub fn show_chat(
 fn dispatch_preview_actions(state: &mut ChatState, action: &mut ChatAction, items: Vec<PreviewAction>) {
     for pa in items {
         match pa {
-            PreviewAction::SendPrompt(p) => action.send_message = Some((p, Vec::new())),
+            PreviewAction::SendPrompt(p) => action.send_message = Some((p, Vec::new(), Vec::new())),
             PreviewAction::StagePrompt(p) => {
                 if !state.composer_text.trim().is_empty() {
                     state.composer_text.push_str("\n\n");
@@ -2147,29 +2298,12 @@ fn dispatch_preview_actions(state: &mut ChatState, action: &mut ChatAction, item
     }
 }
 
-fn ghost_icon_button(
-    ui: &mut egui::Ui,
-    id: Id,
-    tooltip: &str,
-    paint_fn: impl FnOnce(&egui::Painter, egui::Pos2, f32, Color32),
-    base_col: Color32,
-    hover_col: Color32,
-) -> bool {
-    let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::empty());
-    let resp = ui.interact(r, id, Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, CornerRadius::same(6), BG_ELEVATED());
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    paint_fn(ui.painter(), r.center(), 12.5, if resp.hovered() { hover_col } else { base_col });
-    resp.on_hover_text(tooltip).clicked()
-}
-
 #[allow(clippy::too_many_arguments)]
 fn show_message_bubble(
     ui: &mut egui::Ui,
     state: &mut ChatState,
     msg: &TeamMessage,
+    all_messages: &[TeamMessage],
     agent: Option<&Teammate>,
     artifacts: &[TeamArtifact],
     row_w: f32,
@@ -2226,9 +2360,11 @@ fn show_message_bubble(
         let max_text_w = (row_w * 0.62).clamp(160.0, 540.0);
         let user_arts: &[String] = msg.artifact_ids.as_deref().unwrap_or(&[]);
         let has_user_arts = !user_arts.is_empty();
+        let user_refs: &[String] = msg.referenced_message_ids.as_deref().unwrap_or(&[]);
+        let has_user_refs = !user_refs.is_empty();
         let min_w = if has_user_arts {
             280.0_f32.min(max_text_w)
-        } else if is_collapsible {
+        } else if has_user_refs || is_collapsible {
             188.0_f32.min(max_text_w)
         } else {
             28.0
@@ -2253,6 +2389,41 @@ fn show_message_bubble(
                         .show(ui, |ui| {
                             ui.set_width(inner_w);
                             ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                                if has_user_refs {
+                                    for rid in user_refs {
+                                        let quoted = all_messages.iter().find(|m| &m.id == rid);
+                                        let q_sender = quoted
+                                            .map(|q| {
+                                                if q.role == "user" {
+                                                    "You".to_string()
+                                                } else {
+                                                    q.agent_name.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "Assistant".into())
+                                                }
+                                            })
+                                            .unwrap_or_else(|| "Message".into());
+                                        let q_snip = quoted
+                                            .map(|q| {
+                                                let clean = strip_protocol_noise(&q.text).split_whitespace().collect::<Vec<_>>().join(" ");
+                                                if clean.chars().count() > 72 {
+                                                    format!("{}…", clean.chars().take(71).collect::<String>())
+                                                } else {
+                                                    clean
+                                                }
+                                            })
+                                            .unwrap_or_else(|| "Referenced message".into());
+                                        egui::Frame::NONE
+                                            .fill(with_alpha(BG_CARD(), 180))
+                                            .stroke(Stroke::new(1.0, with_alpha(agent_accent, 90)))
+                                            .corner_radius(CornerRadius::same(8))
+                                            .inner_margin(egui::Margin::symmetric(8, 5))
+                                            .show(ui, |ui| {
+                                                ui.set_width((inner_w - 16.0).max(120.0));
+                                                ui.label(egui::RichText::new(format!("↩ {q_sender}")).font(medium_font(10.0)).color(agent_accent));
+                                                ui.label(egui::RichText::new(q_snip).font(regular_font(11.0)).color(TEXT_SECONDARY()));
+                                            });
+                                        ui.add_space(4.0);
+                                    }
+                                }
                                 if !shown_text.trim().is_empty() {
                                     render_rich_markdown(ui, shown_text, &md_style, inner_w);
                                 }
@@ -2388,43 +2559,42 @@ fn show_message_bubble(
                         })
                 });
                 let rect = frame_resp.inner.response.rect;
-                let hovered = ui.rect_contains_pointer(rect.expand2(vec2(8.0, 28.0))) || is_copied;
+                let menu_open_here = state.open_msg_menu.as_ref().is_some_and(|(id, _, _)| id == &msg.id);
+                let hovered = ui.rect_contains_pointer(rect.expand2(vec2(10.0, 26.0))) || is_copied || menu_open_here;
 
-                // Fixed-height 24px action row below-right so hover never shifts messages.
-                ui.add_space(2.0);
-                let (foot_r, _) = ui.allocate_exact_size(vec2(rect.width().max(110.0), 24.0), Sense::hover());
+                // Fixed-height 22px footer anchored DIRECTLY beneath the user bubble's right edge.
+                let (_, _) = ui.allocate_exact_size(vec2(1.0, 24.0), Sense::hover());
+                let foot_w = rect.width().max(110.0);
+                let foot_r = Rect::from_min_max(
+                    pos2((rect.max.x - foot_w).max(rect.min.x - 40.0), rect.max.y + 2.0),
+                    pos2(rect.max.x, rect.max.y + 24.0),
+                );
                 ui.allocate_new_ui(
                     egui::UiBuilder::new()
                         .max_rect(foot_r)
                         .layout(egui::Layout::right_to_left(egui::Align::Center)),
                     |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.spacing_mut().item_spacing.x = 5.0;
                         if hovered {
-                            if ghost_icon_button(
-                                ui,
-                                Id::new(("msg_del_u", &msg.id)),
-                                "Delete",
-                                paint_trash,
-                                TEXT_MUTED(),
-                                ACCENT_RED(),
-                            ) {
-                                action.delete_message = Some(msg.id.clone());
+                            let (mr, mresp) = ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
+                            if menu_open_here || mresp.hovered() {
+                                ui.painter().rect_filled(mr, CornerRadius::same(6), BG_ELEVATED());
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
-                            if ghost_icon_button(
-                                ui,
-                                Id::new(("msg_cp_u", &msg.id)),
-                                if is_copied { "Copied" } else { "Copy" },
-                                if is_copied { paint_check } else { paint_copy },
-                                if is_copied { ACCENT_GREEN() } else { TEXT_MUTED() },
-                                if is_copied { ACCENT_GREEN() } else { TEXT_PRIMARY() },
-                            ) {
-                                ui.ctx().copy_text(msg.text.clone());
-                                state.copied_hint = Some((msg.id.clone(), time));
+                            let dot_col = if menu_open_here || mresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() };
+                            for dx in [-4.5_f32, 0.0, 4.5] {
+                                ui.painter().circle_filled(pos2(mr.center().x + dx, mr.center().y), 1.35, dot_col);
                             }
-                            if !short_ts.is_empty() {
-                                ui.add_space(6.0);
-                                ui.label(egui::RichText::new(&short_ts).font(regular_font(10.0)).color(TEXT_FAINT()));
+                            if mresp.on_hover_text("Message actions (Reference, Copy, Delete)").clicked() {
+                                if menu_open_here {
+                                    state.open_msg_menu = None;
+                                } else {
+                                    state.open_msg_menu = Some((msg.id.clone(), pos2(mr.min.x, mr.max.y), true));
+                                }
                             }
+                        }
+                        if is_copied {
+                            ui.label(egui::RichText::new("Copied").font(medium_font(10.0)).color(ACCENT_GREEN()));
                         } else if !short_ts.is_empty() {
                             ui.label(egui::RichText::new(&short_ts).font(regular_font(10.0)).color(TEXT_FAINT()));
                         }
@@ -2577,48 +2747,40 @@ fn show_message_bubble(
                     });
 
                 let rect = frame_resp.response.rect;
-                let hovered = ui.rect_contains_pointer(rect.expand2(vec2(10.0, 28.0))) || is_copied;
+                let menu_open_here = state.open_msg_menu.as_ref().is_some_and(|(id, _, _)| id == &msg.id);
+                let hovered = ui.rect_contains_pointer(rect.expand2(vec2(10.0, 26.0))) || is_copied || menu_open_here;
 
-                // Fixed-height 24px hover-only icon action bar (Copy / Retry / Delete).
-                ui.add_space(2.0);
-                let (foot_r, _) = ui.allocate_exact_size(vec2(content_max, 24.0), Sense::hover());
+                // Fixed-height 22px footer anchored directly beneath the assistant bubble's left edge.
+                let (_, _) = ui.allocate_exact_size(vec2(1.0, 24.0), Sense::hover());
+                let foot_r = Rect::from_min_max(
+                    pos2(rect.min.x, rect.max.y + 2.0),
+                    pos2(rect.max.x.max(rect.min.x + 120.0), rect.max.y + 24.0),
+                );
                 if hovered {
                     ui.allocate_new_ui(
                         egui::UiBuilder::new()
                             .max_rect(foot_r)
                             .layout(egui::Layout::left_to_right(egui::Align::Center)),
                         |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            if ghost_icon_button(
-                                ui,
-                                Id::new(("msg_cp_a", &msg.id)),
-                                if is_copied { "Copied" } else { "Copy" },
-                                if is_copied { paint_check } else { paint_copy },
-                                if is_copied { ACCENT_GREEN() } else { TEXT_MUTED() },
-                                if is_copied { ACCENT_GREEN() } else { TEXT_PRIMARY() },
-                            ) {
-                                ui.ctx().copy_text(msg.text.clone());
-                                state.copied_hint = Some((msg.id.clone(), time));
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            let (mr, mresp) = ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
+                            if menu_open_here || mresp.hovered() {
+                                ui.painter().rect_filled(mr, CornerRadius::same(6), BG_ELEVATED());
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
-                            if ghost_icon_button(
-                                ui,
-                                Id::new(("msg_rt_a", &msg.id)),
-                                "Retry",
-                                paint_retry,
-                                TEXT_MUTED(),
-                                TEXT_PRIMARY(),
-                            ) {
-                                action.retry_message = Some((msg.id.clone(), msg.attempt + 1));
+                            let dot_col = if menu_open_here || mresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() };
+                            for dx in [-4.5_f32, 0.0, 4.5] {
+                                ui.painter().circle_filled(pos2(mr.center().x + dx, mr.center().y), 1.35, dot_col);
                             }
-                            if ghost_icon_button(
-                                ui,
-                                Id::new(("msg_del_a", &msg.id)),
-                                "Delete",
-                                paint_trash,
-                                TEXT_MUTED(),
-                                ACCENT_RED(),
-                            ) {
-                                action.delete_message = Some(msg.id.clone());
+                            if mresp.on_hover_text("Message actions (Reference, Copy, Retry, Delete)").clicked() {
+                                if menu_open_here {
+                                    state.open_msg_menu = None;
+                                } else {
+                                    state.open_msg_menu = Some((msg.id.clone(), pos2(mr.min.x, mr.max.y), false));
+                                }
+                            }
+                            if is_copied {
+                                ui.label(egui::RichText::new("Copied").font(medium_font(10.0)).color(ACCENT_GREEN()));
                             }
                         },
                     );

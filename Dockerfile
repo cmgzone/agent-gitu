@@ -14,7 +14,7 @@ RUN for attempt in 1 2 3; do \
     done
 COPY tsconfig.json tsconfig.client.json ./
 COPY src ./src
-COPY scripts/build-astryx-ui.mjs scripts/build-ui-assets.mjs ./scripts/
+COPY scripts/build-astryx-ui.mjs scripts/build-ui-assets.mjs scripts/bundle-server-cli.mjs ./scripts/
 RUN npm run build && npm prune --omit=dev --no-audit --no-fund
 
 FROM node:22-bookworm-slim

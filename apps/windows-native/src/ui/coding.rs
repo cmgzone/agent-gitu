@@ -4122,10 +4122,10 @@ pub(crate) fn run_status_badge(run: &Run) -> (Color32, &'static str) {
     if run.needs_input() {
         return (ACCENT_AMBER(), "Needs input");
     }
-    match run.status.as_str() {
-        "running" | "waiting_for_model" => (ACCENT_GREEN(), "Running"),
-        "done" | "completed" => (ACCENT_BLUE(), "Done"),
-        "stopped" | "cancelled" => (TEXT_MUTED(), "Stopped"),
+    match run.status.trim().to_ascii_lowercase().as_str() {
+        "running" | "waiting_for_model" => (ACCENT_COBALT(), "Running"),
+        "done" | "completed" | "succeeded" | "finished" => (ACCENT_GREEN(), "Done"),
+        "stopped" | "cancelled" | "canceled" => (TEXT_MUTED(), "Stopped"),
         "failed" | "error" => (ACCENT_RED(), "Failed"),
         _ => (TEXT_MUTED(), "Idle"),
     }
@@ -4135,6 +4135,21 @@ pub(crate) fn run_status_badge(run: &Run) -> (Color32, &'static str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn run_status_badge_uses_green_for_done_and_red_only_for_failed() {
+        let mut r = Run::default();
+        r.status = "completed".into();
+        assert_eq!(run_status_badge(&r), (ACCENT_GREEN(), "Done"));
+        r.status = "done".into();
+        assert_eq!(run_status_badge(&r), (ACCENT_GREEN(), "Done"));
+        r.status = "succeeded".into();
+        assert_eq!(run_status_badge(&r), (ACCENT_GREEN(), "Done"));
+        r.status = "running".into();
+        assert_eq!(run_status_badge(&r), (ACCENT_COBALT(), "Running"));
+        r.status = "failed".into();
+        assert_eq!(run_status_badge(&r), (ACCENT_RED(), "Failed"));
+    }
 
     #[test]
     fn parses_iso_timestamps_and_formats_durations() {

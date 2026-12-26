@@ -78,6 +78,7 @@ import { CoworkSubAgents, CoworkSubAgentRunner, type SubAgentModelRequest, type 
 import {
   INBOX_MEMBER_COOKIE,
   InboxStore,
+  effectiveInboxPolicy,
   sanitizeInboxRoomForMember,
   sanitizeInboxTaskForMember,
   type InboxAgentTriggerMode,
@@ -86,6 +87,7 @@ import {
   type InboxMessageVisibility,
   type InboxNoteKind,
   type InboxNotesVisibility,
+  type InboxRoomTask,
   type InboxTaskKind,
   type InboxTaskStatus,
   type InboxToolPolicy,
@@ -395,6 +397,9 @@ type StreamFrame = SessionEvent | NativeEventFrame;
 
 interface RunSession {
   coworkTask?: import('./session-store.js').StoredSession['coworkTask'];
+  inboxRoomId?: string;
+  inboxStartedByName?: string;
+  inboxBroadcast?: boolean;
   executionGeneration?: number;
   runId: string;
   goal: string;
@@ -3148,6 +3153,107 @@ export class GituServer {
   private readonly inboxStreams = new Map<http.ServerResponse, { role: 'owner' | 'member'; memberId?: string }>();
   private readonly inboxActiveTurns = new Set<string>();
   private readonly inboxWatchingRooms = new Set<string>();
+  private readonly inboxRoomRunPublishAt = new Map<string, number>();
+
+  private formatInboxLiveStep(raw: string): string {
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (
+      trimmed.startsWith('tdelta ') ||
+      trimmed.startsWith('rdelta ') ||
+      trimmed.startsWith('user-msg ') ||
+      trimmed.startsWith('owner-deployment ')
+    ) {
+      return '';
+    }
+    if (trimmed.startsWith('say ')) {
+      const body = trimmed.slice(4).trim();
+      return body.length > 220 ? `${body.slice(0, 219)}…` : body;
+    }
+    if (trimmed.startsWith('file ')) {
+      try {
+        const parsed = JSON.parse(trimmed.slice(5)) as { name?: string };
+        return parsed.name ? `Created file: ${parsed.name}` : 'Created output file';
+      } catch {
+        return 'Created output file';
+      }
+    }
+    return trimmed.length > 180 ? `${trimmed.slice(0, 179)}…` : trimmed;
+  }
+
+  private buildInboxLiveRuns(roomId: string, includePaths: boolean): Array<{
+    runId: string;
+    taskId?: string;
+    title: string;
+    goal: string;
+    projectName: string;
+    projectPath?: string;
+    status: string;
+    startedAt: string;
+    finishedAt?: string;
+    startedByName: string;
+    liveStep: string;
+    recentSteps: string[];
+    filesChanged: string[];
+    summary: string;
+    error?: string;
+  }> {
+    const store = this.inbox();
+    const roomTasks = store.listTasks(roomId);
+    const taskByRunId = new Map<string, InboxRoomTask>();
+    for (const t of roomTasks) {
+      if (t.codeRunId) taskByRunId.set(t.codeRunId, t);
+    }
+    const matched: RunSession[] = [];
+    for (const s of this.sessions.values()) {
+      if (s.inboxRoomId === roomId || taskByRunId.has(s.runId)) {
+        matched.push(s);
+      }
+    }
+    matched.sort((a, b) => (b.startedAt || '').localeCompare(a.startedAt || ''));
+
+    return matched.slice(0, 12).map((s) => {
+      const task = taskByRunId.get(s.runId);
+      const steps: string[] = [];
+      let lastSay = '';
+      for (const ev of s.events) {
+        if (ev.text.startsWith('say ')) {
+          lastSay = ev.text.slice(4).trim();
+        }
+        const clean = this.formatInboxLiveStep(ev.text);
+        if (clean) steps.push(clean);
+      }
+      const recentSteps = steps.slice(-18);
+      const liveStep = recentSteps.at(-1) ?? (s.status === 'running' ? 'Working on project…' : '');
+      const projectName = s.project?.trim()
+        || (s.projectPath ? nodePath.basename(s.projectPath) : '')
+        || 'Workspace';
+      const summary =
+        s.report?.summary?.trim() ||
+        task?.delegationSummary?.trim() ||
+        lastSay ||
+        s.error?.trim() ||
+        '';
+      const filesChanged = Array.isArray(s.report?.filesChanged) ? s.report!.filesChanged : [];
+      return {
+        runId: s.runId,
+        ...(task ? { taskId: task.id } : {}),
+        title: task?.title || (s.goal.length > 72 ? `${s.goal.slice(0, 71)}…` : s.goal),
+        goal: s.goal,
+        projectName,
+        ...(includePaths && s.projectPath ? { projectPath: s.projectPath } : {}),
+        status: s.status,
+        startedAt: s.startedAt,
+        ...(s.finishedAt ? { finishedAt: s.finishedAt } : {}),
+        startedByName: s.inboxStartedByName || task?.requestedByName || 'Owner',
+        liveStep,
+        recentSteps,
+        filesChanged,
+        summary,
+        ...(s.error ? { error: s.error } : {}),
+      };
+    });
+  }
 
   private inbox(): InboxStore {
     if (!this.inboxStore) {
@@ -3173,8 +3279,14 @@ export class GituServer {
     projectPath?: string;
     mode?: 'agent' | 'fast';
     agent?: CoworkAgent;
+    startedByName?: string;
+    broadcastToRoom?: boolean;
   }): Promise<{ runId: string; projectPath?: string }> {
-    const requestedPath = input.projectPath?.trim() || this.projectRoot() || this.config.cwd;
+    const store = this.inbox();
+    const room = store.getRoom(input.roomId);
+    const requestedPath = input.projectPath?.trim() || room?.projectPath?.trim() || this.projectRoot() || this.config.cwd;
+    const projectName = nodePath.basename(requestedPath) || 'Project';
+    const broadcast = Boolean(input.broadcastToRoom || room?.projectCollaboration);
     const mode = input.mode === 'fast' ? 'fast' : 'agent';
     let llm = this.config.llm;
     let resolvedInfo: { providerId: string; model: string; toolMode?: 'auto' | 'native' | 'structured_text' | 'text' } | undefined;
@@ -3191,10 +3303,14 @@ export class GituServer {
     const autonomy = resolveAutonomy(loadWorkspaceSettings().autonomy);
     const session: RunSession = {
       runId: shortId('run'),
+      inboxRoomId: input.roomId,
+      inboxStartedByName: input.startedByName ?? (this.appAuth.account?.name ?? 'Owner'),
+      inboxBroadcast: broadcast,
       goal: input.goal,
       status: 'running',
       startedAt: nowIso(),
       taskId: undefined,
+      project: projectName,
       provider: resolvedInfo?.providerId ?? input.agent?.provider,
       model: resolvedInfo?.model ?? input.agent?.model,
       actionProtocolMode: resolvedInfo?.toolMode,
@@ -3218,7 +3334,20 @@ export class GituServer {
     this.pushEvent(session, `user-msg ${input.goal}`);
     this.recordOwnerDeployment(session, input.goal);
 
-    const store = this.inbox();
+    if (broadcast) {
+      try {
+        store.appendMessage(input.roomId, {
+          senderType: 'system',
+          senderId: 'coding-agent',
+          senderName: 'Coding Agent',
+          text: `Working on project "${projectName}" (requested by ${session.inboxStartedByName}): ${input.title}`,
+        });
+        this.publishInbox(input.roomId);
+      } catch {
+        // never block run startup if room was deleted
+      }
+    }
+
     void this.executeRun(session, llm, {
       goal: input.goal,
       mode,
@@ -3234,8 +3363,12 @@ export class GituServer {
     }).finally(() => {
       const finished = this.sessions.get(session.runId);
       const status = finished?.status;
+      const lastSay = finished
+        ? [...finished.events].reverse().find((e) => e.text.startsWith('say '))?.text.slice(4).trim()
+        : undefined;
       const summary =
         finished?.report?.summary?.trim() ||
+        lastSay ||
         finished?.error?.trim() ||
         (status === 'completed'
           ? 'Code run completed.'
@@ -3248,6 +3381,23 @@ export class GituServer {
         status: nextTaskStatus,
         delegationSummary: summary.slice(0, 1400),
       });
+      if (broadcast) {
+        try {
+          const filesChanged = Array.isArray(finished?.report?.filesChanged) ? finished!.report!.filesChanged : [];
+          const filesLine = filesChanged.length > 0
+            ? `\n\n**Files changed:** ${filesChanged.slice(0, 12).map((f) => `\`${f}\``).join(', ')}${filesChanged.length > 12 ? ` (+${filesChanged.length - 12} more)` : ''}`
+            : '';
+          const statusLabel = status === 'completed' ? 'Done' : status === 'failed' ? 'Failed' : (status ?? 'Finished');
+          store.appendMessage(input.roomId, {
+            senderType: 'agent',
+            senderId: input.agent?.id ?? 'coding-agent',
+            senderName: input.agent?.name ? `${input.agent.name} · Coding Agent` : 'Coding Agent',
+            text: `**Project "${projectName}" — ${input.title} (${statusLabel})**\n\n${summary.slice(0, 3200)}${filesLine}`,
+          });
+        } catch {
+          // room may have been deleted while running
+        }
+      }
       this.publishInbox(input.roomId);
     });
 
@@ -3628,8 +3778,12 @@ export class GituServer {
         const roomsWithMeta = store.listRooms().map((r) => {
           const notes = store.listNotes(r.id);
           const tasks = store.listTasks(r.id);
+          const liveRuns = this.buildInboxLiveRuns(r.id, true);
           return {
             ...r,
+            projectName: r.projectPath ? nodePath.basename(r.projectPath) : undefined,
+            projectCollaboration: Boolean(r.projectCollaboration),
+            activeProjectRunCount: liveRuns.filter((lr) => lr.status === 'running' || lr.status === 'waiting_for_model').length,
             notesVisibility: r.notesVisibility ?? 'owner_only',
             noteCount: notes.length,
             openTaskCount: tasks.filter((t) => t.status !== 'done').length,
@@ -3655,8 +3809,13 @@ export class GituServer {
       }
       const rooms = store.listRooms(member!.id).map((r) => {
         const shared = (r.notesVisibility ?? 'owner_only') === 'shared_readonly';
+        const collab = Boolean(r.projectCollaboration && r.projectPath);
+        const activeRuns = collab
+          ? this.buildInboxLiveRuns(r.id, false).filter((lr) => lr.status === 'running' || lr.status === 'waiting_for_model').length
+          : 0;
         return {
           ...sanitizeInboxRoomForMember(r),
+          activeProjectRunCount: activeRuns,
           noteCount: shared ? store.listNotes(r.id).length : 0,
           openTaskCount: shared
             ? store.listTasks(r.id).filter((t) => t.status !== 'done' && t.status !== 'pending_approval').length
@@ -3702,6 +3861,8 @@ export class GituServer {
         return true;
       }
       const visibility: InboxNotesVisibility = room.notesVisibility ?? 'owner_only';
+      const collabEnabled = Boolean(room.projectCollaboration && room.projectPath);
+      const projectName = room.projectPath ? nodePath.basename(room.projectPath) : null;
       if (isOwner) {
         const tasks = store.listTasks(roomId).map((t) => ({
           ...t,
@@ -3710,6 +3871,9 @@ export class GituServer {
         this.sendJson(res, 200, {
           notesVisibility: visibility,
           projectPath: room.projectPath ?? null,
+          projectName,
+          projectCollaboration: Boolean(room.projectCollaboration),
+          liveRuns: this.buildInboxLiveRuns(roomId, true),
           notes: store.listNotes(roomId),
           tasks,
         });
@@ -3718,6 +3882,9 @@ export class GituServer {
       if (visibility !== 'shared_readonly') {
         this.sendJson(res, 200, {
           notesVisibility: 'owner_only',
+          projectName: collabEnabled ? projectName : null,
+          projectCollaboration: collabEnabled,
+          liveRuns: collabEnabled ? this.buildInboxLiveRuns(roomId, false) : [],
           notes: [],
           tasks: [],
         });
@@ -3725,12 +3892,119 @@ export class GituServer {
       }
       this.sendJson(res, 200, {
         notesVisibility: 'shared_readonly',
+        projectName: collabEnabled ? projectName : null,
+        projectCollaboration: collabEnabled,
+        liveRuns: collabEnabled ? this.buildInboxLiveRuns(roomId, false) : [],
         notes: store.listNotes(roomId),
         tasks: store
           .listTasks(roomId)
           .filter((t) => t.status !== 'pending_approval')
           .map(sanitizeInboxTaskForMember),
       });
+      return true;
+    }
+
+    // Shared real-time project runs in an Inbox room (visible to owner & room collaborators when enabled)
+    const projectRunsMatch = path.match(/^\/api\/inbox\/rooms\/([\w-]+)\/project-runs$/);
+    if (projectRunsMatch && method === 'GET') {
+      const roomId = projectRunsMatch[1]!;
+      const room = store.getRoom(roomId);
+      if (!room) { this.sendJson(res, 404, { error: 'Inbox room not found.' }); return true; }
+      if (!isOwner && (!member || !room.memberIds.includes(member.id))) {
+        this.sendJson(res, 403, { error: 'You do not have access to this Inbox room.' });
+        return true;
+      }
+      const collabEnabled = Boolean(room.projectCollaboration && room.projectPath);
+      const projectName = room.projectPath ? nodePath.basename(room.projectPath) : null;
+      this.sendJson(res, 200, {
+        projectName: isOwner || collabEnabled ? projectName : null,
+        projectCollaboration: Boolean(room.projectCollaboration),
+        liveRuns: isOwner ? this.buildInboxLiveRuns(roomId, true) : collabEnabled ? this.buildInboxLiveRuns(roomId, false) : [],
+      });
+      return true;
+    }
+
+    const startProjectRunMatch = path.match(/^\/api\/inbox\/rooms\/([\w-]+)\/project-run$/);
+    if (startProjectRunMatch && method === 'POST') {
+      const roomId = startProjectRunMatch[1]!;
+      const room = store.getRoom(roomId);
+      if (!room) { this.sendJson(res, 404, { error: 'Inbox room not found.' }); return true; }
+      if (!isOwner && (!member || !room.memberIds.includes(member.id))) {
+        this.sendJson(res, 403, { error: 'You do not have access to this Inbox room.' });
+        return true;
+      }
+      try {
+        const body = await this.readBody(req, 32_768);
+        const goal = String(body['goal'] ?? '').trim();
+        if (!goal) {
+          this.sendJson(res, 400, { error: 'Describe what the agent should build or fix on this project.' });
+          return true;
+        }
+        const title = String(body['title'] ?? '').trim() || (goal.length > 64 ? `${goal.slice(0, 63)}…` : goal);
+        const mode = body['mode'] === 'fast' ? 'fast' : 'agent';
+        const requestedPath = isOwner && typeof body['projectPath'] === 'string' && body['projectPath'].trim()
+          ? body['projectPath'].trim()
+          : room.projectPath?.trim();
+
+        if (!isOwner) {
+          if (!room.projectCollaboration || !room.projectPath) {
+            this.sendJson(res, 403, { error: 'Live project collaboration is not enabled for this room yet.' });
+            return true;
+          }
+          const eff = effectiveInboxPolicy(member, room);
+          if (eff.policy === 'chat_only') {
+            this.sendJson(res, 403, { error: 'Your current room permission is Chat only.' });
+            return true;
+          }
+        }
+        if (!requestedPath) {
+          this.sendJson(res, 400, { error: 'Link a project to this room first before starting a project run.' });
+          return true;
+        }
+
+        if (isOwner && (!room.projectPath || !room.projectCollaboration)) {
+          store.updateRoom(roomId, { projectPath: requestedPath, projectCollaboration: true });
+        }
+
+        const starterName = isOwner ? (this.appAuth.account?.name ?? 'Owner') : member!.name;
+        const task = store.addTask(roomId, {
+          title,
+          description: goal,
+          kind: 'coding',
+          status: 'in_progress',
+          projectPath: requestedPath,
+          requestedByType: isOwner ? 'owner' : 'member',
+          requestedByName: starterName,
+        });
+        const firstAgent =
+          room.activeAgentIds
+            .map((id) => this.cowork().getAgent(id))
+            .find((a): a is CoworkAgent => Boolean(a)) ?? this.cowork().listAgents()[0];
+        const started = await this.startInboxCodingRun({
+          roomId,
+          taskId: task.id,
+          title,
+          goal,
+          projectPath: requestedPath,
+          mode,
+          agent: firstAgent,
+          startedByName: starterName,
+          broadcastToRoom: true,
+        });
+        const updatedTask = store.updateTask(roomId, task.id, {
+          codeRunId: started.runId,
+          ...(started.projectPath ? { projectPath: started.projectPath } : {}),
+        });
+        this.publishInbox(roomId);
+        this.sendJson(res, 202, {
+          task: isOwner ? updatedTask : (updatedTask ? sanitizeInboxTaskForMember(updatedTask) : undefined),
+          runId: started.runId,
+          projectName: nodePath.basename(requestedPath),
+          liveRuns: this.buildInboxLiveRuns(roomId, isOwner),
+        });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
       return true;
     }
 
@@ -3886,6 +4160,7 @@ export class GituServer {
         const projectPath = typeof body['projectPath'] === 'string' && body['projectPath'].trim()
           ? body['projectPath'].trim()
           : undefined;
+        const projectCollaboration = body['projectCollaboration'] === true;
         const room = store.createRoom({
           kind,
           title,
@@ -3894,6 +4169,7 @@ export class GituServer {
           agentTriggerMode,
           notesVisibility,
           ...(projectPath ? { projectPath } : {}),
+          ...(projectCollaboration ? { projectCollaboration: true } : {}),
           ...(toolPolicyOverride ? { toolPolicyOverride } : {}),
         });
         this.publishInbox(room.id);
@@ -3936,6 +4212,9 @@ export class GituServer {
             patch.projectPath = typeof body['projectPath'] === 'string' && body['projectPath'].trim()
               ? body['projectPath'].trim()
               : undefined;
+          }
+          if (typeof body['projectCollaboration'] === 'boolean') {
+            patch.projectCollaboration = body['projectCollaboration'];
           }
           const updated = store.updateRoom(roomId, patch);
           if (!updated) { this.sendJson(res, 404, { error: 'Inbox room not found.' }); return true; }
@@ -10673,6 +10952,19 @@ export class GituServer {
       }
     }
     this.recordEvent(s, text, persistDb, typed);
+    if (!this.stopping && s.inboxRoomId) {
+      const immediate =
+        text.startsWith('say ') ||
+        text.startsWith('run finished:') ||
+        text.startsWith('error ') ||
+        text.startsWith('approval-required ');
+      const now = Date.now();
+      const lastPub = this.inboxRoomRunPublishAt.get(s.inboxRoomId) ?? 0;
+      if (immediate || (!text.startsWith('tdelta ') && !text.startsWith('rdelta ') && now - lastPub >= 500)) {
+        this.inboxRoomRunPublishAt.set(s.inboxRoomId, now);
+        this.publishInbox(s.inboxRoomId, { ownerOnly: !s.inboxBroadcast });
+      }
+    }
     if (!this.stopping) this.notifyActiveVoiceCallsForRun(s, text);
     if (!this.stopping && this.appAuth.configured) {
       const gateId = /^approval-required ([\w-]+)/.exec(text)?.[1]

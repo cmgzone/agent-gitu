@@ -104,6 +104,8 @@ export interface InboxRoom {
   notesVisibility?: InboxNotesVisibility;
   /** Optional linked workspace project path for coding delegations from this room. */
   projectPath?: string;
+  /** When true, all room members can see live project coding runs & outputs and collaborate on the linked project. */
+  projectCollaboration?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -156,12 +158,15 @@ const EMPTY_DATA: InboxData = {
  * invited members (e.g. linked local project paths and silent watch mode
  * never leave the owner view).
  */
-export function sanitizeInboxRoomForMember(room: InboxRoom): InboxRoom {
-  const { projectPath: _hiddenPath, ...rest } = room;
+export function sanitizeInboxRoomForMember(room: InboxRoom): InboxRoom & { projectName?: string } {
+  const { projectPath, ...rest } = room;
+  const projectCollaboration = Boolean(room.projectCollaboration && projectPath);
+  const projectName = projectCollaboration && projectPath ? nodePath.basename(projectPath) : undefined;
   return {
     ...rest,
     agentTriggerMode: room.agentTriggerMode === 'watch' ? 'mention' : room.agentTriggerMode,
     notesVisibility: room.notesVisibility ?? 'owner_only',
+    ...(projectCollaboration ? { projectCollaboration: true, projectName } : { projectCollaboration: false }),
   };
 }
 
@@ -475,6 +480,7 @@ export class InboxStore {
     customPermsOverride?: InboxCustomPerms;
     notesVisibility?: InboxNotesVisibility;
     projectPath?: string;
+    projectCollaboration?: boolean;
   }): InboxRoom {
     const data = this.load();
     const now = new Date().toISOString();
@@ -489,6 +495,7 @@ export class InboxStore {
       ...(input.customPermsOverride ? { customPermsOverride: input.customPermsOverride } : {}),
       notesVisibility: input.notesVisibility ?? 'owner_only',
       ...(input.projectPath?.trim() ? { projectPath: input.projectPath.trim() } : {}),
+      ...(input.projectCollaboration !== undefined ? { projectCollaboration: Boolean(input.projectCollaboration) } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -513,6 +520,7 @@ export class InboxStore {
         | 'customPermsOverride'
         | 'notesVisibility'
         | 'projectPath'
+        | 'projectCollaboration'
       >
     >,
   ): InboxRoom | undefined {
@@ -529,6 +537,9 @@ export class InboxStore {
     }
     if ('projectPath' in patch) {
       room.projectPath = patch.projectPath?.trim() || undefined;
+    }
+    if (patch.projectCollaboration !== undefined) {
+      room.projectCollaboration = Boolean(patch.projectCollaboration);
     }
     room.updatedAt = new Date().toISOString();
     this.save();

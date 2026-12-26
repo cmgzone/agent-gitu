@@ -1,14 +1,14 @@
 use crate::models::{
-    CanvasAnnotation, CanvasAnnotationKind, CanvasTool, MailAccountInfo, ModelsCatalogResponse,
-    TeamConversation, Teammate, WorkflowEdge, WorkflowGraph, WorkflowNode, WorkflowNodeKind,
-    WorkflowNodeRunState, WorkflowStepLog,
+    CanvasAnnotation, CanvasAnnotationKind, CanvasTool, InboxRoom, MailAccountInfo,
+    ModelsCatalogResponse, Project, TeamConversation, Teammate, WorkflowEdge, WorkflowGraph,
+    WorkflowNode, WorkflowNodeKind, WorkflowNodeRunState, WorkflowStepLog,
 };
 use crate::theme::{
     bold_font, medium_font, mono_font, paint_curved_canvas, paint_status_pill, regular_font,
-    with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN,
-    ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT, BG_NODE, BG_NODE_HEADER,
-    BG_RAIL, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, PORT_TEAL, SHELL_GUTTER,
-    TABBAR_HEIGHT, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_COBALT, ACCENT_GREEN, ACCENT_RED,
+    ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT, BG_NODE,
+    BG_NODE_HEADER, BG_RAIL, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, PORT_TEAL,
+    SHELL_GUTTER, TABBAR_HEIGHT, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::icons::{
     paint_arrow_left, paint_arrow_right, paint_bell_badge, paint_calendar_badge, paint_chevron_up,
@@ -35,6 +35,7 @@ pub struct WorkflowEditorState {
     pub active_stroke: Vec<[f32; 2]>,
     pub show_minimap: bool,
     pub add_menu_open: bool,
+    pub templates_menu_open: bool,
     pub all_dropdown_open: bool,
     pub search_query: String,
     pub show_search: bool,
@@ -60,6 +61,7 @@ impl Default for WorkflowEditorState {
             active_stroke: Vec::new(),
             show_minimap: false,
             add_menu_open: false,
+            templates_menu_open: false,
             all_dropdown_open: false,
             search_query: String::new(),
             show_search: false,
@@ -109,8 +111,146 @@ fn node_size(kind: WorkflowNodeKind) -> Vec2 {
     match kind {
         WorkflowNodeKind::Trigger => vec2(276.0, 198.0),
         WorkflowNodeKind::Agent => vec2(310.0, 272.0),
-        WorkflowNodeKind::Output => vec2(284.0, 232.0),
+        WorkflowNodeKind::Output => vec2(284.0, 236.0),
         WorkflowNodeKind::Condition => vec2(270.0, 174.0),
+        WorkflowNodeKind::HttpRequest => vec2(296.0, 224.0),
+        WorkflowNodeKind::Transform => vec2(276.0, 186.0),
+        WorkflowNodeKind::CodingTask => vec2(308.0, 248.0),
+        WorkflowNodeKind::Delay => vec2(252.0, 152.0),
+    }
+}
+
+fn auto_layout_workflow(wf: &mut WorkflowGraph) {
+    let order = crate::workflow_runner::execution_order(wf, None)
+        .unwrap_or_else(|_| wf.nodes.iter().map(|n| n.id.clone()).collect());
+    let mut incoming: HashMap<&str, Vec<&str>> = HashMap::new();
+    for e in &wf.edges {
+        incoming.entry(e.to_node.as_str()).or_default().push(e.from_node.as_str());
+    }
+    let mut col_of: HashMap<String, usize> = HashMap::new();
+    for id in &order {
+        let col = incoming
+            .get(id.as_str())
+            .map(|ps| ps.iter().filter_map(|p| col_of.get(*p)).max().map(|c| c + 1).unwrap_or(0))
+            .unwrap_or(0);
+        col_of.insert(id.clone(), col);
+    }
+    let mut row_counts: HashMap<usize, usize> = HashMap::new();
+    for id in &order {
+        let col = col_of.get(id).copied().unwrap_or(0);
+        let row = *row_counts.entry(col).or_insert(0);
+        *row_counts.get_mut(&col).unwrap() += 1;
+        if let Some(n) = wf.nodes.iter_mut().find(|n| &n.id == id) {
+            n.x = 64.0 + col as f32 * 364.0;
+            n.y = 90.0 + row as f32 * 290.0;
+        }
+    }
+}
+
+fn build_workflow_template(
+    template_id: &str,
+    agents: &[Teammate],
+    projects: &[Project],
+    inbox_rooms: &[InboxRoom],
+    default_provider: &str,
+    default_model: &str,
+) -> WorkflowGraph {
+    let tid = || format!("n-{}", uuid::Uuid::new_v4().simple());
+    let eid = || format!("e-{}", uuid::Uuid::new_v4().simple());
+    let first_ag = agents.first();
+    let first_proj = projects.first().map(|p| p.path.clone()).unwrap_or_default();
+    let first_room = inbox_rooms.first().map(|r| r.id.clone()).unwrap_or_default();
+    match template_id {
+        "api_alert" => {
+            let t = tid();
+            let h = tid();
+            let c = tid();
+            let o = tid();
+            WorkflowGraph {
+                id: format!("wf-{}", uuid::Uuid::new_v4().simple()),
+                name: "API Check & Alert".into(),
+                enabled: false,
+                source: None,
+                source_id: None,
+                nodes: vec![
+                    WorkflowNode { id: t.clone(), kind: WorkflowNodeKind::Trigger, title: "Trigger".into(), x: 64.0, y: 150.0, recurrence: "Interval".into(), days_label: "30m".into(), ..Default::default() },
+                    WorkflowNode { id: h.clone(), kind: WorkflowNodeKind::HttpRequest, title: "HTTP / API".into(), x: 420.0, y: 140.0, http_method: "GET".into(), http_url: "https://api.github.com/zen".into(), ..Default::default() },
+                    WorkflowNode { id: c.clone(), kind: WorkflowNodeKind::Condition, title: "Condition".into(), x: 785.0, y: 160.0, condition_expr: "not_empty".into(), ..Default::default() },
+                    WorkflowNode { id: o.clone(), kind: WorkflowNodeKind::Output, title: "Output".into(), x: 1125.0, y: 145.0, output_type: "Notification".into(), output_title: "API Status".into(), ..Default::default() },
+                ],
+                edges: vec![
+                    WorkflowEdge { id: eid(), from_node: t, to_node: h.clone() },
+                    WorkflowEdge { id: eid(), from_node: h, to_node: c.clone() },
+                    WorkflowEdge { id: eid(), from_node: c, to_node: o },
+                ],
+                annotations: Vec::new(),
+            }
+        }
+        "code_review_inbox" => {
+            let t = tid();
+            let code = tid();
+            let tr = tid();
+            let o = tid();
+            WorkflowGraph {
+                id: format!("wf-{}", uuid::Uuid::new_v4().simple()),
+                name: "Code Review → Inbox".into(),
+                enabled: false,
+                source: None,
+                source_id: None,
+                nodes: vec![
+                    WorkflowNode { id: t.clone(), kind: WorkflowNodeKind::Trigger, title: "Trigger".into(), x: 64.0, y: 150.0, recurrence: "Weekdays".into(), days_label: "Mon–Fri".into(), at_time: "09:00".into(), ..Default::default() },
+                    WorkflowNode { id: code.clone(), kind: WorkflowNodeKind::CodingTask, title: "Coding Agent".into(), x: 420.0, y: 130.0, coding_project_path: first_proj, coding_mode: "agent".into(), prompt: "Run the test suite, inspect git status, and summarize any issues or TODOs.".into(), ..Default::default() },
+                    WorkflowNode { id: tr.clone(), kind: WorkflowNodeKind::Transform, title: "Transform".into(), x: 790.0, y: 155.0, transform_op: "Template".into(), transform_arg: "Daily Code Check ({{date}}):\n\n{{input}}".into(), ..Default::default() },
+                    WorkflowNode { id: o.clone(), kind: WorkflowNodeKind::Output, title: "Output".into(), x: 1140.0, y: 135.0, output_type: if first_room.is_empty() { "Notification".into() } else { "Shared Inbox".into() }, output_inbox_room_id: first_room, output_title: "Daily Code Review".into(), ..Default::default() },
+                ],
+                edges: vec![
+                    WorkflowEdge { id: eid(), from_node: t, to_node: code.clone() },
+                    WorkflowEdge { id: eid(), from_node: code, to_node: tr.clone() },
+                    WorkflowEdge { id: eid(), from_node: tr, to_node: o },
+                ],
+                annotations: Vec::new(),
+            }
+        }
+        "research_widget" => {
+            let t = tid();
+            let a = tid();
+            let d = tid();
+            let o = tid();
+            WorkflowGraph {
+                id: format!("wf-{}", uuid::Uuid::new_v4().simple()),
+                name: "Research → Widget".into(),
+                enabled: false,
+                source: None,
+                source_id: None,
+                nodes: vec![
+                    WorkflowNode { id: t.clone(), kind: WorkflowNodeKind::Trigger, title: "Trigger".into(), x: 64.0, y: 150.0, ..Default::default() },
+                    WorkflowNode {
+                        id: a.clone(),
+                        kind: WorkflowNodeKind::Agent,
+                        title: "Agent".into(),
+                        x: 420.0,
+                        y: 120.0,
+                        prompt: "Research the top 5 updates in our industry today and write a concise markdown brief.".into(),
+                        agent_id: first_ag.map(|x| x.id.clone()).unwrap_or_default(),
+                        agent_name: first_ag.map(|x| x.name.clone()).unwrap_or_else(|| "Assistant".into()),
+                        agent_color: first_ag.and_then(|x| x.avatar.color.clone()).unwrap_or_else(|| "#8b5cf6".into()),
+                        agent_shape: first_ag.and_then(|x| x.avatar.shape.clone()).unwrap_or_else(|| "orb".into()),
+                        model_provider: default_provider.to_string(),
+                        model_label: default_model.to_string(),
+                        ..Default::default()
+                    },
+                    WorkflowNode { id: d.clone(), kind: WorkflowNodeKind::Delay, title: "Delay".into(), x: 790.0, y: 175.0, delay_seconds: 3, ..Default::default() },
+                    WorkflowNode { id: o.clone(), kind: WorkflowNodeKind::Output, title: "Output".into(), x: 1110.0, y: 140.0, output_type: "Pinned widget".into(), output_title: "Daily Research Brief".into(), ..Default::default() },
+                ],
+                edges: vec![
+                    WorkflowEdge { id: eid(), from_node: t, to_node: a.clone() },
+                    WorkflowEdge { id: eid(), from_node: a, to_node: d.clone() },
+                    WorkflowEdge { id: eid(), from_node: d, to_node: o },
+                ],
+                annotations: Vec::new(),
+            }
+        }
+        _ => WorkflowGraph::new_starter(1, agents, default_provider, default_model),
     }
 }
 
@@ -159,6 +299,8 @@ pub fn show_workflows(
     conversations: &[TeamConversation],
     models: Option<&ModelsCatalogResponse>,
     mail_accounts: &[MailAccountInfo],
+    projects: &[Project],
+    inbox_rooms: &[InboxRoom],
     time: f64,
 ) -> WorkflowAction {
     let mut action = WorkflowAction::default();
@@ -790,6 +932,7 @@ pub fn show_workflows(
             let active_idx = state.active_index;
             let search_lc = state.search_query.trim().to_ascii_lowercase();
             let mut delete_node_id: Option<String> = None;
+            let mut duplicate_node: Option<WorkflowNode> = None;
             let mut disconnect_in_node_id: Option<String> = None;
             let mut new_edge: Option<(String, String)> = None;
 
@@ -807,7 +950,9 @@ pub fn show_workflows(
                         || node.title.to_ascii_lowercase().contains(&search_lc)
                         || node.prompt.to_ascii_lowercase().contains(&search_lc)
                         || node.output_title.to_ascii_lowercase().contains(&search_lc)
-                        || node.condition_expr.to_ascii_lowercase().contains(&search_lc);
+                        || node.condition_expr.to_ascii_lowercase().contains(&search_lc)
+                        || node.http_url.to_ascii_lowercase().contains(&search_lc)
+                        || node.transform_op.to_ascii_lowercase().contains(&search_lc);
                     let border_col = if !search_lc.is_empty() && matched {
                         ACCENT_AMBER()
                     } else if run_st != WorkflowNodeRunState::Idle {
@@ -816,12 +961,12 @@ pub fn show_workflows(
                         BORDER_SUBTLE()
                     };
 
-                    // Header bar above node card (draggable + status badge + delete button).
+                    // Header bar above node card (draggable + status badge + duplicate + delete).
                     let header_r = Rect::from_min_size(
                         pos2(nrect.min.x, nrect.min.y - 24.0 * state.zoom),
                         vec2(nrect.width(), 22.0 * state.zoom),
                     );
-                    let drag_r = Rect::from_min_max(header_r.min, pos2(header_r.max.x - 22.0 * state.zoom, header_r.max.y));
+                    let drag_r = Rect::from_min_max(header_r.min, pos2(header_r.max.x - 42.0 * state.zoom, header_r.max.y));
                     let hresp = ui.interact(drag_r, Id::new(("wf_drag", &node.id)), Sense::drag());
                     if hresp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::Grab);
@@ -839,9 +984,21 @@ pub fn show_workflows(
                         WorkflowNodeKind::Condition => {
                             painter.text(ic_c, Align2::CENTER_CENTER, "◇", regular_font(12.0 * state.zoom), PORT_TEAL());
                         }
+                        WorkflowNodeKind::HttpRequest => {
+                            painter.text(ic_c, Align2::CENTER_CENTER, "↗", bold_font(12.0 * state.zoom), ACCENT_COBALT());
+                        }
+                        WorkflowNodeKind::Transform => {
+                            painter.text(ic_c, Align2::CENTER_CENTER, "ƒ", bold_font(12.0 * state.zoom), Color32::from_rgb(0xC0, 0x84, 0xFC));
+                        }
+                        WorkflowNodeKind::CodingTask => {
+                            painter.text(ic_c, Align2::CENTER_CENTER, "</>", mono_font(9.5 * state.zoom), ACCENT_GREEN());
+                        }
+                        WorkflowNodeKind::Delay => {
+                            painter.text(ic_c, Align2::CENTER_CENTER, "⏱", regular_font(11.0 * state.zoom), ACCENT_AMBER());
+                        }
                     }
                     painter.text(
-                        pos2(header_r.min.x + 21.0 * state.zoom, header_r.center().y),
+                        pos2(header_r.min.x + 22.0 * state.zoom, header_r.center().y),
                         Align2::LEFT_CENTER,
                         &node.title,
                         medium_font(12.0 * state.zoom),
@@ -857,7 +1014,7 @@ pub fn show_workflows(
                             }
                             _ => status_label(st.state).to_string(),
                         };
-                        let bx = header_r.max.x - 26.0 * state.zoom;
+                        let bx = header_r.max.x - 44.0 * state.zoom;
                         painter.text(
                             pos2(bx, header_r.center().y),
                             Align2::RIGHT_CENTER,
@@ -865,6 +1022,22 @@ pub fn show_workflows(
                             medium_font(10.0 * state.zoom),
                             st_col,
                         );
+                    }
+
+                    // Duplicate node button
+                    let dup_r = Rect::from_min_max(pos2(header_r.max.x - 38.0 * state.zoom, header_r.min.y + 2.0), pos2(header_r.max.x - 20.0 * state.zoom, header_r.max.y - 2.0));
+                    let dup_resp = ui.interact(dup_r, Id::new(("wf_dup_node", &node.id)), Sense::click());
+                    if dup_resp.hovered() {
+                        painter.rect_filled(dup_r, CornerRadius::same(4), BG_CARD());
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    paint_copy(ui.painter(), dup_r.center(), 9.0 * state.zoom, if dup_resp.hovered() { TEXT_PRIMARY() } else { TEXT_FAINT() });
+                    if dup_resp.on_hover_text("Duplicate node").clicked() {
+                        let mut cloned = node.clone();
+                        cloned.id = uuid::Uuid::new_v4().to_string();
+                        cloned.x += 36.0;
+                        cloned.y += 42.0;
+                        duplicate_node = Some(cloned);
                     }
 
                     // Delete node button (×) at top-right of header.
@@ -1118,7 +1291,7 @@ pub fn show_workflows(
                                                 .selected_text(egui::RichText::new(&node.output_type).font(bold_font(11.5)).color(TEXT_PRIMARY()))
                                                 .width(136.0)
                                                 .show_ui(ui, |ui| {
-                                                    for ot in ["Notification", "Chat message", "Pinned widget", "Email"] {
+                                                    for ot in ["Notification", "Chat message", "Shared Inbox", "Pinned widget", "Email"] {
                                                         if ui.selectable_label(node.output_type == ot, ot).clicked() {
                                                             node.output_type = ot.to_string();
                                                             action.dirty = true;
@@ -1128,9 +1301,34 @@ pub fn show_workflows(
                                         });
                                     });
                                 ui.add_space(6.0);
-                                // Contextual target selector (Chat / Widget target conversation or Email recipient)
+                                // Contextual target selector (Chat / Shared Inbox / Widget / Email)
                                 let ot_lc = node.output_type.to_ascii_lowercase();
-                                if ot_lc.contains("chat") || ot_lc.contains("widget") {
+                                if ot_lc.contains("inbox") {
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new("Room").font(regular_font(11.0)).color(TEXT_MUTED()));
+                                        let sel_room = if node.output_inbox_room_id.is_empty() {
+                                            "First Shared Inbox room".to_string()
+                                        } else {
+                                            inbox_rooms
+                                                .iter()
+                                                .find(|r| r.id == node.output_inbox_room_id)
+                                                .map(|r| r.title.clone())
+                                                .unwrap_or_else(|| "Selected room".to_string())
+                                        };
+                                        egui::ComboBox::from_id_salt(("wf_out_inbox", &node.id))
+                                            .selected_text(egui::RichText::new(sel_room).font(regular_font(10.8)))
+                                            .width((inner.width() - 56.0).max(110.0))
+                                            .show_ui(ui, |ui| {
+                                                for r in inbox_rooms {
+                                                    if ui.selectable_label(node.output_inbox_room_id == r.id, &r.title).clicked() {
+                                                        node.output_inbox_room_id = r.id.clone();
+                                                        action.dirty = true;
+                                                    }
+                                                }
+                                            });
+                                    });
+                                    ui.add_space(5.0);
+                                } else if ot_lc.contains("chat") || ot_lc.contains("widget") {
                                     ui.horizontal(|ui| {
                                         ui.label(egui::RichText::new("Target").font(regular_font(11.0)).color(TEXT_MUTED()));
                                         let sel_conv_name = if node.output_target_conv_id.is_empty() {
@@ -1281,6 +1479,213 @@ pub fn show_workflows(
                                     action.run_single_node = Some((active_idx, node.id.clone()));
                                 }
                             }
+                            WorkflowNodeKind::HttpRequest => {
+                                ui.horizontal(|ui| {
+                                    egui::ComboBox::from_id_salt(("wf_http_m", &node.id))
+                                        .selected_text(egui::RichText::new(&node.http_method).font(bold_font(10.8)).color(ACCENT_COBALT()))
+                                        .width(64.0)
+                                        .show_ui(ui, |ui| {
+                                            for m in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+                                                if ui.selectable_label(node.http_method == m, m).clicked() {
+                                                    node.http_method = m.to_string();
+                                                    action.dirty = true;
+                                                }
+                                            }
+                                        });
+                                    egui::Frame::NONE
+                                        .fill(BG_INPUT())
+                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(egui::Margin::symmetric(6, 3))
+                                        .show(ui, |ui| {
+                                            if ui
+                                                .add(
+                                                    TextEdit::singleline(&mut node.http_url)
+                                                        .hint_text("https://api.example.com/...")
+                                                        .frame(false)
+                                                        .desired_width((inner.width() - 84.0).max(90.0)),
+                                                )
+                                                .changed()
+                                            {
+                                                action.dirty = true;
+                                            }
+                                        });
+                                });
+                                ui.add_space(5.0);
+                                egui::Frame::NONE
+                                    .fill(BG_INPUT())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(egui::Margin::symmetric(6, 3))
+                                    .show(ui, |ui| {
+                                        if ui
+                                            .add(
+                                                TextEdit::singleline(&mut node.http_auth_header)
+                                                    .hint_text("Auth token / Bearer header (optional)")
+                                                    .frame(false)
+                                                    .desired_width((inner.width() - 12.0).max(100.0)),
+                                            )
+                                            .changed()
+                                        {
+                                            action.dirty = true;
+                                        }
+                                    });
+                                ui.add_space(5.0);
+                                egui::Frame::NONE
+                                    .fill(BG_INPUT())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(egui::Margin::symmetric(6, 4))
+                                    .show(ui, |ui| {
+                                        if ui
+                                            .add(
+                                                TextEdit::multiline(&mut node.http_body)
+                                                    .hint_text("JSON body for POST/PUT (supports {{input}})")
+                                                    .frame(false)
+                                                    .desired_rows(2)
+                                                    .desired_width((inner.width() - 12.0).max(100.0)),
+                                            )
+                                            .changed()
+                                        {
+                                            action.dirty = true;
+                                        }
+                                    });
+                                ui.add_space(7.0);
+                                if node_run_button(ui, "Test request", false, !is_running) {
+                                    state.show_run_log = true;
+                                    action.run_single_node = Some((active_idx, node.id.clone()));
+                                }
+                            }
+                            WorkflowNodeKind::Transform => {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("Op").font(regular_font(11.0)).color(TEXT_MUTED()));
+                                    egui::ComboBox::from_id_salt(("wf_tr_op", &node.id))
+                                        .selected_text(egui::RichText::new(&node.transform_op).font(bold_font(11.0)))
+                                        .width((inner.width() - 36.0).max(120.0))
+                                        .show_ui(ui, |ui| {
+                                            for op in ["Template", "JSON extract", "Replace", "Uppercase", "Lowercase", "Trim", "First line", "Word count"] {
+                                                if ui.selectable_label(node.transform_op == op, op).clicked() {
+                                                    node.transform_op = op.to_string();
+                                                    action.dirty = true;
+                                                }
+                                            }
+                                        });
+                                });
+                                ui.add_space(6.0);
+                                let hint = match node.transform_op.as_str() {
+                                    "JSON extract" => "dot path e.g. data.items.0.title",
+                                    "Replace" => "old => new",
+                                    _ => "Template e.g. [{{date}}] {{input}}",
+                                };
+                                egui::Frame::NONE
+                                    .fill(BG_INPUT())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(egui::Margin::symmetric(6, 4))
+                                    .show(ui, |ui| {
+                                        if ui
+                                            .add(
+                                                TextEdit::multiline(&mut node.transform_arg)
+                                                    .hint_text(hint)
+                                                    .frame(false)
+                                                    .desired_rows(2)
+                                                    .desired_width((inner.width() - 12.0).max(100.0)),
+                                            )
+                                            .changed()
+                                        {
+                                            action.dirty = true;
+                                        }
+                                    });
+                                ui.add_space(8.0);
+                                if node_run_button(ui, "Test transform", false, !is_running) {
+                                    state.show_run_log = true;
+                                    action.run_single_node = Some((active_idx, node.id.clone()));
+                                }
+                            }
+                            WorkflowNodeKind::CodingTask => {
+                                ui.horizontal(|ui| {
+                                    let proj_lbl = projects
+                                        .iter()
+                                        .find(|p| p.path == node.coding_project_path)
+                                        .map(|p| p.name.as_str())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or("Default project");
+                                    egui::ComboBox::from_id_salt(("wf_code_proj", &node.id))
+                                        .selected_text(egui::RichText::new(proj_lbl).font(medium_font(10.8)))
+                                        .width((inner.width() - 74.0).max(110.0))
+                                        .show_ui(ui, |ui| {
+                                            for p in projects {
+                                                if ui.selectable_label(node.coding_project_path == p.path, &p.name).clicked() {
+                                                    node.coding_project_path = p.path.clone();
+                                                    action.dirty = true;
+                                                }
+                                            }
+                                        });
+                                    egui::ComboBox::from_id_salt(("wf_code_mode", &node.id))
+                                        .selected_text(if node.coding_mode == "fast" { "Fast" } else { "Agent" })
+                                        .width(62.0)
+                                        .show_ui(ui, |ui| {
+                                            if ui.selectable_label(node.coding_mode != "fast", "Agent").clicked() {
+                                                node.coding_mode = "agent".into();
+                                                action.dirty = true;
+                                            }
+                                            if ui.selectable_label(node.coding_mode == "fast", "Fast").clicked() {
+                                                node.coding_mode = "fast".into();
+                                                action.dirty = true;
+                                            }
+                                        });
+                                });
+                                ui.add_space(6.0);
+                                egui::Frame::NONE
+                                    .fill(BG_INPUT())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::same(7))
+                                    .show(ui, |ui| {
+                                        if ui
+                                            .add(
+                                                TextEdit::multiline(&mut node.prompt)
+                                                    .hint_text("Coding goal (e.g. run tests, fix lint, build feature)…")
+                                                    .frame(false)
+                                                    .desired_rows(3)
+                                                    .desired_width((inner.width() - 14.0).max(110.0)),
+                                            )
+                                            .changed()
+                                        {
+                                            action.dirty = true;
+                                        }
+                                    });
+                                ui.add_space(8.0);
+                                if node_run_button(ui, "Run coding task", true, !is_running) {
+                                    state.show_run_log = true;
+                                    action.run_single_node = Some((active_idx, node.id.clone()));
+                                }
+                            }
+                            WorkflowNodeKind::Delay => {
+                                ui.label(egui::RichText::new("Pause before continuing to next step").font(regular_font(10.8)).color(TEXT_MUTED()));
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    for (secs, lbl) in [(5, "5s"), (15, "15s"), (30, "30s"), (60, "1m"), (300, "5m")] {
+                                        let sel = node.delay_seconds == secs;
+                                        if ui
+                                            .add(
+                                                egui::Button::new(egui::RichText::new(lbl).font(mono_font(10.2)).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_SECONDARY() }))
+                                                    .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                                    .corner_radius(CornerRadius::same(6)),
+                                            )
+                                            .clicked()
+                                        {
+                                            node.delay_seconds = secs;
+                                            action.dirty = true;
+                                        }
+                                    }
+                                });
+                                ui.add_space(8.0);
+                                if node_run_button(ui, "Test delay", false, !is_running) {
+                                    state.show_run_log = true;
+                                    action.run_single_node = Some((active_idx, node.id.clone()));
+                                }
+                            }
                         }
                     });
 
@@ -1355,6 +1760,10 @@ pub fn show_workflows(
                     wf_mut.edges.retain(|e| e.to_node != tid);
                     action.dirty = true;
                 }
+                if let Some(cloned) = duplicate_node {
+                    wf_mut.nodes.push(cloned);
+                    action.dirty = true;
+                }
                 if let Some(nid) = delete_node_id {
                     wf_mut.nodes.retain(|n| n.id != nid);
                     wf_mut.edges.retain(|e| e.from_node != nid && e.to_node != nid);
@@ -1366,26 +1775,82 @@ pub fn show_workflows(
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 state.connecting_from = None;
                 state.add_menu_open = false;
+                state.templates_menu_open = false;
                 state.editing_annotation_id = None;
                 state.confirm_delete_workflow = false;
             }
 
-            // 3. Top-left overlay: "All workflows [N]".
+            // 3. Top-left overlay: "All workflows [N]" + "Templates".
             let all_pos = pos2(canvas_rect.min.x + 16.0, canvas_rect.min.y + 12.0);
             egui::Area::new(Id::new("wf_all_overlay"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(all_pos)
                 .show(ctx, |ui| {
-                    let (br, bresp) = ui.allocate_exact_size(vec2(142.0, 28.0), Sense::click());
-                    ui.painter().rect_filled(br, CornerRadius::same(9), with_alpha(BG_CARD(), 238));
-                    ui.painter().rect_stroke(br, CornerRadius::same(9), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
-                    paint_grid(ui.painter(), pos2(br.min.x + 15.0, br.center().y), 11.0, TEXT_MUTED());
-                    ui.painter().text(pos2(br.min.x + 28.0, br.center().y), Align2::LEFT_CENTER, format!("All workflows  {wf_count}"), regular_font(11.5), TEXT_SECONDARY());
-                    if bresp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    if bresp.clicked() {
-                        state.all_dropdown_open = !state.all_dropdown_open;
+                    ui.horizontal(|ui| {
+                        let (br, bresp) = ui.allocate_exact_size(vec2(142.0, 28.0), Sense::click());
+                        ui.painter().rect_filled(br, CornerRadius::same(9), with_alpha(BG_CARD(), 238));
+                        ui.painter().rect_stroke(br, CornerRadius::same(9), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+                        paint_grid(ui.painter(), pos2(br.min.x + 15.0, br.center().y), 11.0, TEXT_MUTED());
+                        ui.painter().text(pos2(br.min.x + 28.0, br.center().y), Align2::LEFT_CENTER, format!("All workflows  {wf_count}"), regular_font(11.5), TEXT_SECONDARY());
+                        if bresp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if bresp.clicked() {
+                            state.all_dropdown_open = !state.all_dropdown_open;
+                            state.templates_menu_open = false;
+                        }
+
+                        let (tr, tresp) = ui.allocate_exact_size(vec2(96.0, 28.0), Sense::click());
+                        ui.painter().rect_filled(tr, CornerRadius::same(9), with_alpha(BG_CARD(), 238));
+                        ui.painter().rect_stroke(tr, CornerRadius::same(9), Stroke::new(1.0, if state.templates_menu_open { BORDER_STRONG() } else { BORDER_SUBTLE() }), StrokeKind::Inside);
+                        ui.painter().text(tr.center(), Align2::CENTER_CENTER, "Templates", medium_font(11.2), TEXT_SECONDARY());
+                        if tresp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if tresp.on_hover_text("Create a ready-to-run workflow from a template").clicked() {
+                            state.templates_menu_open = !state.templates_menu_open;
+                            state.all_dropdown_open = false;
+                        }
+                    });
+                    if state.templates_menu_open {
+                        ui.add_space(4.0);
+                        egui::Frame::NONE
+                            .fill(BG_CARD())
+                            .stroke(Stroke::new(1.0, BORDER_STRONG()))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(egui::Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.set_min_width(230.0);
+                                for (tid, title, desc) in [
+                                    ("api_alert", "API Check & Alert", "Trigger → HTTP / API → Condition → Notification"),
+                                    ("code_review_inbox", "Code Review → Shared Inbox", "Trigger → Coding Agent → Transform → Shared Inbox"),
+                                    ("research_widget", "Research → Pinned Widget", "Trigger → Agent → Delay → Pinned widget"),
+                                    ("starter", "Morning Brief (Starter)", "Trigger → Agent → Output"),
+                                ] {
+                                    if ui
+                                        .add(egui::Button::new(egui::RichText::new(title).font(bold_font(11.5)).color(TEXT_PRIMARY())).frame(false))
+                                        .on_hover_text(desc)
+                                        .clicked()
+                                    {
+                                        let wf = build_workflow_template(
+                                            tid,
+                                            agents,
+                                            projects,
+                                            inbox_rooms,
+                                            &default_provider,
+                                            &default_model,
+                                        );
+                                        workflows.push(wf);
+                                        state.active_index = workflows.len() - 1;
+                                        state.templates_menu_open = false;
+                                        state.zoom = 0.88;
+                                        state.pan = vec2(12.0, 32.0);
+                                        action.dirty = true;
+                                    }
+                                    ui.label(egui::RichText::new(desc).font(regular_font(9.8)).color(TEXT_FAINT()));
+                                    ui.add_space(4.0);
+                                }
+                            });
                     }
                     if state.all_dropdown_open {
                         egui::Frame::NONE
@@ -1477,12 +1942,12 @@ pub fn show_workflows(
                         });
                 });
 
-            // Bottom-center tool dock with '+ Add node'.
+            // Bottom-center tool dock with Tidy auto-layout & '+ Add node' (8 tools!).
             let has_strokes = workflows[state.active_index]
                 .annotations
                 .iter()
                 .any(|a| matches!(a.kind, CanvasAnnotationKind::Stroke { .. }));
-            let dock_w = if has_strokes { 422.0 } else { 344.0 };
+            let dock_w = if has_strokes { 470.0 } else { 394.0 };
             egui::Area::new(Id::new("wf_tool_dock"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(pos2((canvas_rect.center().x - dock_w * 0.5).max(canvas_rect.min.x + 170.0), bottom_y - 3.0))
@@ -1532,6 +1997,20 @@ pub fn show_workflows(
                                     }
                                 }
 
+                                if ui
+                                    .add(
+                                        egui::Button::new(egui::RichText::new("Tidy").font(medium_font(10.8)).color(TEXT_SECONDARY()))
+                                            .fill(BG_ELEVATED())
+                                            .corner_radius(CornerRadius::same(8)),
+                                    )
+                                    .on_hover_text("Auto-arrange nodes cleanly left to right")
+                                    .clicked()
+                                {
+                                    auto_layout_workflow(&mut workflows[state.active_index]);
+                                    state.pan = vec2(12.0, 32.0);
+                                    action.dirty = true;
+                                }
+
                                 if has_strokes
                                     && ui
                                         .add(
@@ -1568,12 +2047,19 @@ pub fn show_workflows(
                             .corner_radius(CornerRadius::same(10))
                             .inner_margin(egui::Margin::same(8))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let first_agent = agents.first();
+                                let first_agent = agents.first();
+                                let first_proj = projects.first().map(|p| p.path.clone()).unwrap_or_default();
+                                let first_room = inbox_rooms.first().map(|r| r.id.clone()).unwrap_or_default();
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.set_max_width(420.0);
                                     for (kind, label) in [
                                         (WorkflowNodeKind::Trigger, "Trigger"),
                                         (WorkflowNodeKind::Agent, "Agent"),
+                                        (WorkflowNodeKind::CodingTask, "Coding Agent"),
+                                        (WorkflowNodeKind::HttpRequest, "HTTP / API"),
+                                        (WorkflowNodeKind::Transform, "Transform"),
                                         (WorkflowNodeKind::Condition, "Condition"),
+                                        (WorkflowNodeKind::Delay, "Delay"),
                                         (WorkflowNodeKind::Output, "Output"),
                                     ] {
                                         if ui.button(label).clicked() {
@@ -1599,8 +2085,11 @@ pub fn show_workflows(
                                                 }
                                                 node.model_provider = default_provider.clone();
                                                 node.model_label = default_model.clone();
+                                            } else if kind == WorkflowNodeKind::CodingTask {
+                                                node.coding_project_path = first_proj.clone();
+                                            } else if kind == WorkflowNodeKind::Output {
+                                                node.output_inbox_room_id = first_room.clone();
                                             }
-                                            // Auto-connect from the right-most existing non-Output node for fast authoring!
                                             if kind != WorkflowNodeKind::Trigger {
                                                 if let Some(prev_id) = wf
                                                     .nodes
@@ -1665,6 +2154,10 @@ pub fn show_workflows(
                         WorkflowNodeKind::Agent => ACCENT_BLUE(),
                         WorkflowNodeKind::Output => ACCENT_GREEN(),
                         WorkflowNodeKind::Condition => PORT_TEAL(),
+                        WorkflowNodeKind::HttpRequest => ACCENT_COBALT(),
+                        WorkflowNodeKind::Transform => Color32::from_rgb(0xC0, 0x84, 0xFC),
+                        WorkflowNodeKind::CodingTask => ACCENT_GREEN(),
+                        WorkflowNodeKind::Delay => ACCENT_AMBER(),
                     };
                     painter.rect_filled(Rect::from_min_size(pos2(nx, ny), vec2(22.0, 12.0)), CornerRadius::same(3), with_alpha(col, 180));
                 }
@@ -1750,6 +2243,18 @@ pub fn show_workflows(
                                                     WorkflowNodeKind::Output => paint_paper_plane(ui.painter(), kr.center(), 11.0, ACCENT_GREEN()),
                                                     WorkflowNodeKind::Condition => {
                                                         ui.painter().text(kr.center(), Align2::CENTER_CENTER, "◇", regular_font(11.0), PORT_TEAL());
+                                                    }
+                                                    WorkflowNodeKind::HttpRequest => {
+                                                        ui.painter().text(kr.center(), Align2::CENTER_CENTER, "↗", bold_font(11.0), ACCENT_COBALT());
+                                                    }
+                                                    WorkflowNodeKind::Transform => {
+                                                        ui.painter().text(kr.center(), Align2::CENTER_CENTER, "ƒ", bold_font(11.0), Color32::from_rgb(0xC0, 0x84, 0xFC));
+                                                    }
+                                                    WorkflowNodeKind::CodingTask => {
+                                                        ui.painter().text(kr.center(), Align2::CENTER_CENTER, "<>", mono_font(9.5), ACCENT_GREEN());
+                                                    }
+                                                    WorkflowNodeKind::Delay => {
+                                                        ui.painter().text(kr.center(), Align2::CENTER_CENTER, "⏱", regular_font(10.5), ACCENT_AMBER());
                                                     }
                                                 }
                                                 ui.label(egui::RichText::new(&step.node_title).font(bold_font(11.8)).color(TEXT_PRIMARY()));

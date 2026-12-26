@@ -46,6 +46,10 @@ pub enum AppEvent {
     AgentsLoaded(Result<Vec<Teammate>, String>),
     ConversationsLoaded(Result<Vec<TeamConversation>, String>),
     ConversationCreated(Result<TeamConversation, String>),
+    ConversationDeleted {
+        conv_id: String,
+        result: Result<(), String>,
+    },
     AgentSaved(Result<Teammate, String>),
     AgentDeleted(Result<String, String>),
     AgentAvatarUploaded {
@@ -252,6 +256,16 @@ pub enum AppEvent {
         result: Result<InboxWorkspaceResponse, String>,
     },
     InboxRoomCreated(Result<InboxRoom, String>),
+    InboxRoomDeleted {
+        room_id: String,
+        result: Result<(), String>,
+    },
+    InboxActionDone {
+        room_id: Option<String>,
+        message: String,
+        ok: bool,
+        invite_url: Option<String>,
+    },
     InboxEvent {
         room_id: Option<String>,
     },

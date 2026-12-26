@@ -1,8 +1,9 @@
 use crate::models::{AgentActivity, CoworkSpace, TeamConversation, Teammate};
 use crate::system::{open_windows_storage_settings, DiskUsage};
 use crate::theme::{
-    bold_font, medium_font, regular_font, with_alpha, ACCENT_AMBER, BG_CARD, BG_ELEVATED, BG_SIDEBAR,
-    BORDER_STRONG, BORDER_SUBTLE, SIDEBAR_WIDTH, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY,
+    bold_font, medium_font, regular_font, with_alpha, ACCENT_AMBER, ACCENT_RED, BG_CARD,
+    BG_ELEVATED, BG_SIDEBAR, BORDER_STRONG, BORDER_SUBTLE, SIDEBAR_WIDTH, TEXT_FAINT, TEXT_MUTED,
+    TEXT_PRIMARY,
 };
 use crate::ui::icons::{
     paint_close, paint_filter_funnel, paint_plus, paint_search, paint_sidebar_toggle, paint_sliders,
@@ -19,6 +20,7 @@ use std::collections::HashMap;
 pub struct SidebarAction {
     pub toggle_sidebar: bool,
     pub select_conv_id: Option<String>,
+    pub delete_conv_id: Option<String>,
     /// Open the New Chat modal (so the user can name the conversation & pick an agent).
     pub open_new_chat_modal: bool,
     /// Open the New Group modal (so the user can name a group & pick multiple agents).
@@ -484,7 +486,7 @@ pub fn show_sidebar(
                                 });
                             } else {
                                 for (idx, (conv, members, is_waiting, is_busy)) in group_convs.into_iter().enumerate() {
-                                    if group_conv_row(
+                                    match group_conv_row(
                                         ui,
                                         conv,
                                         &members,
@@ -495,7 +497,9 @@ pub fn show_sidebar(
                                         time,
                                         idx as f64 * 0.7,
                                     ) {
-                                        action.select_conv_id = Some(conv.id.clone());
+                                        ConvRowAction::Select => action.select_conv_id = Some(conv.id.clone()),
+                                        ConvRowAction::Delete => action.delete_conv_id = Some(conv.id.clone()),
+                                        ConvRowAction::None => {}
                                     }
                                 }
                             }
@@ -511,7 +515,7 @@ pub fn show_sidebar(
                             });
                             ui.add_space(4.0);
                             for (idx, (conv, agent, _cnt)) in needs_you.into_iter().enumerate() {
-                                if conv_row(
+                                match conv_row(
                                     ui,
                                     conv,
                                     agent,
@@ -523,7 +527,9 @@ pub fn show_sidebar(
                                     time,
                                     idx as f64 * 0.7,
                                 ) {
-                                    action.select_conv_id = Some(conv.id.clone());
+                                    ConvRowAction::Select => action.select_conv_id = Some(conv.id.clone()),
+                                    ConvRowAction::Delete => action.delete_conv_id = Some(conv.id.clone()),
+                                    ConvRowAction::None => {}
                                 }
                             }
                             ui.add_space(6.0);
@@ -546,7 +552,7 @@ pub fn show_sidebar(
                         } else {
                             for (idx, (conv, agent)) in regular.into_iter().enumerate() {
                                 let is_busy = agent.is_some_and(|a| busy_agent_ids.contains(&a.id));
-                                if conv_row(
+                                match conv_row(
                                     ui,
                                     conv,
                                     agent,
@@ -558,7 +564,9 @@ pub fn show_sidebar(
                                     time,
                                     idx as f64 * 0.9,
                                 ) {
-                                    action.select_conv_id = Some(conv.id.clone());
+                                    ConvRowAction::Select => action.select_conv_id = Some(conv.id.clone()),
+                                    ConvRowAction::Delete => action.delete_conv_id = Some(conv.id.clone()),
+                                    ConvRowAction::None => {}
                                 }
                             }
                         }
@@ -671,6 +679,13 @@ pub fn show_sidebar(
     action
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConvRowAction {
+    None,
+    Select,
+    Delete,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn group_conv_row(
     ui: &mut egui::Ui,
@@ -682,20 +697,25 @@ fn group_conv_row(
     last_message_preview: &HashMap<String, (String, String)>,
     time: f64,
     phase: f64,
-) -> bool {
+) -> ConvRowAction {
     let w = ui.available_width() - 16.0;
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 58.0), Sense::click());
+        let xr = Rect::from_center_size(pos2(rect.max.x - 14.0, rect.max.y - 16.0), vec2(20.0, 20.0));
+        let xresp = ui
+            .interact(xr, Id::new(("del_group_conv", &conv.id)), Sense::click())
+            .on_hover_text("Delete session");
+        let row_hot = resp.hovered() || xresp.hovered() || selected;
         let bg = if selected {
             crate::theme::BG_ELEVATED()
-        } else if resp.hovered() {
+        } else if row_hot {
             crate::theme::BG_CARD()
         } else {
             Color32::TRANSPARENT
         };
         ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
-        if resp.hovered() {
+        if resp.hovered() || xresp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
 
@@ -749,7 +769,7 @@ fn group_conv_row(
             });
 
         let text_x = rect.min.x + 52.0;
-        let title_clip: String = title.chars().take(18).collect();
+        let title_clip: String = title.chars().take(17).collect();
         ui.painter().text(
             pos2(text_x, rect.min.y + 19.0),
             Align2::LEFT_CENTER,
@@ -772,7 +792,7 @@ fn group_conv_row(
             );
         }
 
-        let prev_clip: String = preview.replace('\n', " ").chars().take(26).collect();
+        let prev_clip: String = preview.replace('\n', " ").chars().take(22).collect();
         ui.painter().text(
             pos2(text_x, rect.min.y + 38.0),
             Align2::LEFT_CENTER,
@@ -781,7 +801,25 @@ fn group_conv_row(
             if waiting { ACCENT_AMBER() } else { TEXT_MUTED() },
         );
 
-        resp.clicked()
+        if row_hot {
+            if xresp.hovered() {
+                ui.painter().circle_filled(xr.center(), 9.0, with_alpha(ACCENT_RED(), 36));
+            }
+            paint_close(
+                ui.painter(),
+                xr.center(),
+                8.0,
+                if xresp.hovered() { ACCENT_RED() } else { TEXT_FAINT() },
+            );
+        }
+
+        if xresp.clicked() {
+            ConvRowAction::Delete
+        } else if resp.clicked() {
+            ConvRowAction::Select
+        } else {
+            ConvRowAction::None
+        }
     })
     .inner
 }
@@ -798,20 +836,25 @@ fn conv_row(
     last_message_preview: &HashMap<String, (String, String)>,
     time: f64,
     phase: f64,
-) -> bool {
+) -> ConvRowAction {
     let w = ui.available_width() - 16.0;
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
+        let xr = Rect::from_center_size(pos2(rect.max.x - 14.0, rect.max.y - 16.0), vec2(20.0, 20.0));
+        let xresp = ui
+            .interact(xr, Id::new(("del_conv", &conv.id)), Sense::click())
+            .on_hover_text("Delete session");
+        let row_hot = resp.hovered() || xresp.hovered() || selected;
         let bg = if selected {
             crate::theme::BG_ELEVATED()
-        } else if resp.hovered() {
+        } else if row_hot {
             crate::theme::BG_CARD()
         } else {
             Color32::TRANSPARENT
         };
         ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
-        if resp.hovered() {
+        if resp.hovered() || xresp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
 
@@ -861,7 +904,7 @@ fn conv_row(
             });
 
         let text_x = rect.min.x + 52.0;
-        let title_clip: String = title.chars().take(18).collect();
+        let title_clip: String = title.chars().take(17).collect();
         ui.painter().text(
             pos2(text_x, rect.min.y + 19.0),
             Align2::LEFT_CENTER,
@@ -884,7 +927,7 @@ fn conv_row(
             );
         }
 
-        let prev_clip: String = preview.replace('\n', " ").chars().take(26).collect();
+        let prev_clip: String = preview.replace('\n', " ").chars().take(22).collect();
         ui.painter().text(
             pos2(text_x, rect.min.y + 37.0),
             Align2::LEFT_CENTER,
@@ -893,7 +936,25 @@ fn conv_row(
             if waiting { ACCENT_AMBER() } else { TEXT_MUTED() },
         );
 
-        resp.clicked()
+        if row_hot {
+            if xresp.hovered() {
+                ui.painter().circle_filled(xr.center(), 9.0, with_alpha(ACCENT_RED(), 36));
+            }
+            paint_close(
+                ui.painter(),
+                xr.center(),
+                8.0,
+                if xresp.hovered() { ACCENT_RED() } else { TEXT_FAINT() },
+            );
+        }
+
+        if xresp.clicked() {
+            ConvRowAction::Delete
+        } else if resp.clicked() {
+            ConvRowAction::Select
+        } else {
+            ConvRowAction::None
+        }
     })
     .inner
 }

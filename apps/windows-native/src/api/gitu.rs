@@ -423,6 +423,17 @@ impl GituApiClient {
         Ok(res.conversation)
     }
 
+    pub async fn delete_conversation(&self, conv_id: &str) -> Result<(), String> {
+        let cid = urlencoding_component(conv_id);
+        self.execute_raw(
+            Method::DELETE,
+            &format!("/api/cowork/conversations/{cid}"),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn create_agent(
         &self,
         name: &str,
@@ -949,11 +960,26 @@ impl GituApiClient {
     }
 
     pub async fn send_inbox_message(&self, room_id: &str, text: &str) -> Result<(), String> {
+        self.send_inbox_message_with_visibility(room_id, text, false)
+            .await
+    }
+
+    pub async fn send_inbox_message_with_visibility(
+        &self,
+        room_id: &str,
+        text: &str,
+        owner_only: bool,
+    ) -> Result<(), String> {
         let rid = urlencoding_component(room_id);
+        let mut obj = serde_json::Map::new();
+        obj.insert("text".into(), json!(text));
+        if owner_only {
+            obj.insert("visibility".into(), json!("owner_only"));
+        }
         self.execute_raw(
             Method::POST,
             &format!("/api/inbox/rooms/{rid}/messages"),
-            Some(&json!({ "text": text })),
+            Some(&Value::Object(obj)),
         )
         .await?;
         Ok(())
@@ -1821,25 +1847,56 @@ impl GituApiClient {
 
     // --- Shared Inbox Workspace ---
 
-    pub async fn create_inbox_room(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_inbox_room_full(
         &self,
         title: &str,
         kind: &str,
         agent_ids: Vec<String>,
+        member_ids: Vec<String>,
+        trigger_mode: &str,
+        notes_visibility: &str,
+        project_path: Option<&str>,
+        project_collaboration: bool,
     ) -> Result<InboxRoom, String> {
+        let mut obj = serde_json::Map::new();
+        obj.insert("title".into(), json!(title.trim()));
+        obj.insert("kind".into(), json!(kind));
+        obj.insert("activeAgentIds".into(), json!(agent_ids));
+        obj.insert("memberIds".into(), json!(member_ids));
+        let mode = if trigger_mode.trim().is_empty() {
+            if kind == "group" { "mention" } else { "auto" }
+        } else {
+            trigger_mode.trim()
+        };
+        obj.insert("agentTriggerMode".into(), json!(mode));
+        if !notes_visibility.trim().is_empty() {
+            obj.insert("notesVisibility".into(), json!(notes_visibility.trim()));
+        }
+        if let Some(pp) = project_path.filter(|s| !s.trim().is_empty()) {
+            obj.insert("projectPath".into(), json!(pp.trim()));
+        }
+        if project_collaboration {
+            obj.insert("projectCollaboration".into(), json!(true));
+        }
         let res: InboxCreateRoomResponse = self
-            .request(
-                Method::POST,
-                "/api/inbox/rooms",
-                Some(&json!({
-                    "title": title.trim(),
-                    "kind": kind,
-                    "activeAgentIds": agent_ids,
-                    "agentTriggerMode": if kind == "group" { "mention" } else { "auto" },
-                })),
-            )
+            .request(Method::POST, "/api/inbox/rooms", Some(&Value::Object(obj)))
             .await?;
         Ok(res.room)
+    }
+
+    pub async fn update_inbox_room(&self, room_id: &str, patch: Value) -> Result<(), String> {
+        let rid = urlencoding_component(room_id);
+        self.execute_raw(Method::PATCH, &format!("/api/inbox/rooms/{rid}"), Some(&patch))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_inbox_room(&self, room_id: &str) -> Result<(), String> {
+        let rid = urlencoding_component(room_id);
+        self.execute_raw(Method::DELETE, &format!("/api/inbox/rooms/{rid}"), None)
+            .await?;
+        Ok(())
     }
 
     pub async fn inbox_workspace(&self, room_id: &str) -> Result<InboxWorkspaceResponse, String> {
@@ -1858,6 +1915,243 @@ impl GituApiClient {
             Method::POST,
             &format!("/api/inbox/rooms/{rid}/summarize"),
             Some(&json!({})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn create_inbox_note(
+        &self,
+        room_id: &str,
+        kind: &str,
+        title: &str,
+        content: &str,
+    ) -> Result<(), String> {
+        let rid = urlencoding_component(room_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/inbox/rooms/{rid}/notes"),
+            Some(&json!({
+                "kind": if kind.is_empty() { "note" } else { kind },
+                "title": title.trim(),
+                "content": content.trim(),
+            })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn share_inbox_note(
+        &self,
+        room_id: &str,
+        note_id: &str,
+        include_tasks: bool,
+    ) -> Result<(), String> {
+        let rid = urlencoding_component(room_id);
+        let nid = urlencoding_component(note_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/inbox/rooms/{rid}/notes/{nid}/share"),
+            Some(&json!({ "includeTasks": include_tasks })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_inbox_note(&self, room_id: &str, note_id: &str) -> Result<(), String> {
+        let rid = urlencoding_component(room_id);
+        let nid = urlencoding_component(note_id);
+        self.execute_raw(
+            Method::DELETE,
+            &format!("/api/inbox/rooms/{rid}/notes/{nid}"),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn create_inbox_task(
+        &self,
+        room_id: &str,
+        title: &str,
+        description: &str,
+        kind: &str,
+        assignee: &str,
+    ) -> Result<(), String> {
+        let rid = urlencoding_component(room_id);
+        let mut obj = serde_json::Map::new();
+        obj.insert("title".into(), json!(title.trim()));
+        if !description.trim().is_empty() {
+            obj.insert("description".into(), json!(description.trim()));
+        }
+        obj.insert("kind".into(), json!(if kind.is_empty() { "action" } else { kind }));
+        if !assignee.trim().is_empty() {
+            obj.insert("assignee".into(), json!(assignee.trim()));
+        }
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/inbox/rooms/{rid}/tasks"),
+            Some(&Value::Object(obj)),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn update_inbox_task_status(
+        &self,
+        room_id: &str,
+        task_id: &str,
+        status: &str,
+    ) -> Result<(), String> {
+        let rid = urlencoding_component(room_id);
+        let tid = urlencoding_component(task_id);
+        self.execute_raw(
+            Method::PATCH,
+            &format!("/api/inbox/rooms/{rid}/tasks/{tid}"),
+            Some(&json!({ "status": status })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_inbox_task(&self, room_id: &str, task_id: &str) -> Result<(), String> {
+        let rid = urlencoding_component(room_id);
+        let tid = urlencoding_component(task_id);
+        self.execute_raw(
+            Method::DELETE,
+            &format!("/api/inbox/rooms/{rid}/tasks/{tid}"),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delegate_inbox_task_code(
+        &self,
+        room_id: &str,
+        task_id: &str,
+        project_path: Option<&str>,
+    ) -> Result<String, String> {
+        let rid = urlencoding_component(room_id);
+        let tid = urlencoding_component(task_id);
+        let mut obj = serde_json::Map::new();
+        if let Some(p) = project_path.filter(|s| !s.trim().is_empty()) {
+            obj.insert("projectPath".into(), json!(p.trim()));
+        }
+        let res: Value = self
+            .request(
+                Method::POST,
+                &format!("/api/inbox/rooms/{rid}/tasks/{tid}/delegate-code"),
+                Some(&Value::Object(obj)),
+            )
+            .await?;
+        Ok(res
+            .get("runId")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    pub async fn delegate_inbox_task_subagent(
+        &self,
+        room_id: &str,
+        task_id: &str,
+    ) -> Result<(), String> {
+        let rid = urlencoding_component(room_id);
+        let tid = urlencoding_component(task_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/inbox/rooms/{rid}/tasks/{tid}/delegate-subagent"),
+            Some(&json!({ "role": "research-specialist", "saveAsNote": true })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn start_inbox_project_run(
+        &self,
+        room_id: &str,
+        title: &str,
+        goal: &str,
+        project_path: Option<&str>,
+        mode: &str,
+    ) -> Result<String, String> {
+        let rid = urlencoding_component(room_id);
+        let mut obj = serde_json::Map::new();
+        if !title.trim().is_empty() {
+            obj.insert("title".into(), json!(title.trim()));
+        }
+        obj.insert("goal".into(), json!(goal.trim()));
+        obj.insert("mode".into(), json!(if mode == "fast" { "fast" } else { "agent" }));
+        if let Some(p) = project_path.filter(|s| !s.trim().is_empty()) {
+            obj.insert("projectPath".into(), json!(p.trim()));
+        }
+        let res: Value = self
+            .request(
+                Method::POST,
+                &format!("/api/inbox/rooms/{rid}/project-run"),
+                Some(&Value::Object(obj)),
+            )
+            .await?;
+        Ok(res
+            .get("runId")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_inbox_invite(
+        &self,
+        label: &str,
+        target_email: &str,
+        scope_type: &str,
+        room_id: Option<&str>,
+        tool_policy: &str,
+        max_uses: i32,
+    ) -> Result<String, String> {
+        let mut obj = serde_json::Map::new();
+        if !label.trim().is_empty() {
+            obj.insert("label".into(), json!(label.trim()));
+        }
+        if !target_email.trim().is_empty() {
+            obj.insert("targetEmail".into(), json!(target_email.trim()));
+        }
+        obj.insert("scopeType".into(), json!(scope_type));
+        if let Some(rid) = room_id.filter(|s| !s.trim().is_empty()) {
+            obj.insert("roomId".into(), json!(rid.trim()));
+        }
+        obj.insert("toolPolicy".into(), json!(tool_policy));
+        obj.insert("maxUses".into(), json!(max_uses.max(1)));
+        let res: Value = self
+            .request(Method::POST, "/api/inbox/invites", Some(&Value::Object(obj)))
+            .await?;
+        let url = res
+            .get("invite")
+            .and_then(|i| i.get("pikpamInviteUrl").or_else(|| i.get("code")))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        Ok(url)
+    }
+
+    pub async fn revoke_inbox_invite(&self, invite_id: &str) -> Result<(), String> {
+        let iid = urlencoding_component(invite_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/inbox/invites/{iid}/revoke"),
+            Some(&json!({})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn update_inbox_member(&self, member_id: &str, patch: Value) -> Result<(), String> {
+        let mid = urlencoding_component(member_id);
+        self.execute_raw(
+            Method::PATCH,
+            &format!("/api/inbox/members/{mid}"),
+            Some(&patch),
         )
         .await?;
         Ok(())

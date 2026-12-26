@@ -1013,10 +1013,17 @@ pub struct InboxRoom {
     pub title: String,
     pub member_ids: Vec<String>,
     pub active_agent_ids: Vec<String>,
+    pub agent_trigger_mode: String,
+    pub tool_policy_override: Option<String>,
+    pub project_path: Option<String>,
+    pub project_name: Option<String>,
+    pub project_collaboration: bool,
+    pub active_project_run_count: i32,
     pub open_task_count: i32,
     pub pending_approval_count: i32,
     pub note_count: i32,
     pub notes_visibility: String,
+    pub active_agent_turn_ids: Vec<String>,
     pub watching: bool,
     pub updated_at: String,
 }
@@ -1036,6 +1043,35 @@ pub struct InboxMemberBrief {
     pub name: String,
     pub email: String,
     pub role: String,
+    pub status: String,
+    pub tool_policy: String,
+    pub allowed_agent_ids: Vec<String>,
+    pub joined_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InboxInviteItem {
+    pub id: String,
+    pub code: Option<String>,
+    pub pikpam_invite_url: Option<String>,
+    pub label: Option<String>,
+    pub scope_type: String,
+    pub room_id: Option<String>,
+    pub target_email: Option<String>,
+    pub tool_policy: String,
+    pub max_uses: i32,
+    pub used_count: i32,
+    pub expires_at: Option<String>,
+    pub revoked_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InboxProjectBrief {
+    pub name: String,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1048,6 +1084,7 @@ pub struct InboxMessage {
     pub sender_id: String,
     pub sender_name: String,
     pub text: String,
+    pub visibility: Option<String>,
     pub ts: String,
 }
 
@@ -1057,9 +1094,12 @@ pub struct InboxStateResponse {
     pub role: String,
     pub workspace_name: String,
     pub workspace_url: Option<String>,
+    pub pikpam_configured: Option<bool>,
     pub rooms: Vec<InboxRoom>,
     pub agents: Vec<InboxAgentBrief>,
     pub members: Vec<InboxMemberBrief>,
+    pub invites: Vec<InboxInviteItem>,
+    pub projects: Vec<InboxProjectBrief>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2104,10 +2144,36 @@ pub struct InboxRoomTask {
     pub room_id: String,
     pub title: String,
     pub description: Option<String>,
+    pub kind: String,
     pub status: String,
     pub assignee: Option<String>,
+    pub project_path: Option<String>,
+    pub requested_by_type: String,
+    pub requested_by_name: String,
     pub code_run_id: Option<String>,
+    pub code_run_status: Option<String>,
+    pub delegation_summary: Option<String>,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InboxLiveProjectRun {
+    pub run_id: String,
+    pub task_id: Option<String>,
+    pub title: String,
+    pub goal: String,
+    pub project_name: String,
+    pub project_path: Option<String>,
+    pub status: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub started_by_name: String,
+    pub live_step: String,
+    pub recent_steps: Vec<String>,
+    pub files_changed: Vec<String>,
+    pub summary: String,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2115,6 +2181,9 @@ pub struct InboxRoomTask {
 pub struct InboxWorkspaceResponse {
     pub notes_visibility: String,
     pub project_path: Option<String>,
+    pub project_name: Option<String>,
+    pub project_collaboration: bool,
+    pub live_runs: Vec<InboxLiveProjectRun>,
     pub notes: Vec<InboxRoomNote>,
     pub tasks: Vec<InboxRoomTask>,
 }
@@ -2145,6 +2214,10 @@ pub enum WorkflowNodeKind {
     Agent,
     Output,
     Condition,
+    HttpRequest,
+    Transform,
+    CodingTask,
+    Delay,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2175,8 +2248,22 @@ pub struct WorkflowNode {
     pub output_body: String,
     pub output_target_conv_id: String,
     pub output_email_to: String,
+    pub output_inbox_room_id: String,
     // Condition fields
     pub condition_expr: String,
+    // HTTP Request tool fields
+    pub http_method: String,
+    pub http_url: String,
+    pub http_body: String,
+    pub http_auth_header: String,
+    // Transform tool fields
+    pub transform_op: String,
+    pub transform_arg: String,
+    // Coding Task tool fields
+    pub coding_project_path: String,
+    pub coding_mode: String,
+    // Delay tool fields
+    pub delay_seconds: u64,
 }
 
 impl Default for WorkflowNode {
@@ -2204,7 +2291,17 @@ impl Default for WorkflowNode {
             output_body: String::new(),
             output_target_conv_id: String::new(),
             output_email_to: String::new(),
+            output_inbox_room_id: String::new(),
             condition_expr: "not_empty".to_string(),
+            http_method: "GET".to_string(),
+            http_url: "https://api.github.com/zen".to_string(),
+            http_body: String::new(),
+            http_auth_header: String::new(),
+            transform_op: "Template".to_string(),
+            transform_arg: "{{input}}".to_string(),
+            coding_project_path: String::new(),
+            coding_mode: "agent".to_string(),
+            delay_seconds: 5,
         }
     }
 }

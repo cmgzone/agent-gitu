@@ -1982,6 +1982,12 @@ impl PikpamApp {
             agents: self.agents.clone(),
             conversations: self.conversations.clone(),
             mail_accounts: self.mail_accounts.clone(),
+            projects: self.projects.clone(),
+            inbox_rooms: self
+                .inbox_state
+                .as_ref()
+                .map(|s| s.rooms.clone())
+                .unwrap_or_default(),
             active_conv_id: self.active_conv_id.clone(),
             cancel,
             tx: self.tx.clone(),
@@ -2313,6 +2319,27 @@ impl PikpamApp {
                 AppEvent::ConversationCreated(Err(e)) => {
                     self.show_toast("New conversation failed", e, true);
                 }
+                AppEvent::ConversationDeleted { conv_id, result } => match result {
+                    Ok(()) => {
+                        self.conversations.retain(|c| c.id != conv_id);
+                        self.conv_messages.remove(&conv_id);
+                        self.conv_threads.remove(&conv_id);
+                        self.conv_requests.remove(&conv_id);
+                        self.conv_widgets.remove(&conv_id);
+                        self.conv_folders.remove(&conv_id);
+                        self.conv_artifacts.remove(&conv_id);
+                        if self.active_conv_id.as_deref() == Some(conv_id.as_str()) {
+                            self.active_conv_id = None;
+                            if let Some(next_id) = self.conversations.first().map(|c| c.id.clone()) {
+                                self.select_conversation(next_id);
+                            }
+                        }
+                        self.show_toast("Session deleted", "Conversation removed.", false);
+                    }
+                    Err(e) => {
+                        self.show_toast("Delete session failed", e, true);
+                    }
+                },
                 AppEvent::AgentSaved(Ok(ag)) => {
                     self.show_toast("Agent saved", format!("{} is ready.", ag.name), false);
                     if let Some(existing) = self.agents.iter_mut().find(|a| a.id == ag.id) {
@@ -3188,7 +3215,46 @@ impl PikpamApp {
                 AppEvent::InboxRoomCreated(Err(e)) => {
                     self.show_toast("Create room failed", e, true);
                 }
+                AppEvent::InboxRoomDeleted { room_id, result } => match result {
+                    Ok(()) => {
+                        if let Some(st) = self.inbox_state.as_mut() {
+                            st.rooms.retain(|r| r.id != room_id);
+                        }
+                        self.inbox_messages.remove(&room_id);
+                        self.inbox_workspaces.remove(&room_id);
+                        if self.secondary_state.selected_inbox_room_id.as_deref() == Some(room_id.as_str()) {
+                            self.secondary_state.selected_inbox_room_id = self
+                                .inbox_state
+                                .as_ref()
+                                .and_then(|s| s.rooms.first().map(|r| r.id.clone()));
+                            if let Some(next_rid) = self.secondary_state.selected_inbox_room_id.clone() {
+                                self.load_inbox_messages(next_rid);
+                            }
+                        }
+                        self.show_toast("Room deleted", "Shared Inbox room removed.", false);
+                    }
+                    Err(e) => {
+                        self.show_toast("Delete room failed", e, true);
+                    }
+                },
+                AppEvent::InboxActionDone { room_id, message, ok, invite_url } => {
+                    if let Some(url) = invite_url.filter(|s| !s.trim().is_empty()) {
+                        self.secondary_state.inbox_ui.latest_invite_url = url;
+                    }
+                    self.show_toast(if ok { "Shared Inbox" } else { "Shared Inbox error" }, message, !ok);
+                    if let Some(rid) = room_id {
+                        self.load_inbox_messages(rid);
+                    }
+                }
                 AppEvent::InboxEvent { room_id } => {
+                    if let Some(c) = self.gitu_client.clone() {
+                        let tx = self.tx.clone();
+                        let ctx_c = self.egui_ctx.clone();
+                        self.rt.spawn(async move {
+                            let _ = tx.send(AppEvent::InboxStateLoaded(c.inbox_state().await));
+                            ctx_c.request_repaint();
+                        });
+                    }
                     if let Some(rid) = room_id.or_else(|| self.secondary_state.selected_inbox_room_id.clone()) {
                         self.load_inbox_messages(rid);
                     }
@@ -3974,8 +4040,18 @@ impl PikpamApp {
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         self.rt.spawn(async move {
-            let res = client.inbox_messages(&room_id).await.map(|r| r.messages);
-            let _ = tx.send(AppEvent::InboxMessagesLoaded { room_id, result: res });
+            let (msgs, ws) = tokio::join!(
+                client.inbox_messages(&room_id),
+                client.inbox_workspace(&room_id),
+            );
+            let _ = tx.send(AppEvent::InboxMessagesLoaded {
+                room_id: room_id.clone(),
+                result: msgs.map(|r| r.messages),
+            });
+            let _ = tx.send(AppEvent::InboxWorkspaceLoaded {
+                room_id,
+                result: ws,
+            });
             ctx.request_repaint();
         });
     }
@@ -4531,6 +4607,22 @@ impl eframe::App for PikpamApp {
                     }
                     if let Some(cid) = sb_act.select_conv_id {
                         self.select_conversation(cid);
+                    }
+                    if let Some(cid) = sb_act.delete_conv_id {
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx_c = ctx.clone();
+                            self.rt.spawn(async move {
+                                let res = c.delete_conversation(&cid).await;
+                                let _ = tx.send(AppEvent::ConversationDeleted { conv_id: cid, result: res });
+                                ctx_c.request_repaint();
+                            });
+                        } else {
+                            self.conversations.retain(|c| c.id != cid);
+                            if self.active_conv_id.as_deref() == Some(cid.as_str()) {
+                                self.active_conv_id = self.conversations.first().map(|c| c.id.clone());
+                            }
+                        }
                     }
                     if let Some(agent_id) = sb_act.select_agent {
                         self.select_agent_sessions(agent_id);
@@ -5999,6 +6091,11 @@ impl eframe::App for PikpamApp {
                             }
                         }
                         RailTab::Workflows => {
+                            let inbox_rooms = self
+                                .inbox_state
+                                .as_ref()
+                                .map(|s| s.rooms.as_slice())
+                                .unwrap_or(&[]);
                             let wa = show_workflows(
                                 ctx,
                                 &mut self.workflow_state,
@@ -6007,6 +6104,8 @@ impl eframe::App for PikpamApp {
                                 &self.conversations,
                                 self.models_catalog.as_ref(),
                                 &self.mail_accounts,
+                                &self.projects,
+                                inbox_rooms,
                                 time,
                             );
                             if wa.dirty {
@@ -6076,7 +6175,15 @@ impl eframe::App for PikpamApp {
                         RailTab::Channels => {
                             let msgs = self.secondary_state.selected_inbox_room_id.as_ref().and_then(|rid| self.inbox_messages.get(rid)).map(Vec::as_slice).unwrap_or(&[]);
                             let ws = self.secondary_state.selected_inbox_room_id.as_ref().and_then(|rid| self.inbox_workspaces.get(rid));
-                            let sa = crate::ui::inbox::show_inbox_view(ctx, &mut self.secondary_state, self.inbox_state.as_ref(), msgs, ws, time);
+                            let sa = crate::ui::inbox::show_inbox_view(
+                                ctx,
+                                &mut self.secondary_state,
+                                self.inbox_state.as_ref(),
+                                msgs,
+                                ws,
+                                &self.projects,
+                                time,
+                            );
                             self.handle_secondary_action(sa);
                         }
                         RailTab::Calendar => {
@@ -7924,24 +8031,65 @@ impl PikpamApp {
         if let Some(rid) = sa.select_inbox_room {
             self.load_inbox_messages(rid);
         }
-        if let Some((rid, text)) = sa.send_inbox_msg {
+        if let Some((rid, text, owner_only)) = sa.send_inbox_msg {
             if let Some(client) = self.gitu_client.clone() {
                 let tx = self.tx.clone();
                 let ctx = self.egui_ctx.clone();
                 self.rt.spawn(async move {
-                    let _ = client.send_inbox_message(&rid, &text).await;
+                    if let Err(e) = client.send_inbox_message_with_visibility(&rid, &text, owner_only).await {
+                        let _ = tx.send(AppEvent::Toast { title: "Send failed".into(), message: e, is_error: true });
+                    }
                     let res = client.inbox_messages(&rid).await.map(|r| r.messages);
                     let _ = tx.send(AppEvent::InboxMessagesLoaded { room_id: rid, result: res });
                     ctx.request_repaint();
                 });
             }
         }
-        if let Some((title, kind, agent_ids)) = sa.create_inbox_room {
+        if let Some((title, kind, agent_ids, member_ids, trigger_mode, notes_vis, project_path, project_collab)) = sa.create_inbox_room {
             if let Some(c) = self.gitu_client.clone() {
                 let tx = self.tx.clone();
                 let ctx = self.egui_ctx.clone();
                 self.rt.spawn(async move {
-                    let _ = tx.send(AppEvent::InboxRoomCreated(c.create_inbox_room(&title, &kind, agent_ids).await));
+                    let res = c
+                        .create_inbox_room_full(
+                            &title,
+                            &kind,
+                            agent_ids,
+                            member_ids,
+                            &trigger_mode,
+                            &notes_vis,
+                            project_path.as_deref(),
+                            project_collab,
+                        )
+                        .await;
+                    let _ = tx.send(AppEvent::InboxRoomCreated(res));
+                    let _ = tx.send(AppEvent::InboxStateLoaded(c.inbox_state().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((rid, patch)) = sa.update_inbox_room {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (ok, message) = match c.update_inbox_room(&rid, patch).await {
+                        Ok(()) => (true, "Room updated.".to_string()),
+                        Err(e) => (false, e),
+                    };
+                    let _ = tx.send(AppEvent::InboxStateLoaded(c.inbox_state().await));
+                    let _ = tx.send(AppEvent::InboxActionDone { room_id: Some(rid), message, ok, invite_url: None });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(rid) = sa.delete_inbox_room {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let res = c.delete_inbox_room(&rid).await;
+                    let _ = tx.send(AppEvent::InboxRoomDeleted { room_id: rid, result: res });
                     ctx.request_repaint();
                 });
             }
@@ -7951,10 +8099,13 @@ impl PikpamApp {
                 let tx = self.tx.clone();
                 let ctx = self.egui_ctx.clone();
                 self.rt.spawn(async move {
-                    let _ = c.summarize_inbox_room(&rid).await;
+                    let (ok, message) = match c.summarize_inbox_room(&rid).await {
+                        Ok(()) => (true, "Meeting summarized.".to_string()),
+                        Err(e) => (false, e),
+                    };
                     let ws = c.inbox_workspace(&rid).await;
                     let _ = tx.send(AppEvent::InboxWorkspaceLoaded { room_id: rid, result: ws });
-                    let _ = tx.send(AppEvent::Toast { title: "Inbox".into(), message: "Meeting summarized.".into(), is_error: false });
+                    let _ = tx.send(AppEvent::Toast { title: "Inbox".into(), message, is_error: !ok });
                     ctx.request_repaint();
                 });
             }
@@ -7966,6 +8117,186 @@ impl PikpamApp {
                 self.rt.spawn(async move {
                     let ws = c.inbox_workspace(&rid).await;
                     let _ = tx.send(AppEvent::InboxWorkspaceLoaded { room_id: rid, result: ws });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((rid, kind, title, content)) = sa.create_inbox_note {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (ok, message) = match c.create_inbox_note(&rid, &kind, &title, &content).await {
+                        Ok(()) => (true, "Note saved.".to_string()),
+                        Err(e) => (false, e),
+                    };
+                    let _ = tx.send(AppEvent::InboxActionDone { room_id: Some(rid), message, ok, invite_url: None });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((rid, nid, include_tasks)) = sa.share_inbox_note {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (ok, message) = match c.share_inbox_note(&rid, &nid, include_tasks).await {
+                        Ok(()) => (true, "Note shared to room chat.".to_string()),
+                        Err(e) => (false, e),
+                    };
+                    let _ = tx.send(AppEvent::InboxActionDone { room_id: Some(rid), message, ok, invite_url: None });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((rid, nid)) = sa.delete_inbox_note {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (ok, message) = match c.delete_inbox_note(&rid, &nid).await {
+                        Ok(()) => (true, "Note deleted.".to_string()),
+                        Err(e) => (false, e),
+                    };
+                    let _ = tx.send(AppEvent::InboxActionDone { room_id: Some(rid), message, ok, invite_url: None });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((rid, title, desc, kind, assignee)) = sa.create_inbox_task {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (ok, message) = match c.create_inbox_task(&rid, &title, &desc, &kind, &assignee).await {
+                        Ok(()) => (true, "Task created.".to_string()),
+                        Err(e) => (false, e),
+                    };
+                    let _ = tx.send(AppEvent::InboxActionDone { room_id: Some(rid), message, ok, invite_url: None });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((rid, tid, status)) = sa.update_inbox_task_status {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (ok, message) = match c.update_inbox_task_status(&rid, &tid, &status).await {
+                        Ok(()) => (true, format!("Task marked {status}.")),
+                        Err(e) => (false, e),
+                    };
+                    let _ = tx.send(AppEvent::InboxActionDone { room_id: Some(rid), message, ok, invite_url: None });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((rid, tid)) = sa.delete_inbox_task {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (ok, message) = match c.delete_inbox_task(&rid, &tid).await {
+                        Ok(()) => (true, "Task deleted.".to_string()),
+                        Err(e) => (false, e),
+                    };
+                    let _ = tx.send(AppEvent::InboxActionDone { room_id: Some(rid), message, ok, invite_url: None });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((rid, tid, proj)) = sa.delegate_inbox_task_code {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (ok, message) = match c.delegate_inbox_task_code(&rid, &tid, proj.as_deref()).await {
+                        Ok(run_id) => (true, format!("Started Coding Agent run {run_id}.")),
+                        Err(e) => (false, e),
+                    };
+                    let _ = tx.send(AppEvent::InboxActionDone { room_id: Some(rid), message, ok, invite_url: None });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((rid, tid)) = sa.delegate_inbox_task_subagent {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (ok, message) = match c.delegate_inbox_task_subagent(&rid, &tid).await {
+                        Ok(()) => (true, "Sub-agent finished and saved report.".to_string()),
+                        Err(e) => (false, e),
+                    };
+                    let _ = tx.send(AppEvent::InboxActionDone { room_id: Some(rid), message, ok, invite_url: None });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((rid, title, goal, proj, mode)) = sa.start_inbox_project_run {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (ok, message) = match c.start_inbox_project_run(&rid, &title, &goal, proj.as_deref(), &mode).await {
+                        Ok(run_id) => (true, format!("Live project run {run_id} started! Everyone in the room can watch progress.")),
+                        Err(e) => (false, e),
+                    };
+                    let _ = tx.send(AppEvent::InboxStateLoaded(c.inbox_state().await));
+                    let _ = tx.send(AppEvent::InboxActionDone { room_id: Some(rid), message, ok, invite_url: None });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((label, email, scope, room_id, policy, max_uses)) = sa.create_inbox_invite {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    match c.create_inbox_invite(&label, &email, &scope, room_id.as_deref(), &policy, max_uses).await {
+                        Ok(url) => {
+                            let _ = tx.send(AppEvent::InboxStateLoaded(c.inbox_state().await));
+                            let _ = tx.send(AppEvent::InboxActionDone {
+                                room_id: None,
+                                message: "Invite link created! Copy it from the modal.".to_string(),
+                                ok: true,
+                                invite_url: Some(url),
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AppEvent::InboxActionDone { room_id: None, message: e, ok: false, invite_url: None });
+                        }
+                    }
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(iid) = sa.revoke_inbox_invite {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (ok, message) = match c.revoke_inbox_invite(&iid).await {
+                        Ok(()) => (true, "Invite revoked.".to_string()),
+                        Err(e) => (false, e),
+                    };
+                    let _ = tx.send(AppEvent::InboxStateLoaded(c.inbox_state().await));
+                    let _ = tx.send(AppEvent::InboxActionDone { room_id: None, message, ok, invite_url: None });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((mid, patch)) = sa.update_inbox_member {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let (ok, message) = match c.update_inbox_member(&mid, patch).await {
+                        Ok(()) => (true, "Collaborator permissions updated.".to_string()),
+                        Err(e) => (false, e),
+                    };
+                    let _ = tx.send(AppEvent::InboxStateLoaded(c.inbox_state().await));
+                    let _ = tx.send(AppEvent::InboxActionDone { room_id: None, message, ok, invite_url: None });
                     ctx.request_repaint();
                 });
             }
@@ -8004,6 +8335,28 @@ impl PikpamApp {
         }
         if let Some(p) = sa.add_project_folder {
             self.add_selected_folder(p);
+        }
+        if sa.local_link_pair_this_pc {
+            if let Some(c) = self.gitu_client.clone() {
+                let device = self.secondary_state.local_link_device_name.trim().to_string();
+                let link = self.native_local_link.clone();
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let res = async {
+                        let pc = c.local_link_pair_code().await?;
+                        link.pair_and_connect(&pc.bundle, "", &device).await
+                    }
+                    .await;
+                    let (message, ok) = match res {
+                        Ok(()) => ("This PC is linked! Add a folder below to share it with your Cloud Agent.".to_string(), true),
+                        Err(e) => (e, false),
+                    };
+                    let _ = tx.send(AppEvent::LocalLinkActionDone { message, ok });
+                    let _ = tx.send(AppEvent::LocalLinkStatusLoaded(c.local_link_status().await));
+                    ctx.request_repaint();
+                });
+            }
         }
         if let Some((input, code, device)) = sa.local_link_connect {
             if crate::local_link::is_cloud_mode(&self.session.server_mode) {

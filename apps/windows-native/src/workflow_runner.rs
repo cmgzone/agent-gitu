@@ -1,8 +1,8 @@
 use crate::api::gitu::GituApiClient;
 use crate::api::AppEvent;
 use crate::models::{
-    MailAccountInfo, ScheduleItem, TeamConversation, Teammate, WorkflowGraph, WorkflowNode,
-    WorkflowNodeKind, WorkflowNodeRunState, WorkflowStepLog,
+    InboxRoom, MailAccountInfo, Project, ScheduleItem, TeamConversation, Teammate, WorkflowGraph,
+    WorkflowNode, WorkflowNodeKind, WorkflowNodeRunState, WorkflowStepLog,
 };
 use eframe::egui;
 use serde_json::json;
@@ -549,6 +549,8 @@ pub struct WorkflowExecutionContext {
     pub agents: Vec<Teammate>,
     pub conversations: Vec<TeamConversation>,
     pub mail_accounts: Vec<MailAccountInfo>,
+    pub projects: Vec<Project>,
+    pub inbox_rooms: Vec<InboxRoom>,
     pub active_conv_id: Option<String>,
     pub cancel: Arc<AtomicBool>,
     pub tx: UnboundedSender<AppEvent>,
@@ -731,6 +733,10 @@ pub async fn execute_workflow_async(ctx: WorkflowExecutionContext) {
                     WorkflowNodeKind::Output => format!("Delivering {}…", node.output_type),
                     WorkflowNodeKind::Condition => "Evaluating condition…".to_string(),
                     WorkflowNodeKind::Trigger => "Starting workflow…".to_string(),
+                    WorkflowNodeKind::HttpRequest => format!("{} {}…", node.http_method, node.http_url),
+                    WorkflowNodeKind::Transform => format!("Transforming ({})…", node.transform_op),
+                    WorkflowNodeKind::CodingTask => "Running Coding Agent task…".to_string(),
+                    WorkflowNodeKind::Delay => format!("Waiting {}s…", node.delay_seconds.max(1)),
                 },
                 duration_ms: None,
                 timestamp: now_hms_string(),
@@ -779,6 +785,37 @@ pub async fn execute_workflow_async(ctx: WorkflowExecutionContext) {
                 )
                 .await
                 .map(|msg| (true, msg))
+            }
+            WorkflowNodeKind::HttpRequest => {
+                run_http_node(node, &wf.name, &input_text, &date_str)
+                    .await
+                    .map(|body| (true, body))
+            }
+            WorkflowNodeKind::Transform => {
+                apply_transform(&node.transform_op, &node.transform_arg, &input_text, &wf.name, &date_str)
+                    .map(|out| (true, out))
+            }
+            WorkflowNodeKind::CodingTask => {
+                run_coding_task_node(&ctx, node, &wf.name, &input_text, &date_str)
+                    .await
+                    .map(|summary| (true, summary))
+            }
+            WorkflowNodeKind::Delay => {
+                let total_ms = node.delay_seconds.clamp(1, 3600) * 1000;
+                let mut waited = 0u64;
+                while waited < total_ms {
+                    if ctx.cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let slice = (total_ms - waited).min(200);
+                    tokio::time::sleep(Duration::from_millis(slice)).await;
+                    waited += slice;
+                }
+                if ctx.cancel.load(Ordering::Relaxed) {
+                    Err("Delay cancelled by user.".to_string())
+                } else {
+                    Ok((true, if input_text.is_empty() { format!("Waited {}s", node.delay_seconds.clamp(1, 3600)) } else { input_text.clone() }))
+                }
             }
         };
 
@@ -1057,6 +1094,25 @@ async fn run_output_node(
         return Ok(format!("Pinned widget '{title}' (id: {wid}) in Widgets drawer."));
     }
 
+    if out_kind.contains("inbox") {
+        let room_id = if !node.output_inbox_room_id.trim().is_empty() {
+            node.output_inbox_room_id.trim().to_string()
+        } else if let Some(first) = ctx.inbox_rooms.first() {
+            first.id.clone()
+        } else {
+            return Err("No Shared Inbox room found. Create a room in Shared Inbox first.".to_string());
+        };
+        let msg_text = format!("**{title}**\n\n{body}");
+        client.send_inbox_message(&room_id, &msg_text).await?;
+        let room_name = ctx
+            .inbox_rooms
+            .iter()
+            .find(|r| r.id == room_id)
+            .map(|r| r.title.as_str())
+            .unwrap_or(&room_id);
+        return Ok(format!("Posted to Shared Inbox #{room_name}: {title}"));
+    }
+
     if out_kind.contains("chat") {
         let conv_id = resolve_target_conv(node, fallback_conv_id, &ctx.conversations)
             .ok_or_else(|| "Select a target conversation for Chat message output.".to_string())?;
@@ -1104,6 +1160,175 @@ fn resolve_target_conv(
         return Some(cid.to_string());
     }
     conversations.first().map(|c| c.id.clone())
+}
+
+/// Deterministic data transformation tool (Template, JSON extract, Uppercase, Lowercase, Trim, Replace, First line, Word count).
+pub fn apply_transform(
+    op: &str,
+    arg: &str,
+    input: &str,
+    workflow_name: &str,
+    date_str: &str,
+) -> Result<String, String> {
+    match op.trim().to_ascii_lowercase().as_str() {
+        "uppercase" => Ok(input.to_uppercase()),
+        "lowercase" => Ok(input.to_lowercase()),
+        "trim" => Ok(input.trim().to_string()),
+        "first line" | "first_line" => Ok(input.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string()),
+        "word count" | "word_count" => {
+            let words = input.split_whitespace().count();
+            let chars = input.chars().count();
+            Ok(format!("{words} words ({chars} chars)"))
+        }
+        "replace" => {
+            let (from, to) = arg
+                .split_once("=>")
+                .or_else(|| arg.split_once("->"))
+                .ok_or_else(|| "Replace syntax: old => new".to_string())?;
+            Ok(input.replace(from.trim(), to.trim()))
+        }
+        "json extract" | "json_extract" => {
+            let parsed: serde_json::Value = serde_json::from_str(input.trim())
+                .map_err(|e| format!("Input is not valid JSON: {e}"))?;
+            let path = arg.trim();
+            if path.is_empty() {
+                return serde_json::to_string_pretty(&parsed).map_err(|e| e.to_string());
+            }
+            let mut cur = &parsed;
+            for seg in path.split('.') {
+                let s = seg.trim();
+                if s.is_empty() {
+                    continue;
+                }
+                if let Ok(idx) = s.parse::<usize>() {
+                    cur = cur
+                        .get(idx)
+                        .ok_or_else(|| format!("JSON index [{idx}] not found in path '{path}'"))?;
+                } else {
+                    cur = cur
+                        .get(s)
+                        .ok_or_else(|| format!("JSON key '{s}' not found in path '{path}'"))?;
+                }
+            }
+            Ok(match cur {
+                serde_json::Value::String(s) => s.clone(),
+                other => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
+            })
+        }
+        _ => {
+            let tmpl = if arg.trim().is_empty() { "{{input}}" } else { arg };
+            Ok(render_template(tmpl, input, workflow_name, date_str))
+        }
+    }
+}
+
+async fn run_http_node(
+    node: &WorkflowNode,
+    wf_name: &str,
+    input_text: &str,
+    date_str: &str,
+) -> Result<String, String> {
+    let url = render_template(node.http_url.trim(), input_text, wf_name, date_str);
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("HTTP URL must start with http:// or https://".to_string());
+    }
+    let method = reqwest::Method::from_bytes(node.http_method.trim().to_ascii_uppercase().as_bytes())
+        .unwrap_or(reqwest::Method::GET);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .user_agent("Pikpam-Workflow/1.0")
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let mut req = client.request(method.clone(), &url);
+    let auth = render_template(node.http_auth_header.trim(), input_text, wf_name, date_str);
+    if !auth.is_empty() {
+        let header_val = if auth.contains(' ') { auth } else { format!("Bearer {auth}") };
+        req = req.header(reqwest::header::AUTHORIZATION, header_val);
+    }
+    if matches!(method, reqwest::Method::POST | reqwest::Method::PUT | reqwest::Method::PATCH) {
+        let body = render_template(node.http_body.trim(), input_text, wf_name, date_str);
+        if !body.is_empty() {
+            req = req
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body);
+        }
+    }
+    let resp = req.send().await.map_err(|e| format!("HTTP request failed: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| format!("Failed reading HTTP response: {e}"))?;
+    let clipped: String = text.chars().take(16_000).collect();
+    if !status.is_success() {
+        return Err(format!("HTTP {}:\n{}", status.as_u16(), clipped));
+    }
+    Ok(clipped)
+}
+
+async fn run_coding_task_node(
+    ctx: &WorkflowExecutionContext,
+    node: &WorkflowNode,
+    wf_name: &str,
+    input_text: &str,
+    date_str: &str,
+) -> Result<String, String> {
+    let Some(client) = &ctx.client else {
+        return Err("Connect to an Agent Gitu server to run Coding Agent nodes.".to_string());
+    };
+    let goal = render_template(node.prompt.trim(), input_text, wf_name, date_str);
+    if goal.is_empty() {
+        return Err("Coding Agent node prompt is empty.".to_string());
+    }
+    let proj_path = if !node.coding_project_path.trim().is_empty() {
+        node.coding_project_path.trim().to_string()
+    } else if let Some(p) = ctx.projects.first() {
+        p.path.clone()
+    } else {
+        return Err("Select a project on the Coding Agent node (or add a project first).".to_string());
+    };
+    let mode = if node.coding_mode.trim().eq_ignore_ascii_case("fast") { "fast" } else { "agent" };
+    let run_id = client
+        .start_run(&goal, &proj_path, mode, None, None, None, None, &[])
+        .await?;
+
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while Instant::now() < deadline {
+        if ctx.cancel.load(Ordering::Relaxed) {
+            let _ = client.stop_run(&run_id).await;
+            return Err("Coding task stopped by user.".to_string());
+        }
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let Ok(page) = client.run_events(&run_id, 0, 0).await else {
+            continue;
+        };
+        let sess = page.session;
+        if !sess.is_running() {
+            if sess.status == "failed" || sess.status == "error" {
+                return Err(sess.error.unwrap_or_else(|| format!("Coding run {run_id} failed.")));
+            }
+            let summary = sess
+                .report
+                .as_ref()
+                .map(|r| r.summary.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    page.events
+                        .iter()
+                        .rev()
+                        .find(|e| e.text.starts_with("say "))
+                        .map(|e| e.text[4..].trim().to_string())
+                })
+                .unwrap_or_else(|| format!("Coding run {run_id} finished ({}).", sess.status));
+            let files = sess
+                .report
+                .as_ref()
+                .map(|r| r.files_changed.clone())
+                .unwrap_or_default();
+            if files.is_empty() {
+                return Ok(summary);
+            }
+            return Ok(format!("{summary}\n\nFiles changed: {}", files.join(", ")));
+        }
+    }
+    Err(format!("Timed out waiting for Coding Agent run {run_id}."))
 }
 
 #[cfg(test)]
@@ -1221,5 +1446,26 @@ mod tests {
         assert_eq!(spec.at_time.as_deref(), Some("09:30"));
         assert_eq!(spec.agent_id.as_deref(), Some("agent-pa"));
         assert!(spec.enabled);
+    }
+
+    #[test]
+    fn transform_tool_handles_json_extract_replace_and_template() {
+        let json_in = r#"{"status":"ok","items":[{"title":"Launch v1"}]}"#;
+        assert_eq!(
+            apply_transform("JSON extract", "items.0.title", json_in, "WF", "2026-12-26").unwrap(),
+            "Launch v1"
+        );
+        assert_eq!(
+            apply_transform("Replace", "world => Pikpam", "hello world", "WF", "2026-12-26").unwrap(),
+            "hello Pikpam"
+        );
+        assert_eq!(
+            apply_transform("Word count", "", "one two three", "WF", "2026-12-26").unwrap(),
+            "3 words (13 chars)"
+        );
+        assert_eq!(
+            apply_transform("Template", "[{{date}}] {{input}}", "Ready", "WF", "2026-12-26").unwrap(),
+            "[2026-12-26] Ready"
+        );
     }
 }

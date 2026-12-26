@@ -7,10 +7,10 @@ use crate::theme::{
     TEXT_SECONDARY,
 };
 use eframe::egui::{
-    self, vec2, Color32, CornerRadius, Stroke, TextEdit,
+    self, vec2, Color32, CornerRadius, Key, Stroke, TextEdit,
 };
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Default)]
 pub struct CardInteractionState {
@@ -26,6 +26,18 @@ pub struct CardInteractionState {
     pub terms_checked: HashMap<String, bool>,
     pub ssh_confirmed: HashMap<String, bool>,
     pub edited_args: HashMap<String, String>, // "{req_id}:{arg_key}"
+    pub submitting_ids: HashSet<String>,
+    pub card_errors: HashMap<String, String>,
+}
+
+impl CardInteractionState {
+    pub fn clear_request_secrets(&mut self, req_id: &str) {
+        let prefix = format!("{req_id}:");
+        self.field_values.retain(|k, _| !k.starts_with(&prefix));
+        self.reveal_secret.retain(|k, _| !k.starts_with(&prefix));
+        self.submitting_ids.remove(req_id);
+        self.card_errors.remove(req_id);
+    }
 }
 
 #[derive(Debug, Default)]
@@ -462,7 +474,22 @@ fn render_credential_card(
         return;
     }
 
+    let submitting = cards.submitting_ids.contains(&req.id);
+    let mut enter_pressed = false;
     let structured_fields = cred.as_ref().and_then(|c| c.auth.as_ref()).map(|a| a.fields.as_slice()).unwrap_or(&[]);
+    if setup_json.is_some() {
+        if let Some(base_url) = cred.as_ref().and_then(|c| c.base_url.as_deref()).filter(|s| !s.trim().is_empty()) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(base_url).font(mono_font(10.8)).color(TEXT_MUTED()));
+                if let Some(doc_url) = cred.as_ref().and_then(|c| c.documentation_url.as_deref()).filter(|u| u.starts_with("https://")) {
+                    if ui.link("API docs").clicked() {
+                        open_url(doc_url);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+        }
+    }
     if !structured_fields.is_empty() {
         for f in structured_fields {
             let fkey = format!("{}:{}", req.id, f.id);
@@ -470,7 +497,15 @@ fn render_credential_card(
             let reveal = *cards.reveal_secret.get(&fkey).unwrap_or(&false);
             ui.label(egui::RichText::new(if f.required { f.label.clone() } else { format!("{} (optional)", f.label) }).font(regular_font(11.0)).color(TEXT_MUTED()));
             ui.horizontal(|ui| {
-                ui.add(TextEdit::singleline(cards.field_values.entry(fkey.clone()).or_default()).password(is_secret && !reveal).desired_width((ui.available_width() - 62.0).max(140.0)));
+                let resp = ui.add_enabled(
+                    !submitting,
+                    TextEdit::singleline(cards.field_values.entry(fkey.clone()).or_default())
+                        .password(is_secret && !reveal)
+                        .desired_width((ui.available_width() - 62.0).max(140.0)),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    enter_pressed = true;
+                }
                 if is_secret && ui.button(if reveal { "Hide" } else { "Show" }).clicked() {
                     cards.reveal_secret.insert(fkey, !reveal);
                 }
@@ -480,56 +515,97 @@ fn render_credential_card(
     } else {
         if setup_json.is_none() {
             ui.label(egui::RichText::new("API address").font(regular_font(11.0)).color(TEXT_MUTED()));
-            ui.add(TextEdit::singleline(cards.field_values.entry(url_key.clone()).or_default()).desired_width(f32::INFINITY));
+            ui.add_enabled(!submitting, TextEdit::singleline(cards.field_values.entry(url_key.clone()).or_default()).desired_width(f32::INFINITY));
             ui.add_space(4.0);
         }
         let reveal = *cards.reveal_secret.get(&tok_key).unwrap_or(&false);
         ui.label(egui::RichText::new("API key or access token").font(regular_font(11.0)).color(TEXT_MUTED()));
         ui.horizontal(|ui| {
-            ui.add(TextEdit::singleline(cards.field_values.entry(tok_key.clone()).or_default()).password(!reveal).hint_text("Paste your key here").desired_width((ui.available_width() - 62.0).max(140.0)));
+            let resp = ui.add_enabled(
+                !submitting,
+                TextEdit::singleline(cards.field_values.entry(tok_key.clone()).or_default())
+                    .password(!reveal)
+                    .hint_text("Paste your key here")
+                    .desired_width((ui.available_width() - 62.0).max(140.0)),
+            );
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                enter_pressed = true;
+            }
             if ui.button(if reveal { "Hide" } else { "Show" }).clicked() {
                 cards.reveal_secret.insert(tok_key.clone(), !reveal);
             }
         });
     }
 
+    if let Some(err) = cards.card_errors.get(&req.id) {
+        ui.add_space(6.0);
+        egui::Frame::NONE
+            .fill(with_alpha(ACCENT_RED(), 22))
+            .stroke(Stroke::new(1.0, with_alpha(ACCENT_RED(), 110)))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new(err).font(regular_font(11.0)).color(ACCENT_RED()));
+            });
+    }
+
     ui.add_space(6.0);
     ui.label(egui::RichText::new("Saved securely on server. Never enters chat history.").font(regular_font(10.5)).color(TEXT_FAINT()));
     ui.add_space(8.0);
-    let can_submit = if !structured_fields.is_empty() {
-        structured_fields.iter().filter(|f| f.required).all(|f| cards.field_values.get(&format!("{}:{}", req.id, f.id)).is_some_and(|v| !v.trim().is_empty()))
+    let can_submit = !submitting && if !structured_fields.is_empty() {
+        let has_req = structured_fields.iter().any(|f| f.required);
+        if has_req {
+            structured_fields.iter().filter(|f| f.required).all(|f| cards.field_values.get(&format!("{}:{}", req.id, f.id)).is_some_and(|v| !v.trim().is_empty()))
+        } else {
+            structured_fields.iter().any(|f| cards.field_values.get(&format!("{}:{}", req.id, f.id)).is_some_and(|v| !v.trim().is_empty()))
+        }
     } else {
         cards.field_values.get(&tok_key).is_some_and(|v| !v.trim().is_empty())
     };
+    let mut trigger_submit = enter_pressed && can_submit;
     ui.horizontal(|ui| {
+        let btn_label = if submitting { "Connecting…" } else { "Connect & continue" };
         if ui
             .add_enabled(
                 can_submit,
-                egui::Button::new(egui::RichText::new("Connect & continue").font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT())).fill(ACCENT_WHITE_BTN()).corner_radius(CornerRadius::same(16)),
+                egui::Button::new(
+                    egui::RichText::new(btn_label)
+                        .font(bold_font(12.0))
+                        .color(if can_submit { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() }),
+                )
+                .fill(if can_submit { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                .stroke(Stroke::new(1.0, if can_submit { Color32::TRANSPARENT } else { BORDER_SUBTLE() }))
+                .corner_radius(CornerRadius::same(16)),
             )
             .clicked()
         {
-            let lbl = cards.field_values.get(&lbl_key).cloned().unwrap_or(default_label);
-            let url = cards.field_values.get(&url_key).cloned().unwrap_or_default();
-            let prov = cred.as_ref().map(|c| c.provider_hint.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "custom".into());
-            let vp = cred.as_ref().and_then(|c| c.validation_path.clone()).unwrap_or_else(|| "/".into());
-            let vals = if !structured_fields.is_empty() {
-                let mut m = HashMap::new();
-                for f in structured_fields {
-                    let fkey = format!("{}:{}", req.id, f.id);
-                    m.insert(f.id.clone(), cards.field_values.remove(&fkey).unwrap_or_default());
-                }
-                Some(m)
-            } else {
-                None
-            };
-            let tok = cards.field_values.remove(&tok_key).unwrap_or_default();
-            action.submit_credential = Some((req.id.clone(), lbl, prov, url, tok, vp, setup_json, vals));
+            trigger_submit = true;
         }
-        if ui.button("Dismiss").clicked() {
+        if ui.add_enabled(!submitting, egui::Button::new("Dismiss")).clicked() {
+            cards.clear_request_secrets(&req.id);
             action.resolve_request = Some((req.id.clone(), "dismiss".into(), None, None, false, None, None));
         }
     });
+    if trigger_submit {
+        cards.submitting_ids.insert(req.id.clone());
+        cards.card_errors.remove(&req.id);
+        let lbl = cards.field_values.get(&lbl_key).cloned().unwrap_or(default_label);
+        let url = cards.field_values.get(&url_key).cloned().unwrap_or_default();
+        let prov = cred.as_ref().map(|c| c.provider_hint.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "custom".into());
+        let vp = cred.as_ref().and_then(|c| c.validation_path.clone()).unwrap_or_else(|| "/".into());
+        let vals = if !structured_fields.is_empty() {
+            let mut m = HashMap::new();
+            for f in structured_fields {
+                let fkey = format!("{}:{}", req.id, f.id);
+                m.insert(f.id.clone(), cards.field_values.get(&fkey).cloned().unwrap_or_default());
+            }
+            Some(m)
+        } else {
+            None
+        };
+        let tok = cards.field_values.get(&tok_key).cloned().unwrap_or_default();
+        action.submit_credential = Some((req.id.clone(), lbl, prov, url, tok, vp, setup_json, vals));
+    }
 }
 
 fn render_app_approval_card(

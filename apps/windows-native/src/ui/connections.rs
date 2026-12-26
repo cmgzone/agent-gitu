@@ -490,6 +490,7 @@ pub struct AppCredentialModalState {
     pub service_name: String,
     pub service_logo: Option<String>,
     pub agent_id: String,
+    pub request_id: Option<String>,
     pub auth_config: ConnectedAppAuthConfig,
     pub values: HashMap<String, String>,
     pub alias: String,
@@ -500,12 +501,22 @@ pub struct AppCredentialModalState {
 
 impl AppCredentialModalState {
     pub fn open_for(service: &ConnectedServiceItem, auth: &ConnectedAppAuthConfig, agent_id: &str) -> Self {
+        Self::open_for_request(service, auth, agent_id, None)
+    }
+
+    pub fn open_for_request(
+        service: &ConnectedServiceItem,
+        auth: &ConnectedAppAuthConfig,
+        agent_id: &str,
+        request_id: Option<String>,
+    ) -> Self {
         Self {
             open: true,
             service_slug: service.slug.clone(),
             service_name: service.name.clone(),
             service_logo: service.logo.clone(),
             agent_id: agent_id.to_string(),
+            request_id,
             auth_config: auth.clone(),
             values: HashMap::new(),
             alias: String::new(),
@@ -536,7 +547,7 @@ pub struct ConnectionsAction {
     pub load_apps: Option<(String, String, Option<String>, bool)>, // agent_id, search, cursor, append
     pub connect_app_oauth: Option<(String, String)>,               // service_slug, agent_id
     pub open_connect_mailbox: Option<String>,                      // optional agent_id
-    pub connect_app_creds: Option<(String, String, String, String, HashMap<String, String>, Option<String>)>,
+    pub connect_app_creds: Option<(String, String, String, String, HashMap<String, String>, Option<String>, Option<String>)>,
     pub assign_app: Option<(String, String)>,                      // agent_id, account_id
     pub disconnect_app: Option<(String, String)>,                  // agent_id, account_id
     pub revoke_permission: Option<String>,
@@ -625,6 +636,35 @@ fn is_credential_auth(scheme: &str) -> bool {
         scheme.to_ascii_uppercase().as_str(),
         "API_KEY" | "BEARER_TOKEN" | "BASIC"
     )
+}
+
+pub fn find_credential_auth_config(svc: &ConnectedServiceItem) -> Option<ConnectedAppAuthConfig> {
+    svc.auth_configs
+        .iter()
+        .find(|c| is_credential_auth(&c.scheme))
+        .cloned()
+        .or_else(|| {
+            svc.auth_schemes
+                .iter()
+                .find(|s| is_credential_auth(s))
+                .map(|scheme| ConnectedAppAuthConfig {
+                    id: String::new(),
+                    scheme: scheme.clone(),
+                    managed: false,
+                    fields: Vec::new(),
+                })
+        })
+}
+
+pub fn service_requires_credential_modal(svc: &ConnectedServiceItem) -> Option<ConnectedAppAuthConfig> {
+    let has_oauth = svc.auth_configs.iter().any(|c| {
+        is_oauth_auth(&c.scheme) && !c.fields.iter().any(|f| f.required)
+    }) || svc.auth_schemes.iter().any(|s| is_oauth_auth(s));
+    if has_oauth {
+        None
+    } else {
+        find_credential_auth_config(svc)
+    }
 }
 
 fn account_status_visual(acc: &ConnectedAppAccount) -> (&'static str, Color32) {
@@ -1636,7 +1676,7 @@ fn render_service_card(
     let has_oauth = svc.auth_configs.iter().any(|c| {
         is_oauth_auth(&c.scheme) && !c.fields.iter().any(|f| f.required)
     }) || svc.auth_schemes.iter().any(|s| is_oauth_auth(s));
-    let key_cfg = svc.auth_configs.iter().find(|c| is_credential_auth(&c.scheme));
+    let key_cfg = find_credential_auth_config(svc);
     let api_key_only = !selected_agent_id.is_empty() && ready_acc.is_none() && !has_oauth && key_cfg.is_some();
 
     // Footer action buttons
@@ -1662,7 +1702,7 @@ fn render_service_card(
 
     // Optional secondary API-key button when OAuth also supports API key
     if !api_key_only && !selected_agent_id.is_empty() {
-        if let Some(cfg) = key_cfg {
+        if let Some(cfg) = key_cfg.as_ref() {
             let kr = Rect::from_min_size(pos2(right_cursor - 28.0, btn_y), vec2(28.0, btn_h));
             let kresp = ui.interact(kr, Id::new(("svc_key", &svc.slug)), Sense::click()).on_hover_text("Connect with API key");
             ui.painter().rect_filled(kr, CornerRadius::same(7), if kresp.hovered() { BG_HOVER() } else { BG_ELEVATED() });
@@ -1718,7 +1758,7 @@ fn render_service_card(
 
     if mresp.clicked() {
         if api_key_only {
-            if let Some(cfg) = key_cfg {
+            if let Some(cfg) = key_cfg.as_ref() {
                 state.cred_modal = AppCredentialModalState::open_for(svc, cfg, selected_agent_id);
             }
         } else if let Some(ready) = ready_acc {
@@ -2504,6 +2544,16 @@ fn show_delete_custom_modal(
         });
 }
 
+pub fn show_app_credential_modal_overlay(
+    ctx: &egui::Context,
+    state: &mut ConnectionsViewState,
+    app_logos: &mut AppLogoCache,
+) -> ConnectionsAction {
+    let mut action = ConnectionsAction::default();
+    show_app_credential_modal(ctx, state, app_logos, &mut action);
+    action
+}
+
 fn show_app_credential_modal(
     ctx: &egui::Context,
     state: &mut ConnectionsViewState,
@@ -2647,6 +2697,7 @@ fn show_app_credential_modal(
                                 } else {
                                     Some(state.cred_modal.alias.trim().to_string())
                                 },
+                                state.cred_modal.request_id.clone(),
                             ));
                         }
                     }

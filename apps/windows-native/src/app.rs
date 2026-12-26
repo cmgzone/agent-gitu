@@ -2705,9 +2705,18 @@ impl PikpamApp {
                 AppEvent::SendMessageResult { result: Err(e), .. } => self.show_toast("Send failed", e, true),
                 AppEvent::ResolveRequestResult { request_id, result: Err(e) } => {
                     self.dismissed_request_ids.remove(&request_id);
+                    self.chat_state.cards.submitting_ids.remove(&request_id);
+                    self.chat_state.cards.card_errors.insert(request_id, e.clone());
                     self.show_toast("Action failed", e, true);
                 }
-                AppEvent::ResolveRequestResult { result: Ok(()), .. } => {}
+                AppEvent::ResolveRequestResult { request_id, result: Ok(()) } => {
+                    let was_submitting = self.chat_state.cards.submitting_ids.contains(&request_id);
+                    self.chat_state.cards.clear_request_secrets(&request_id);
+                    self.dismissed_request_ids.insert(request_id);
+                    if was_submitting {
+                        self.show_toast("Connected", "Credentials saved and verified. Your teammate is continuing.", false);
+                    }
+                }
                 AppEvent::AppConnectResult { request_id, url, status, error } => {
                     if let Some(err) = error {
                         self.show_toast("App connect failed", err, true);
@@ -4830,6 +4839,14 @@ impl eframe::App for PikpamApp {
                             self.active_tab = RailTab::Mail;
                             self.mail_state.open_connect_modal((!aid.is_empty()).then_some(aid), None);
                             self.fetch_mail_accounts();
+                        } else if let Some((svc, cfg)) = self.connected_apps.as_ref().and_then(|ca| {
+                            ca.services.iter().find(|s| s.slug.eq_ignore_ascii_case(&toolkit)).and_then(|s| {
+                                crate::ui::connections::service_requires_credential_modal(s)
+                                    .map(|cfg| (s.clone(), cfg))
+                            })
+                        }) {
+                            self.secondary_state.connections.cred_modal =
+                                crate::ui::connections::AppCredentialModalState::open_for_request(&svc, &cfg, &aid, None);
                         } else if let Some(c) = self.gitu_client.clone() {
                             let tx = self.tx.clone();
                             let ctx_c = ctx.clone();
@@ -5302,6 +5319,19 @@ impl eframe::App for PikpamApp {
                                         self.active_tab = RailTab::Mail;
                                         self.mail_state.open_connect_modal((!aid.is_empty()).then_some(aid), Some(req_id));
                                         self.fetch_mail_accounts();
+                                    } else if let Some((svc, cfg)) = self.connected_apps.as_ref().and_then(|ca| {
+                                        ca.services.iter().find(|s| s.slug.eq_ignore_ascii_case(&service)).and_then(|s| {
+                                            crate::ui::connections::service_requires_credential_modal(s)
+                                                .map(|cfg| (s.clone(), cfg))
+                                        })
+                                    }) {
+                                        self.secondary_state.connections.cred_modal =
+                                            crate::ui::connections::AppCredentialModalState::open_for_request(
+                                                &svc,
+                                                &cfg,
+                                                &aid,
+                                                Some(req_id),
+                                            );
                                     } else if let Some(c) = self.gitu_client.clone() {
                                         let tx = self.tx.clone();
                                         let ctx_c = ctx.clone();
@@ -5366,7 +5396,6 @@ impl eframe::App for PikpamApp {
                                     self.load_settings_console_data();
                                 }
                                 if let Some((req_id, label, prov, url, tok, vp, setup_json, values)) = card_act.submit_credential {
-                                    self.dismissed_request_ids.insert(req_id.clone());
                                     if let Some(c) = self.gitu_client.clone() {
                                         let tx = self.tx.clone();
                                         let ctx_c = ctx.clone();
@@ -5388,6 +5417,10 @@ impl eframe::App for PikpamApp {
                                             }
                                             ctx_c.request_repaint();
                                         });
+                                    } else {
+                                        self.chat_state.cards.submitting_ids.remove(&req_id);
+                                        self.chat_state.cards.card_errors.insert(req_id, "Connect to a server first.".into());
+                                        self.show_toast("Offline", "Connect to a server first.", true);
                                     }
                                 }
                                 if let Some((req_id, base_url)) = card_act.probe_ssh_host_key {
@@ -7086,6 +7119,21 @@ impl eframe::App for PikpamApp {
             }
         }
 
+        // Global API-key app credential modal (when opened from Chat or Agent Editor).
+        if self.secondary_state.connections.cred_modal.open
+            && !(self.active_tab == RailTab::Settings
+                && self.secondary_state.settings_tab == crate::ui::views::SettingsSection::ConnectionsApps)
+        {
+            let ca = crate::ui::connections::show_app_credential_modal_overlay(
+                ctx,
+                &mut self.secondary_state.connections,
+                &mut self.app_logos,
+            );
+            let mut sa = crate::ui::views::SecondaryAction::default();
+            sa.connections_action = ca;
+            self.handle_secondary_action(sa);
+        }
+
         if let Some(toast) = self.toast.clone() {
             let ta = show_floating_toast(ctx, &toast);
             if ta.dismissed_toast {
@@ -7949,11 +7997,27 @@ impl PikpamApp {
             return;
         };
         let msg_id = uuid::Uuid::new_v4().to_string();
-        let display_text = if text.is_empty() && !files.is_empty() {
-            format!("[Sent {} attachment(s)]", files.len())
-        } else {
-            text.clone()
-        };
+        let now_iso = chrono::Utc::now().to_rfc3339();
+        let mut pending_art_ids = Vec::new();
+        if !files.is_empty() {
+            let arts = self.conv_artifacts.entry(cid.clone()).or_default();
+            for (idx, (name, mime, data_url)) in files.iter().enumerate() {
+                let pending_id = format!("pending-{msg_id}-{idx}");
+                let approx_bytes = data_url
+                    .split_once(";base64,")
+                    .map(|(_, b64)| ((b64.len() as u64) * 3) / 4)
+                    .unwrap_or(0);
+                arts.push(TeamArtifact {
+                    id: pending_id.clone(),
+                    name: name.clone(),
+                    mime: mime.clone(),
+                    size: approx_bytes,
+                    created_at: now_iso.clone(),
+                });
+                pending_art_ids.push(pending_id);
+            }
+        }
+        let display_text = text.clone();
         self.conv_messages.entry(cid.clone()).or_default().push(TeamMessage {
             id: msg_id.clone(),
             seq: 0,
@@ -7961,12 +8025,12 @@ impl PikpamApp {
             agent_id: None,
             agent_name: None,
             text: display_text,
-            ts: chrono::Utc::now().to_rfc3339(),
+            ts: now_iso,
             revision: 0,
             attempt: 0,
             status: "sending".into(),
             via: None,
-            artifact_ids: None,
+            artifact_ids: if pending_art_ids.is_empty() { None } else { Some(pending_art_ids) },
         });
         let Some(client) = self.gitu_client.clone() else {
             self.show_toast("Offline", "Message queued locally (connect to send).", false);
@@ -8905,7 +8969,7 @@ impl PikpamApp {
                 });
             }
         }
-        if let Some((slug, aid, cfg_id, scheme, fields, alias)) = ca.connect_app_creds {
+        if let Some((slug, aid, cfg_id, scheme, fields, alias, req_id)) = ca.connect_app_creds {
             if let Some(c) = self.gitu_client.clone() {
                 let tx = self.tx.clone();
                 let ctx = self.egui_ctx.clone();
@@ -8913,12 +8977,29 @@ impl PikpamApp {
                 self.secondary_state.connections.cred_modal.open = false;
                 self.secondary_state.connections.cred_modal.submitting = false;
                 self.rt.spawn(async move {
-                    match c.connect_app_with_credentials(&slug, &aid, &cfg_id, &scheme, &fields, alias.as_deref()).await {
+                    match c
+                        .connect_app_with_credentials(
+                            &slug,
+                            &aid,
+                            &cfg_id,
+                            &scheme,
+                            &fields,
+                            alias.as_deref(),
+                            req_id.as_deref(),
+                        )
+                        .await
+                    {
                         Ok(_) => {
                             let _ = tx.send(AppEvent::ConnectedAppsPageLoaded {
                                 append: false,
                                 result: c.connected_apps_page(&aid, &search, None).await,
                             });
+                            if let Some(rid) = req_id {
+                                let _ = tx.send(AppEvent::ResolveRequestResult {
+                                    request_id: rid,
+                                    result: Ok(()),
+                                });
+                            }
                             let _ = tx.send(AppEvent::Toast {
                                 title: "App connected".into(),
                                 message: format!("Connected {slug} successfully."),

@@ -87,18 +87,37 @@ pub struct GituApiClient {
 #[allow(dead_code)]
 impl GituApiClient {
     pub fn new(raw_base_url: &str) -> Self {
-        let http = Client::builder()
+        let base_url = normalize_server_url(raw_base_url);
+        let is_loopback = crate::local_server::is_loopback_url(&base_url);
+        // Loopback connects in <1ms; disabling idle pooling prevents stale
+        // HTTP/1.1 keep-alive socket races (Node.js closes idle sockets after
+        // 5s by default, which causes hyper/reqwest to abort non-idempotent
+        // POST requests such as /api/runs/:id/message with "error sending
+        // request"). Remote servers keep pooling with an idle timeout shorter
+        // than Node's 5s default.
+        let mut http_builder = Client::builder()
             .connect_timeout(Duration::from_secs(12))
-            .timeout(Duration::from_secs(30))
-            .redirect(redirect::Policy::none())
-            .build()
-            .unwrap_or_else(|_| Client::new());
+            .timeout(Duration::from_secs(90))
+            .redirect(redirect::Policy::none());
+        if is_loopback {
+            http_builder = http_builder
+                .pool_max_idle_per_host(0)
+                .no_proxy();
+        } else {
+            http_builder = http_builder
+                .pool_idle_timeout(Duration::from_secs(3))
+                .tcp_keepalive(Some(Duration::from_secs(15)));
+        }
+        let http = http_builder.build().unwrap_or_else(|_| Client::new());
 
-        let sse_http = Client::builder()
+        let mut sse_builder = Client::builder()
             .connect_timeout(Duration::from_secs(15))
-            .redirect(redirect::Policy::none())
-            .build()
-            .unwrap_or_else(|_| Client::new());
+            .tcp_keepalive(Some(Duration::from_secs(15)))
+            .redirect(redirect::Policy::none());
+        if is_loopback {
+            sse_builder = sse_builder.no_proxy();
+        }
+        let sse_http = sse_builder.build().unwrap_or_else(|_| Client::new());
 
         // Separate unauthenticated client for public HTTPS logos/favicons so
         // CDN redirects resolve cleanly without ever leaking auth headers.
@@ -122,7 +141,7 @@ impl GituApiClient {
             .unwrap_or_else(|_| Client::new());
 
         Self {
-            base_url: normalize_server_url(raw_base_url),
+            base_url,
             http,
             sse_http,
             asset_http,
@@ -233,11 +252,12 @@ impl GituApiClient {
     ) -> Result<String, String> {
         let url = format!("{}{path}", self.base_url);
         // A busy or just-started local server can briefly refuse connections:
-        // retry idempotent requests on loopback before failing, but never retry
-        // mutations (a POST/PATCH may already have been applied).
-        let idempotent_local = (method == Method::GET || method == Method::HEAD)
-            && crate::local_server::is_loopback_url(&self.base_url);
-        let max_attempts: u32 = if idempotent_local { 3 } else { 1 };
+        // retry idempotent requests on loopback on any transport error, and
+        // retry mutations ONLY on connection failures (`e.is_connect()`), where
+        // TCP never connected so the server definitely did not receive the POST.
+        let is_local = crate::local_server::is_loopback_url(&self.base_url);
+        let idempotent_local = (method == Method::GET || method == Method::HEAD) && is_local;
+        let max_attempts: u32 = if is_local { 3 } else { 1 };
         let mut attempt: u32 = 0;
         let res = loop {
             let mut req = self
@@ -260,14 +280,15 @@ impl GituApiClient {
                 Ok(res) => break res,
                 Err(e) => {
                     attempt += 1;
-                    if attempt < max_attempts {
+                    let safe_to_retry = idempotent_local || (is_local && e.is_connect());
+                    if safe_to_retry && attempt < max_attempts {
                         tokio::time::sleep(std::time::Duration::from_millis(
                             350 * u64::from(attempt),
                         ))
                         .await;
                         continue;
                     }
-                    return Err(format!("Could not reach server ({}): {e}", self.base_url));
+                    return Err(format_transport_error(&self.base_url, &e));
                 }
             }
         };
@@ -2336,6 +2357,7 @@ impl GituApiClient {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn connect_app_with_credentials(
         &self,
         service: &str,
@@ -2344,15 +2366,23 @@ impl GituApiClient {
         auth_scheme: &str,
         fields: &HashMap<String, String>,
         alias: Option<&str>,
+        request_id: Option<&str>,
     ) -> Result<ConnectAppResponse, String> {
         let mut obj = serde_json::Map::new();
         obj.insert("agentId".into(), json!(agent_id));
         obj.insert("service".into(), json!(service));
-        obj.insert("authConfigId".into(), json!(auth_config_id));
-        obj.insert("authScheme".into(), json!(auth_scheme));
+        if !auth_config_id.trim().is_empty() {
+            obj.insert("authConfigId".into(), json!(auth_config_id));
+        }
+        if !auth_scheme.trim().is_empty() {
+            obj.insert("authScheme".into(), json!(auth_scheme));
+        }
         obj.insert("fields".into(), json!(fields));
         if let Some(a) = alias.map(str::trim).filter(|s| !s.is_empty()) {
             obj.insert("alias".into(), json!(a));
+        }
+        if let Some(rid) = request_id.map(str::trim).filter(|s| !s.is_empty()) {
+            obj.insert("requestId".into(), json!(rid));
         }
         self.request(
             Method::POST,
@@ -3218,5 +3248,28 @@ pub fn build_widget_data(kind: &str, body: &str) -> Value {
             json!({ "items": items })
         }
         _ => json!({ "text": body.trim() }),
+    }
+}
+
+fn format_transport_error(base_url: &str, err: &reqwest::Error) -> String {
+    let mut detail = String::new();
+    let mut current: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
+    while let Some(src) = current {
+        let s = src.to_string();
+        if !s.is_empty() {
+            if !detail.is_empty() {
+                detail.push_str(": ");
+            }
+            detail.push_str(&s);
+        }
+        current = src.source();
+    }
+    if err.is_timeout() {
+        return format!("Request to server ({base_url}) timed out: {err}");
+    }
+    if detail.is_empty() {
+        format!("Could not reach server ({base_url}): {err}")
+    } else {
+        format!("Could not reach server ({base_url}): {err} ({detail})")
     }
 }

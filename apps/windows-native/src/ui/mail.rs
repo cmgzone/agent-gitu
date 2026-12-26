@@ -873,14 +873,17 @@ pub fn show_mail_view(
         }
         paint_modal_backdrop(ctx, "mail_connect_backdrop");
         let mut close_m = ctx.input(|i| i.key_pressed(Key::Escape));
-        let max_modal_h = (ctx.screen_rect().height() - 64.0).clamp(380.0, 720.0);
+        let max_modal_h = (ctx.screen_rect().height() - 48.0).clamp(440.0, 760.0);
         egui::Window::new("mail_connect_modal")
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .order(egui::Order::Foreground)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .fixed_size(vec2(528.0, 0.0))
+            .default_width(560.0)
+            .min_width(560.0)
+            .max_width(560.0)
+            .max_height(max_modal_h)
             .frame(
                 egui::Frame::NONE
                     .fill(BG_CARD())
@@ -895,6 +898,7 @@ pub fn show_mail_view(
                     }),
             )
             .show(ctx, |ui| {
+                ui.set_width(520.0);
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
@@ -921,7 +925,8 @@ pub fn show_mail_view(
                 ui.add_space(10.0);
                 egui::ScrollArea::vertical()
                     .id_salt("mail_connect_modal_scroll")
-                    .max_height((max_modal_h - 110.0).max(260.0))
+                    .max_height((max_modal_h - 132.0).max(320.0))
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
                 let target_agent_name = agents
                     .iter()
@@ -1209,9 +1214,10 @@ pub fn show_mail_view(
                             egui::Button::new(
                                 egui::RichText::new(btn_lbl)
                                     .font(medium_font(12.0))
-                                    .color(ACCENT_WHITE_BTN_TEXT()),
+                                    .color(if can_submit { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() }),
                             )
-                            .fill(if can_submit { ACCENT_WHITE_BTN() } else { with_alpha(ACCENT_WHITE_BTN(), 100) })
+                            .fill(if can_submit { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                            .stroke(Stroke::new(1.0, if can_submit { Color32::TRANSPARENT } else { BORDER_SUBTLE() }))
                             .corner_radius(CornerRadius::same(8))
                             .min_size(vec2(138.0, 32.0)),
                         )

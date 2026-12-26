@@ -501,8 +501,8 @@ pub struct TeamRequest {
     pub title: String,
     pub detail: String,
     pub app_connection: Option<TeamAppSuggestion>,
-    pub credential: Option<Value>,
-    pub browser_auth: Option<Value>,
+    pub credential: Option<Box<serde_json::value::RawValue>>,
+    pub browser_auth: Option<Box<serde_json::value::RawValue>>,
     pub app_action: Option<TeamAppAction>,
     pub reviewed_action: Option<TeamAppAction>,
     pub permission: Option<String>,
@@ -532,21 +532,21 @@ impl TeamRequest {
     pub fn credential_spec(&self) -> Option<TeamCredentialRequest> {
         self.credential
             .as_ref()
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .and_then(|v| serde_json::from_str(v.get()).ok())
     }
 
     pub fn credential_setup_json(&self) -> Option<String> {
-        self.credential.as_ref().map(|v| v.to_string())
+        self.credential.as_ref().map(|v| v.get().to_string())
     }
 
     pub fn browser_auth_spec(&self) -> Option<TeamBrowserAuthCard> {
         self.browser_auth
             .as_ref()
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .and_then(|v| serde_json::from_str(v.get()).ok())
     }
 
     pub fn browser_auth_setup_json(&self) -> Option<String> {
-        self.browser_auth.as_ref().map(|v| v.to_string())
+        self.browser_auth.as_ref().map(|v| v.get().to_string())
     }
 }
 
@@ -2026,6 +2026,19 @@ pub struct LocalLinkClientStatus {
     pub shared_folders: Vec<String>,
 }
 
+fn deserialize_opt_string_or_number<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    Ok(match val {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        Some(other) => Some(other.to_string()),
+    })
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LocalLinkPairCodeResponse {
@@ -2033,7 +2046,8 @@ pub struct LocalLinkPairCodeResponse {
     pub code: String,
     pub bundle: String,
     pub cloud_url: String,
-    pub expires_at: i64,
+    #[serde(deserialize_with = "deserialize_opt_string_or_number")]
+    pub expires_at: Option<String>,
     pub error: Option<String>,
 }
 
@@ -3213,5 +3227,44 @@ mod tests {
         assert_eq!(resp.agents[0].name, "frontend");
         assert!(resp.agents[0].builtin);
         assert_eq!(resp.agents[0].effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn parses_local_link_pair_code_with_iso_or_numeric_expires_at() {
+        let iso_raw = r#"{
+            "ok": true,
+            "code": "AAAA-BBBB-CCCC-DDDD",
+            "bundle": "gitu-link://v1?url=https%3A%2F%2Fcloud.example.com&code=AAAA-BBBB",
+            "cloudUrl": "https://cloud.example.com",
+            "expiresAt": "2026-12-26T14:13:44.957Z"
+        }"#;
+        let parsed: LocalLinkPairCodeResponse = serde_json::from_str(iso_raw).unwrap();
+        assert!(parsed.ok);
+        assert_eq!(parsed.code, "AAAA-BBBB-CCCC-DDDD");
+        assert_eq!(parsed.expires_at.as_deref(), Some("2026-12-26T14:13:44.957Z"));
+
+        let num_raw = r#"{
+            "ok": true,
+            "code": "1111-2222",
+            "bundle": "gitu-link://v1?url=http%3A%2F%2F127.0.0.1%3A8321&code=1111-2222",
+            "cloudUrl": "http://127.0.0.1:8321",
+            "expiresAt": 1798294424957
+        }"#;
+        let parsed_num: LocalLinkPairCodeResponse = serde_json::from_str(num_raw).unwrap();
+        assert_eq!(parsed_num.expires_at.as_deref(), Some("1798294424957"));
+    }
+
+    #[test]
+    fn preserves_exact_credential_setup_json_key_order_for_server_verification() {
+        let cred_json = r#"{"providerHint":"stripe","label":"Stripe","baseUrl":"https://api.stripe.com","validationPath":"/v1/balance"}"#;
+        let raw = format!(
+            r#"{{"id":"rq_cred","agentId":"vault","kind":"credential","title":"Connect Stripe","status":"open","credential":{cred_json}}}"#
+        );
+        let req: TeamRequest = serde_json::from_str(&raw).unwrap();
+        assert_eq!(req.credential_setup_json().as_deref(), Some(cred_json));
+        let spec = req.credential_spec().unwrap();
+        assert_eq!(spec.provider_hint, "stripe");
+        assert_eq!(spec.base_url.as_deref(), Some("https://api.stripe.com"));
+        assert_eq!(spec.validation_path.as_deref(), Some("/v1/balance"));
     }
 }

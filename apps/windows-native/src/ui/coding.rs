@@ -273,7 +273,7 @@ pub struct CodingAction {
 }
 
 pub fn encode_coding_attachments(paths: &[PathBuf]) -> Vec<(String, String, String)> {
-    const MAX_BYTES: u64 = 12 * 1024 * 1024;
+    const MAX_BYTES: u64 = 25 * 1024 * 1024;
     let mut out = Vec::new();
     for p in paths {
         let Ok(meta) = std::fs::metadata(p) else { continue };
@@ -298,10 +298,25 @@ pub fn encode_coding_attachments(paths: &[PathBuf]) -> Vec<(String, String, Stri
             "gif" => "image/gif",
             "svg" => "image/svg+xml",
             "pdf" => "application/pdf",
+            "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "doc" => "application/msword",
+            "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "xls" => "application/vnd.ms-excel",
+            "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "ppt" => "application/vnd.ms-powerpoint",
+            "odt" => "application/vnd.oasis.opendocument.text",
+            "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+            "odp" => "application/vnd.oasis.opendocument.presentation",
+            "rtf" => "application/rtf",
+            "zip" => "application/zip",
             "json" => "application/json",
             "csv" => "text/csv",
+            "xml" => "application/xml",
             "html" | "htm" => "text/html",
-            "txt" | "md" | "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "toml" | "yaml" | "yml" | "css" => "text/plain",
+            "md" => "text/markdown",
+            "txt" | "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "toml" | "yaml" | "yml"
+            | "css" | "scss" | "sql" | "sh" | "ps1" | "c" | "cpp" | "h" | "java" | "go"
+            | "rb" | "php" | "log" => "text/plain",
             _ => "application/octet-stream",
         }
         .to_string();

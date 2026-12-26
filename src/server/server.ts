@@ -1795,6 +1795,11 @@ export class GituServer {
         this.sendJson(res, status, { error: msg });
       });
     });
+    // Keep idle HTTP/1.1 connections open longer than client pools (Node's
+    // default 5s keepAliveTimeout races with reqwest/hyper connection reuse
+    // on non-idempotent POST requests such as /api/runs/:id/message).
+    server.keepAliveTimeout = 65_000;
+    server.headersTimeout = 66_000;
     // Bounded incoming frames: clipboard/human-input messages are small, while an
     // unbounded socket lets any authenticated client exhaust server memory.
     const desktopSockets = new WebSocketServer({ noServer: true, maxPayload: 10 * 1024 * 1024, perMessageDeflate: false });
@@ -10104,7 +10109,7 @@ export class GituServer {
       const body = await this.readBody(req), request = store.getRequest(browserAuthMatch[1]!);
       const card = sanitizeBrowserAuth(request?.browserAuth), agent = request && store.getAgent(request.agentId);
       if (!request || request.kind !== 'browser-auth' || request.status !== 'open' || request.hiddenAt || !card || !agent || agent.useHostComputer || card.expiresAt <= Date.now()) { this.sendJson(res,409,{error:'This website card expired or its browser changed. Ask the agent for a fresh card.'});return true; }
-      if (body['setup'] !== JSON.stringify(card) || card.mode === 'signup' && !agent.allowWrites) { this.sendJson(res,409,{error:'The website card or agent permissions changed. Request a fresh card.'});return true; }
+      if (!this.sameSetupJson(body['setup'], card) || card.mode === 'signup' && !agent.allowWrites) { this.sendJson(res,409,{error:'The website card or agent permissions changed. Request a fresh card.'});return true; }
       const denied = await this.coworkToolContext(agent).authorizeTool?.('browse',{action:'click',browserAuthRequestId:request.id});
       if (denied) { this.sendJson(res,403,{error:denied.output});return true; }
       const computer = this.coworkComputer(agent.id);
@@ -10131,7 +10136,7 @@ export class GituServer {
       if (!request || request.kind !== 'credential' || request.status !== 'open' || request.hiddenAt || !credential || credential.providerHint === 'ssh' || /^ssh:/i.test(credential.baseUrl ?? '')) {
         this.sendJson(res,404,{error:'Open API connection card not found.'});return true;
       }
-      if (body['setup'] !== JSON.stringify(credential)) {
+      if (!this.sameSetupJson(body['setup'], credential)) {
         this.sendJson(res,409,{error:'The agent updated this connection card. Check its address and enter the key again.'});return true;
       }
       try {
@@ -10275,7 +10280,7 @@ export class GituServer {
         // The secure connection form only sends the saved connection id back.
         if (action !== 'provide') { this.sendJson(res, 400, { error: 'action must be provide' }); return true; }
         const setup = JSON.stringify(request.credential);
-        if (body['setup'] !== undefined && body['setup'] !== setup) { this.sendJson(res,409,{error:'The connection card changed. Check the updated settings before continuing.'});return true; }
+        if (body['setup'] !== undefined && !this.sameSetupJson(body['setup'], request.credential)) { this.sendJson(res,409,{error:'The connection card changed. Check the updated settings before continuing.'});return true; }
         const connectionId = String(body['connectionId'] ?? '').trim();
         const ssh = request.credential?.providerHint.toLowerCase() === 'ssh' || /^ssh:/i.test(request.credential?.baseUrl ?? '');
         const profile = connectionId ? (ssh ? new SshConnectionRegistry().get(connectionId) : this.connections.get(connectionId)) : undefined;
@@ -10603,6 +10608,27 @@ export class GituServer {
       res.end();
     });
     stream.pipe(res);
+  }
+
+  private canonicalJson(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map((v) => this.canonicalJson(v)).join(',')}]`;
+    if (value && typeof value === 'object') {
+      const entries = Object.entries(value as Record<string, unknown>)
+        .filter(([, v]) => v !== undefined)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${this.canonicalJson(v)}`).join(',')}}`;
+    }
+    return JSON.stringify(value);
+  }
+
+  private sameSetupJson(rawSetup: unknown, expected: unknown): boolean {
+    if (typeof rawSetup !== 'string') return false;
+    if (rawSetup === JSON.stringify(expected)) return true;
+    try {
+      return this.canonicalJson(JSON.parse(rawSetup)) === this.canonicalJson(expected);
+    } catch {
+      return false;
+    }
   }
 
   private async readBody(req: http.IncomingMessage, maxBytes = Infinity): Promise<Record<string, unknown>> {

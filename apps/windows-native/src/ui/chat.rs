@@ -108,11 +108,11 @@ pub struct ChatAction {
 }
 
 fn encode_attachments(paths: &[PathBuf]) -> Vec<(String, String, String)> {
-    const MAX_BYTES: u64 = 8 * 1024 * 1024;
+    const MAX_BYTES: u64 = 25 * 1024 * 1024;
     let mut out = Vec::new();
     for p in paths {
         let Ok(meta) = std::fs::metadata(p) else { continue };
-        if meta.len() > MAX_BYTES {
+        if meta.len() == 0 || meta.len() > MAX_BYTES {
             continue;
         }
         let Ok(bytes) = std::fs::read(p) else { continue };
@@ -131,9 +131,27 @@ fn encode_attachments(paths: &[PathBuf]) -> Vec<(String, String, String)> {
             "jpg" | "jpeg" => "image/jpeg",
             "webp" => "image/webp",
             "gif" => "image/gif",
+            "svg" => "image/svg+xml",
             "pdf" => "application/pdf",
+            "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "doc" => "application/msword",
+            "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "xls" => "application/vnd.ms-excel",
+            "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "ppt" => "application/vnd.ms-powerpoint",
+            "odt" => "application/vnd.oasis.opendocument.text",
+            "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+            "odp" => "application/vnd.oasis.opendocument.presentation",
+            "rtf" => "application/rtf",
+            "zip" => "application/zip",
             "json" => "application/json",
-            "txt" | "md" | "rs" | "ts" | "tsx" | "js" | "py" | "toml" => "text/plain",
+            "csv" => "text/csv",
+            "xml" => "application/xml",
+            "html" | "htm" => "text/html",
+            "md" => "text/markdown",
+            "txt" | "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "toml" | "yaml" | "yml"
+            | "css" | "scss" | "sql" | "sh" | "ps1" | "c" | "cpp" | "h" | "java" | "go"
+            | "rb" | "php" | "log" => "text/plain",
             _ => "application/octet-stream",
         }
         .to_string();
@@ -2206,9 +2224,23 @@ fn show_message_bubble(
             thick_body: false,
         };
         let max_text_w = (row_w * 0.62).clamp(160.0, 540.0);
-        let min_w = if is_collapsible { 188.0_f32.min(max_text_w) } else { 28.0 };
-        let inner_w = measure_markdown_width(ui, shown_text, &md_style, max_text_w).clamp(min_w, max_text_w);
+        let user_arts: &[String] = msg.artifact_ids.as_deref().unwrap_or(&[]);
+        let has_user_arts = !user_arts.is_empty();
+        let min_w = if has_user_arts {
+            280.0_f32.min(max_text_w)
+        } else if is_collapsible {
+            188.0_f32.min(max_text_w)
+        } else {
+            28.0
+        };
+        let text_w = if shown_text.trim().is_empty() {
+            0.0
+        } else {
+            measure_markdown_width(ui, shown_text, &md_style, max_text_w)
+        };
+        let inner_w = text_w.clamp(min_w, max_text_w);
         let rounding = CornerRadius { nw: 18, ne: 18, sw: 18, se: 6 };
+        let mut p_actions: Vec<PreviewAction> = Vec::new();
 
         ui.allocate_ui_with_layout(vec2(row_w, 0.0), egui::Layout::right_to_left(egui::Align::TOP), |ui| {
             ui.vertical(|ui| {
@@ -2221,7 +2253,96 @@ fn show_message_bubble(
                         .show(ui, |ui| {
                             ui.set_width(inner_w);
                             ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                                render_rich_markdown(ui, shown_text, &md_style, inner_w);
+                                if !shown_text.trim().is_empty() {
+                                    render_rich_markdown(ui, shown_text, &md_style, inner_w);
+                                }
+                                if has_user_arts {
+                                    if !shown_text.trim().is_empty() {
+                                        ui.add_space(8.0);
+                                    }
+                                    for aid in user_arts {
+                                        let meta = artifacts.iter().find(|a| &a.id == aid);
+                                        let art_name = meta.map(|m| m.name.as_str()).unwrap_or(aid.as_str());
+                                        let art_mime = meta.map(|m| m.mime.as_str()).unwrap_or("");
+                                        let art_size = meta
+                                            .filter(|m| m.size > 0)
+                                            .map(|m| format_bytes_short(m.size))
+                                            .unwrap_or_default();
+                                        let is_pending = aid.starts_with("pending-");
+                                        let is_image = !is_pending
+                                            && (art_mime.starts_with("image/")
+                                                || [".png", ".jpg", ".jpeg", ".webp", ".gif"]
+                                                    .iter()
+                                                    .any(|ext| art_name.to_ascii_lowercase().ends_with(ext)));
+                                        if is_image {
+                                            let img_url = format!("/api/cowork/artifacts/{aid}?inline=1");
+                                            show_image_preview_card(
+                                                ui,
+                                                Some(art_name),
+                                                &img_url,
+                                                art_name,
+                                                None,
+                                                inner_w,
+                                                260.0,
+                                                &state.image_textures,
+                                                &state.image_failed,
+                                                &mut p_actions,
+                                            );
+                                            ui.add_space(4.0);
+                                        } else {
+                                            let (badge, bcol) = doc_badge_for_name(art_mime, art_name);
+                                            egui::Frame::NONE
+                                                .fill(BG_CARD())
+                                                .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                                                .corner_radius(CornerRadius::same(10))
+                                                .inner_margin(egui::Margin::symmetric(10, 8))
+                                                .show(ui, |ui| {
+                                                    ui.set_width((inner_w - 20.0).max(150.0));
+                                                    ui.horizontal(|ui| {
+                                                        let (br, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                                                        ui.painter().rect_filled(br, CornerRadius::same(7), with_alpha(bcol, 28));
+                                                        ui.painter().rect_stroke(br, CornerRadius::same(7), Stroke::new(1.0, with_alpha(bcol, 70)), StrokeKind::Inside);
+                                                        ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, bold_font(9.0), bcol);
+                                                        ui.vertical(|ui| {
+                                                            ui.spacing_mut().item_spacing.y = 1.0;
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    egui::RichText::new(art_name)
+                                                                        .font(medium_font(12.0))
+                                                                        .color(TEXT_PRIMARY()),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                            let sub = if is_pending {
+                                                                if art_size.is_empty() { "Uploading…".to_string() } else { format!("{art_size} · Uploading…") }
+                                                            } else {
+                                                                art_size.clone()
+                                                            };
+                                                            if !sub.is_empty() {
+                                                                ui.label(egui::RichText::new(sub).font(regular_font(10.5)).color(TEXT_MUTED()));
+                                                            }
+                                                        });
+                                                        if !is_pending {
+                                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                                if ui
+                                                                    .add(
+                                                                        egui::Button::new(egui::RichText::new("Preview").font(medium_font(11.0)).color(TEXT_PRIMARY()))
+                                                                            .fill(BG_ELEVATED())
+                                                                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                                                            .corner_radius(CornerRadius::same(7)),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    action.open_artifact = Some(aid.clone());
+                                                                }
+                                                            });
+                                                        }
+                                                    });
+                                                });
+                                            ui.add_space(4.0);
+                                        }
+                                    }
+                                }
                                 if is_collapsible {
                                     ui.add_space(6.0);
                                     let (sep_r, _) = ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
@@ -2311,6 +2432,9 @@ fn show_message_bubble(
                 );
             });
         });
+        if !p_actions.is_empty() {
+            dispatch_preview_actions(state, action, p_actions);
+        }
     } else {
         // Soft, almost-faded colorless bubble around agent text — color appears ONLY on highlights.
         // Static agent avatar stays hidden on completed/idle turns.
@@ -3215,5 +3339,27 @@ mod tests {
         let preview_para = super::collapse_long_prompt(&long_para).expect(">220 chars should auto-collapse");
         assert!(preview_para.ends_with('…'));
         assert!(preview_para.chars().count() <= 190);
+    }
+
+    #[test]
+    fn encodes_document_attachments_with_office_and_pdf_mimes() {
+        let dir = std::env::temp_dir().join(format!("pikpam-chat-att-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf = dir.join("proposal.pdf");
+        let docx = dir.join("spec.docx");
+        let xlsx = dir.join("budget.xlsx");
+        std::fs::write(&pdf, b"%PDF-1.4 demo").unwrap();
+        std::fs::write(&docx, b"PK\x03\x04demo").unwrap();
+        std::fs::write(&xlsx, b"PK\x03\x04demo").unwrap();
+
+        let encoded = super::encode_attachments(&[pdf.clone(), docx.clone(), xlsx.clone()]);
+        assert_eq!(encoded.len(), 3);
+        assert_eq!(encoded[0].0, "proposal.pdf");
+        assert_eq!(encoded[0].1, "application/pdf");
+        assert!(encoded[0].2.starts_with("data:application/pdf;base64,"));
+        assert_eq!(encoded[1].1, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+        assert_eq!(encoded[2].1, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

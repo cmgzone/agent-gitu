@@ -1,6 +1,6 @@
 {
   "name": "agent-gitu",
-  "version": "0.4.23",
+  "version": "0.4.24",
   "description": "Agent Gitu: an autonomous engineering agent with project guard, task ledger, evidence gates, specialist sub-agents, in-app browser and an animated voxel mascot",
   "type": "module",
   "types": "dist/index.d.ts",
@@ -23,7 +23,9 @@
     "mobile:build:android": "npm --prefix apps/mobile run build:android",
     "mobile:build:ios": "npm --prefix apps/mobile run build:ios",
     "build:astryx": "node scripts/build-astryx-ui.mjs",
-    "build": "node scripts/build-astryx-ui.mjs && tsc -p tsconfig.json && node scripts/build-ui-assets.mjs",
+    "build:cli-bundle": "node scripts/bundle-server-cli.mjs",
+    "build": "node scripts/build-astryx-ui.mjs && tsc -p tsconfig.json && node scripts/build-ui-assets.mjs && node scripts/bundle-server-cli.mjs",
+    "bundle:windows": "node scripts/bundle-windows-app.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run test:full",
     "test:fast": "vitest run --exclude tests/agent-evals/** --exclude tests/reliability-*.test.ts --exclude tests/hermes.test.ts --exclude tests/server.test.ts --exclude tests/subagent*.test.ts --exclude tests/browser.test.ts --exclude tests/lsp.test.ts",

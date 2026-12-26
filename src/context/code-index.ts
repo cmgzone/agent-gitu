@@ -1,10 +1,10 @@
-import { readdirSync, readFileSync, lstatSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, lstatSync, rmSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { readdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
 import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { FileRole } from '../types.js';
 import { ensureGituHome } from '../workspace/home.js';
 import { classifyRole, isContextConfigDotfile, tokenize } from './context-engine.js';
@@ -16,6 +16,24 @@ export { isGeneratedIndexDirectory } from './generated-directory.js';
 const TOKENIZER_VERSION = 3;
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.py', '.rs', '.go'];
 const MAX_INDEX_CONTENT_BYTES = 512 * 1024;
+const MAX_CACHE_WAL_BYTES = 256 * 1024 * 1024;
+const MAX_CACHE_DB_BYTES = 512 * 1024 * 1024;
+
+function resetOversizedCacheDb(dbPath: string): void {
+  if (!dbPath || dbPath === ':memory:') return;
+  try {
+    const walPath = `${dbPath}-wal`;
+    const walBytes = existsSync(walPath) ? statSync(walPath).size : 0;
+    const dbBytes = existsSync(dbPath) ? statSync(dbPath).size : 0;
+    if (walBytes > MAX_CACHE_WAL_BYTES || dbBytes > MAX_CACHE_DB_BYTES) {
+      rmSync(walPath, { force: true });
+      rmSync(`${dbPath}-shm`, { force: true });
+      rmSync(dbPath, { force: true });
+    }
+  } catch {
+    /* ignore cache cleanup errors — SQLite will open or rebuild below */
+  }
+}
 
 // Serialize writers to the shared cache without waiting on SQLite locks on
 // the desktop thread. Each refresh itself runs entirely in a worker.
@@ -104,9 +122,12 @@ export class CodeIndex {
   ) {
     this.root = path.resolve(repoRoot);
     this.repo = this.root.replace(/\\/g, '/').replace(/\/+$/, '');
+    resetOversizedCacheDb(dbPath);
     this.db = new DatabaseSync(dbPath);
     this.db.exec('PRAGMA busy_timeout = 5000;');
     this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db.exec('PRAGMA journal_size_limit = 67108864;');
+    this.db.exec('PRAGMA wal_autocheckpoint = 1000;');
     this.db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)');
     const verRow = this.db.prepare("SELECT value FROM meta WHERE key = 'tokenizer_version'").get() as { value?: string } | undefined;
     this.rebuildTerms = verRow?.value !== String(TOKENIZER_VERSION);
@@ -335,7 +356,11 @@ export class CodeIndex {
             reject(new Error('Code index is closed'));
             return;
           }
-          const moduleUrl = import.meta.url;
+          const currentUrl = import.meta.url;
+          const siblingCodeIndexUrl = new URL('../context/code-index.js', currentUrl);
+          const moduleUrl = !currentUrl.endsWith('.ts') && existsSync(fileURLToPath(siblingCodeIndexUrl))
+            ? siblingCodeIndexUrl.href
+            : currentUrl;
           const worker = new Worker(
             `
         const { workerData, parentPort } = require('node:worker_threads');

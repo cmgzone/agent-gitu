@@ -83,11 +83,14 @@ if (extension === 'zip') {
   execFileSync('tar', ['-xzf', archive, '-C', runtime, '--strip-components=1']);
 }
 const launcher = platform === 'win32' ? 'gitu.cmd' : 'gitu';
+const cliRel = existsSync(path.join(app, 'dist', 'bundle', 'cli.js'))
+  ? (platform === 'win32' ? 'app\\dist\\bundle\\cli.js' : 'app/dist/bundle/cli.js')
+  : (platform === 'win32' ? 'app\\dist\\cli.js' : 'app/dist/cli.js');
 writeFileSync(
   path.join(stage, launcher),
   platform === 'win32'
-    ? '@echo off\r\nset "PATH=%~dp0runtime;%PATH%"\r\n"%~dp0runtime\\node.exe" "%~dp0app\\dist\\cli.js" %*\r\n'
-    : '#!/bin/sh\nSOURCE=$0\nwhile [ -L "$SOURCE" ]; do\n  BASE=$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)\n  SOURCE=$(readlink "$SOURCE")\n  case "$SOURCE" in /*) ;; *) SOURCE="$BASE/$SOURCE";; esac\ndone\nROOT=$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)\nexport PATH="$ROOT/runtime/bin:$PATH"\nexec "$ROOT/runtime/bin/node" "$ROOT/app/dist/cli.js" "$@"\n',
+    ? `@echo off\r\nset "PATH=%~dp0runtime;%PATH%"\r\n"%~dp0runtime\\node.exe" "%~dp0${cliRel}" %*\r\n`
+    : `#!/bin/sh\nSOURCE=$0\nwhile [ -L "$SOURCE" ]; do\n  BASE=$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)\n  SOURCE=$(readlink "$SOURCE")\n  case "$SOURCE" in /*) ;; *) SOURCE="$BASE/$SOURCE";; esac\ndone\nROOT=$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)\nexport PATH="$ROOT/runtime/bin:$PATH"\nexec "$ROOT/runtime/bin/node" "$ROOT/${cliRel}" "$@"\n`,
 );
 if (platform !== 'win32') chmodSync(path.join(stage, launcher), 0o755);
 writeFileSync(path.join(stage, 'release.json'), JSON.stringify({ version, platform, arch, nodeVersion, nodeChecksum: expected }, null, 2));

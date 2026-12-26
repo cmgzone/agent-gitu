@@ -1,18 +1,21 @@
 use crate::models::{
-    CanvasAnnotation, CanvasAnnotationKind, CanvasTool, Teammate, WorkflowEdge, WorkflowGraph,
-    WorkflowNode, WorkflowNodeKind,
+    CanvasAnnotation, CanvasAnnotationKind, CanvasTool, MailAccountInfo, ModelsCatalogResponse,
+    TeamConversation, Teammate, WorkflowEdge, WorkflowGraph, WorkflowNode, WorkflowNodeKind,
+    WorkflowNodeRunState, WorkflowStepLog,
 };
 use crate::theme::{
-    bold_font, mono_font, paint_curved_canvas, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE,
-    ACCENT_GREEN, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED, BG_INPUT,
-    BG_NODE, BG_NODE_HEADER, BG_RAIL, BORDER_STRONG, BORDER_SUBTLE, PORT_TEAL, SHELL_GUTTER,
+    bold_font, medium_font, mono_font, paint_curved_canvas, paint_status_pill, regular_font,
+    with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN,
+    ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT, BG_NODE, BG_NODE_HEADER,
+    BG_RAIL, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, PORT_TEAL, SHELL_GUTTER,
     TABBAR_HEIGHT, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::icons::{
     paint_arrow_left, paint_arrow_right, paint_bell_badge, paint_calendar_badge, paint_chevron_up,
-    paint_close, paint_comment, paint_fit_view, paint_grid, paint_hand, paint_lightning,
-    paint_minimap, paint_minus, paint_paper_plane, paint_pause, paint_pencil, paint_play,
-    paint_plus, paint_pointer, paint_robot, paint_search, paint_sticky_note, paint_workflow_branch,
+    paint_close, paint_comment, paint_copy, paint_fit_view, paint_grid, paint_hand,
+    paint_lightning, paint_minimap, paint_minus, paint_paper_plane, paint_pause, paint_pencil,
+    paint_play, paint_plus, paint_pointer, paint_robot, paint_search, paint_sticky_note,
+    paint_stop_square, paint_trash, paint_workflow_branch,
 };
 use crate::ui::mascots::paint_clay_avatar;
 use crate::ui::AvatarExpression;
@@ -20,6 +23,7 @@ use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Sense, Stroke,
     StrokeKind, TextEdit, Vec2,
 };
+use std::collections::HashMap;
 
 #[derive(Debug)]
 pub struct WorkflowEditorState {
@@ -34,13 +38,22 @@ pub struct WorkflowEditorState {
     pub all_dropdown_open: bool,
     pub search_query: String,
     pub show_search: bool,
+    pub renaming_workflow: bool,
+    pub confirm_delete_workflow: bool,
+    pub editing_annotation_id: Option<String>,
+    pub show_run_log: bool,
+    pub running_workflow_id: Option<String>,
+    pub active_run_id: Option<String>,
+    pub node_statuses: HashMap<String, WorkflowStepLog>,
+    pub run_logs: Vec<WorkflowStepLog>,
+    pub last_run_summary: Option<(bool, String)>,
 }
 
 impl Default for WorkflowEditorState {
     fn default() -> Self {
         Self {
             active_index: 0,
-            pan: vec2(10.0, 36.0),
+            pan: vec2(18.0, 42.0),
             zoom: 1.0,
             tool: CanvasTool::Select,
             connecting_from: None,
@@ -50,6 +63,15 @@ impl Default for WorkflowEditorState {
             all_dropdown_open: false,
             search_query: String::new(),
             show_search: false,
+            renaming_workflow: false,
+            confirm_delete_workflow: false,
+            editing_annotation_id: None,
+            show_run_log: false,
+            running_workflow_id: None,
+            active_run_id: None,
+            node_statuses: HashMap::new(),
+            run_logs: Vec::new(),
+            last_run_summary: None,
         }
     }
 }
@@ -57,11 +79,12 @@ impl Default for WorkflowEditorState {
 #[derive(Debug, Default)]
 pub struct WorkflowAction {
     pub dirty: bool,
-    pub toggle_enabled: Option<(String, String, bool)>,
-    pub run_workflow: Option<(String, String)>,
-    pub create_new_workflow: bool,
-    pub save_node_as_schedule: Option<(String, String, String, String)>,
-    pub run_local_notice: Option<String>,
+    pub toggle_enabled: Option<(usize, bool)>,
+    pub sync_schedule_index: Option<usize>,
+    pub delete_schedule: Option<(String, String)>,
+    pub run_workflow_graph: Option<(usize, Option<String>)>,
+    pub run_single_node: Option<(usize, String)>,
+    pub stop_run: bool,
 }
 
 pub fn sample_cubic_bezier(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, segments: usize) -> Vec<Pos2> {
@@ -84,10 +107,10 @@ pub fn sample_cubic_bezier(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, segments: usi
 
 fn node_size(kind: WorkflowNodeKind) -> Vec2 {
     match kind {
-        WorkflowNodeKind::Trigger => vec2(262.0, 150.0),
-        WorkflowNodeKind::Agent => vec2(298.0, 246.0),
-        WorkflowNodeKind::Output => vec2(262.0, 184.0),
-        WorkflowNodeKind::Condition => vec2(252.0, 136.0),
+        WorkflowNodeKind::Trigger => vec2(276.0, 198.0),
+        WorkflowNodeKind::Agent => vec2(310.0, 272.0),
+        WorkflowNodeKind::Output => vec2(284.0, 232.0),
+        WorkflowNodeKind::Condition => vec2(270.0, 174.0),
     }
 }
 
@@ -99,22 +122,83 @@ fn screen_to_world(p: Pos2, origin: Pos2, pan: Vec2, zoom: f32) -> Pos2 {
     pos2((p.x - origin.x) / zoom - pan.x, (p.y - origin.y) / zoom - pan.y)
 }
 
+fn status_color(st: WorkflowNodeRunState) -> Color32 {
+    match st {
+        WorkflowNodeRunState::Idle => TEXT_FAINT(),
+        WorkflowNodeRunState::Running => ACCENT_BLUE(),
+        WorkflowNodeRunState::Done => ACCENT_GREEN(),
+        WorkflowNodeRunState::Skipped => ACCENT_AMBER(),
+        WorkflowNodeRunState::Failed => ACCENT_RED(),
+    }
+}
+
+fn status_label(st: WorkflowNodeRunState) -> &'static str {
+    match st {
+        WorkflowNodeRunState::Idle => "Idle",
+        WorkflowNodeRunState::Running => "Running",
+        WorkflowNodeRunState::Done => "Done",
+        WorkflowNodeRunState::Skipped => "Skipped",
+        WorkflowNodeRunState::Failed => "Failed",
+    }
+}
+
+fn format_duration(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn show_workflows(
     ctx: &egui::Context,
     state: &mut WorkflowEditorState,
     workflows: &mut Vec<WorkflowGraph>,
     agents: &[Teammate],
+    conversations: &[TeamConversation],
+    models: Option<&ModelsCatalogResponse>,
+    mail_accounts: &[MailAccountInfo],
     time: f64,
 ) -> WorkflowAction {
     let mut action = WorkflowAction::default();
     if workflows.is_empty() {
-        workflows.push(WorkflowGraph::default_morning_brief());
+        let def_prov = models
+            .and_then(|m| m.effective_provider())
+            .unwrap_or_default();
+        let def_mod = models
+            .and_then(|m| m.effective_model())
+            .unwrap_or_else(|| "Default model".into());
+        workflows.push(WorkflowGraph::new_starter(1, agents, &def_prov, &def_mod));
     }
     if state.active_index >= workflows.len() {
         state.active_index = 0;
     }
 
+    // Build flat connected-only model list for Agent node selectors.
+    let mut connected_models: Vec<(String, String, String)> = Vec::new(); // (provider_id, model_id, display)
+    if let Some(cat) = models {
+        for p in cat.connected_providers() {
+            for m in &p.models {
+                let lbl = m
+                    .label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&m.id);
+                connected_models.push((p.id.clone(), m.id.clone(), format!("{} / {}", p.label, lbl)));
+            }
+        }
+    }
+    let default_provider = models
+        .and_then(|m| m.effective_provider())
+        .unwrap_or_default();
+    let default_model = models
+        .and_then(|m| m.effective_model())
+        .unwrap_or_else(|| "Default model".into());
+
     let wf_count = workflows.len();
+    let is_running = state.running_workflow_id.is_some();
 
     egui::CentralPanel::default()
         .frame(
@@ -130,10 +214,27 @@ pub fn show_workflows(
         .show(ctx, |ui| {
             let full = ui.max_rect();
             paint_curved_canvas(ui.painter(), full);
-            let bar_rect = Rect::from_min_max(pos2(full.min.x + 8.0, full.min.y + 4.0), pos2(full.max.x - 8.0, full.min.y + TABBAR_HEIGHT + 4.0));
-            let canvas_rect = Rect::from_min_max(pos2(full.min.x + 2.0, bar_rect.max.y), pos2(full.max.x - 2.0, full.max.y - 2.0));
+            let bar_rect = Rect::from_min_max(
+                pos2(full.min.x + 8.0, full.min.y + 4.0),
+                pos2(full.max.x - 8.0, full.min.y + TABBAR_HEIGHT + 4.0),
+            );
+            let log_w = if state.show_run_log { 316.0 } else { 0.0 };
+            let canvas_rect = Rect::from_min_max(
+                pos2(full.min.x + 2.0, bar_rect.max.y),
+                pos2((full.max.x - 2.0 - log_w).max(full.min.x + 240.0), full.max.y - 2.0),
+            );
+            let log_rect = Rect::from_min_max(
+                pos2(canvas_rect.max.x, bar_rect.max.y),
+                pos2(full.max.x - 2.0, full.max.y - 2.0),
+            );
 
-            // 1. Minimalist Top Workflow Bar inside curved canvas.
+            // Hairline below top workflow toolbar.
+            ui.painter().line_segment(
+                [pos2(full.min.x + 2.0, bar_rect.max.y), pos2(full.max.x - 2.0, bar_rect.max.y)],
+                Stroke::new(1.0, BORDER_HAIRLINE()),
+            );
+
+            // 1. Top Workflow Toolbar inside curved canvas.
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.add_space(10.0);
@@ -144,9 +245,20 @@ pub fn show_workflows(
                         ui.painter().rect_filled(al, CornerRadius::same(6), BG_CARD());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    paint_arrow_left(ui.painter(), al.center(), 11.0, if can_prev { if al_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() } } else { TEXT_FAINT() });
+                    paint_arrow_left(
+                        ui.painter(),
+                        al.center(),
+                        11.0,
+                        if can_prev {
+                            if al_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() }
+                        } else {
+                            TEXT_FAINT()
+                        },
+                    );
                     if can_prev && al_resp.on_hover_text("Previous workflow").clicked() {
                         state.active_index = state.active_index.saturating_sub(1);
+                        state.renaming_workflow = false;
+                        state.confirm_delete_workflow = false;
                     }
 
                     let (ar, ar_resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
@@ -154,112 +266,260 @@ pub fn show_workflows(
                         ui.painter().rect_filled(ar, CornerRadius::same(6), BG_CARD());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    paint_arrow_right(ui.painter(), ar.center(), 11.0, if can_next { if ar_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() } } else { TEXT_FAINT() });
+                    paint_arrow_right(
+                        ui.painter(),
+                        ar.center(),
+                        11.0,
+                        if can_next {
+                            if ar_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() }
+                        } else {
+                            TEXT_FAINT()
+                        },
+                    );
                     if can_next && ar_resp.on_hover_text("Next workflow").clicked() {
                         state.active_index = (state.active_index + 1).min(workflows.len().saturating_sub(1));
+                        state.renaming_workflow = false;
+                        state.confirm_delete_workflow = false;
                     }
                     ui.add_space(4.0);
 
-                    let active_name = workflows[state.active_index].name.clone();
-                    let tab_label = if workflows.len() > 1 {
-                        format!("{active_name} ({}/{})", state.active_index + 1, workflows.len())
+                    // Active workflow title (click to cycle or edit inline).
+                    if state.renaming_workflow {
+                        let wf = &mut workflows[state.active_index];
+                        let r = ui.add(
+                            TextEdit::singleline(&mut wf.name)
+                                .desired_width(160.0)
+                                .hint_text("Workflow name…"),
+                        );
+                        if r.changed() {
+                            action.dirty = true;
+                        }
+                        if (r.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)))
+                            && !wf.name.trim().is_empty()
+                        {
+                            state.renaming_workflow = false;
+                        }
                     } else {
-                        active_name
-                    };
-                    let (tab_r, tab_resp) = ui.allocate_exact_size(vec2(162.0, 28.0), Sense::click());
-                    ui.painter().rect_filled(tab_r, CornerRadius::same(8), if tab_resp.hovered() && workflows.len() > 1 { crate::theme::BG_HOVER() } else { BG_ELEVATED() });
-                    paint_workflow_branch(ui.painter(), pos2(tab_r.min.x + 15.0, tab_r.center().y), 12.0, TEXT_MUTED());
-                    ui.painter().text(pos2(tab_r.min.x + 28.0, tab_r.center().y), Align2::LEFT_CENTER, &tab_label, bold_font(12.0), TEXT_PRIMARY());
-                    if workflows.len() > 1 {
+                        let active_name = workflows[state.active_index].name.clone();
+                        let tab_label = if workflows.len() > 1 {
+                            format!("{active_name} ({}/{})", state.active_index + 1, workflows.len())
+                        } else {
+                            active_name
+                        };
+                        let tab_w = (tab_label.chars().count() as f32 * 6.8 + 40.0).clamp(132.0, 220.0);
+                        let (tab_r, tab_resp) = ui.allocate_exact_size(vec2(tab_w, 28.0), Sense::click());
+                        ui.painter().rect_filled(
+                            tab_r,
+                            CornerRadius::same(8),
+                            if tab_resp.hovered() { BG_HOVER() } else { BG_ELEVATED() },
+                        );
+                        paint_workflow_branch(ui.painter(), pos2(tab_r.min.x + 14.0, tab_r.center().y), 12.0, TEXT_MUTED());
+                        ui.painter().text(
+                            pos2(tab_r.min.x + 28.0, tab_r.center().y),
+                            Align2::LEFT_CENTER,
+                            &tab_label,
+                            bold_font(12.0),
+                            TEXT_PRIMARY(),
+                        );
                         if tab_resp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        if tab_resp.on_hover_text("Switch workflow").clicked() {
+                        if tab_resp.double_clicked() {
+                            state.renaming_workflow = true;
+                        } else if tab_resp.on_hover_text("Click to switch · Double-click to rename").clicked() && workflows.len() > 1 {
                             state.active_index = (state.active_index + 1) % workflows.len();
+                            state.confirm_delete_workflow = false;
                         }
                     }
 
-                    let (pr, presp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                    // Rename pencil icon
+                    let (rr, rresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                    if rresp.hovered() || state.renaming_workflow {
+                        ui.painter().rect_filled(rr, CornerRadius::same(6), BG_CARD());
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    paint_pencil(
+                        ui.painter(),
+                        rr.center(),
+                        11.5,
+                        if state.renaming_workflow || rresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() },
+                    );
+                    if rresp.on_hover_text("Rename workflow").clicked() {
+                        state.renaming_workflow = !state.renaming_workflow;
+                    }
+
+                    // New workflow (+)
+                    let (pr, presp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
                     if presp.hovered() {
                         ui.painter().rect_filled(pr, CornerRadius::same(6), with_alpha(Color32::WHITE, 12));
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     paint_plus(ui.painter(), pr.center(), 11.0, if presp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
                     if presp.on_hover_text("New workflow").clicked() {
-                        action.create_new_workflow = true;
-                        workflows.push(WorkflowGraph {
-                            id: format!("wf-{}", uuid::Uuid::new_v4().simple()),
-                            name: format!("Workflow {}", workflows.len() + 1),
-                            enabled: false,
-                            source: None,
-                            source_id: None,
-                            nodes: vec![
-                                WorkflowNode {
-                                    id: format!("trig-{}", uuid::Uuid::new_v4().simple()),
-                                    kind: WorkflowNodeKind::Trigger,
-                                    title: "Trigger".into(),
-                                    x: 100.0,
-                                    y: 220.0,
-                                    ..Default::default()
-                                },
-                                WorkflowNode {
-                                    id: format!("agent-{}", uuid::Uuid::new_v4().simple()),
-                                    kind: WorkflowNodeKind::Agent,
-                                    title: "Agent".into(),
-                                    x: 450.0,
-                                    y: 190.0,
-                                    prompt: "Describe what this agent should do...".into(),
-                                    ..Default::default()
-                                },
-                            ],
-                            edges: Vec::new(),
-                            annotations: Vec::new(),
-                        });
+                        let new_wf = WorkflowGraph::new_starter(
+                            workflows.len() + 1,
+                            agents,
+                            &default_provider,
+                            &default_model,
+                        );
+                        workflows.push(new_wf);
                         state.active_index = workflows.len() - 1;
+                        state.renaming_workflow = false;
+                        state.confirm_delete_workflow = false;
                         action.dirty = true;
                     }
 
-                    // Right controls: Paused/Active toggle + white Run workflow pill.
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(12.0);
-                        let wf = &mut workflows[state.active_index];
-                        let run_r = ui.allocate_exact_size(vec2(120.0, 28.0), Sense::click());
-                        ui.painter().rect_filled(run_r.0, CornerRadius::same(14), ACCENT_WHITE_BTN());
-                        paint_play(ui.painter(), pos2(run_r.0.min.x + 18.0, run_r.0.center().y), 11.0, ACCENT_WHITE_BTN_TEXT());
-                        ui.painter().text(pos2(run_r.0.min.x + 30.0, run_r.0.center().y), Align2::LEFT_CENTER, "Run workflow", bold_font(12.0), ACCENT_WHITE_BTN_TEXT());
-                        if run_r.1.hovered() {
+                    // Delete workflow (with safe inline confirm)
+                    if state.confirm_delete_workflow {
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new("Confirm delete").font(bold_font(11.0)).color(Color32::WHITE))
+                                    .fill(ACCENT_RED())
+                                    .corner_radius(CornerRadius::same(6)),
+                            )
+                            .clicked()
+                        {
+                            let removed = workflows.remove(state.active_index);
+                            if let (Some(src), Some(sid)) = (removed.source, removed.source_id) {
+                                action.delete_schedule = Some((src, sid));
+                            }
+                            if workflows.is_empty() {
+                                workflows.push(WorkflowGraph::new_starter(
+                                    1,
+                                    agents,
+                                    &default_provider,
+                                    &default_model,
+                                ));
+                            }
+                            state.active_index = state.active_index.min(workflows.len().saturating_sub(1));
+                            state.confirm_delete_workflow = false;
+                            action.dirty = true;
+                        }
+                        if ui
+                            .add(egui::Button::new(egui::RichText::new("Cancel").font(regular_font(11.0))).fill(BG_CARD()).corner_radius(CornerRadius::same(6)))
+                            .clicked()
+                        {
+                            state.confirm_delete_workflow = false;
+                        }
+                    } else {
+                        let (dr, dresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                        if dresp.hovered() {
+                            ui.painter().rect_filled(dr, CornerRadius::same(6), with_alpha(ACCENT_RED(), 32));
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        if run_r.1.clicked() {
-                            if let (Some(src), Some(sid)) = (wf.source.clone(), wf.source_id.clone()) {
-                                action.run_workflow = Some((src, sid));
-                            } else {
-                                let goal = wf.nodes.iter().find(|n| n.kind == WorkflowNodeKind::Agent).map(|n| n.prompt.clone()).unwrap_or_default();
-                                let trig = wf.nodes.iter().find(|n| n.kind == WorkflowNodeKind::Trigger);
-                                let at = trig.map(|t| t.at_time.clone()).unwrap_or_else(|| "08:00".into());
-                                let rec = trig.map(|t| t.recurrence.to_ascii_lowercase()).unwrap_or_else(|| "daily".into());
-                                action.save_node_as_schedule = Some((wf.name.clone(), goal, rec, at));
+                        paint_trash(ui.painter(), dr.center(), 11.5, if dresp.hovered() { ACCENT_RED() } else { TEXT_MUTED() });
+                        if dresp.on_hover_text("Delete workflow").clicked() {
+                            state.confirm_delete_workflow = true;
+                        }
+                    }
+
+                    // Right controls: Run/Stop pill + Sync schedule + Active/Paused + Run Log toggle.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(10.0);
+                        ui.spacing_mut().item_spacing.x = 6.0;
+
+                        if is_running {
+                            let (stop_r, stop_resp) = ui.allocate_exact_size(vec2(88.0, 28.0), Sense::click());
+                            ui.painter().rect_filled(stop_r, CornerRadius::same(14), with_alpha(ACCENT_RED(), 220));
+                            paint_stop_square(ui.painter(), pos2(stop_r.min.x + 18.0, stop_r.center().y), 10.0, Color32::WHITE);
+                            ui.painter().text(pos2(stop_r.min.x + 30.0, stop_r.center().y), Align2::LEFT_CENTER, "Stop", bold_font(12.0), Color32::WHITE);
+                            if stop_resp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if stop_resp.clicked() {
+                                action.stop_run = true;
+                            }
+                        } else {
+                            let (run_r, run_resp) = ui.allocate_exact_size(vec2(122.0, 28.0), Sense::click());
+                            ui.painter().rect_filled(run_r, CornerRadius::same(14), ACCENT_WHITE_BTN());
+                            paint_play(ui.painter(), pos2(run_r.min.x + 17.0, run_r.center().y), 11.0, ACCENT_WHITE_BTN_TEXT());
+                            ui.painter().text(pos2(run_r.min.x + 30.0, run_r.center().y), Align2::LEFT_CENTER, "Run workflow", bold_font(12.0), ACCENT_WHITE_BTN_TEXT());
+                            if run_resp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if run_resp.on_hover_text("Execute every connected node step-by-step").clicked() {
+                                state.show_run_log = true;
+                                action.run_workflow_graph = Some((state.active_index, None));
                             }
                         }
 
-                        let status_r = ui.allocate_exact_size(vec2(72.0, 26.0), Sense::click());
-                        let scol = if wf.enabled { ACCENT_GREEN() } else { TEXT_MUTED() };
-                        if wf.enabled {
-                            ui.painter().circle_filled(pos2(status_r.0.min.x + 12.0, status_r.0.center().y), 3.5, scol);
-                            ui.painter().text(pos2(status_r.0.min.x + 22.0, status_r.0.center().y), Align2::LEFT_CENTER, "Active", regular_font(12.0), scol);
+                        // Run Log toggle button
+                        let log_lbl = if state.run_logs.is_empty() {
+                            "Output".to_string()
                         } else {
-                            paint_pause(ui.painter(), pos2(status_r.0.min.x + 12.0, status_r.0.center().y), 11.0, scol);
-                            ui.painter().text(pos2(status_r.0.min.x + 22.0, status_r.0.center().y), Align2::LEFT_CENTER, "Paused", regular_font(12.0), scol);
-                        }
-                        if status_r.1.hovered() {
+                            format!("Output ({})", state.run_logs.len())
+                        };
+                        let log_btn_w = if state.run_logs.is_empty() { 64.0 } else { 84.0 };
+                        let (lr, lresp) = ui.allocate_exact_size(vec2(log_btn_w, 26.0), Sense::click());
+                        ui.painter().rect_filled(
+                            lr,
+                            CornerRadius::same(8),
+                            if state.show_run_log { BG_ELEVATED() } else if lresp.hovered() { BG_HOVER() } else { BG_CARD() },
+                        );
+                        ui.painter().rect_stroke(
+                            lr,
+                            CornerRadius::same(8),
+                            Stroke::new(1.0, if state.show_run_log { BORDER_STRONG() } else { BORDER_SUBTLE() }),
+                            StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            lr.center(),
+                            Align2::CENTER_CENTER,
+                            &log_lbl,
+                            medium_font(11.0),
+                            if state.show_run_log { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
+                        );
+                        if lresp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        if status_r.1.clicked() {
+                        if lresp.on_hover_text("Toggle live execution output drawer").clicked() {
+                            state.show_run_log = !state.show_run_log;
+                        }
+
+                        // Sync / Save schedule to server button
+                        let wf = &mut workflows[state.active_index];
+                        let is_synced = wf.source.is_some() && wf.source_id.is_some();
+                        let sync_lbl = if is_synced { "Update schedule" } else { "Save schedule" };
+                        let (sr, sresp) = ui.allocate_exact_size(vec2(106.0, 26.0), Sense::click());
+                        ui.painter().rect_filled(sr, CornerRadius::same(8), if sresp.hovered() { BG_HOVER() } else { BG_CARD() });
+                        ui.painter().rect_stroke(
+                            sr,
+                            CornerRadius::same(8),
+                            Stroke::new(1.0, if is_synced { with_alpha(ACCENT_GREEN(), 95) } else { BORDER_SUBTLE() }),
+                            StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            sr.center(),
+                            Align2::CENTER_CENTER,
+                            sync_lbl,
+                            medium_font(11.0),
+                            if is_synced { ACCENT_GREEN() } else { TEXT_SECONDARY() },
+                        );
+                        if sresp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if sresp.on_hover_text("Sync this workflow's trigger & prompt to the server scheduler").clicked() {
+                            action.sync_schedule_index = Some(state.active_index);
+                        }
+
+                        // Active / Paused toggle
+                        let (status_r, status_resp) = ui.allocate_exact_size(vec2(72.0, 26.0), Sense::click());
+                        let scol = if wf.enabled { ACCENT_GREEN() } else { TEXT_MUTED() };
+                        if status_resp.hovered() {
+                            ui.painter().rect_filled(status_r, CornerRadius::same(8), BG_CARD());
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if wf.enabled {
+                            ui.painter().circle_filled(pos2(status_r.min.x + 12.0, status_r.center().y), 3.5, scol);
+                            ui.painter().text(pos2(status_r.min.x + 22.0, status_r.center().y), Align2::LEFT_CENTER, "Active", regular_font(11.5), scol);
+                        } else {
+                            paint_pause(ui.painter(), pos2(status_r.min.x + 12.0, status_r.center().y), 11.0, scol);
+                            ui.painter().text(pos2(status_r.min.x + 22.0, status_r.center().y), Align2::LEFT_CENTER, "Paused", regular_font(11.5), scol);
+                        }
+                        if status_resp.on_hover_text("Enable or pause automatic scheduled runs").clicked() {
                             wf.enabled = !wf.enabled;
                             action.dirty = true;
-                            if let (Some(src), Some(sid)) = (wf.source.clone(), wf.source_id.clone()) {
-                                action.toggle_enabled = Some((src, sid, wf.enabled));
-                            }
+                            action.toggle_enabled = Some((state.active_index, wf.enabled));
                         }
                     });
                 });
@@ -325,49 +585,129 @@ pub fn show_workflows(
             } else if matches!(state.tool, CanvasTool::Note | CanvasTool::Text | CanvasTool::Comment) && bg_resp.clicked() {
                 if let Some(pos) = bg_resp.interact_pointer_pos() {
                     let wp = screen_to_world(pos, origin, state.pan, state.zoom);
+                    let id = uuid::Uuid::new_v4().to_string();
                     let kind = match state.tool {
                         CanvasTool::Note => CanvasAnnotationKind::Note { x: wp.x, y: wp.y, text: "Sticky note".into() },
                         CanvasTool::Text => CanvasAnnotationKind::Text { x: wp.x, y: wp.y, text: "Label".into() },
                         _ => CanvasAnnotationKind::Comment { x: wp.x, y: wp.y, text: "Comment".into() },
                     };
                     workflows[state.active_index].annotations.push(CanvasAnnotation {
-                        id: uuid::Uuid::new_v4().to_string(),
+                        id: id.clone(),
                         kind,
                     });
+                    state.editing_annotation_id = Some(id);
                     state.tool = CanvasTool::Select;
                     action.dirty = true;
                 }
+            } else if bg_resp.clicked() {
+                state.connecting_from = None;
+                state.editing_annotation_id = None;
             }
 
-            // Draw annotations.
-            let wf = &workflows[state.active_index];
-            for ann in &wf.annotations {
-                match &ann.kind {
-                    CanvasAnnotationKind::Stroke { points, color } => {
-                        let col = Color32::from_rgb(color[0], color[1], color[2]);
-                        for w in points.windows(2) {
-                            let a = world_to_screen(pos2(w[0][0], w[0][1]), origin, state.pan, state.zoom);
-                            let b = world_to_screen(pos2(w[1][0], w[1][1]), origin, state.pan, state.zoom);
-                            painter.line_segment([a, b], Stroke::new(2.2 * state.zoom, col));
+            // Draw & interact with annotations (click to edit or delete).
+            let mut delete_ann_id: Option<String> = None;
+            {
+                let wf_mut = &mut workflows[state.active_index];
+                for ann in &mut wf_mut.annotations {
+                    let is_editing = state.editing_annotation_id.as_deref() == Some(ann.id.as_str());
+                    match &mut ann.kind {
+                        CanvasAnnotationKind::Stroke { points, color } => {
+                            let col = Color32::from_rgb(color[0], color[1], color[2]);
+                            for w in points.windows(2) {
+                                let a = world_to_screen(pos2(w[0][0], w[0][1]), origin, state.pan, state.zoom);
+                                let b = world_to_screen(pos2(w[1][0], w[1][1]), origin, state.pan, state.zoom);
+                                painter.line_segment([a, b], Stroke::new(2.2 * state.zoom, col));
+                            }
+                        }
+                        CanvasAnnotationKind::Note { x, y, text } => {
+                            let p = world_to_screen(pos2(*x, *y), origin, state.pan, state.zoom);
+                            let nr = Rect::from_min_size(p, vec2(164.0 * state.zoom, 94.0 * state.zoom));
+                            painter.rect_filled(nr, CornerRadius::same(8), ACCENT_AMBER());
+                            if is_editing {
+                                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(nr.shrink(6.0)), |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.small_button("×").clicked() {
+                                                delete_ann_id = Some(ann.id.clone());
+                                            }
+                                        });
+                                    });
+                                    if ui.add(TextEdit::multiline(text).desired_rows(2).desired_width(f32::INFINITY)).changed() {
+                                        action.dirty = true;
+                                    }
+                                });
+                            } else {
+                                painter.text(nr.min + vec2(10.0, 12.0), Align2::LEFT_TOP, text.as_str(), regular_font(12.0 * state.zoom), Color32::from_rgb(0x18, 0x18, 0x1B));
+                                let resp = ui.interact(nr, Id::new(("wf_ann", &ann.id)), Sense::click_and_drag());
+                                if resp.dragged() {
+                                    *x += resp.drag_delta().x / state.zoom;
+                                    *y += resp.drag_delta().y / state.zoom;
+                                    action.dirty = true;
+                                } else if resp.clicked() {
+                                    state.editing_annotation_id = Some(ann.id.clone());
+                                }
+                            }
+                        }
+                        CanvasAnnotationKind::Text { x, y, text } => {
+                            let p = world_to_screen(pos2(*x, *y), origin, state.pan, state.zoom);
+                            let tr = Rect::from_min_size(p, vec2(160.0 * state.zoom, 28.0 * state.zoom));
+                            if is_editing {
+                                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(tr), |ui| {
+                                    ui.horizontal(|ui| {
+                                        if ui.add(TextEdit::singleline(text).desired_width(120.0)).changed() {
+                                            action.dirty = true;
+                                        }
+                                        if ui.small_button("×").clicked() {
+                                            delete_ann_id = Some(ann.id.clone());
+                                        }
+                                    });
+                                });
+                            } else {
+                                painter.text(p, Align2::LEFT_TOP, text.as_str(), bold_font(15.0 * state.zoom), TEXT_PRIMARY());
+                                let resp = ui.interact(tr, Id::new(("wf_ann", &ann.id)), Sense::click_and_drag());
+                                if resp.dragged() {
+                                    *x += resp.drag_delta().x / state.zoom;
+                                    *y += resp.drag_delta().y / state.zoom;
+                                    action.dirty = true;
+                                } else if resp.clicked() {
+                                    state.editing_annotation_id = Some(ann.id.clone());
+                                }
+                            }
+                        }
+                        CanvasAnnotationKind::Comment { x, y, text } => {
+                            let p = world_to_screen(pos2(*x, *y), origin, state.pan, state.zoom);
+                            let cr = Rect::from_min_size(p, vec2(160.0 * state.zoom, 38.0 * state.zoom));
+                            painter.rect_filled(cr, CornerRadius::same(10), BG_ELEVATED());
+                            painter.rect_stroke(cr, CornerRadius::same(10), Stroke::new(1.0, BORDER_STRONG()), StrokeKind::Inside);
+                            if is_editing {
+                                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(cr.shrink(4.0)), |ui| {
+                                    ui.horizontal(|ui| {
+                                        if ui.add(TextEdit::singleline(text).desired_width(116.0)).changed() {
+                                            action.dirty = true;
+                                        }
+                                        if ui.small_button("×").clicked() {
+                                            delete_ann_id = Some(ann.id.clone());
+                                        }
+                                    });
+                                });
+                            } else {
+                                painter.text(cr.center(), Align2::CENTER_CENTER, text.as_str(), regular_font(11.5 * state.zoom), TEXT_PRIMARY());
+                                let resp = ui.interact(cr, Id::new(("wf_ann", &ann.id)), Sense::click_and_drag());
+                                if resp.dragged() {
+                                    *x += resp.drag_delta().x / state.zoom;
+                                    *y += resp.drag_delta().y / state.zoom;
+                                    action.dirty = true;
+                                } else if resp.clicked() {
+                                    state.editing_annotation_id = Some(ann.id.clone());
+                                }
+                            }
                         }
                     }
-                    CanvasAnnotationKind::Note { x, y, text } => {
-                        let p = world_to_screen(pos2(*x, *y), origin, state.pan, state.zoom);
-                        let nr = Rect::from_min_size(p, vec2(150.0 * state.zoom, 90.0 * state.zoom));
-                        painter.rect_filled(nr, CornerRadius::same(8), ACCENT_AMBER());
-                        painter.text(nr.min + vec2(10.0, 12.0), Align2::LEFT_TOP, text, regular_font(12.0 * state.zoom), Color32::from_rgb(0x18, 0x18, 0x1B));
-                    }
-                    CanvasAnnotationKind::Text { x, y, text } => {
-                        let p = world_to_screen(pos2(*x, *y), origin, state.pan, state.zoom);
-                        painter.text(p, Align2::LEFT_TOP, text, bold_font(15.0 * state.zoom), TEXT_PRIMARY());
-                    }
-                    CanvasAnnotationKind::Comment { x, y, text } => {
-                        let p = world_to_screen(pos2(*x, *y), origin, state.pan, state.zoom);
-                        let cr = Rect::from_min_size(p, vec2(130.0 * state.zoom, 36.0 * state.zoom));
-                        painter.rect_filled(cr, CornerRadius::same(10), BG_ELEVATED());
-                        painter.rect_stroke(cr, CornerRadius::same(10), Stroke::new(1.0, BORDER_STRONG()), StrokeKind::Inside);
-                        painter.text(cr.center(), Align2::CENTER_CENTER, text, regular_font(11.5 * state.zoom), TEXT_PRIMARY());
-                    }
+                }
+                if let Some(did) = delete_ann_id {
+                    wf_mut.annotations.retain(|a| a.id != did);
+                    state.editing_annotation_id = None;
+                    action.dirty = true;
                 }
             }
             if state.active_stroke.len() > 1 {
@@ -378,8 +718,8 @@ pub fn show_workflows(
                 }
             }
 
-            // Draw dashed Bezier edges.
-            let node_rects: std::collections::HashMap<String, Rect> = wf
+            // Compute node rects for edge drawing.
+            let node_rects: HashMap<String, Rect> = workflows[state.active_index]
                 .nodes
                 .iter()
                 .map(|n| {
@@ -388,7 +728,10 @@ pub fn show_workflows(
                 })
                 .collect();
 
-            for edge in &wf.edges {
+            // Draw dashed Bezier edges with hover-to-disconnect midpoint badge.
+            let mut delete_edge_id: Option<String> = None;
+            let edges_snapshot = workflows[state.active_index].edges.clone();
+            for edge in &edges_snapshot {
                 let (Some(from_r), Some(to_r)) = (node_rects.get(&edge.from_node), node_rects.get(&edge.to_node)) else {
                     continue;
                 };
@@ -396,11 +739,41 @@ pub fn show_workflows(
                 let p3 = pos2(to_r.min.x - 12.0 * state.zoom, to_r.center().y);
                 let dx = ((p3.x - p0.x).abs() * 0.45).max(40.0 * state.zoom);
                 let pts = sample_cubic_bezier(p0, pos2(p0.x + dx, p0.y), pos2(p3.x - dx, p3.y), p3, 28);
+                let mid = pts[pts.len() / 2];
+                let mid_r = Rect::from_center_size(mid, vec2(18.0, 18.0));
+                let mid_resp = ui.interact(mid_r, Id::new(("wf_edge_del", &edge.id)), Sense::click());
+
+                let edge_col = if mid_resp.hovered() {
+                    ACCENT_RED()
+                } else {
+                    match state.node_statuses.get(&edge.from_node).map(|s| s.state) {
+                        Some(WorkflowNodeRunState::Done) => with_alpha(ACCENT_GREEN(), 180),
+                        Some(WorkflowNodeRunState::Running) => with_alpha(ACCENT_BLUE(), 200),
+                        Some(WorkflowNodeRunState::Failed) => with_alpha(ACCENT_RED(), 180),
+                        Some(WorkflowNodeRunState::Skipped) => with_alpha(ACCENT_AMBER(), 130),
+                        _ => Color32::from_rgb(0x6E, 0x76, 0x81),
+                    }
+                };
                 for (i, w) in pts.windows(2).enumerate() {
                     if i % 2 == 0 {
-                        painter.line_segment([w[0], w[1]], Stroke::new(1.8 * state.zoom, Color32::from_rgb(0x6E, 0x76, 0x81)));
+                        painter.line_segment([w[0], w[1]], Stroke::new(1.8 * state.zoom, edge_col));
                     }
                 }
+                if mid_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    painter.circle_filled(mid, 8.5, BG_CARD());
+                    painter.circle_stroke(mid, 8.5, Stroke::new(1.0, ACCENT_RED()));
+                    paint_close(ui.painter(), mid, 7.5, ACCENT_RED());
+                } else {
+                    painter.circle_filled(mid, 3.0, with_alpha(edge_col, 150));
+                }
+                if mid_resp.on_hover_text("Click to disconnect edge").clicked() {
+                    delete_edge_id = Some(edge.id.clone());
+                }
+            }
+            if let Some(eid) = delete_edge_id {
+                workflows[state.active_index].edges.retain(|e| e.id != eid);
+                action.dirty = true;
             }
 
             if let Some(from_id) = &state.connecting_from {
@@ -413,290 +786,605 @@ pub fn show_workflows(
                 }
             }
 
-            // Draggable Node Cards.
-            let wf_mut = &mut workflows[state.active_index];
-            let wf_source = wf_mut.source.clone();
-            let wf_source_id = wf_mut.source_id.clone();
+            // Draggable Interactive Node Cards.
+            let active_idx = state.active_index;
             let search_lc = state.search_query.trim().to_ascii_lowercase();
+            let mut delete_node_id: Option<String> = None;
+            let mut disconnect_in_node_id: Option<String> = None;
+            let mut new_edge: Option<(String, String)> = None;
 
-            for node in &mut wf_mut.nodes {
-                let sz = node_size(node.kind) * state.zoom;
-                let sp = world_to_screen(pos2(node.x, node.y), origin, state.pan, state.zoom);
-                let nrect = Rect::from_min_size(sp, sz);
+            {
+                let wf_mut = &mut workflows[active_idx];
+                for node in &mut wf_mut.nodes {
+                    let sz = node_size(node.kind) * state.zoom;
+                    let sp = world_to_screen(pos2(node.x, node.y), origin, state.pan, state.zoom);
+                    let nrect = Rect::from_min_size(sp, sz);
 
-                let matched = search_lc.is_empty()
-                    || node.title.to_ascii_lowercase().contains(&search_lc)
-                    || node.prompt.to_ascii_lowercase().contains(&search_lc)
-                    || node.output_title.to_ascii_lowercase().contains(&search_lc);
-                let border_col = if !matched {
-                    BORDER_SUBTLE()
-                } else if !search_lc.is_empty() {
-                    ACCENT_AMBER()
-                } else {
-                    BORDER_SUBTLE()
-                };
+                    let step_info = state.node_statuses.get(&node.id);
+                    let run_st = step_info.map(|s| s.state).unwrap_or(WorkflowNodeRunState::Idle);
 
-                // Vector header label sitting above the card.
-                let header_r = Rect::from_min_size(pos2(nrect.min.x, nrect.min.y - 22.0 * state.zoom), vec2(nrect.width(), 20.0 * state.zoom));
-                let hresp = ui.interact(header_r, Id::new(("wf_drag", &node.id)), Sense::drag());
-                if hresp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
-                }
-                if hresp.dragged() {
-                    node.x += hresp.drag_delta().x / state.zoom;
-                    node.y += hresp.drag_delta().y / state.zoom;
-                    action.dirty = true;
-                }
-                let ic_c = pos2(header_r.min.x + 8.0 * state.zoom, header_r.center().y);
-                match node.kind {
-                    WorkflowNodeKind::Trigger => paint_lightning(ui.painter(), ic_c, 12.0 * state.zoom, TEXT_MUTED()),
-                    WorkflowNodeKind::Agent => paint_robot(ui.painter(), ic_c, 12.0 * state.zoom, TEXT_MUTED()),
-                    WorkflowNodeKind::Output => paint_paper_plane(ui.painter(), ic_c, 12.0 * state.zoom, TEXT_MUTED()),
-                    WorkflowNodeKind::Condition => {
-                        painter.text(ic_c, Align2::CENTER_CENTER, "◇", regular_font(12.0 * state.zoom), TEXT_MUTED());
+                    let matched = search_lc.is_empty()
+                        || node.title.to_ascii_lowercase().contains(&search_lc)
+                        || node.prompt.to_ascii_lowercase().contains(&search_lc)
+                        || node.output_title.to_ascii_lowercase().contains(&search_lc)
+                        || node.condition_expr.to_ascii_lowercase().contains(&search_lc);
+                    let border_col = if !search_lc.is_empty() && matched {
+                        ACCENT_AMBER()
+                    } else if run_st != WorkflowNodeRunState::Idle {
+                        with_alpha(status_color(run_st), 170)
+                    } else {
+                        BORDER_SUBTLE()
+                    };
+
+                    // Header bar above node card (draggable + status badge + delete button).
+                    let header_r = Rect::from_min_size(
+                        pos2(nrect.min.x, nrect.min.y - 24.0 * state.zoom),
+                        vec2(nrect.width(), 22.0 * state.zoom),
+                    );
+                    let drag_r = Rect::from_min_max(header_r.min, pos2(header_r.max.x - 22.0 * state.zoom, header_r.max.y));
+                    let hresp = ui.interact(drag_r, Id::new(("wf_drag", &node.id)), Sense::drag());
+                    if hresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::Grab);
                     }
-                }
-                painter.text(
-                    pos2(header_r.min.x + 20.0 * state.zoom, header_r.center().y),
-                    Align2::LEFT_CENTER,
-                    &node.title,
-                    regular_font(12.0 * state.zoom),
-                    TEXT_MUTED(),
-                );
-
-                // Card body.
-                painter.rect_filled(nrect, CornerRadius::same(12), BG_NODE());
-                painter.rect_stroke(nrect, CornerRadius::same(12), Stroke::new(1.0, border_col), StrokeKind::Inside);
-
-                let inner = nrect.shrink(11.0 * state.zoom);
-                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
-                    ui.set_width(inner.width());
+                    if hresp.dragged() {
+                        node.x += hresp.drag_delta().x / state.zoom;
+                        node.y += hresp.drag_delta().y / state.zoom;
+                        action.dirty = true;
+                    }
+                    let ic_c = pos2(header_r.min.x + 8.0 * state.zoom, header_r.center().y);
                     match node.kind {
-                        WorkflowNodeKind::Trigger => {
-                            egui::Frame::NONE
-                                .fill(BG_NODE_HEADER())
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.set_width(inner.width() - 16.0);
-                                    ui.horizontal(|ui| {
-                                        let (cr, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                                        paint_calendar_badge(ui.painter(), cr.center(), 13.0);
-                                        ui.label(egui::RichText::new(&node.trigger_type).font(bold_font(12.0)).color(TEXT_PRIMARY()));
+                        WorkflowNodeKind::Trigger => paint_lightning(ui.painter(), ic_c, 12.0 * state.zoom, ACCENT_AMBER()),
+                        WorkflowNodeKind::Agent => paint_robot(ui.painter(), ic_c, 12.0 * state.zoom, ACCENT_BLUE()),
+                        WorkflowNodeKind::Output => paint_paper_plane(ui.painter(), ic_c, 12.0 * state.zoom, ACCENT_GREEN()),
+                        WorkflowNodeKind::Condition => {
+                            painter.text(ic_c, Align2::CENTER_CENTER, "◇", regular_font(12.0 * state.zoom), PORT_TEAL());
+                        }
+                    }
+                    painter.text(
+                        pos2(header_r.min.x + 21.0 * state.zoom, header_r.center().y),
+                        Align2::LEFT_CENTER,
+                        &node.title,
+                        medium_font(12.0 * state.zoom),
+                        TEXT_SECONDARY(),
+                    );
+
+                    // Live step status badge in node header.
+                    if let Some(st) = step_info {
+                        let st_col = status_color(st.state);
+                        let badge_txt = match st.duration_ms {
+                            Some(ms) if st.state != WorkflowNodeRunState::Running => {
+                                format!("{} · {}", status_label(st.state), format_duration(ms))
+                            }
+                            _ => status_label(st.state).to_string(),
+                        };
+                        let bx = header_r.max.x - 26.0 * state.zoom;
+                        painter.text(
+                            pos2(bx, header_r.center().y),
+                            Align2::RIGHT_CENTER,
+                            &badge_txt,
+                            medium_font(10.0 * state.zoom),
+                            st_col,
+                        );
+                    }
+
+                    // Delete node button (×) at top-right of header.
+                    let del_r = Rect::from_min_max(pos2(header_r.max.x - 18.0 * state.zoom, header_r.min.y + 2.0), pos2(header_r.max.x, header_r.max.y - 2.0));
+                    let del_resp = ui.interact(del_r, Id::new(("wf_del_node", &node.id)), Sense::click());
+                    if del_resp.hovered() {
+                        painter.rect_filled(del_r, CornerRadius::same(4), with_alpha(ACCENT_RED(), 38));
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    paint_close(ui.painter(), del_r.center(), 8.5 * state.zoom, if del_resp.hovered() { ACCENT_RED() } else { TEXT_FAINT() });
+                    if del_resp.on_hover_text("Delete node").clicked() {
+                        delete_node_id = Some(node.id.clone());
+                    }
+
+                    // Card body.
+                    painter.rect_filled(nrect, CornerRadius::same(12), BG_NODE());
+                    painter.rect_stroke(nrect, CornerRadius::same(12), Stroke::new(1.1, border_col), StrokeKind::Inside);
+
+                    let inner = nrect.shrink(11.0 * state.zoom);
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
+                        ui.set_width(inner.width());
+                        match node.kind {
+                            WorkflowNodeKind::Trigger => {
+                                egui::Frame::NONE
+                                    .fill(BG_NODE_HEADER())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(8, 5))
+                                    .show(ui, |ui| {
+                                        ui.set_width((inner.width() - 16.0).max(120.0));
+                                        ui.horizontal(|ui| {
+                                            let (cr, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                            paint_calendar_badge(ui.painter(), cr.center(), 13.0);
+                                            egui::ComboBox::from_id_salt(("wf_trig_type", &node.id))
+                                                .selected_text(egui::RichText::new(&node.trigger_type).font(bold_font(11.5)).color(TEXT_PRIMARY()))
+                                                .width(110.0)
+                                                .show_ui(ui, |ui| {
+                                                    for tt in ["Schedule", "Manual"] {
+                                                        if ui.selectable_label(node.trigger_type == tt, tt).clicked() {
+                                                            node.trigger_type = tt.to_string();
+                                                            action.dirty = true;
+                                                        }
+                                                    }
+                                                });
+                                        });
                                     });
-                                });
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                pill_chip(ui, &node.recurrence);
-                                ui.label(egui::RichText::new("on").font(regular_font(11.0)).color(TEXT_MUTED()));
-                                pill_chip(ui, &node.days_label);
-                                ui.label(egui::RichText::new("at").font(regular_font(11.0)).color(TEXT_MUTED()));
+                                ui.add_space(6.0);
+                                if node.trigger_type.eq_ignore_ascii_case("Schedule") {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        egui::ComboBox::from_id_salt(("wf_trig_rec", &node.id))
+                                            .selected_text(egui::RichText::new(&node.recurrence).font(regular_font(11.0)))
+                                            .width(74.0)
+                                            .show_ui(ui, |ui| {
+                                                for rec in ["Daily", "Weekdays", "Weekly", "Interval", "Once"] {
+                                                    if ui.selectable_label(node.recurrence == rec, rec).clicked() {
+                                                        node.recurrence = rec.to_string();
+                                                        node.days_label = match rec {
+                                                            "Weekdays" => "Mon–Fri".to_string(),
+                                                            "Weekly" => "Mon/Wed/Fri".to_string(),
+                                                            "Interval" => "1h".to_string(),
+                                                            "Once" => "Today".to_string(),
+                                                            _ => "Every day".to_string(),
+                                                        };
+                                                        action.dirty = true;
+                                                    }
+                                                }
+                                            });
+                                        if node.recurrence == "Weekly" {
+                                            egui::ComboBox::from_id_salt(("wf_trig_days", &node.id))
+                                                .selected_text(egui::RichText::new(&node.days_label).font(regular_font(10.8)))
+                                                .width(82.0)
+                                                .show_ui(ui, |ui| {
+                                                    for d in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Mon/Wed/Fri", "Weekends"] {
+                                                        if ui.selectable_label(node.days_label == d, d).clicked() {
+                                                            node.days_label = d.to_string();
+                                                            action.dirty = true;
+                                                        }
+                                                    }
+                                                });
+                                        } else if node.recurrence == "Interval" {
+                                            ui.label(egui::RichText::new("every").font(regular_font(10.5)).color(TEXT_MUTED()));
+                                            egui::ComboBox::from_id_salt(("wf_trig_iv", &node.id))
+                                                .selected_text(egui::RichText::new(&node.days_label).font(regular_font(10.8)))
+                                                .width(64.0)
+                                                .show_ui(ui, |ui| {
+                                                    for iv in ["15m", "30m", "1h", "2h", "6h", "12h"] {
+                                                        if ui.selectable_label(node.days_label == iv, iv).clicked() {
+                                                            node.days_label = iv.to_string();
+                                                            action.dirty = true;
+                                                        }
+                                                    }
+                                                });
+                                        } else {
+                                            pill_chip(ui, &node.days_label);
+                                        }
+                                        if node.recurrence != "Interval" {
+                                            egui::Frame::NONE
+                                                .fill(BG_INPUT())
+                                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                                .corner_radius(CornerRadius::same(6))
+                                                .inner_margin(egui::Margin::symmetric(5, 2))
+                                                .show(ui, |ui| {
+                                                    if ui.add(TextEdit::singleline(&mut node.at_time).frame(false).desired_width(36.0)).changed() {
+                                                        action.dirty = true;
+                                                    }
+                                                });
+                                        }
+                                    });
+                                } else {
+                                    ui.label(egui::RichText::new("Runs on demand when you click Run.").font(regular_font(11.0)).color(TEXT_MUTED()));
+                                }
+                                ui.add_space(6.0);
                                 egui::Frame::NONE
                                     .fill(BG_INPUT())
                                     .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                     .corner_radius(CornerRadius::same(6))
-                                    .inner_margin(egui::Margin::symmetric(6, 2))
+                                    .inner_margin(egui::Margin::symmetric(6, 4))
                                     .show(ui, |ui| {
-                                        if ui.add(TextEdit::singleline(&mut node.at_time).frame(false).desired_width(38.0)).changed() {
+                                        if ui
+                                            .add(
+                                                TextEdit::singleline(&mut node.test_input)
+                                                    .hint_text("Optional input passed as {{input}}…")
+                                                    .frame(false)
+                                                    .desired_width((inner.width() - 12.0).max(100.0)),
+                                            )
+                                            .changed()
+                                        {
                                             action.dirty = true;
                                         }
                                     });
-                            });
-                            ui.add_space(10.0);
-                            if node_run_button(ui, "Run now", true) {
-                                if let (Some(src), Some(sid)) = (wf_source.clone(), wf_source_id.clone()) {
-                                    action.run_workflow = Some((src, sid));
-                                } else {
-                                    action.run_local_notice = Some("Workflow triggered!".into());
+                                ui.add_space(8.0);
+                                if node_run_button(ui, "Run now", true, !is_running) {
+                                    state.show_run_log = true;
+                                    action.run_workflow_graph = Some((active_idx, Some(node.id.clone())));
+                                }
+                            }
+                            WorkflowNodeKind::Agent => {
+                                egui::Frame::NONE
+                                    .fill(BG_INPUT())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::same(8))
+                                    .show(ui, |ui| {
+                                        if ui
+                                            .add(
+                                                TextEdit::multiline(&mut node.prompt)
+                                                    .hint_text("Prompt instructions (use {{input}} for prior step)…")
+                                                    .frame(false)
+                                                    .desired_rows(3)
+                                                    .desired_width((inner.width() - 16.0).max(120.0)),
+                                            )
+                                            .changed()
+                                        {
+                                            action.dirty = true;
+                                        }
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        egui::RichText::new("+ {{input}}")
+                                                            .font(mono_font(10.0))
+                                                            .color(ACCENT_BLUE()),
+                                                    )
+                                                    .frame(false),
+                                                )
+                                                .on_hover_text("Insert upstream step output variable")
+                                                .clicked()
+                                            {
+                                                if !node.prompt.is_empty() && !node.prompt.ends_with(' ') && !node.prompt.ends_with('\n') {
+                                                    node.prompt.push(' ');
+                                                }
+                                                node.prompt.push_str("{{input}}");
+                                                action.dirty = true;
+                                            }
+                                        });
+                                    });
+                                ui.add_space(7.0);
+                                ui.horizontal(|ui| {
+                                    let (ar, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                    paint_clay_avatar(
+                                        ui.ctx(),
+                                        ui.painter(),
+                                        ar,
+                                        Some(&node.agent_shape),
+                                        Some(&node.agent_color),
+                                        AvatarExpression::Idle,
+                                        time,
+                                        0.0,
+                                    );
+                                    egui::ComboBox::from_id_salt(("wf_ag", &node.id))
+                                        .selected_text(egui::RichText::new(&node.agent_name).font(regular_font(11.0)))
+                                        .width(102.0)
+                                        .show_ui(ui, |ui| {
+                                            for ag in agents {
+                                                if ui.selectable_label(node.agent_id == ag.id || (node.agent_id.is_empty() && node.agent_name == ag.name), &ag.name).clicked() {
+                                                    node.agent_id = ag.id.clone();
+                                                    node.agent_name = ag.name.clone();
+                                                    if let Some(col) = &ag.avatar.color {
+                                                        node.agent_color = col.clone();
+                                                    }
+                                                    if let Some(sh) = &ag.avatar.shape {
+                                                        node.agent_shape = sh.clone();
+                                                    }
+                                                    action.dirty = true;
+                                                }
+                                            }
+                                        });
+                                    let mshort: String = if node.model_label.chars().count() > 16 {
+                                        format!("{}…", node.model_label.chars().take(15).collect::<String>())
+                                    } else {
+                                        node.model_label.clone()
+                                    };
+                                    egui::ComboBox::from_id_salt(("wf_mod", &node.id))
+                                        .selected_text(egui::RichText::new(mshort).font(regular_font(10.5)).color(TEXT_MUTED()))
+                                        .width(114.0)
+                                        .show_ui(ui, |ui| {
+                                            if ui.selectable_label(node.model_provider.is_empty(), "Default model").clicked() {
+                                                node.model_provider.clear();
+                                                node.model_label = default_model.clone();
+                                                action.dirty = true;
+                                            }
+                                            for (pid, mid, disp) in &connected_models {
+                                                let sel = node.model_provider == *pid && node.model_label == *mid;
+                                                if ui.selectable_label(sel, disp).clicked() {
+                                                    node.model_provider = pid.clone();
+                                                    node.model_label = mid.clone();
+                                                    action.dirty = true;
+                                                }
+                                            }
+                                        });
+                                });
+                                ui.add_space(7.0);
+                                if node_run_button(ui, "Run step", true, !is_running) {
+                                    state.show_run_log = true;
+                                    action.run_single_node = Some((active_idx, node.id.clone()));
+                                }
+                            }
+                            WorkflowNodeKind::Output => {
+                                egui::Frame::NONE
+                                    .fill(BG_NODE_HEADER())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(8, 5))
+                                    .show(ui, |ui| {
+                                        ui.set_width((inner.width() - 16.0).max(120.0));
+                                        ui.horizontal(|ui| {
+                                            let (br, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                            paint_bell_badge(ui.painter(), br.center(), 13.0);
+                                            egui::ComboBox::from_id_salt(("wf_out_type", &node.id))
+                                                .selected_text(egui::RichText::new(&node.output_type).font(bold_font(11.5)).color(TEXT_PRIMARY()))
+                                                .width(136.0)
+                                                .show_ui(ui, |ui| {
+                                                    for ot in ["Notification", "Chat message", "Pinned widget", "Email"] {
+                                                        if ui.selectable_label(node.output_type == ot, ot).clicked() {
+                                                            node.output_type = ot.to_string();
+                                                            action.dirty = true;
+                                                        }
+                                                    }
+                                                });
+                                        });
+                                    });
+                                ui.add_space(6.0);
+                                // Contextual target selector (Chat / Widget target conversation or Email recipient)
+                                let ot_lc = node.output_type.to_ascii_lowercase();
+                                if ot_lc.contains("chat") || ot_lc.contains("widget") {
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new("Target").font(regular_font(11.0)).color(TEXT_MUTED()));
+                                        let sel_conv_name = if node.output_target_conv_id.is_empty() {
+                                            "Auto (agent chat)".to_string()
+                                        } else {
+                                            conversations
+                                                .iter()
+                                                .find(|c| c.id == node.output_target_conv_id)
+                                                .map(|c| c.title.clone())
+                                                .filter(|s| !s.trim().is_empty())
+                                                .unwrap_or_else(|| "Selected chat".to_string())
+                                        };
+                                        egui::ComboBox::from_id_salt(("wf_out_conv", &node.id))
+                                            .selected_text(egui::RichText::new(sel_conv_name).font(regular_font(10.8)))
+                                            .width((inner.width() - 56.0).max(110.0))
+                                            .show_ui(ui, |ui| {
+                                                if ui.selectable_label(node.output_target_conv_id.is_empty(), "Auto (agent chat)").clicked() {
+                                                    node.output_target_conv_id.clear();
+                                                    action.dirty = true;
+                                                }
+                                                for c in conversations {
+                                                    let title = if c.title.trim().is_empty() { &c.id } else { &c.title };
+                                                    if ui.selectable_label(node.output_target_conv_id == c.id, title).clicked() {
+                                                        node.output_target_conv_id = c.id.clone();
+                                                        action.dirty = true;
+                                                    }
+                                                }
+                                            });
+                                    });
+                                    ui.add_space(5.0);
+                                } else if ot_lc.contains("email") {
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new("To").font(regular_font(11.0)).color(TEXT_MUTED()));
+                                        egui::Frame::NONE
+                                            .fill(BG_INPUT())
+                                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(egui::Margin::symmetric(6, 3))
+                                            .show(ui, |ui| {
+                                                let hint = if mail_accounts.is_empty() {
+                                                    "Connect mailbox in Mail first…"
+                                                } else {
+                                                    "recipient@example.com"
+                                                };
+                                                if ui
+                                                    .add(
+                                                        TextEdit::singleline(&mut node.output_email_to)
+                                                            .hint_text(hint)
+                                                            .frame(false)
+                                                            .desired_width((inner.width() - 42.0).max(110.0)),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    action.dirty = true;
+                                                }
+                                            });
+                                    });
+                                    ui.add_space(5.0);
+                                }
+
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("Title").font(regular_font(11.0)).color(TEXT_MUTED()));
+                                    egui::Frame::NONE
+                                        .fill(BG_INPUT())
+                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(egui::Margin::symmetric(6, 3))
+                                        .show(ui, |ui| {
+                                            if ui
+                                                .add(
+                                                    TextEdit::singleline(&mut node.output_title)
+                                                        .frame(false)
+                                                        .desired_width((inner.width() - 56.0).max(110.0)),
+                                                )
+                                                .changed()
+                                            {
+                                                action.dirty = true;
+                                            }
+                                        });
+                                });
+                                ui.add_space(5.0);
+                                egui::Frame::NONE
+                                    .fill(BG_INPUT())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(egui::Margin::symmetric(6, 4))
+                                    .show(ui, |ui| {
+                                        if ui
+                                            .add(
+                                                TextEdit::singleline(&mut node.output_body)
+                                                    .hint_text("Uses {{input}} when empty")
+                                                    .frame(false)
+                                                    .desired_width((inner.width() - 12.0).max(110.0)),
+                                            )
+                                            .changed()
+                                        {
+                                            action.dirty = true;
+                                        }
+                                    });
+                                ui.add_space(8.0);
+                                if node_run_button(ui, "Run step", false, !is_running) {
+                                    state.show_run_log = true;
+                                    action.run_single_node = Some((active_idx, node.id.clone()));
+                                }
+                            }
+                            WorkflowNodeKind::Condition => {
+                                ui.label(egui::RichText::new("Condition rule (evaluates upstream output)").font(regular_font(10.8)).color(TEXT_MUTED()));
+                                ui.add_space(4.0);
+                                egui::Frame::NONE
+                                    .fill(BG_INPUT())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(egui::Margin::symmetric(6, 4))
+                                    .show(ui, |ui| {
+                                        if ui
+                                            .add(
+                                                TextEdit::singleline(&mut node.condition_expr)
+                                                    .hint_text("e.g. contains \"urgent\"")
+                                                    .frame(false)
+                                                    .desired_width((inner.width() - 12.0).max(110.0)),
+                                            )
+                                            .changed()
+                                        {
+                                            action.dirty = true;
+                                        }
+                                    });
+                                ui.add_space(5.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
+                                    for preset in ["not_empty", "contains \"urgent\"", "not_contains \"error\"", "length > 20"] {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(egui::RichText::new(preset).font(mono_font(9.5)).color(TEXT_SECONDARY()))
+                                                    .fill(BG_ELEVATED())
+                                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                                    .corner_radius(CornerRadius::same(5)),
+                                            )
+                                            .clicked()
+                                        {
+                                            node.condition_expr = preset.to_string();
+                                            action.dirty = true;
+                                        }
+                                    }
+                                });
+                                ui.add_space(7.0);
+                                if node_run_button(ui, "Test rule", false, !is_running) {
+                                    state.show_run_log = true;
+                                    action.run_single_node = Some((active_idx, node.id.clone()));
                                 }
                             }
                         }
-                        WorkflowNodeKind::Agent => {
-                            egui::Frame::NONE
-                                .fill(BG_INPUT())
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(egui::Margin::same(8))
-                                .show(ui, |ui| {
-                                    if ui
-                                        .add(
-                                            TextEdit::multiline(&mut node.prompt)
-                                                .hint_text("Prompt instructions...")
-                                                .frame(false)
-                                                .desired_rows(3)
-                                                .desired_width(inner.width() - 16.0),
-                                        )
-                                        .changed()
-                                    {
-                                        action.dirty = true;
-                                    }
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                        ui.label(egui::RichText::new("{}").font(mono_font(10.5)).color(TEXT_FAINT()));
-                                    });
-                                });
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                let (ar, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                                paint_clay_avatar(
-                                    ui.ctx(),
-                                    ui.painter(),
-                                    ar,
-                                    Some(&node.agent_shape),
-                                    Some(&node.agent_color),
-                                    AvatarExpression::Idle,
-                                    time,
-                                    0.0,
-                                );
-                                egui::ComboBox::from_id_salt(("wf_ag", &node.id))
-                                    .selected_text(egui::RichText::new(&node.agent_name).font(regular_font(11.0)))
-                                    .width(98.0)
-                                    .show_ui(ui, |ui| {
-                                        for ag in agents {
-                                            if ui.selectable_label(node.agent_id == ag.id, &ag.name).clicked() {
-                                                node.agent_id = ag.id.clone();
-                                                node.agent_name = ag.name.clone();
-                                                action.dirty = true;
-                                            }
-                                        }
-                                    });
-                                let mshort: String = node.model_label.chars().take(16).collect();
-                                ui.label(egui::RichText::new(mshort).font(regular_font(10.5)).color(TEXT_MUTED()));
-                            });
-                            ui.add_space(6.0);
-                            if node_run_button(ui, "Run step", true) {
-                                action.run_local_notice = Some(format!("Running step: {}", node.agent_name));
-                            }
+                    });
+
+                    // Circular teal 'T' ports.
+                    let has_in = node.kind != WorkflowNodeKind::Trigger;
+                    let has_out = node.kind != WorkflowNodeKind::Output;
+                    if has_in {
+                        let pc = pos2(nrect.min.x - 12.0 * state.zoom, nrect.center().y);
+                        let pr = Rect::from_center_size(pc, vec2(22.0, 22.0) * state.zoom);
+                        let active_target = state.connecting_from.as_deref().is_some_and(|f| f != node.id);
+                        painter.circle_filled(
+                            pc,
+                            10.5 * state.zoom,
+                            if active_target { ACCENT_GREEN() } else { with_alpha(PORT_TEAL(), 175) },
+                        );
+                        painter.circle_stroke(pc, 10.5 * state.zoom, Stroke::new(1.0, Color32::from_rgb(0x6E, 0xA8, 0xB8)));
+                        painter.text(pc, Align2::CENTER_CENTER, "T", bold_font(10.0 * state.zoom), TEXT_PRIMARY());
+                        let presp = ui.interact(pr, Id::new(("port_in", &node.id)), Sense::click());
+                        if presp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        WorkflowNodeKind::Output => {
-                            egui::Frame::NONE
-                                .fill(BG_NODE_HEADER())
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.set_width(inner.width() - 16.0);
-                                    ui.horizontal(|ui| {
-                                        let (br, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                                        paint_bell_badge(ui.painter(), br.center(), 13.0);
-                                        ui.label(egui::RichText::new(&node.output_type).font(bold_font(12.0)).color(TEXT_PRIMARY()));
-                                    });
-                                });
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("Title").font(regular_font(11.5)).color(TEXT_MUTED()));
-                                egui::Frame::NONE
-                                    .fill(BG_INPUT())
-                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-                                    .corner_radius(CornerRadius::same(6))
-                                    .inner_margin(egui::Margin::symmetric(6, 3))
-                                    .show(ui, |ui| {
-                                        if ui.add(TextEdit::singleline(&mut node.output_title).frame(false).desired_width(inner.width() - 56.0)).changed() {
-                                            action.dirty = true;
-                                        }
-                                    });
-                            });
-                            ui.add_space(6.0);
-                            egui::Frame::NONE
-                                .fill(BG_INPUT())
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(egui::Margin::symmetric(6, 4))
-                                .show(ui, |ui| {
-                                    if ui
-                                        .add(
-                                            TextEdit::singleline(&mut node.output_body)
-                                                .hint_text("Sends the input when empty")
-                                                .frame(false)
-                                                .desired_width(inner.width() - 12.0),
-                                        )
-                                        .changed()
-                                    {
-                                        action.dirty = true;
-                                    }
-                                });
-                            ui.add_space(8.0);
-                            if node_run_button(ui, "Run step", false) {
-                                action.run_local_notice = Some(format!("Output ready: {}", node.output_title));
-                            }
-                        }
-                        WorkflowNodeKind::Condition => {
-                            ui.label(egui::RichText::new("Condition expression").font(regular_font(11.0)).color(TEXT_MUTED()));
-                            ui.add_space(4.0);
-                            egui::Frame::NONE
-                                .fill(BG_INPUT())
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(egui::Margin::symmetric(6, 4))
-                                .show(ui, |ui| {
-                                    if ui.add(TextEdit::singleline(&mut node.condition_expr).frame(false).desired_width(inner.width() - 12.0)).changed() {
-                                        action.dirty = true;
-                                    }
-                                });
-                            ui.add_space(10.0);
-                            if node_run_button(ui, "Test rule", false) {
-                                action.run_local_notice = Some("Condition evaluated: true".into());
+                        if presp.secondary_clicked() {
+                            disconnect_in_node_id = Some(node.id.clone());
+                        } else if presp.on_hover_text("Click to connect · Right-click to disconnect").clicked() {
+                            if let Some(from_id) = state.connecting_from.take() {
+                                if from_id != node.id {
+                                    new_edge = Some((from_id, node.id.clone()));
+                                }
                             }
                         }
                     }
-                });
-
-                // Circular teal 'T' ports.
-                let has_in = node.kind != WorkflowNodeKind::Trigger;
-                let has_out = node.kind != WorkflowNodeKind::Output;
-                if has_in {
-                    let pc = pos2(nrect.min.x - 12.0 * state.zoom, nrect.center().y);
-                    let pr = Rect::from_center_size(pc, vec2(22.0, 22.0) * state.zoom);
-                    painter.circle_filled(pc, 10.5 * state.zoom, with_alpha(PORT_TEAL(), 165));
-                    painter.circle_stroke(pc, 10.5 * state.zoom, Stroke::new(1.0, Color32::from_rgb(0x6E, 0xA8, 0xB8)));
-                    painter.text(pc, Align2::CENTER_CENTER, "T", bold_font(10.0 * state.zoom), TEXT_PRIMARY());
-                    let presp = ui.interact(pr, Id::new(("port_in", &node.id)), Sense::click());
-                    if presp.clicked() {
-                        if let Some(from_id) = state.connecting_from.take() {
-                            if from_id != node.id {
-                                wf_mut.edges.push(WorkflowEdge {
-                                    id: uuid::Uuid::new_v4().to_string(),
-                                    from_node: from_id,
-                                    to_node: node.id.clone(),
-                                });
-                                action.dirty = true;
+                    if has_out {
+                        let pc = pos2(nrect.max.x + 12.0 * state.zoom, nrect.center().y);
+                        let pr = Rect::from_center_size(pc, vec2(22.0, 22.0) * state.zoom);
+                        let is_src = state.connecting_from.as_deref() == Some(node.id.as_str());
+                        painter.circle_filled(
+                            pc,
+                            10.5 * state.zoom,
+                            if is_src { ACCENT_BLUE() } else { with_alpha(PORT_TEAL(), 175) },
+                        );
+                        painter.circle_stroke(pc, 10.5 * state.zoom, Stroke::new(1.0, Color32::from_rgb(0x6E, 0xA8, 0xB8)));
+                        painter.text(pc, Align2::CENTER_CENTER, "T", bold_font(10.0 * state.zoom), TEXT_PRIMARY());
+                        let presp = ui.interact(pr, Id::new(("port_out", &node.id)), Sense::click());
+                        if presp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if presp.on_hover_text("Click to connect to another node's input").clicked() {
+                            if is_src {
+                                state.connecting_from = None;
+                            } else {
+                                state.connecting_from = Some(node.id.clone());
                             }
                         }
                     }
                 }
-                if has_out {
-                    let pc = pos2(nrect.max.x + 12.0 * state.zoom, nrect.center().y);
-                    let pr = Rect::from_center_size(pc, vec2(22.0, 22.0) * state.zoom);
-                    painter.circle_filled(pc, 10.5 * state.zoom, with_alpha(PORT_TEAL(), 165));
-                    painter.circle_stroke(pc, 10.5 * state.zoom, Stroke::new(1.0, Color32::from_rgb(0x6E, 0xA8, 0xB8)));
-                    painter.text(pc, Align2::CENTER_CENTER, "T", bold_font(10.0 * state.zoom), TEXT_PRIMARY());
-                    let presp = ui.interact(pr, Id::new(("port_out", &node.id)), Sense::click());
-                    if presp.clicked() {
-                        state.connecting_from = Some(node.id.clone());
+
+                if let Some((from_id, to_id)) = new_edge {
+                    let exists = wf_mut
+                        .edges
+                        .iter()
+                        .any(|e| e.from_node == from_id && e.to_node == to_id);
+                    if !exists {
+                        wf_mut.edges.push(WorkflowEdge {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            from_node: from_id,
+                            to_node: to_id,
+                        });
+                        action.dirty = true;
                     }
+                }
+                if let Some(tid) = disconnect_in_node_id {
+                    wf_mut.edges.retain(|e| e.to_node != tid);
+                    action.dirty = true;
+                }
+                if let Some(nid) = delete_node_id {
+                    wf_mut.nodes.retain(|n| n.id != nid);
+                    wf_mut.edges.retain(|e| e.from_node != nid && e.to_node != nid);
+                    state.node_statuses.remove(&nid);
+                    action.dirty = true;
                 }
             }
 
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 state.connecting_from = None;
                 state.add_menu_open = false;
+                state.editing_annotation_id = None;
+                state.confirm_delete_workflow = false;
             }
 
-            // 3. Top-left overlay: "All workflows [N] ▾".
+            // 3. Top-left overlay: "All workflows [N]".
             let all_pos = pos2(canvas_rect.min.x + 16.0, canvas_rect.min.y + 12.0);
             egui::Area::new(Id::new("wf_all_overlay"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(all_pos)
                 .show(ctx, |ui| {
-                    let br = ui.allocate_exact_size(vec2(138.0, 28.0), Sense::click());
-                    ui.painter().rect_filled(br.0, CornerRadius::same(9), with_alpha(BG_CARD(), 235));
-                    ui.painter().rect_stroke(br.0, CornerRadius::same(9), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
-                    paint_grid(ui.painter(), pos2(br.0.min.x + 15.0, br.0.center().y), 11.0, TEXT_MUTED());
-                    ui.painter().text(pos2(br.0.min.x + 28.0, br.0.center().y), Align2::LEFT_CENTER, format!("All workflows  {wf_count}"), regular_font(11.5), TEXT_SECONDARY());
-                    if br.1.hovered() {
+                    let (br, bresp) = ui.allocate_exact_size(vec2(142.0, 28.0), Sense::click());
+                    ui.painter().rect_filled(br, CornerRadius::same(9), with_alpha(BG_CARD(), 238));
+                    ui.painter().rect_stroke(br, CornerRadius::same(9), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+                    paint_grid(ui.painter(), pos2(br.min.x + 15.0, br.center().y), 11.0, TEXT_MUTED());
+                    ui.painter().text(pos2(br.min.x + 28.0, br.center().y), Align2::LEFT_CENTER, format!("All workflows  {wf_count}"), regular_font(11.5), TEXT_SECONDARY());
+                    if bresp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    if br.1.clicked() {
+                    if bresp.clicked() {
                         state.all_dropdown_open = !state.all_dropdown_open;
                     }
                     if state.all_dropdown_open {
@@ -706,12 +1394,19 @@ pub fn show_workflows(
                             .corner_radius(CornerRadius::same(10))
                             .inner_margin(egui::Margin::same(8))
                             .show(ui, |ui| {
-                                ui.set_min_width(180.0);
+                                ui.set_min_width(196.0);
                                 for (idx, w) in workflows.iter().enumerate() {
-                                    if ui.selectable_label(state.active_index == idx, &w.name).clicked() {
-                                        state.active_index = idx;
-                                        state.all_dropdown_open = false;
-                                    }
+                                    ui.horizontal(|ui| {
+                                        let dot_col = if w.enabled { ACCENT_GREEN() } else { TEXT_FAINT() };
+                                        let (dr, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
+                                        ui.painter().circle_filled(dr.center(), 3.0, dot_col);
+                                        if ui.selectable_label(state.active_index == idx, &w.name).clicked() {
+                                            state.active_index = idx;
+                                            state.all_dropdown_open = false;
+                                            state.renaming_workflow = false;
+                                            state.confirm_delete_workflow = false;
+                                        }
+                                    });
                                 }
                             });
                     }
@@ -729,7 +1424,7 @@ pub fn show_workflows(
                             .inner_margin(egui::Margin::symmetric(10, 6))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.add(TextEdit::singleline(&mut state.search_query).hint_text("Search nodes...").desired_width(160.0));
+                                    ui.add(TextEdit::singleline(&mut state.search_query).hint_text("Search nodes…").desired_width(160.0));
                                     let (xr, xresp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
                                     paint_close(ui.painter(), xr.center(), 9.0, TEXT_MUTED());
                                     if xresp.clicked() {
@@ -741,7 +1436,7 @@ pub fn show_workflows(
                     });
             }
 
-            // 4. Bottom Floating Controls (pinned cleanly 18px above canvas bottom).
+            // 4. Bottom Floating Controls.
             let bottom_y = canvas_rect.max.y - 52.0;
 
             // Bottom-left zoom pill.
@@ -771,7 +1466,7 @@ pub fn show_workflows(
                                 paint_fit_view(ui.painter(), fr.center(), 12.0, TEXT_MUTED());
                                 if fresp.on_hover_text("Reset view").clicked() {
                                     state.zoom = 1.0;
-                                    state.pan = vec2(10.0, 36.0);
+                                    state.pan = vec2(18.0, 42.0);
                                 }
                                 let (mmr, mmresp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
                                 paint_minimap(ui.painter(), mmr.center(), 12.0, if state.show_minimap { TEXT_PRIMARY() } else { TEXT_MUTED() });
@@ -782,11 +1477,15 @@ pub fn show_workflows(
                         });
                 });
 
-            // Bottom-center tool dock with crisp vector icons & white '+ Add node' pill.
-            let dock_w = 344.0;
+            // Bottom-center tool dock with '+ Add node'.
+            let has_strokes = workflows[state.active_index]
+                .annotations
+                .iter()
+                .any(|a| matches!(a.kind, CanvasAnnotationKind::Stroke { .. }));
+            let dock_w = if has_strokes { 422.0 } else { 344.0 };
             egui::Area::new(Id::new("wf_tool_dock"))
                 .order(egui::Order::Foreground)
-                .fixed_pos(pos2(canvas_rect.center().x - dock_w * 0.5, bottom_y - 3.0))
+                .fixed_pos(pos2((canvas_rect.center().x - dock_w * 0.5).max(canvas_rect.min.x + 170.0), bottom_y - 3.0))
                 .show(ctx, |ui| {
                     egui::Frame::NONE
                         .fill(with_alpha(BG_CARD(), 244))
@@ -833,6 +1532,21 @@ pub fn show_workflows(
                                     }
                                 }
 
+                                if has_strokes
+                                    && ui
+                                        .add(
+                                            egui::Button::new(egui::RichText::new("Clear ink").font(regular_font(10.5)).color(TEXT_MUTED()))
+                                                .fill(BG_ELEVATED())
+                                                .corner_radius(CornerRadius::same(8)),
+                                        )
+                                        .clicked()
+                                {
+                                    workflows[state.active_index]
+                                        .annotations
+                                        .retain(|a| !matches!(a.kind, CanvasAnnotationKind::Stroke { .. }));
+                                    action.dirty = true;
+                                }
+
                                 let (ar, aresp) = ui.allocate_exact_size(vec2(92.0, 28.0), Sense::click());
                                 ui.painter().rect_filled(ar, CornerRadius::same(14), ACCENT_WHITE_BTN());
                                 paint_plus(ui.painter(), pos2(ar.min.x + 15.0, ar.center().y), 10.0, ACCENT_WHITE_BTN_TEXT());
@@ -855,22 +1569,54 @@ pub fn show_workflows(
                             .inner_margin(egui::Margin::same(8))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
+                                    let first_agent = agents.first();
                                     for (kind, label) in [
                                         (WorkflowNodeKind::Trigger, "Trigger"),
                                         (WorkflowNodeKind::Agent, "Agent"),
-                                        (WorkflowNodeKind::Output, "Output"),
                                         (WorkflowNodeKind::Condition, "Condition"),
+                                        (WorkflowNodeKind::Output, "Output"),
                                     ] {
                                         if ui.button(label).clicked() {
                                             let wf = &mut workflows[state.active_index];
-                                            wf.nodes.push(WorkflowNode {
+                                            let mut node = WorkflowNode {
                                                 id: uuid::Uuid::new_v4().to_string(),
                                                 kind,
                                                 title: label.to_string(),
-                                                x: 220.0 + (wf.nodes.len() as f32 * 40.0),
-                                                y: 120.0 + (wf.nodes.len() as f32 * 30.0),
+                                                x: 160.0 + (wf.nodes.len() as f32 * 56.0),
+                                                y: 120.0 + (wf.nodes.len() as f32 * 26.0),
                                                 ..Default::default()
-                                            });
+                                            };
+                                            if kind == WorkflowNodeKind::Agent {
+                                                if let Some(ag) = first_agent {
+                                                    node.agent_id = ag.id.clone();
+                                                    node.agent_name = ag.name.clone();
+                                                    if let Some(c) = &ag.avatar.color {
+                                                        node.agent_color = c.clone();
+                                                    }
+                                                    if let Some(s) = &ag.avatar.shape {
+                                                        node.agent_shape = s.clone();
+                                                    }
+                                                }
+                                                node.model_provider = default_provider.clone();
+                                                node.model_label = default_model.clone();
+                                            }
+                                            // Auto-connect from the right-most existing non-Output node for fast authoring!
+                                            if kind != WorkflowNodeKind::Trigger {
+                                                if let Some(prev_id) = wf
+                                                    .nodes
+                                                    .iter()
+                                                    .filter(|n| n.kind != WorkflowNodeKind::Output)
+                                                    .max_by(|a, b| a.x.total_cmp(&b.x))
+                                                    .map(|n| n.id.clone())
+                                                {
+                                                    wf.edges.push(WorkflowEdge {
+                                                        id: uuid::Uuid::new_v4().to_string(),
+                                                        from_node: prev_id,
+                                                        to_node: node.id.clone(),
+                                                    });
+                                                }
+                                            }
+                                            wf.nodes.push(node);
                                             state.add_menu_open = false;
                                             action.dirty = true;
                                         }
@@ -880,25 +1626,32 @@ pub fn show_workflows(
                     }
                 });
 
-            // Bottom-right workflow switcher pill.
+            // Bottom-right workflow switcher pill (inside canvas).
             let active_name = workflows[state.active_index].name.clone();
-            egui::Area::new(Id::new("wf_bottom_switcher"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(pos2(canvas_rect.max.x - 166.0, bottom_y))
-                .show(ctx, |ui| {
-                    let (sr, sresp) = ui.allocate_exact_size(vec2(148.0, 32.0), Sense::click());
-                    ui.painter().rect_filled(sr, CornerRadius::same(16), with_alpha(BG_CARD(), 240));
-                    ui.painter().rect_stroke(sr, CornerRadius::same(16), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
-                    ui.painter().circle_filled(pos2(sr.min.x + 16.0, sr.center().y), 3.5, ACCENT_BLUE());
-                    ui.painter().text(pos2(sr.min.x + 28.0, sr.center().y), Align2::LEFT_CENTER, &active_name, regular_font(12.0), TEXT_PRIMARY());
-                    paint_chevron_up(ui.painter(), pos2(sr.max.x - 16.0, sr.center().y), 10.0, TEXT_MUTED());
-                    if sresp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    if sresp.clicked() {
-                        state.active_index = (state.active_index + 1) % workflows.len();
-                    }
-                });
+            if canvas_rect.width() > 620.0 {
+                egui::Area::new(Id::new("wf_bottom_switcher"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(pos2(canvas_rect.max.x - 166.0, bottom_y))
+                    .show(ctx, |ui| {
+                        let (sr, sresp) = ui.allocate_exact_size(vec2(148.0, 32.0), Sense::click());
+                        ui.painter().rect_filled(sr, CornerRadius::same(16), with_alpha(BG_CARD(), 240));
+                        ui.painter().rect_stroke(sr, CornerRadius::same(16), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+                        ui.painter().circle_filled(pos2(sr.min.x + 16.0, sr.center().y), 3.5, ACCENT_BLUE());
+                        let clip: String = if active_name.chars().count() > 15 {
+                            format!("{}…", active_name.chars().take(14).collect::<String>())
+                        } else {
+                            active_name
+                        };
+                        ui.painter().text(pos2(sr.min.x + 28.0, sr.center().y), Align2::LEFT_CENTER, &clip, regular_font(12.0), TEXT_PRIMARY());
+                        paint_chevron_up(ui.painter(), pos2(sr.max.x - 16.0, sr.center().y), 10.0, TEXT_MUTED());
+                        if sresp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if sresp.clicked() && workflows.len() > 1 {
+                            state.active_index = (state.active_index + 1) % workflows.len();
+                        }
+                    });
+            }
 
             if state.show_minimap {
                 let mm = Rect::from_min_size(pos2(canvas_rect.max.x - 172.0, bottom_y - 110.0), vec2(156.0, 96.0));
@@ -916,6 +1669,131 @@ pub fn show_workflows(
                     painter.rect_filled(Rect::from_min_size(pos2(nx, ny), vec2(22.0, 12.0)), CornerRadius::same(3), with_alpha(col, 180));
                 }
             }
+
+            // 5. Right-Side Live Execution Output / Run Log Drawer.
+            if state.show_run_log && log_rect.width() > 120.0 {
+                ui.painter().rect_filled(log_rect, CornerRadius::ZERO, BG_CARD());
+                ui.painter().line_segment(
+                    [pos2(log_rect.min.x, log_rect.min.y), pos2(log_rect.min.x, log_rect.max.y)],
+                    Stroke::new(1.0, BORDER_HAIRLINE()),
+                );
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(log_rect.shrink(12.0)), |ui| {
+                    ui.set_clip_rect(log_rect.shrink(6.0));
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Run Output").font(bold_font(13.5)).color(TEXT_PRIMARY()));
+                        if is_running {
+                            paint_status_pill(ui, "Running", ACCENT_BLUE());
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (xr, xresp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                            if xresp.hovered() {
+                                ui.painter().rect_filled(xr, CornerRadius::same(5), BG_ELEVATED());
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            paint_close(ui.painter(), xr.center(), 9.5, TEXT_MUTED());
+                            if xresp.clicked() {
+                                state.show_run_log = false;
+                            }
+                            if !state.run_logs.is_empty()
+                                && ui
+                                    .add(egui::Button::new(egui::RichText::new("Clear").font(regular_font(10.5)).color(TEXT_MUTED())).frame(false))
+                                    .clicked()
+                            {
+                                state.run_logs.clear();
+                                state.node_statuses.clear();
+                                state.last_run_summary = None;
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+
+                    if let Some((ok, summary)) = &state.last_run_summary {
+                        let c = if *ok { ACCENT_GREEN() } else { ACCENT_RED() };
+                        egui::Frame::NONE
+                            .fill(with_alpha(c, 22))
+                            .stroke(Stroke::new(1.0, with_alpha(c, 85)))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::symmetric(8, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(egui::RichText::new(summary).font(regular_font(11.2)).color(TEXT_PRIMARY()));
+                            });
+                        ui.add_space(8.0);
+                    }
+
+                    if state.run_logs.is_empty() {
+                        ui.add_space(18.0);
+                        ui.label(
+                            egui::RichText::new("Click Run workflow or Run step on any node to execute live and inspect outputs here.")
+                                .font(regular_font(11.5))
+                                .color(TEXT_MUTED()),
+                        );
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("wf_run_log_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for step in &state.run_logs {
+                                    let st_col = status_color(step.state);
+                                    egui::Frame::NONE
+                                        .fill(BG_NODE())
+                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                        .corner_radius(CornerRadius::same(10))
+                                        .inner_margin(egui::Margin::same(9))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                let (kr, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                                match step.kind {
+                                                    WorkflowNodeKind::Trigger => paint_lightning(ui.painter(), kr.center(), 11.0, ACCENT_AMBER()),
+                                                    WorkflowNodeKind::Agent => paint_robot(ui.painter(), kr.center(), 11.0, ACCENT_BLUE()),
+                                                    WorkflowNodeKind::Output => paint_paper_plane(ui.painter(), kr.center(), 11.0, ACCENT_GREEN()),
+                                                    WorkflowNodeKind::Condition => {
+                                                        ui.painter().text(kr.center(), Align2::CENTER_CENTER, "◇", regular_font(11.0), PORT_TEAL());
+                                                    }
+                                                }
+                                                ui.label(egui::RichText::new(&step.node_title).font(bold_font(11.8)).color(TEXT_PRIMARY()));
+                                                paint_status_pill(ui, status_label(step.state), st_col);
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    let (cr, cresp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                                                    if cresp.hovered() {
+                                                        ui.painter().rect_filled(cr, CornerRadius::same(4), BG_ELEVATED());
+                                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                    }
+                                                    paint_copy(ui.painter(), cr.center(), 10.0, TEXT_MUTED());
+                                                    if cresp.on_hover_text("Copy output").clicked() {
+                                                        ctx.copy_text(step.output.clone());
+                                                    }
+                                                    if let Some(ms) = step.duration_ms {
+                                                        ui.label(egui::RichText::new(format_duration(ms)).font(mono_font(10.0)).color(TEXT_FAINT()));
+                                                    }
+                                                });
+                                            });
+                                            if !step.timestamp.is_empty() {
+                                                ui.label(egui::RichText::new(&step.timestamp).font(mono_font(9.5)).color(TEXT_FAINT()));
+                                            }
+                                            if !step.output.trim().is_empty() {
+                                                ui.add_space(4.0);
+                                                egui::Frame::NONE
+                                                    .fill(BG_INPUT())
+                                                    .corner_radius(CornerRadius::same(6))
+                                                    .inner_margin(egui::Margin::same(6))
+                                                    .show(ui, |ui| {
+                                                        ui.set_width(ui.available_width());
+                                                        ui.label(
+                                                            egui::RichText::new(step.output.trim())
+                                                                .font(regular_font(11.0))
+                                                                .color(TEXT_SECONDARY()),
+                                                        );
+                                                    });
+                                            }
+                                        });
+                                    ui.add_space(6.0);
+                                }
+                            });
+                    }
+                });
+            }
         });
 
     action
@@ -928,21 +1806,33 @@ fn pill_chip(ui: &mut egui::Ui, label: &str) {
         .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::symmetric(6, 3))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(label).font(regular_font(11.0)).color(TEXT_PRIMARY()));
+            ui.label(egui::RichText::new(label).font(regular_font(10.8)).color(TEXT_PRIMARY()));
         });
 }
 
-fn node_run_button(ui: &mut egui::Ui, label: &str, primary: bool) -> bool {
-    let fill = if primary { ACCENT_WHITE_BTN() } else { BG_ELEVATED() };
-    let fg = if primary { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() };
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+fn node_run_button(ui: &mut egui::Ui, label: &str, primary: bool, enabled: bool) -> bool {
+    let fill = if !enabled {
+        BG_ELEVATED()
+    } else if primary {
+        ACCENT_WHITE_BTN()
+    } else {
+        BG_ELEVATED()
+    };
+    let fg = if !enabled {
+        TEXT_FAINT()
+    } else if primary {
+        ACCENT_WHITE_BTN_TEXT()
+    } else {
+        TEXT_PRIMARY()
+    };
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), if enabled { Sense::click() } else { Sense::hover() });
     ui.painter().rect_filled(r, CornerRadius::same(8), fill);
-    ui.painter().text(pos2(r.center().x - 8.0, r.center().y), Align2::CENTER_CENTER, label, bold_font(12.0), fg);
-    paint_play(ui.painter(), pos2(r.center().x + 32.0, r.center().y), 10.0, fg);
-    if resp.hovered() {
+    ui.painter().text(pos2(r.center().x - 8.0, r.center().y), Align2::CENTER_CENTER, label, bold_font(11.5), fg);
+    paint_play(ui.painter(), pos2(r.center().x + 32.0, r.center().y), 9.5, fg);
+    if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    resp.clicked()
+    enabled && resp.clicked()
 }
 
 #[cfg(test)]

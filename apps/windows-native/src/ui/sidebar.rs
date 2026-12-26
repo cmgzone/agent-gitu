@@ -19,9 +19,10 @@ use std::collections::HashMap;
 pub struct SidebarAction {
     pub toggle_sidebar: bool,
     pub select_conv_id: Option<String>,
+    /// Open the New Chat modal (so the user can name the conversation & pick an agent).
     pub open_new_chat_modal: bool,
-    /// Start a fresh session with this agent id.
-    pub new_session_agent: Option<String>,
+    /// Open the New Group modal (so the user can name a group & pick multiple agents).
+    pub open_new_group_modal: bool,
     pub dismiss_storage_card: bool,
     pub dismiss_mobile_card: bool,
     pub open_mobile_connect: Option<&'static str>, // "iPhone" | "Android"
@@ -31,16 +32,21 @@ pub struct SidebarAction {
     pub select_agent: Option<String>,
 }
 
-/// The agent that owns a conversation (first member, matching the rest of the app).
+/// The agent that owns a DM conversation (first member, matching the rest of the app).
 pub fn conv_agent_id(conv: &TeamConversation) -> Option<&str> {
     conv.member_ids.first().map(String::as_str)
+}
+
+/// Returns true when a conversation is a multi-agent group chat.
+pub fn is_group_conv(conv: &TeamConversation) -> bool {
+    conv.kind.eq_ignore_ascii_case("group") || conv.member_ids.len() > 1
 }
 
 #[derive(Debug, Default)]
 pub struct SidebarState {
     pub search: String,
-    /// "New session" tab: pick an agent to start a fresh session.
-    pub new_session_tab: bool,
+    /// "Groups" tab: list and create multi-agent group conversations.
+    pub groups_tab: bool,
     pub new_space_name: String,
     pub show_new_space: bool,
     /// Agent whose sessions are listed. `None` falls back to the active
@@ -159,12 +165,21 @@ pub fn show_sidebar(
                 action.toggle_sidebar = true;
             }
 
-            // Primary Action: full-width "New Conversation" card button matching design spec.
+            // Primary Action: full-width "New Conversation" (or "New Group") card button.
             let new_btn_y = top_bar.max.y + 8.0;
             let new_btn_rect = Rect::from_min_size(pos2(full.min.x + 10.0, new_btn_y), vec2(full.width() - 20.0, 36.0));
-            let plus_tip = selected_agent
-                .map(|a| format!("New conversation with {}", a.name))
-                .unwrap_or_else(|| "New conversation".to_string());
+            let new_btn_label = if state.groups_tab {
+                "New Group"
+            } else {
+                "New Conversation"
+            };
+            let plus_tip = if state.groups_tab {
+                "Create a named multi-agent group chat".to_string()
+            } else {
+                selected_agent
+                    .map(|a| format!("Start a named conversation with {}", a.name))
+                    .unwrap_or_else(|| "Start a named conversation".to_string())
+            };
             let new_resp = ui.interact(new_btn_rect, Id::new("sb_new_chat"), Sense::click()).on_hover_text(plus_tip);
             ui.painter().rect_filled(
                 new_btn_rect,
@@ -181,7 +196,7 @@ pub fn show_sidebar(
             ui.painter().text(
                 pos2(new_btn_rect.min.x + 34.0, new_btn_rect.center().y),
                 Align2::LEFT_CENTER,
-                "New Conversation",
+                new_btn_label,
                 medium_font(13.0),
                 TEXT_PRIMARY(),
             );
@@ -189,8 +204,8 @@ pub fn show_sidebar(
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             if new_resp.clicked() {
-                if let Some(agent) = selected_agent {
-                    action.new_session_agent = Some(agent.id.clone());
+                if state.groups_tab {
+                    action.open_new_group_modal = true;
                 } else {
                     action.open_new_chat_modal = true;
                 }
@@ -226,15 +241,28 @@ pub fn show_sidebar(
                 paint_filter_funnel(ui.painter(), pos2(search_rect.max.x - 13.0, search_rect.center().y), 11.0, TEXT_FAINT());
             }
 
-            // Filter tabs row: Agents / New session + right sliders icon.
+            // Filter tabs row: Agents / Groups + right sliders toggle.
+            let group_total = conversations.iter().filter(|c| is_group_conv(c)).count();
+            let groups_tab_label = if group_total > 0 {
+                format!("Groups ({group_total})")
+            } else {
+                "Groups".to_string()
+            };
             let tabs_y = search_rect.max.y + 10.0;
             let tabs_rect = Rect::from_min_size(pos2(full.min.x + 10.0, tabs_y), vec2(full.width() - 20.0, 26.0));
             let mut tx = tabs_rect.min.x + 2.0;
-            for (is_new_session, label) in [(false, "Agents"), (true, "New session")] {
-                let active = state.new_session_tab == is_new_session;
-                let w = if is_new_session { 84.0 } else { 52.0 };
+            for (is_groups, id_key, label) in [
+                (false, "Agents", "Agents".to_string()),
+                (true, "Groups", groups_tab_label),
+            ] {
+                let active = state.groups_tab == is_groups;
+                let w = if is_groups {
+                    (label.chars().count() as f32 * 6.8 + 22.0).max(66.0)
+                } else {
+                    58.0
+                };
                 let r = Rect::from_min_size(pos2(tx, tabs_rect.min.y), vec2(w, tabs_rect.height()));
-                let resp = ui.interact(r, Id::new(("sb_tab", label)), Sense::click());
+                let resp = ui.interact(r, Id::new(("sb_tab", id_key)), Sense::click());
                 if active {
                     ui.painter().rect_filled(r, CornerRadius::same(8), BG_ELEVATED());
                 } else if resp.hovered() {
@@ -251,26 +279,29 @@ pub fn show_sidebar(
                     if active { TEXT_PRIMARY() } else { TEXT_MUTED() },
                 );
                 if resp.clicked() {
-                    state.new_session_tab = is_new_session;
+                    state.groups_tab = is_groups;
                 }
                 tx += w + 6.0;
             }
             let sl_r = Rect::from_center_size(pos2(tabs_rect.max.x - 10.0, tabs_rect.center().y), vec2(22.0, 22.0));
             let sl_resp = ui
                 .interact(sl_r, Id::new("sb_tab_toggle"), Sense::click())
-                .on_hover_text(if state.new_session_tab { "Show agent sessions" } else { "Pick agent for new session" });
+                .on_hover_text(if state.groups_tab { "Show agent chats" } else { "Show group chats" });
             if sl_resp.hovered() {
                 ui.painter().rect_filled(sl_r, CornerRadius::same(6), BG_CARD());
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             paint_sliders(ui.painter(), sl_r.center(), 12.0, if sl_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
             if sl_resp.clicked() {
-                state.new_session_tab = !state.new_session_tab;
+                state.groups_tab = !state.groups_tab;
             }
 
-            // Per-agent "needs you" counts for the agent strip badges.
+            // Per-agent "needs you" counts for the agent strip badges (DM conversations).
             let mut agent_waiting: HashMap<&str, usize> = HashMap::new();
             for conv in conversations {
+                if is_group_conv(conv) {
+                    continue;
+                }
                 if let Some(aid) = conv_agent_id(conv) {
                     let cnt = open_request_counts.get(&conv.id).copied().unwrap_or(0);
                     if cnt > 0 {
@@ -279,8 +310,8 @@ pub fn show_sidebar(
                 }
             }
 
-            // Agents strip: pick one agent; the list below shows only its sessions.
-            let strip_h = if !state.new_session_tab && !agents.is_empty() { 70.0 } else { 0.0 };
+            // Agents strip: pick one agent; the list below shows only its DM conversations.
+            let strip_h = if !state.groups_tab && !agents.is_empty() { 70.0 } else { 0.0 };
             if strip_h > 0.0 {
                 let strip_rect = Rect::from_min_size(pos2(full.min.x, tabs_rect.max.y + 2.0), vec2(full.width(), strip_h));
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(strip_rect), |ui| {
@@ -340,14 +371,37 @@ pub fn show_sidebar(
                 });
             }
 
-            // Split the selected agent's conversations into Needs you, New sessions
-            // (no messages yet) and Regular. Other agents' sessions are hidden.
+            // Split conversations: DM conversations for the selected agent vs multi-agent Groups.
             let query = state.search.trim().to_ascii_lowercase();
             let mut needs_you = Vec::new();
-            let mut new_sessions = Vec::new();
             let mut regular = Vec::new();
+            let mut group_convs: Vec<(&TeamConversation, Vec<&Teammate>, bool, bool)> = Vec::new();
 
             for conv in conversations {
+                if is_group_conv(conv) {
+                    let members: Vec<&Teammate> = conv
+                        .member_ids
+                        .iter()
+                        .filter_map(|mid| agents.iter().find(|a| &a.id == mid))
+                        .collect();
+                    let title = if !conv.title.trim().is_empty() {
+                        conv.title.as_str()
+                    } else {
+                        "Group chat"
+                    };
+                    let member_match = members
+                        .iter()
+                        .any(|m| m.name.to_ascii_lowercase().contains(&query));
+                    if !query.is_empty() && !title.to_ascii_lowercase().contains(&query) && !member_match {
+                        continue;
+                    }
+                    let req_cnt = open_request_counts.get(&conv.id).copied().unwrap_or(0);
+                    let is_waiting = req_cnt > 0;
+                    let is_busy = members.iter().any(|m| busy_agent_ids.contains(&m.id));
+                    group_convs.push((conv, members, is_waiting, is_busy));
+                    continue;
+                }
+
                 if selected_agent_id.is_some() && conv_agent_id(conv) != selected_agent_id {
                     continue;
                 }
@@ -366,8 +420,6 @@ pub fn show_sidebar(
 
                 if is_waiting {
                     needs_you.push((conv, agent, req_cnt.max(1)));
-                } else if is_new_session_conv(conv, last_message_preview) {
-                    new_sessions.push((conv, agent));
                 } else {
                     regular.push((conv, agent));
                 }
@@ -393,71 +445,52 @@ pub fn show_sidebar(
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.add_space(4.0);
-                        if state.new_session_tab {
-                            // "New session" tab: pick the agent to start a fresh session with.
+                        if state.groups_tab {
+                            // "Groups" tab: view & create multi-agent group conversations.
                             ui.horizontal(|ui| {
                                 ui.add_space(14.0);
-                                ui.label(egui::RichText::new("Start a new session").font(bold_font(11.5)).color(TEXT_MUTED()));
+                                ui.label(egui::RichText::new("Groups").font(bold_font(11.5)).color(TEXT_MUTED()));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.add_space(12.0);
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new("+ New Group")
+                                                    .font(medium_font(10.5))
+                                                    .color(crate::theme::ACCENT_BLUE()),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .clicked()
+                                    {
+                                        action.open_new_group_modal = true;
+                                    }
+                                });
                             });
                             ui.add_space(4.0);
-                            if agents.is_empty() {
-                                ui.horizontal(|ui| {
-                                    ui.add_space(14.0);
-                                    ui.label(egui::RichText::new("No agents yet").font(regular_font(11.5)).color(TEXT_MUTED()));
-                                });
-                            }
-                            for (idx, ag) in agents.iter().enumerate() {
-                                let is_sel = selected_agent.map(|a| a.id == ag.id).unwrap_or(false);
-                                let w = ui.available_width() - 16.0;
-                                ui.horizontal(|ui| {
-                                    ui.add_space(8.0);
-                                    let (rect, resp) = ui.allocate_exact_size(vec2(w, 48.0), Sense::click());
-                                    if is_sel {
-                                        ui.painter().rect_filled(rect, CornerRadius::same(12), BG_ELEVATED());
-                                    } else if resp.hovered() {
-                                        ui.painter().rect_filled(rect, CornerRadius::same(12), BG_CARD());
-                                    }
-                                    if resp.hovered() {
-                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                    }
-                                    let av_rect = Rect::from_center_size(pos2(rect.min.x + 24.0, rect.center().y), vec2(30.0, 30.0));
-                                    paint_agent_avatar(ui.ctx(), ui.painter(), av_rect, Some(ag), AvatarExpression::Idle, time, idx as f64 * 0.6);
-                                    let name_clip: String = ag.name.chars().take(18).collect();
-                                    ui.painter().text(
-                                        pos2(rect.min.x + 46.0, rect.min.y + 17.0),
-                                        Align2::LEFT_CENTER,
-                                        name_clip,
-                                        bold_font(12.5),
-                                        TEXT_PRIMARY(),
-                                    );
-                                    ui.painter().text(
-                                        pos2(rect.min.x + 46.0, rect.min.y + 34.0),
-                                        Align2::LEFT_CENTER,
-                                        if is_sel { "Selected agent · new session" } else { "New session" },
-                                        regular_font(10.5),
-                                        if is_sel { crate::theme::ACCENT_BLUE() } else { TEXT_MUTED() },
-                                    );
-                                    if resp.clicked() {
-                                        action.new_session_agent = Some(ag.id.clone());
+                            if group_convs.is_empty() {
+                                ui.add_space(24.0);
+                                ui.vertical_centered(|ui| {
+                                    let empty_lbl = if query.is_empty() {
+                                        "No group chats yet"
+                                    } else {
+                                        "No matching groups"
+                                    };
+                                    ui.label(egui::RichText::new(empty_lbl).font(regular_font(12.5)).color(TEXT_MUTED()));
+                                    ui.add_space(6.0);
+                                    if ui.button("+ Create Group").clicked() {
+                                        action.open_new_group_modal = true;
                                     }
                                 });
-                            }
-                            if !new_sessions.is_empty() {
-                                ui.add_space(8.0);
-                                ui.horizontal(|ui| {
-                                    ui.add_space(14.0);
-                                    ui.label(egui::RichText::new("New sessions").font(bold_font(11.5)).color(TEXT_MUTED()));
-                                });
-                                ui.add_space(4.0);
-                                for (idx, (conv, agent)) in new_sessions.into_iter().enumerate() {
-                                    if conv_row(
+                            } else {
+                                for (idx, (conv, members, is_waiting, is_busy)) in group_convs.into_iter().enumerate() {
+                                    if group_conv_row(
                                         ui,
                                         conv,
-                                        agent,
+                                        &members,
                                         active_conv_id == Some(conv.id.as_str()),
-                                        false,
-                                        false,
-                                        activities,
+                                        is_waiting,
+                                        is_busy,
                                         last_message_preview,
                                         time,
                                         idx as f64 * 0.7,
@@ -467,7 +500,7 @@ pub fn show_sidebar(
                                 }
                             }
                         } else {
-                        let had_other_sections = !needs_you.is_empty() || !new_sessions.is_empty();
+                        let had_other_sections = !needs_you.is_empty();
                         if !needs_you.is_empty() {
                             ui.horizontal(|ui| {
                                 ui.add_space(14.0);
@@ -496,47 +529,18 @@ pub fn show_sidebar(
                             ui.add_space(6.0);
                         }
 
-                        if !new_sessions.is_empty() {
-                            ui.horizontal(|ui| {
-                                ui.add_space(14.0);
-                                ui.label(egui::RichText::new("New session").font(bold_font(11.5)).color(TEXT_MUTED()));
-                            });
-                            ui.add_space(4.0);
-                            for (idx, (conv, agent)) in new_sessions.into_iter().enumerate() {
-                                if conv_row(
-                                    ui,
-                                    conv,
-                                    agent,
-                                    active_conv_id == Some(conv.id.as_str()),
-                                    false,
-                                    false,
-                                    activities,
-                                    last_message_preview,
-                                    time,
-                                    idx as f64 * 0.7,
-                                ) {
-                                    action.select_conv_id = Some(conv.id.clone());
-                                }
-                            }
-                            ui.add_space(6.0);
-                        }
-
                         if regular.is_empty() && !had_other_sections {
                             ui.add_space(28.0);
                             ui.vertical_centered(|ui| {
                                 let empty_label = match selected_agent {
-                                    Some(a) if query.is_empty() => format!("No sessions with {} yet", a.name),
-                                    Some(_) => "No matching sessions".to_string(),
+                                    Some(a) if query.is_empty() => format!("No chats with {} yet", a.name),
+                                    Some(_) => "No matching chats".to_string(),
                                     None => "No conversations yet".to_string(),
                                 };
                                 ui.label(egui::RichText::new(empty_label).font(regular_font(12.5)).color(TEXT_MUTED()));
                                 ui.add_space(6.0);
-                                if ui.button("+ New session").clicked() {
-                                    if let Some(a) = selected_agent {
-                                        action.new_session_agent = Some(a.id.clone());
-                                    } else {
-                                        state.new_session_tab = true;
-                                    }
+                                if ui.button("+ New Conversation").clicked() {
+                                    action.open_new_chat_modal = true;
                                 }
                             });
                         } else {
@@ -667,21 +671,119 @@ pub fn show_sidebar(
     action
 }
 
-fn is_new_session_conv(
+#[allow(clippy::too_many_arguments)]
+fn group_conv_row(
+    ui: &mut egui::Ui,
     conv: &TeamConversation,
+    members: &[&Teammate],
+    selected: bool,
+    waiting: bool,
+    busy: bool,
     last_message_preview: &HashMap<String, (String, String)>,
+    time: f64,
+    phase: f64,
 ) -> bool {
-    if let Some(empty) = conv.empty {
-        return empty;
-    }
-    if let Some(count) = conv.message_count {
-        return count == 0;
-    }
-    let title = conv.title.trim();
-    (title.is_empty()
-        || title.eq_ignore_ascii_case("New chat")
-        || title.eq_ignore_ascii_case("New session"))
-        && !last_message_preview.contains_key(&conv.id)
+    let w = ui.available_width() - 16.0;
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 58.0), Sense::click());
+        let bg = if selected {
+            crate::theme::BG_ELEVATED()
+        } else if resp.hovered() {
+            crate::theme::BG_CARD()
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+
+        // Stacked cluster of up to 2-3 member avatars.
+        let expr = if busy {
+            AvatarExpression::Thinking
+        } else {
+            AvatarExpression::Idle
+        };
+        if members.is_empty() {
+            let av_rect = Rect::from_center_size(pos2(rect.min.x + 26.0, rect.center().y), vec2(32.0, 32.0));
+            paint_agent_avatar(ui.ctx(), ui.painter(), av_rect, None, expr, time, phase);
+        } else if members.len() == 1 {
+            let av_rect = Rect::from_center_size(pos2(rect.min.x + 26.0, rect.center().y), vec2(32.0, 32.0));
+            paint_agent_avatar(ui.ctx(), ui.painter(), av_rect, Some(members[0]), expr, time, phase);
+        } else {
+            let a1 = Rect::from_center_size(pos2(rect.min.x + 20.0, rect.center().y - 5.0), vec2(24.0, 24.0));
+            let a2 = Rect::from_center_size(pos2(rect.min.x + 32.0, rect.center().y + 6.0), vec2(24.0, 24.0));
+            paint_agent_avatar(ui.ctx(), ui.painter(), a1, Some(members[0]), expr, time, phase);
+            paint_agent_avatar(ui.ctx(), ui.painter(), a2, Some(members[1]), expr, time, phase + 0.5);
+        }
+
+        if waiting {
+            let bc = pos2(rect.min.x + 40.0, rect.max.y - 12.0);
+            ui.painter().circle_filled(bc, 6.5, ACCENT_AMBER());
+            ui.painter().text(bc, Align2::CENTER_CENTER, "?", bold_font(9.0), Color32::from_rgb(0x18, 0x18, 0x1B));
+        }
+
+        let title = if !conv.title.trim().is_empty() {
+            conv.title.as_str()
+        } else {
+            "Group chat"
+        };
+        let member_count = conv.member_ids.len().max(members.len());
+        let (preview, ts) = last_message_preview
+            .get(&conv.id)
+            .cloned()
+            .unwrap_or_else(|| {
+                let p = if members.is_empty() {
+                    format!("{member_count} members")
+                } else {
+                    let names: Vec<&str> = members.iter().take(3).map(|m| m.name.as_str()).collect();
+                    if members.len() > 3 {
+                        format!("{} +{}", names.join(", "), members.len() - 3)
+                    } else {
+                        names.join(", ")
+                    }
+                };
+                let t = format_short_time(&conv.updated_at);
+                (p, t)
+            });
+
+        let text_x = rect.min.x + 52.0;
+        let title_clip: String = title.chars().take(18).collect();
+        ui.painter().text(
+            pos2(text_x, rect.min.y + 19.0),
+            Align2::LEFT_CENTER,
+            title_clip,
+            bold_font(12.5),
+            TEXT_PRIMARY(),
+        );
+
+        if waiting {
+            let bc = pos2(rect.max.x - 14.0, rect.min.y + 19.0);
+            ui.painter().circle_filled(bc, 7.0, with_alpha(ACCENT_AMBER(), 42));
+            ui.painter().text(bc, Align2::CENTER_CENTER, "?", bold_font(9.5), ACCENT_AMBER());
+        } else if !ts.is_empty() {
+            ui.painter().text(
+                pos2(rect.max.x - 10.0, rect.min.y + 19.0),
+                Align2::RIGHT_CENTER,
+                &ts,
+                regular_font(10.5),
+                TEXT_FAINT(),
+            );
+        }
+
+        let prev_clip: String = preview.replace('\n', " ").chars().take(26).collect();
+        ui.painter().text(
+            pos2(text_x, rect.min.y + 38.0),
+            Align2::LEFT_CENTER,
+            prev_clip,
+            regular_font(11.2),
+            if waiting { ACCENT_AMBER() } else { TEXT_MUTED() },
+        );
+
+        resp.clicked()
+    })
+    .inner
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -812,32 +914,26 @@ fn format_short_time(iso: &str) -> String {
 mod tests {
     use super::*;
 
-    fn conv(title: &str, empty: Option<bool>, count: Option<i64>) -> TeamConversation {
+    fn conv(kind: &str, members: &[&str], title: &str) -> TeamConversation {
         TeamConversation {
             id: "c1".into(),
+            kind: kind.into(),
             title: title.into(),
-            empty,
-            message_count: count,
+            member_ids: members.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         }
     }
 
     #[test]
-    fn classifies_new_sessions_from_server_flags_or_fallback() {
-        let no_preview: HashMap<String, (String, String)> = HashMap::new();
-        assert!(is_new_session_conv(&conv("New session", Some(true), Some(0)), &no_preview));
-        assert!(!is_new_session_conv(&conv("New session", Some(false), Some(2)), &no_preview));
-        assert!(is_new_session_conv(&conv("New chat", None, None), &no_preview));
-        assert!(is_new_session_conv(&conv("", None, None), &no_preview));
-        assert!(!is_new_session_conv(&conv("Launch plan", None, None), &no_preview));
-
-        let mut with_preview: HashMap<String, (String, String)> = HashMap::new();
-        with_preview.insert("c1".to_string(), ("hello".to_string(), "10:00".to_string()));
-        assert!(!is_new_session_conv(&conv("New chat", None, None), &with_preview));
+    fn classifies_group_conversations_cleanly() {
+        assert!(is_group_conv(&conv("group", &["a1", "a2"], "Product War Room")));
+        assert!(is_group_conv(&conv("group", &["a1"], "Solo Group")));
+        assert!(is_group_conv(&conv("dm", &["a1", "a2"], "Two Members")));
+        assert!(!is_group_conv(&conv("dm", &["a1"], "Direct Chat")));
     }
 
     #[test]
-    fn clicking_new_conversation_button_triggers_new_session_or_modal() {
+    fn clicking_new_conversation_button_opens_named_chat_modal() {
         let ctx = egui::Context::default();
         crate::theme::configure_style_and_fonts(&ctx);
         let mut state = SidebarState::default();
@@ -895,6 +991,7 @@ mod tests {
                 &activities, &open_reqs, &previews, &spaces, None, None, true, true, 0.032,
             );
         });
-        assert_eq!(captured.new_session_agent.as_deref(), Some("ag-1"));
+        assert!(captured.open_new_chat_modal);
+        assert!(!captured.open_new_group_modal);
     }
 }

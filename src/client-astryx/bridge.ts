@@ -116,14 +116,17 @@ export interface ConnectedAppAccount {
   status?: string;
   label?: string;
   email?: string;
+  address?: string;
   disabled?: boolean;
 }
 
 export interface ConnectedAppsResponse {
   configured?: boolean;
   accounts?: ConnectedAppAccount[];
+  availableAccounts?: ConnectedAppAccount[];
   mail?: {
     accounts?: ConnectedAppAccount[];
+    available?: ConnectedAppAccount[];
   };
 }
 

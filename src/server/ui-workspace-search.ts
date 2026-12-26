@@ -3,11 +3,13 @@ import { WORKSPACE_SETTINGS_CATALOG } from '../shared/workspace-settings.js';
 /** Full-page discovery keeps the live conversation mounted beneath it. */
 export const WORKSPACE_SEARCH_CSS = String.raw`
   :root { --brand-blue:#0064e0; --brand-on-blue:#fff; }
-  :is(#view,#settings,#workspaceSearch,.cw-modal,.cw-desktop-dialog) :is(button.on,button.cur,button.active,button.sel,button[aria-selected=true],button[aria-pressed=true]):not(.toggle):not([role=switch]):not(.cw-colors button):not(.cw-shapes button):not(.cw-item):not(.cw-rail-project-btn):not(.cw-rail-coding-btn):not([data-connection-category]):not(.setnav .item):not(.navitem):not(#cwServicesAvailable):not(#cwServicesConnected):not([data-profile-section]):not([data-cwmemfilter]):not(#cwServicesHeartbeat):not(.home-filter-tab):not(.home-action-btn),
-  :is(#cw,.home-sky,.run-chat) .cw-top-nav button[aria-pressed=true] {
+  :is(#view,#settings,#workspaceSearch,.cw-modal,.cw-desktop-dialog) :is(button.on,button.cur,button.active,button.sel,button[aria-selected=true],button[aria-pressed=true]):not(.toggle):not([role=switch]):not(.cw-colors button):not(.cw-shapes button):not(.cw-item):not(.cw-rail-project-btn):not(.cw-rail-coding-btn):not([data-connection-category]):not(.setnav .item):not(.navitem):not(#cwServicesAvailable):not(#cwServicesConnected):not([data-profile-section]):not([data-cwmemfilter]):not(#cwServicesHeartbeat):not(.home-filter-tab):not(.home-action-btn):not(.cw-gallery-agent-pill):not(.cw-top-nav button) {
     background:var(--dark)!important; color:var(--bg)!important;
   }
-  :is(#view,#settings,#workspaceSearch) :is(button[aria-selected=true],button[aria-pressed=true],button.cur):not(.cw-item):not(.cw-shapes button):not([data-connection-category]):not(.setnav .item):not(.navitem):not(#cwServicesAvailable):not(#cwServicesConnected):not([data-profile-section]):not([data-cwmemfilter]):not(#cwServicesHeartbeat):not(.home-filter-tab):not(.home-action-btn):not(:disabled):hover { background:color-mix(in srgb,var(--dark) 88%,var(--bg))!important; }
+  :is(#cw,.home-sky,.run-chat) .cw-top-nav button[aria-pressed=true] {
+    background:var(--elevated, var(--selected))!important; color:var(--text)!important;
+  }
+  :is(#view,#settings,#workspaceSearch) :is(button[aria-selected=true],button[aria-pressed=true],button.cur):not(.cw-item):not(.cw-shapes button):not([data-connection-category]):not(.setnav .item):not(.navitem):not(#cwServicesAvailable):not(#cwServicesConnected):not([data-profile-section]):not([data-cwmemfilter]):not(#cwServicesHeartbeat):not(.home-filter-tab):not(.home-action-btn):not(.cw-gallery-agent-pill):not(.cw-top-nav button):not(:disabled):hover { background:color-mix(in srgb,var(--dark) 88%,var(--bg))!important; }
   :is(#view,#settings,.cw-modal:not(.cw-agent-editor):not(.cw-agent-switcher-modal),.cw-desktop-dialog) .btn.dark { background:var(--dark)!important; color:var(--bg)!important; }
   .cw-chat-face { display:inline-flex; align-items:center; justify-content:center; flex:none; width:22px; height:22px; }
   .cw-chat-face .cw-ava { position:relative; width:22px!important; height:22px!important; border-radius:50%!important; overflow:hidden!important; display:inline-flex; align-items:center; justify-content:center; background:color-mix(in srgb,var(--accent) 15%,transparent)!important; box-shadow:0 0 0 1px rgba(255,255,255,.25); }

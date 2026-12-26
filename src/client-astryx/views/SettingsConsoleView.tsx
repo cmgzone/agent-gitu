@@ -581,7 +581,7 @@ export function SettingsConsoleView({
       </StackItem>
       <Card variant="muted" padding={3} className="gitu-settings-account">
         <VStack gap={1}>
-          <Heading level={6}>Agent Gitu Console</Heading>
+          <Heading level={6}>Pikpam Console</Heading>
           <Text type="supporting" color="secondary">
             Pikpam Design · {themeMode === 'dark' ? 'Dark' : 'Light'}
           </Text>

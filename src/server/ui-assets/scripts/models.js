@@ -638,6 +638,7 @@
       '</div>' +
       '<span class="model-control"><select id="model" hidden>' + modelOptionsHtml() + '</select><button type="button" class="pill control-pill model-pick" id="modelPick" title="Choose model" aria-haspopup="listbox" aria-expanded="false"' + (S.modelsLoaded && hasAnyProviderKey() ? '' : ' disabled') + '><span class="mp-label" id="modelLabel">' + (S.modelsLoaded ? 'Choose model' : 'Loading models…') + '</span></button>' +
       '<div class="model-menu" id="modelMenu" hidden><input id="modelFilter" placeholder="Search models…" aria-label="Search models" autocomplete="off" spellcheck="false"><div class="model-list" id="modelList" role="listbox"></div><div class="model-count" id="modelCount"></div><div class="model-menu-settings"><label for="effort">Reasoning effort</label><select id="effort" aria-label="Reasoning effort"></select><span class="model-meta" id="modelMeta"></span></div></div></span>' +
+      '<button type="button" class="pill control-pill code-refine-btn" id="codeRefine" title="Refine prompt with AI" aria-label="Refine prompt">' + (typeof cwIcon === 'function' ? cwIcon('refine') : '✦') + '</button>' +
       '<input type="file" id="attachInput" multiple hidden>';
   }
   function currentVision() {

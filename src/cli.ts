@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import './config/bootstrap.js';
 import { createInterface } from 'node:readline';
+import { isMainThread } from 'node:worker_threads';
 import { Gitu } from './agent/gitu.js';
 import { SubAgentRunner } from './agent/subagent.js';
 import { AgentStore } from './agents/registry.js';
@@ -819,11 +820,13 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err: unknown) => {
-  if (err instanceof ProjectGuardError || err instanceof ProviderError) {
-    console.error(err instanceof ProjectGuardError ? `Project guard: ${err.message}` : err.message);
-    process.exit(2);
-  }
-  console.error(err instanceof Error ? (err.stack ?? err.message) : String(err));
-  process.exit(1);
-});
+if (isMainThread) {
+  main().catch((err: unknown) => {
+    if (err instanceof ProjectGuardError || err instanceof ProviderError) {
+      console.error(err instanceof ProjectGuardError ? `Project guard: ${err.message}` : err.message);
+      process.exit(2);
+    }
+    console.error(err instanceof Error ? (err.stack ?? err.message) : String(err));
+    process.exit(1);
+  });
+}

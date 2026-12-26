@@ -1,7 +1,9 @@
 use crate::api::AppEvent;
 use eframe::egui;
 use tokio::sync::mpsc::UnboundedSender;
+#[cfg(windows)]
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+#[cfg(windows)]
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 #[derive(Debug, Clone, Copy)]
@@ -71,10 +73,22 @@ pub fn load_window_icon() -> Option<egui::IconData> {
     })
 }
 
+#[cfg(windows)]
 pub struct TrayHandle {
     _tray: TrayIcon,
 }
 
+#[cfg(not(windows))]
+pub struct TrayHandle;
+
+#[cfg(not(windows))]
+impl TrayHandle {
+    pub fn init(_tx: UnboundedSender<AppEvent>, _ctx: egui::Context) -> Option<Self> {
+        None
+    }
+}
+
+#[cfg(windows)]
 impl TrayHandle {
     pub fn init(tx: UnboundedSender<AppEvent>, ctx: egui::Context) -> Option<Self> {
         let menu = Menu::new();
@@ -142,6 +156,7 @@ impl TrayHandle {
     }
 }
 
+#[cfg(windows)]
 fn load_tray_icon() -> Option<Icon> {
     let img = image::load_from_memory(APP_ICON_PNG).ok()?;
     let resized = img

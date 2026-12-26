@@ -116,7 +116,11 @@ export const CONNECTED_APPS_JS = String.raw`
   }
   function cwSetAppConnectionState(agentId,data) {
     var cw=cwEnsure(),states=cw.appAccountStates||(cw.appAccountStates={}),previous=states[agentId];
-    var accounts=data.accounts||[],availableAccounts=data.availableAccounts||(previous&&previous.availableAccounts)||[],celebrations=cw.appCelebrations||(cw.appCelebrations={});
+    var mailAccs=(data.mail&&Array.isArray(data.mail.accounts))?data.mail.accounts:[];
+    var mailAvail=(data.mail&&Array.isArray(data.mail.available))?data.mail.available:[];
+    var accounts=(data.accounts||[]).concat(mailAccs);
+    var availableAccounts=(data.availableAccounts||(previous&&previous.availableAccounts)||[]).concat(mailAvail);
+    var celebrations=cw.appCelebrations||(cw.appCelebrations={});
     if(previous)accounts.forEach(function(account){if(account.status==='ACTIVE'&&!account.disabled&&!previous.accounts.some(function(old){return old.id===account.id&&old.status==='ACTIVE'&&!old.disabled;}))celebrations[agentId+':'+account.toolkit]=Date.now();});
     states[agentId]={accounts:accounts,availableAccounts:availableAccounts,requests:data.requests||previous&&previous.requests||[],checked:Date.now()};
     (cw.requests||[]).forEach(function(request){if(request.agentId===agentId&&request.appConnection&&accounts.some(function(account){return account.toolkit===request.appConnection.service&&account.status==='ACTIVE'&&!account.disabled;})&&cw.appAuthLinks)delete cw.appAuthLinks[request.id];});
@@ -131,7 +135,7 @@ export const CONNECTED_APPS_JS = String.raw`
     if(connected)controls='<span class="cw-app-connected'+(justConnected?' just-connected':'')+'" role="status">'+cwIcon('check')+'Connected</span>';
     else if(dismissed)controls='<span class="cw-request-result">Skipped</span>';
     else if(!link&&avail.length>0){
-      var acc=avail[0],accLabel=String(acc.alias||acc.email||acc.label||'').trim();
+      var acc=avail[0],accLabel=String(acc.address||acc.alias||acc.email||acc.label||'').trim();
       controls='<button class="btn dark" data-cwassignrequest="'+esc(request.id)+'" data-cwassignaccount="'+esc(acc.id)+'">Approve &amp; assign'+(accLabel?' ('+esc(accLabel.slice(0,32))+')':'')+'</button>'
         +(avail.length>1?'<button class="btn ghost" data-cwappmanage="'+esc(request.agentId)+'">Choose account</button>':'<button class="btn ghost" data-cwconnectrequest="'+esc(request.id)+'">Connect new</button>')
         +'<button class="btn ghost" data-cwrequest="'+esc(request.id)+'" data-action="dismiss">Skip</button>';

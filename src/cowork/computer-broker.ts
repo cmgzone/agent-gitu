@@ -178,7 +178,12 @@ export function createComputerBrokerServer(key: string, owner: string, exec: Com
   return server;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const thisFile = fileURLToPath(import.meta.url);
+if (
+  process.argv[1] &&
+  path.basename(thisFile).startsWith('computer-broker') &&
+  path.resolve(process.argv[1]) === thisFile
+) {
   const server = createComputerBrokerServer(process.env['AGENT_GITU_COMPUTER_BROKER_KEY'] ?? '', process.env['AGENT_GITU_COMPUTER_BROKER_OWNER'] ?? '');
   server.listen(8787, '0.0.0.0', () => console.log('Private Gitu desktop runtime listening on 8787.'));
   process.on('SIGTERM', () => server.close(() => process.exit(0)));

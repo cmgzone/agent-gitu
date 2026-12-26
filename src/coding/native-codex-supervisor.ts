@@ -47,7 +47,7 @@ const SERVICE_TOOLS = codingServiceToolIds();
 export function nativeGituTools(): NativeRecord[] {
   const taskDef = canonicalToolDefinition('gitu_task');
   const serviceDef = canonicalToolDefinition('gitu_service');
-  const coreTools = ['read_file', 'write_file', 'apply_edit', 'list_files', 'search_files', 'run_command'];
+  const coreTools = ['read_file', 'write_file', 'apply_edit', 'list_files', 'search_files', 'run_command', 'delegate', 'agent_status'];
   return [
     {
       type: 'function',
@@ -593,8 +593,10 @@ export async function runNativeCodexTask(input: {
       'Avoid unchanged repeated reads and checks. For a running command, use gitu_run_command({action:"status",id:"<returned cmd-N>"}). Status retrieves that same process, including a result after it exited. Never use Get-Job or start another compiler to retrieve a result.',
       COMMAND_RECOVERY_CONTRACT,
       'On Windows, run_command uses powershell.exe. Use PowerShell 5.1-compatible syntax; && and || are unsupported. Preserve the real failing exit status when composing checks.',
-      'Use gitu_service for Gitu-authorized browser, network, memory, skills, saved-connection operations and supervised specialists. Delegate with gitu_service({tool:"delegate",params:{tasks:[...]}}) when independent sub-tasks help. The provider’s native child agents and unrelated host plugins are disabled; Gitu’s supervised specialists are not.',
-      config.subagents && config.agentsSection ? config.agentsSection : '',
+      'Use gitu_delegate({tasks:[{agent:"<specialist>",task:"..."}]}) (or gitu_service with tool:"delegate") to run registered coding specialists in parallel when independent research, implementation, testing, or review sub-tasks help; check background specialists with gitu_agent_status. Use gitu_service for browser, network, memory, skills, and saved-connection operations. The provider’s native child agents and unrelated host plugins are disabled; Gitu’s supervised specialists are enabled.',
+      config.subagents && config.agentsSection
+        ? `DELEGATABLE SPECIALIST AGENTS (available via gitu_delegate):\n${config.agentsSection}`
+        : '',
       fullAccess
         ? 'Do not edit .hermes or Git internals. Gitu independently verifies acceptance after your turn.'
         : 'Do not edit .hermes, Git internals, generated directories, or files outside the selected project. Gitu independently verifies acceptance after your turn.',

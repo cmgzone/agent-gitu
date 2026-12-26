@@ -11,10 +11,10 @@ use crate::models::{
     LocalLinkPairCodeResponse, LocalLinkStatusResponse, MailAccountInfo, MailFolderInfo,
     MailMessageDetail, MailMessageSummary, McpResponse, ModelsCatalogResponse,
     PendingSkillItem, PersonalVaultListResponse, PikpamAccountState, PikpamUser, Project, Run,
-    RunCheckpoint, RunEvent, RunFrame, ScheduleItem, SkillItem, StoredSession, TeamArtifact,
+    RunCheckpoint, RunEvent, RunFrame, ScheduleItem, SkillItem, SpecialistDef, StoredSession, TeamArtifact,
     TeamConversation, TeamFolder,
-    TeamMessage, TeamProfileData, TeamProgress, TeamRequest, TeamThread, TeamWorkItem, Teammate,
-    TeammateAvatar, UsageSummaryResponse, WorkflowGraph,
+    TeamMessage, TeamProfileData, TeamProgress, TeamRequest, TeamThread, TeamWidget, TeamWorkItem,
+    Teammate, TeammateAvatar, UsageSummaryResponse,
 };
 use crate::storage::{clear_session, load_prefs, load_session, save_prefs, save_session};
 use crate::system::{open_url, query_system_disk_usage, DiskUsage, TrayHandle};
@@ -32,7 +32,7 @@ use crate::ui::computer::{build_demo_computer_frame, register_computer_frame, Co
 use crate::ui::mail::{show_mail_view, MailViewState};
 use crate::ui::onboarding::{show_onboarding, OnboardingState, LANGUAGES};
 use crate::ui::rail::show_rail;
-use crate::ui::sidebar::{conv_agent_id, show_sidebar, SidebarState};
+use crate::ui::sidebar::{conv_agent_id, is_group_conv, show_sidebar, SidebarState};
 use crate::ui::tag_picker::{is_path_already_tagged, show_tag_picker_modal, TagContextKind, TagPickerState};
 use crate::ui::views::{
     show_activity_view, show_agents_view, show_cloud_view, show_library_view,
@@ -91,6 +91,7 @@ pub struct PikpamApp {
     conv_progresses: HashMap<String, Vec<TeamProgress>>,
     conv_work_history: HashMap<String, Vec<TeamWorkItem>>,
     conv_folders: HashMap<String, Vec<TeamFolder>>,
+    conv_widgets: HashMap<String, Vec<TeamWidget>>,
     conv_artifacts: HashMap<String, Vec<TeamArtifact>>,
     conv_busy: HashMap<String, bool>,
     conv_change_seq: HashMap<String, i64>,
@@ -126,6 +127,7 @@ pub struct PikpamApp {
     projects: Vec<Project>,
     file_listing: Option<FileListing>,
     skills: Vec<SkillItem>,
+    specialists: Vec<SpecialistDef>,
     pending_skills: Vec<PendingSkillItem>,
     learning: Option<CoworkLearningResponse>,
     proactivity: Option<CoworkProactivityResponse>,
@@ -161,6 +163,7 @@ pub struct PikpamApp {
     inbox_cancel: Option<watch::Sender<bool>>,
     run_cancel: Option<watch::Sender<bool>>,
     computers_cancel: Option<watch::Sender<bool>>,
+    workflow_run_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 
     // UI overlays & system metrics
     voice_state: VoiceState,
@@ -171,23 +174,61 @@ pub struct PikpamApp {
     disk_usage: Option<DiskUsage>,
     toast: Option<ToastNotice>,
     toast_action: Option<PendingToastAction>,
+    pending_add_folder: Option<String>,
     server_download: Option<crate::local_server::ServerDownloadProgress>,
     server_download_busy: bool,
     server_update_info: Option<crate::local_server::LocalServerUpdateInfo>,
     server_update_checking: bool,
     server_update_checked_once: bool,
     silent_update_check: bool,
+    app_update_progress: Option<crate::app_updater::AppUpdateProgress>,
+    app_update_ready: Option<crate::app_updater::ReadyAppUpdate>,
+    app_update_prompt_open: bool,
+    app_update_checking: bool,
+    app_update_applying: bool,
+    app_update_silent: bool,
     new_chat_modal_open: bool,
     new_chat_title: String,
+    new_chat_is_group: bool,
+    new_chat_members: Vec<String>,
+    new_chat_focus_requested: bool,
+    add_widget_modal: AddWidgetModalState,
+    embedded_widget_webview: crate::ui::widget_webview::EmbeddedWidgetWebView,
     mobile_modal_platform: Option<&'static str>,
     help_modal_open: bool,
     splash_started_at: Option<f64>,
     smooth_key_scroll_y: f32,
 }
 
+#[derive(Debug, Clone)]
+struct AddWidgetModalState {
+    open: bool,
+    conv_id: Option<String>,
+    title: String,
+    kind: String, // "text" | "stats" | "list" | "progress" | "links"
+    body: String,
+    shared: bool,
+    saving: bool,
+}
+
+impl Default for AddWidgetModalState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            conv_id: None,
+            title: String::new(),
+            kind: "text".to_string(),
+            body: String::new(),
+            shared: false,
+            saving: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PendingToastAction {
     UpdateLocalServer,
+    InstallAppUpdate,
 }
 
 impl PikpamApp {
@@ -304,6 +345,7 @@ impl PikpamApp {
             conv_progresses: HashMap::new(),
             conv_work_history: HashMap::new(),
             conv_folders: HashMap::new(),
+            conv_widgets: HashMap::new(),
             conv_artifacts: HashMap::new(),
             conv_busy: HashMap::new(),
             conv_change_seq: HashMap::new(),
@@ -335,6 +377,7 @@ impl PikpamApp {
             projects: Vec::new(),
             file_listing: None,
             skills: Vec::new(),
+            specialists: Vec::new(),
             pending_skills: Vec::new(),
             learning: None,
             proactivity: None,
@@ -368,6 +411,7 @@ impl PikpamApp {
             inbox_cancel: None,
             run_cancel: None,
             computers_cancel: None,
+            workflow_run_cancel: None,
             voice_state: VoiceState::default(),
             tts_child: None,
             setup_wizard,
@@ -376,14 +420,26 @@ impl PikpamApp {
             disk_usage,
             toast: None,
             toast_action: None,
+            pending_add_folder: None,
             server_download: None,
             server_download_busy: false,
             server_update_info: None,
             server_update_checking: false,
             server_update_checked_once: false,
             silent_update_check: false,
+            app_update_progress: None,
+            app_update_ready: None,
+            app_update_prompt_open: false,
+            app_update_checking: false,
+            app_update_applying: false,
+            app_update_silent: false,
             new_chat_modal_open: false,
             new_chat_title: String::new(),
+            new_chat_is_group: false,
+            new_chat_members: Vec::new(),
+            new_chat_focus_requested: false,
+            add_widget_modal: AddWidgetModalState::default(),
+            embedded_widget_webview: crate::ui::widget_webview::EmbeddedWidgetWebView::default(),
             mobile_modal_platform: None,
             help_modal_open: false,
             splash_started_at: None,
@@ -392,6 +448,9 @@ impl PikpamApp {
 
         if preview_env.is_none() && matches!(app.screen, AppScreen::Onboarding(OnboardingStep::Splash)) {
             app.start_auto_restore();
+        }
+        if preview_env.is_none() {
+            app.schedule_startup_app_update_check();
         }
         if matches!(
             preview_env.as_deref(),
@@ -1312,7 +1371,7 @@ impl PikpamApp {
         let ctx = self.egui_ctx.clone();
         let c = client.clone();
         self.rt.spawn(async move {
-            let (agents_r, convs_r, models_r, sched_r, inbox_r, proj_r, skills_r, apps_r, usage_r, runs_r, spaces_r, ob_r) = tokio::join!(
+            let (agents_r, convs_r, models_r, sched_r, inbox_r, proj_r, skills_r, specs_r, apps_r, usage_r, runs_r, spaces_r, ob_r) = tokio::join!(
                 c.list_agents_full(),
                 c.list_conversations(),
                 c.models_catalog(false),
@@ -1320,6 +1379,7 @@ impl PikpamApp {
                 c.inbox_state(),
                 c.list_projects(),
                 c.list_skills(),
+                c.list_specialists(),
                 c.connected_apps("", ""),
                 c.get_usage(false),
                 c.list_runs(),
@@ -1335,6 +1395,7 @@ impl PikpamApp {
             let _ = tx.send(AppEvent::InboxStateLoaded(inbox_r));
             let _ = tx.send(AppEvent::ProjectsLoaded(proj_r));
             let _ = tx.send(AppEvent::SkillsLoaded(skills_r));
+            let _ = tx.send(AppEvent::SpecialistsLoaded(specs_r));
             let _ = tx.send(AppEvent::ConnectedAppsLoaded(apps_r));
             let _ = tx.send(AppEvent::UsageLoaded(usage_r));
             let _ = tx.send(AppEvent::RunsLoaded(runs_r));
@@ -1454,8 +1515,77 @@ impl PikpamApp {
             let _ = tx.send(AppEvent::McpLoaded(mcp));
             let _ = tx.send(AppEvent::LocalLinkStatusLoaded(ll));
             let _ = tx.send(AppEvent::HostDesktopSettingsLoaded(hd));
+            let _ = tx.send(AppEvent::ModelsLoaded(c.models_catalog(false).await));
+            let _ = tx.send(AppEvent::SpecialistsLoaded(c.list_specialists().await));
             ctx.request_repaint();
         });
+    }
+
+    fn open_new_chat_modal(&mut self, is_group: bool) {
+        self.new_chat_modal_open = true;
+        self.new_chat_is_group = is_group;
+        self.new_chat_title.clear();
+        self.new_chat_focus_requested = true;
+        self.new_chat_members.clear();
+        if is_group {
+            for ag in self.agents.iter().take(2) {
+                self.new_chat_members.push(ag.id.clone());
+            }
+        } else if let Some(aid) = self
+            .sidebar_state
+            .agent_filter
+            .clone()
+            .or_else(|| self.selected_chat_agent_id())
+            .or_else(|| self.agents.first().map(|a| a.id.clone()))
+        {
+            self.new_chat_members.push(aid);
+        }
+    }
+
+    fn refresh_all_conversation_widgets(&self) {
+        let Some(c) = self.gitu_client.clone() else { return };
+        let conv_ids: Vec<String> = self
+            .conversations
+            .iter()
+            .take(16)
+            .map(|cv| cv.id.clone())
+            .collect();
+        if conv_ids.is_empty() {
+            return;
+        }
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            for cid in conv_ids {
+                if let Ok(widgets) = c.list_widgets(&cid).await {
+                    let _ = tx.send(AppEvent::WidgetsLoaded {
+                        conv_id: cid,
+                        result: Ok(widgets),
+                    });
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn open_widgets_panel(&mut self) {
+        self.active_tab = RailTab::Chat;
+        self.chat_state.widgets_panel_open = true;
+        self.chat_state.inspector_open = false;
+        if self.computer_state.open && !self.computer_state.expanded {
+            self.computer_state.open = false;
+        }
+        self.refresh_all_conversation_widgets();
+    }
+
+    fn count_accessible_widgets(&self) -> usize {
+        let mut ids: HashSet<&str> = HashSet::new();
+        for list in self.conv_widgets.values() {
+            for w in list {
+                ids.insert(w.id.as_str());
+            }
+        }
+        ids.len()
     }
 
     fn select_conversation(&mut self, conv_id: String) {
@@ -1491,7 +1621,7 @@ impl PikpamApp {
         let ctx = self.egui_ctx.clone();
         self.rt.spawn(async move {
             let res = client
-                .create_conversation("New session", vec![agent.id.clone()], "dm")
+                .create_conversation(&agent.name, vec![agent.id.clone()], "dm")
                 .await;
             let _ = tx.send(AppEvent::ConversationCreated(res));
             ctx.request_repaint();
@@ -1560,7 +1690,9 @@ impl PikpamApp {
         let client_fetch = client.clone();
         self.rt.spawn(async move {
             let res = client_fetch.team_chat(&cid, &tid).await;
-            let _ = tx.send(AppEvent::TeamChatLoaded { conv_id: cid, result: res });
+            let _ = tx.send(AppEvent::TeamChatLoaded { conv_id: cid.clone(), result: res });
+            let widgets_res = client_fetch.list_widgets(&cid).await;
+            let _ = tx.send(AppEvent::WidgetsLoaded { conv_id: cid, result: widgets_res });
             ctx.request_repaint();
         });
 
@@ -1617,6 +1749,7 @@ impl PikpamApp {
             self.native_local_link.add_folder(&folder);
             Some(peer)
         } else {
+            self.pending_add_folder = Some(folder.clone());
             None
         };
         let tx = self.tx.clone();
@@ -1791,6 +1924,178 @@ impl PikpamApp {
         });
     }
 
+    fn start_workflow_execution(
+        &mut self,
+        wf_index: usize,
+        start_node_id: Option<String>,
+        single_node_only: bool,
+    ) {
+        let Some(wf) = self.prefs.saved_workflows.get(wf_index).cloned() else {
+            return;
+        };
+        if let Some(prev_cancel) = self.workflow_run_cancel.take() {
+            prev_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let run_id = format!("wfrun-{}", uuid::Uuid::new_v4().simple());
+
+        // For single-step execution / Condition testing, seed input from upstream node output or trigger test_input.
+        let seed_input = if single_node_only {
+            let target_id = start_node_id.as_deref().unwrap_or("");
+            let parent_outputs: Vec<String> = wf
+                .edges
+                .iter()
+                .filter(|e| e.to_node == target_id)
+                .filter_map(|e| self.workflow_state.node_statuses.get(&e.from_node))
+                .map(|s| s.output.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !parent_outputs.is_empty() {
+                Some(parent_outputs.join("\n\n"))
+            } else {
+                wf.nodes
+                    .iter()
+                    .find(|n| n.kind == crate::models::WorkflowNodeKind::Trigger)
+                    .map(|n| n.test_input.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            }
+        } else {
+            self.workflow_state.node_statuses.clear();
+            self.workflow_state.run_logs.clear();
+            None
+        };
+
+        self.workflow_state.active_run_id = Some(run_id.clone());
+        self.workflow_state.running_workflow_id = Some(wf.id.clone());
+        self.workflow_state.last_run_summary = None;
+        self.workflow_state.show_run_log = true;
+        self.workflow_run_cancel = Some(cancel.clone());
+
+        let exec_ctx = crate::workflow_runner::WorkflowExecutionContext {
+            run_id,
+            workflow: wf,
+            start_node_id,
+            single_node_only,
+            seed_input,
+            client: self.gitu_client.clone(),
+            agents: self.agents.clone(),
+            conversations: self.conversations.clone(),
+            mail_accounts: self.mail_accounts.clone(),
+            active_conv_id: self.active_conv_id.clone(),
+            cancel,
+            tx: self.tx.clone(),
+            egui_ctx: self.egui_ctx.clone(),
+        };
+        self.rt.spawn(async move {
+            crate::workflow_runner::execute_workflow_async(exec_ctx).await;
+        });
+    }
+
+    fn sync_workflow_schedule(&mut self, wf_index: usize, override_enabled: Option<bool>) {
+        let Some(wf) = self.prefs.saved_workflows.get(wf_index).cloned() else {
+            return;
+        };
+        let Some(client) = self.gitu_client.clone() else {
+            self.show_toast("Offline", "Connect to a server to sync scheduled workflows.", true);
+            return;
+        };
+        let mut spec = crate::workflow_runner::schedule_spec_from_workflow(&wf);
+        if let Some(en) = override_enabled {
+            spec.enabled = en;
+        }
+        let wf_id = wf.id.clone();
+        let existing_src = wf.source.clone();
+        let existing_sid = wf.source_id.clone();
+        let tz = self.schedules_tz.clone();
+        let tx = self.tx.clone();
+        let ctx_c = self.egui_ctx.clone();
+
+        self.rt.spawn(async move {
+            let res = if let (Some(src), Some(sid)) = (existing_src, existing_sid) {
+                let days_opt = (!spec.days_of_week.is_empty()).then_some(spec.days_of_week.as_slice());
+                client
+                    .update_schedule_full(
+                        &src,
+                        &sid,
+                        Some(&spec.title),
+                        Some(spec.enabled),
+                        Some(&spec.goal),
+                        Some(&spec.recurrence),
+                        spec.every.as_deref(),
+                        spec.at_time.as_deref(),
+                        days_opt,
+                    )
+                    .await
+                    .map(|r| (src, sid, r, if spec.enabled { "Updated & active on server." } else { "Updated (paused) on server." }))
+            } else {
+                let days_opt = (!spec.days_of_week.is_empty()).then_some(spec.days_of_week.as_slice());
+                match client
+                    .create_schedule_full(
+                        "cowork",
+                        &spec.title,
+                        &spec.goal,
+                        &spec.recurrence,
+                        spec.every.as_deref(),
+                        spec.at_time.as_deref(),
+                        days_opt,
+                        None,
+                        spec.agent_id.as_deref(),
+                        None,
+                        Some(&tz),
+                    )
+                    .await
+                {
+                    Ok(mut r) => {
+                        let (src, sid) = r
+                            .id
+                            .as_deref()
+                            .and_then(|raw| raw.split_once(':'))
+                            .map(|(s, i)| (s.to_string(), i.to_string()))
+                            .or_else(|| {
+                                r.items
+                                    .iter()
+                                    .find(|it| it.goal.trim() == spec.goal.trim())
+                                    .map(|it| (it.source.clone(), it.source_id.clone()))
+                            })
+                            .unwrap_or_else(|| ("cowork".to_string(), String::new()));
+                        if !spec.enabled && !sid.is_empty() {
+                            if let Ok(r2) = client.update_schedule(&src, &sid, Some(false), None, None).await {
+                                r = r2;
+                            }
+                        }
+                        Ok((src, sid, r, "Saved & synced workflow schedule to server."))
+                    }
+                    Err(e) => Err(e),
+                }
+            };
+
+            match res {
+                Ok((source, source_id, schedules, msg)) => {
+                    if !source_id.is_empty() {
+                        let _ = tx.send(AppEvent::WorkflowScheduleSynced {
+                            workflow_id: wf_id,
+                            source,
+                            source_id,
+                            schedules,
+                            message: msg.to_string(),
+                        });
+                    } else {
+                        let _ = tx.send(AppEvent::SchedulesLoaded(Ok(schedules)));
+                        let _ = tx.send(AppEvent::ScheduleActionResult {
+                            message: msg.to_string(),
+                            ok: true,
+                        });
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::ScheduleActionResult { message: e, ok: false });
+                }
+            }
+            ctx_c.request_repaint();
+        });
+    }
+
     fn fetch_usage(&self, refresh: bool) {
         let Some(c) = self.gitu_client.clone() else { return };
         let tx = self.tx.clone();
@@ -1951,9 +2256,13 @@ impl PikpamApp {
                     }
                     if !crate::local_link::is_cloud_mode(&self.session.server_mode)
                         && crate::local_server::is_loopback_url(&url)
-                        && !self.server_update_checked_once
                     {
-                        self.check_local_server_update(true);
+                        if let Some(folder) = self.pending_add_folder.take() {
+                            self.add_selected_folder(folder);
+                        }
+                        if !self.server_update_checked_once {
+                            self.check_local_server_update(true);
+                        }
                     }
                 }
                 AppEvent::ServerConnectError(err) => {
@@ -1991,11 +2300,13 @@ impl PikpamApp {
                             self.select_conversation(first);
                         }
                     }
+                    self.refresh_all_conversation_widgets();
                 }
                 AppEvent::ConversationCreated(Ok(conv)) => {
                     let id = conv.id.clone();
+                    let is_grp = is_group_conv(&conv);
                     self.conversations.insert(0, conv);
-                    self.sidebar_state.new_session_tab = false;
+                    self.sidebar_state.groups_tab = is_grp;
                     self.select_conversation(id);
                     self.egui_ctx.memory_mut(|m| m.request_focus(egui::Id::new("chat_composer_input")));
                 }
@@ -2159,8 +2470,160 @@ impl PikpamApp {
                     self.conv_progresses.insert(conv_id.clone(), progs);
                     self.conv_work_history.insert(conv_id.clone(), view.work_history);
                     self.conv_folders.insert(conv_id.clone(), view.folders);
+                    self.conv_widgets.insert(conv_id.clone(), view.widgets);
                     self.conv_artifacts.insert(conv_id.clone(), view.artifacts);
                     self.conv_busy.insert(conv_id, view.busy);
+                }
+                AppEvent::WidgetsLoaded { conv_id, result: Ok(widgets) } => {
+                    self.conv_widgets.insert(conv_id, widgets);
+                }
+                AppEvent::WidgetSaved { conv_id, result } => {
+                    self.add_widget_modal.saving = false;
+                    match result {
+                        Ok(widget) => {
+                            let list = self.conv_widgets.entry(conv_id.clone()).or_default();
+                            if let Some(existing) = list.iter_mut().find(|w| w.id == widget.id) {
+                                *existing = widget.clone();
+                            } else {
+                                list.push(widget.clone());
+                            }
+                            if self.embedded_widget_webview.is_active_for(&widget.id) {
+                                if let Some(st) = widget.data.get("state") {
+                                    self.embedded_widget_webview.push_state(&widget.id, st);
+                                }
+                            }
+                            if self.add_widget_modal.open {
+                                self.add_widget_modal.open = false;
+                                self.add_widget_modal.title.clear();
+                                self.add_widget_modal.body.clear();
+                                self.active_tab = RailTab::Chat;
+                                self.chat_state.widgets_panel_open = true;
+                                self.chat_state.inspector_open = false;
+                                if self.computer_state.open && !self.computer_state.expanded {
+                                    self.computer_state.open = false;
+                                }
+                                if self.active_conv_id.as_deref() != Some(conv_id.as_str()) {
+                                    self.select_conversation(conv_id);
+                                }
+                                self.show_toast("Widget added", format!("Pinned \"{}\" — open in Widgets panel.", widget.title), false);
+                            }
+                        }
+                        Err(e) => self.show_toast("Widget failed", e, true),
+                    }
+                }
+                AppEvent::WidgetDeleted { conv_id, widget_id, result } => match result {
+                    Ok(()) => {
+                        if let Some(list) = self.conv_widgets.get_mut(&conv_id) {
+                            list.retain(|w| w.id != widget_id);
+                        }
+                        if self.chat_state.active_widget_viewer.as_ref().is_some_and(|(_, wid)| wid == &widget_id) {
+                            self.chat_state.active_widget_viewer = None;
+                            self.chat_state.widget_webview_rect = None;
+                            self.embedded_widget_webview.close();
+                        }
+                        self.show_toast("Widget removed", "Widget deleted from conversation.", false);
+                    }
+                    Err(e) => self.show_toast("Delete widget failed", e, true),
+                },
+                AppEvent::WidgetIpcRequest { widget_id, rpc_id, method, payload } => {
+                    if method == "resize" {
+                        self.embedded_widget_webview.deliver_ipc_reply(&widget_id, &rpc_id, &Ok(serde_json::json!(true)));
+                    } else if method == "agent" {
+                        let action_name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let found = self
+                            .conv_widgets
+                            .iter()
+                            .find_map(|(cid, list)| {
+                                list.iter().find(|w| w.id == widget_id).map(|w| (cid.clone(), w.clone()))
+                            });
+                        if let Some((cid, widget)) = found {
+                            let prompt = widget
+                                .data
+                                .get("actions")
+                                .and_then(|v| v.as_array())
+                                .and_then(|arr| {
+                                    arr.iter().find(|a| a.get("name").and_then(|v| v.as_str()) == Some(action_name.as_str()))
+                                })
+                                .and_then(|a| a.get("prompt").and_then(|v| v.as_str()))
+                                .map(String::from);
+                            if let Some(prompt_txt) = prompt {
+                                self.chat_state.active_widget_viewer = None;
+                                self.chat_state.widget_webview_rect = None;
+                                self.embedded_widget_webview.close();
+                                if self.active_conv_id.as_deref() != Some(cid.as_str()) {
+                                    self.select_conversation(cid);
+                                }
+                                self.chat_state.composer_text = prompt_txt;
+                                self.egui_ctx.memory_mut(|m| m.request_focus(Id::new("chat_composer_input")));
+                                self.show_toast("Widget action staged", "Review the prompt in chat and press Enter to send.", false);
+                                self.embedded_widget_webview.deliver_ipc_reply(
+                                    &widget_id,
+                                    &rpc_id,
+                                    &Ok(serde_json::json!({ "staged": true })),
+                                );
+                            } else {
+                                self.embedded_widget_webview.deliver_ipc_reply(
+                                    &widget_id,
+                                    &rpc_id,
+                                    &Err("Unknown widget action".into()),
+                                );
+                            }
+                        } else {
+                            self.embedded_widget_webview.deliver_ipc_reply(&widget_id, &rpc_id, &Err("Widget not found".into()));
+                        }
+                    } else if matches!(method.as_str(), "state" | "saveState" | "fetch") {
+                        if let Some(c) = self.gitu_client.clone() {
+                            let body = match method.as_str() {
+                                "state" => serde_json::json!({ "op": "state" }),
+                                "saveState" => serde_json::json!({ "op": "saveState", "state": payload }),
+                                _ => serde_json::json!({
+                                    "op": "fetch",
+                                    "name": payload.get("name").cloned().unwrap_or(serde_json::Value::Null),
+                                    "params": payload.get("params").cloned().unwrap_or_else(|| serde_json::json!({})),
+                                }),
+                            };
+                            let tx = self.tx.clone();
+                            let ctx = self.egui_ctx.clone();
+                            self.rt.spawn(async move {
+                                let result = c.widget_runtime(&widget_id, body).await;
+                                let _ = tx.send(AppEvent::WidgetIpcResponse {
+                                    widget_id,
+                                    rpc_id,
+                                    method,
+                                    result,
+                                });
+                                ctx.request_repaint();
+                            });
+                        } else {
+                            self.embedded_widget_webview.deliver_ipc_reply(&widget_id, &rpc_id, &Err("Offline".into()));
+                        }
+                    } else {
+                        self.embedded_widget_webview.deliver_ipc_reply(
+                            &widget_id,
+                            &rpc_id,
+                            &Err(format!("Unsupported widget method: {method}")),
+                        );
+                    }
+                }
+                AppEvent::WidgetIpcResponse { widget_id, rpc_id, method, result } => {
+                    let unwrapped = result.map(|val| {
+                        if method == "fetch" {
+                            val.get("data").cloned().unwrap_or(val)
+                        } else {
+                            let st = val.get("state").cloned().unwrap_or(val);
+                            if method == "saveState" {
+                                for list in self.conv_widgets.values_mut() {
+                                    if let Some(w) = list.iter_mut().find(|w| w.id == widget_id) {
+                                        if let Some(obj) = w.data.as_object_mut() {
+                                            obj.insert("state".into(), st.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            st
+                        }
+                    });
+                    self.embedded_widget_webview.deliver_ipc_reply(&widget_id, &rpc_id, &unwrapped);
                 }
                 AppEvent::TeamFrame { conv_id, frame } => {
                     let progs = if !frame.progresses.is_empty() {
@@ -2206,6 +2669,9 @@ impl PikpamApp {
                         self.conv_requests.insert(conv_id.clone(), frame.requests);
                         self.conv_work_history.insert(conv_id.clone(), frame.work_history);
                         self.conv_folders.insert(conv_id.clone(), frame.folders);
+                        if !frame.widgets.is_empty() {
+                            self.conv_widgets.insert(conv_id.clone(), frame.widgets);
+                        }
                         self.conv_artifacts.insert(conv_id.clone(), frame.artifacts);
                     }
                 }
@@ -2345,7 +2811,39 @@ impl PikpamApp {
                         }
                     }
                 }
+                AppEvent::ProjectRemoved { path, result } => match result {
+                    Ok(()) => {
+                        self.projects.retain(|p| p.path != path);
+                        if self.coding_state.selected_project_path.as_deref() == Some(path.as_str()) {
+                            self.coding_state.selected_project_path = self.projects.first().map(|p| p.path.clone());
+                            self.coding_state.active_run_id = None;
+                            self.active_run_detail = None;
+                            self.git_status = None;
+                            self.git_diff.clear();
+                            if let Some(next_p) = self.coding_state.selected_project_path.clone() {
+                                if !self.projects.iter().any(|p| p.path == next_p && p.local_pc) {
+                                    self.refresh_git_status(next_p);
+                                }
+                            }
+                        }
+                        if self.secondary_state.selected_project.as_deref() == Some(path.as_str()) {
+                            self.secondary_state.selected_project = self.projects.first().map(|p| p.path.clone());
+                        }
+                        self.show_toast("Project removed", "Removed from your workspace.", false);
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx = self.egui_ctx.clone();
+                            self.rt.spawn(async move {
+                                let _ = tx.send(AppEvent::ProjectsLoaded(c.list_projects().await));
+                                let _ = tx.send(AppEvent::RunsLoaded(c.list_runs().await));
+                                ctx.request_repaint();
+                            });
+                        }
+                    }
+                    Err(e) => self.show_toast("Remove project failed", e, true),
+                },
                 AppEvent::ProjectAdded(Ok(project)) => {
+                    self.pending_add_folder = None;
                     if let Some(existing) = self.projects.iter_mut().find(|p| p.path == project.path) {
                         *existing = project.clone();
                     } else {
@@ -2374,14 +2872,38 @@ impl PikpamApp {
                     if e.contains("Update the Agent server to a version that supports adding existing folders")
                         && !crate::local_link::is_cloud_mode(&self.session.server_mode)
                     {
-                        self.show_toast_with_action(
-                            "Server update required",
-                            e,
-                            "Update server",
-                            PendingToastAction::UpdateLocalServer,
-                            true,
-                        );
+                        let has_newer_installed = crate::local_server::installed_server()
+                            .is_some_and(|m| !crate::local_server::is_newer_version("0.4.23", &m.version));
+                        if has_newer_installed && !self.server_download_busy {
+                            self.server_download_busy = true;
+                            let prog = crate::local_server::ServerDownloadProgress {
+                                stage: "starting".into(),
+                                version: crate::local_server::installed_server().map(|m| m.version),
+                                percent: Some(100),
+                                received_bytes: 0,
+                                total_bytes: 0,
+                                message: "Restarting local server with newer version…".into(),
+                            };
+                            self.show_progress_toast(&prog);
+                            self.server_download = Some(prog);
+                            let tx = self.tx.clone();
+                            let ctx = self.egui_ctx.clone();
+                            self.rt.spawn(async move {
+                                let res = crate::local_server::start_installed_local_server().await;
+                                let _ = tx.send(AppEvent::LocalServerReady(res));
+                                ctx.request_repaint();
+                            });
+                        } else {
+                            self.show_toast_with_action(
+                                "Server update required",
+                                e,
+                                "Update server",
+                                PendingToastAction::UpdateLocalServer,
+                                true,
+                            );
+                        }
                     } else {
+                        self.pending_add_folder = None;
                         self.show_toast("Add project failed", e, true);
                     }
                 }
@@ -2406,6 +2928,139 @@ impl PikpamApp {
                 AppEvent::FileSaved(Err(e)) => self.show_toast("Save failed", e, true),
 
                 AppEvent::ModelsLoaded(Ok(cat)) => self.models_catalog = Some(cat),
+                AppEvent::ProviderKeySaved { env_var, result } => match result {
+                    Ok(()) => {
+                        self.show_toast("Provider connected", format!("Saved {env_var}. Refreshing models…"), false);
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx = self.egui_ctx.clone();
+                            self.rt.spawn(async move {
+                                let _ = tx.send(AppEvent::ModelsLoaded(c.models_catalog(true).await));
+                                ctx.request_repaint();
+                            });
+                        }
+                    }
+                    Err(e) => self.show_toast("Save API key failed", e, true),
+                },
+                AppEvent::ProviderKeyDeleted { env_var, result } => match result {
+                    Ok(()) => {
+                        self.show_toast("API key removed", format!("Removed {env_var}. Refreshing models…"), false);
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx = self.egui_ctx.clone();
+                            self.rt.spawn(async move {
+                                let _ = tx.send(AppEvent::ModelsLoaded(c.models_catalog(true).await));
+                                ctx.request_repaint();
+                            });
+                        }
+                    }
+                    Err(e) => self.show_toast("Remove API key failed", e, true),
+                },
+                AppEvent::ProviderOAuthStarted { provider_id, result } => match result {
+                    Ok(info) => {
+                        if let Some(url) = info.resolved_url() {
+                            open_url(url);
+                        }
+                        let lid = info.login_id.clone().unwrap_or_default();
+                        self.secondary_state
+                            .provider_oauth_pending
+                            .insert(provider_id.clone(), (lid, info.needs_code));
+                        self.show_toast(
+                            "Sign-in opened",
+                            if info.needs_code {
+                                format!("Finish signing in to {provider_id} in your browser, then paste the code in Settings.")
+                            } else {
+                                format!("Finish signing in to {provider_id} in your browser, then click Refresh Models.")
+                            },
+                            false,
+                        );
+                    }
+                    Err(e) => self.show_toast("Sign-in failed", e, true),
+                },
+                AppEvent::ProviderOAuthCodeSubmitted { provider_id, result } => match result {
+                    Ok(_) => {
+                        self.secondary_state.provider_oauth_pending.remove(&provider_id);
+                        self.show_toast("Provider connected", format!("Signed in to {provider_id}. Refreshing models…"), false);
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx = self.egui_ctx.clone();
+                            self.rt.spawn(async move {
+                                let _ = tx.send(AppEvent::ModelsLoaded(c.models_catalog(true).await));
+                                ctx.request_repaint();
+                            });
+                        }
+                    }
+                    Err(e) => self.show_toast("Code submission failed", e, true),
+                },
+                AppEvent::ProviderDisconnected { provider_id, result } => match result {
+                    Ok(()) => {
+                        self.secondary_state.provider_oauth_pending.remove(&provider_id);
+                        self.show_toast("Provider disconnected", format!("Signed out of {provider_id}."), false);
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx = self.egui_ctx.clone();
+                            self.rt.spawn(async move {
+                                let _ = tx.send(AppEvent::ModelsLoaded(c.models_catalog(true).await));
+                                ctx.request_repaint();
+                            });
+                        }
+                    }
+                    Err(e) => self.show_toast("Disconnect failed", e, true),
+                },
+                AppEvent::CustomProviderSaved(result) => match result {
+                    Ok(prof) => {
+                        self.show_toast("Custom provider saved", format!("{} ({}) ready.", prof.label, prof.default_model), false);
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx = self.egui_ctx.clone();
+                            self.rt.spawn(async move {
+                                let _ = tx.send(AppEvent::ModelsLoaded(c.models_catalog(true).await));
+                                ctx.request_repaint();
+                            });
+                        }
+                    }
+                    Err(e) => self.show_toast("Custom provider error", e, true),
+                },
+                AppEvent::CustomProviderDeleted(result) => match result {
+                    Ok(id) => {
+                        self.show_toast("Provider deleted", format!("Removed {id}."), false);
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx = self.egui_ctx.clone();
+                            self.rt.spawn(async move {
+                                let _ = tx.send(AppEvent::ModelsLoaded(c.models_catalog(true).await));
+                                ctx.request_repaint();
+                            });
+                        }
+                    }
+                    Err(e) => self.show_toast("Delete provider failed", e, true),
+                },
+                AppEvent::CustomProviderTested { id, result } => match result {
+                    Ok(msg) => self.show_toast("Provider test passed", format!("{id}: {msg}"), false),
+                    Err(e) => self.show_toast("Provider test failed", format!("{id}: {e}"), true),
+                },
+                AppEvent::SpecialistsLoaded(Ok(list)) => self.specialists = list,
+                AppEvent::SpecialistSaved(result) => match result {
+                    Ok(sp) => {
+                        if let Some(existing) = self.specialists.iter_mut().find(|x| x.id == sp.id) {
+                            *existing = sp.clone();
+                        } else {
+                            self.specialists.push(sp.clone());
+                        }
+                        self.show_toast("Specialist saved", format!("@{} configuration saved.", sp.name), false);
+                    }
+                    Err(e) => self.show_toast("Save specialist failed", e, true),
+                },
+                AppEvent::SpecialistDeleted(result) => match result {
+                    Ok(id) => {
+                        self.specialists.retain(|x| x.id != id);
+                        if self.coding_state.selected_specialist.as_deref() == Some(id.as_str()) {
+                            self.coding_state.selected_specialist = None;
+                        }
+                        self.show_toast("Specialist removed", format!("Removed @{id}."), false);
+                    }
+                    Err(e) => self.show_toast("Delete specialist failed", e, true),
+                },
                 AppEvent::ModelSelectionSaved(Ok((_, model))) => {
                     self.show_toast("Model updated", format!("Now using {model}."), false);
                     if let Some(c) = self.gitu_client.clone() {
@@ -2427,16 +3082,73 @@ impl PikpamApp {
                         .models_catalog
                         .as_ref()
                         .and_then(|m| m.effective_model())
-                        .unwrap_or_else(|| "OpenCode/DeepSeek...".into());
-                    let mut graphs: Vec<WorkflowGraph> = resp
-                        .items
-                        .iter()
-                        .map(|s| WorkflowGraph::from_schedule(s, &default_model))
-                        .collect();
-                    if graphs.is_empty() {
-                        graphs.push(WorkflowGraph::default_morning_brief());
+                        .unwrap_or_else(|| "Default model".into());
+                    crate::workflow_runner::merge_schedules_into_workflows(
+                        &mut self.prefs.saved_workflows,
+                        &resp.items,
+                        &default_model,
+                    );
+                    let _ = save_prefs(&self.prefs);
+                }
+                AppEvent::WorkflowScheduleSynced {
+                    workflow_id,
+                    source,
+                    source_id,
+                    schedules,
+                    message,
+                } => {
+                    if let Some(wf) = self.prefs.saved_workflows.iter_mut().find(|w| w.id == workflow_id) {
+                        wf.source = Some(source);
+                        wf.source_id = Some(source_id);
                     }
-                    self.prefs.saved_workflows = graphs;
+                    self.schedules_tz = schedules.timezone.clone();
+                    self.schedules_items = schedules.items.clone();
+                    let default_model = self
+                        .models_catalog
+                        .as_ref()
+                        .and_then(|m| m.effective_model())
+                        .unwrap_or_else(|| "Default model".into());
+                    crate::workflow_runner::merge_schedules_into_workflows(
+                        &mut self.prefs.saved_workflows,
+                        &schedules.items,
+                        &default_model,
+                    );
+                    let _ = save_prefs(&self.prefs);
+                    self.show_toast("Workflow schedule synced", message, false);
+                }
+                AppEvent::WorkflowNodeUpdate { run_id, workflow_id: _, step } => {
+                    if self.workflow_state.active_run_id.as_deref() == Some(run_id.as_str()) {
+                        self.workflow_state
+                            .node_statuses
+                            .insert(step.node_id.clone(), step.clone());
+                        if let Some(existing) = self
+                            .workflow_state
+                            .run_logs
+                            .iter_mut()
+                            .rev()
+                            .find(|entry| entry.node_id == step.node_id && entry.state == crate::models::WorkflowNodeRunState::Running)
+                        {
+                            *existing = step;
+                        } else {
+                            self.workflow_state.run_logs.push(step);
+                        }
+                    }
+                }
+                AppEvent::WorkflowOutputNotification { title, body } => {
+                    let preview: String = if body.chars().count() > 220 {
+                        format!("{}…", body.chars().take(219).collect::<String>())
+                    } else {
+                        body
+                    };
+                    self.show_toast(title, preview, false);
+                }
+                AppEvent::WorkflowRunFinished { run_id, workflow_id: _, ok, summary } => {
+                    if self.workflow_state.active_run_id.as_deref() == Some(run_id.as_str()) {
+                        self.workflow_state.running_workflow_id = None;
+                        self.workflow_run_cancel = None;
+                        self.workflow_state.last_run_summary = Some((ok, summary.clone()));
+                    }
+                    self.show_toast(if ok { "Workflow finished" } else { "Workflow error" }, summary, !ok);
                 }
                 AppEvent::ScheduleActionResult { message, ok } => {
                     if self.pending_schedule_create {
@@ -2693,6 +3405,67 @@ impl PikpamApp {
                     self.show_progress_toast(&progress);
                     self.server_download = Some(progress);
                 }
+                AppEvent::AppUpdateProgress(progress) => {
+                    if matches!(progress.stage.as_str(), "downloading" | "verifying") {
+                        self.show_app_update_progress_toast(&progress);
+                    }
+                    self.app_update_progress = Some(progress);
+                }
+                AppEvent::AppUpdateChecked(result) => {
+                    self.app_update_checking = false;
+                    let silent = self.app_update_silent;
+                    self.app_update_silent = false;
+                    match result {
+                        Ok(crate::app_updater::AppUpdateCheckOutcome::Ready(ready)) => {
+                            let ver = ready.version.clone();
+                            let pkg_kind = ready.kind.display_label();
+                            self.app_update_ready = Some(ready);
+                            self.app_update_prompt_open = true;
+                            self.show_toast_with_action(
+                                format!("Pikpam v{ver} ready"),
+                                format!("Downloaded ({pkg_kind}). Install and restart now?"),
+                                "Update & Restart",
+                                PendingToastAction::InstallAppUpdate,
+                                false,
+                            );
+                        }
+                        Ok(crate::app_updater::AppUpdateCheckOutcome::UpToDate { latest_version, .. }) => {
+                            self.app_update_progress = None;
+                            if !silent {
+                                self.show_toast(
+                                    "Pikpam is up to date",
+                                    format!("You are running the latest version (v{latest_version})."),
+                                    false,
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            if !silent {
+                                self.app_update_progress = Some(crate::app_updater::AppUpdateProgress {
+                                    stage: "error".into(),
+                                    version: None,
+                                    percent: None,
+                                    received_bytes: 0,
+                                    total_bytes: 0,
+                                    message: e.clone(),
+                                });
+                                self.show_toast("App update check failed", e, true);
+                            } else {
+                                self.app_update_progress = None;
+                            }
+                        }
+                    }
+                }
+                AppEvent::AppUpdateApplyResult(result) => match result {
+                    Ok(()) => {
+                        self.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        std::process::exit(0);
+                    }
+                    Err(e) => {
+                        self.app_update_applying = false;
+                        self.show_toast("Update install failed", e, true);
+                    }
+                },
                 AppEvent::LocalServerUpdateChecked(result) => {
                     self.server_update_checking = false;
                     let silent = self.silent_update_check;
@@ -3276,7 +4049,7 @@ impl PikpamApp {
 }
 
 impl eframe::App for PikpamApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.drain_events();
         let time = ctx.input(|i| i.time);
 
@@ -3365,11 +4138,18 @@ impl eframe::App for PikpamApp {
                         .and_then(|aid| self.agents.iter().find(|a| &a.id == aid))
                         .or_else(|| self.agents.first());
                     let agent_name = active_agent.map(|a| a.name.clone()).unwrap_or_else(|| "Assistant".to_string());
+                    let agent_color = active_agent.and_then(|a| a.avatar.color.clone());
                     let conv_title = active_conv
                         .map(|c| c.title.trim())
                         .filter(|s| !s.is_empty())
                         .unwrap_or("New conversation")
                         .to_string();
+                    let threads: Vec<(String, String)> = self
+                        .active_conv_id
+                        .as_ref()
+                        .and_then(|id| self.conv_threads.get(id))
+                        .map(|list| list.iter().map(|t| (t.id.clone(), t.title.clone())).collect())
+                        .unwrap_or_default();
                     let busy = self
                         .active_conv_id
                         .as_ref()
@@ -3383,9 +4163,15 @@ impl eframe::App for PikpamApp {
                     TopBarMode::Chat {
                         sidebar_open: self.prefs.sidebar_open,
                         agent_name,
+                        agent_color,
                         conv_title,
+                        has_active_conv: self.active_conv_id.is_some(),
+                        threads,
+                        active_thread_id: self.active_thread_id.clone(),
                         busy,
                         inspector_open: self.chat_state.inspector_open && !comp_docked,
+                        widgets_open: self.chat_state.widgets_panel_open && !comp_docked,
+                        widgets_count: self.count_accessible_widgets(),
                         computer_open: self.computer_state.open,
                         comp_running,
                         comp_handoff,
@@ -3455,12 +4241,35 @@ impl eframe::App for PikpamApp {
             }
         }
         if chrome_action.new_session {
-            self.start_new_session(None);
+            self.open_new_chat_modal(self.sidebar_state.groups_tab);
+        }
+        if let Some(tid) = chrome_action.select_thread_id {
+            if let Some(cid) = self.active_conv_id.clone() {
+                self.select_conversation_thread(cid, tid);
+            }
+        }
+        if chrome_action.open_new_thread {
+            self.chat_state.new_thread_title.clear();
+            self.chat_state.new_thread_open = true;
+            ctx.memory_mut(|m| m.request_focus(Id::new("new_thread_title_input")));
+        }
+        if chrome_action.toggle_widgets {
+            self.chat_state.widgets_panel_open = !self.chat_state.widgets_panel_open;
+            if self.chat_state.widgets_panel_open {
+                self.chat_state.inspector_open = false;
+                if self.computer_state.open && !self.computer_state.expanded {
+                    self.computer_state.open = false;
+                }
+                self.refresh_all_conversation_widgets();
+            }
         }
         if chrome_action.toggle_inspector {
             self.chat_state.inspector_open = !self.chat_state.inspector_open;
-            if self.chat_state.inspector_open && self.computer_state.open && !self.computer_state.expanded {
-                self.computer_state.open = false;
+            if self.chat_state.inspector_open {
+                self.chat_state.widgets_panel_open = false;
+                if self.computer_state.open && !self.computer_state.expanded {
+                    self.computer_state.open = false;
+                }
             }
         }
         if chrome_action.toggle_computer {
@@ -3476,6 +4285,7 @@ impl eframe::App for PikpamApp {
                 self.computer_state.expanded = false;
                 self.computer_state.last_fetch_at = 0.0;
                 self.chat_state.inspector_open = false;
+                self.chat_state.widgets_panel_open = false;
             }
         }
         if let Some(tab) = chrome_action.toggle_coding_drawer {
@@ -3646,6 +4456,9 @@ impl eframe::App for PikpamApp {
                         }
                     } else if t == RailTab::Calendar {
                         self.fetch_schedules();
+                    } else if t == RailTab::Workflows {
+                        self.fetch_schedules();
+                        self.fetch_mail_accounts();
                     } else if t == RailTab::Mail {
                         self.fetch_mail_accounts();
                     } else if t == RailTab::Activity {
@@ -3655,6 +4468,12 @@ impl eframe::App for PikpamApp {
                     } else if t == RailTab::Settings {
                         self.load_settings_console_data();
                     }
+                }
+                if rail_act.open_widgets {
+                    self.open_widgets_panel();
+                }
+                if rail_act.open_add_widget {
+                    self.open_add_widget_modal();
                 }
                 if rail_act.open_workspace_switcher {
                     self.screen = AppScreen::Onboarding(OnboardingStep::SetupTeam);
@@ -3716,11 +4535,11 @@ impl eframe::App for PikpamApp {
                     if let Some(agent_id) = sb_act.select_agent {
                         self.select_agent_sessions(agent_id);
                     }
-                    if let Some(agent_id) = sb_act.new_session_agent {
-                        self.start_new_session(Some(agent_id));
-                    }
                     if sb_act.open_new_chat_modal {
-                        self.new_chat_modal_open = true;
+                        self.open_new_chat_modal(false);
+                    }
+                    if sb_act.open_new_group_modal {
+                        self.open_new_chat_modal(true);
                     }
                     if sb_act.dismiss_storage_card {
                         self.prefs.dismissed_storage_card = true;
@@ -4074,6 +4893,7 @@ impl eframe::App for PikpamApp {
                             let progs = cid_opt.as_ref().and_then(|id| self.conv_progresses.get(id)).map(Vec::as_slice).unwrap_or(&[]);
                             let work = cid_opt.as_ref().and_then(|id| self.conv_work_history.get(id)).map(Vec::as_slice).unwrap_or(&[]);
                             let folders = cid_opt.as_ref().and_then(|id| self.conv_folders.get(id)).map(Vec::as_slice).unwrap_or(&[]);
+                            let widgets = cid_opt.as_ref().and_then(|id| self.conv_widgets.get(id)).map(Vec::as_slice).unwrap_or(&[]);
                             let artifacts = cid_opt.as_ref().and_then(|id| self.conv_artifacts.get(id)).map(Vec::as_slice).unwrap_or(&[]);
                             let busy = cid_opt.as_ref().and_then(|id| self.conv_busy.get(id)).copied().unwrap_or(false);
 
@@ -4095,6 +4915,8 @@ impl eframe::App for PikpamApp {
                                 progs,
                                 work,
                                 folders,
+                                widgets,
+                                &self.conv_widgets,
                                 artifacts,
                                 busy,
                                 self.models_catalog.as_ref(),
@@ -4109,11 +4931,6 @@ impl eframe::App for PikpamApp {
                                 self.prefs.sidebar_open = !self.prefs.sidebar_open;
                                 let _ = save_prefs(&self.prefs);
                             }
-                            if let Some(tid) = ca.select_thread_id {
-                                if let Some(cid) = self.active_conv_id.clone() {
-                                    self.select_conversation_thread(cid, tid);
-                                }
-                            }
                             if let Some(title) = ca.create_thread {
                                 if let (Some(c), Some(cid)) = (self.gitu_client.clone(), self.active_conv_id.clone()) {
                                     let tx = self.tx.clone();
@@ -4124,9 +4941,6 @@ impl eframe::App for PikpamApp {
                                         ctx_c.request_repaint();
                                     });
                                 }
-                            }
-                            if ca.open_new_chat {
-                                self.start_new_session(None);
                             }
                             if let Some((text, files)) = ca.send_message {
                                 self.send_chat_message(text, files);
@@ -4232,6 +5046,77 @@ impl eframe::App for PikpamApp {
                                     &self.session.server_mode,
                                     &self.projects,
                                 );
+                            }
+                            if ca.open_add_widget {
+                                self.open_add_widget_modal();
+                            }
+                            if ca.open_providers_settings {
+                                self.active_tab = RailTab::Settings;
+                                self.secondary_state.settings_tab = crate::ui::views::SettingsSection::ProvidersModels;
+                                self.load_settings_console_data();
+                            }
+                            if let Some(cid) = ca.select_conv_id {
+                                self.select_conversation(cid);
+                            }
+                            if let Some((owner_cid, wid, idx, done)) = ca.toggle_widget_item {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let cid = if owner_cid.is_empty() {
+                                        self.active_conv_id.clone().unwrap_or_default()
+                                    } else {
+                                        owner_cid
+                                    };
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = c.toggle_widget_checklist_item(&wid, idx, done).await;
+                                        let _ = tx.send(AppEvent::WidgetSaved { conv_id: cid, result: res });
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some((owner_cid, wid, shared)) = ca.toggle_widget_shared {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let cid = if owner_cid.is_empty() {
+                                        self.active_conv_id.clone().unwrap_or_default()
+                                    } else {
+                                        owner_cid
+                                    };
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = c.update_widget_shared(&wid, shared).await;
+                                        let _ = tx.send(AppEvent::WidgetSaved { conv_id: cid, result: res });
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some((owner_cid, _wid, _act_name, prompt)) = ca.trigger_widget_action {
+                                if !owner_cid.is_empty() && self.active_conv_id.as_deref() != Some(owner_cid.as_str()) {
+                                    self.select_conversation(owner_cid);
+                                }
+                                self.chat_state.composer_text = prompt;
+                                self.egui_ctx.memory_mut(|m| m.request_focus(Id::new("chat_composer_input")));
+                                self.show_toast("Widget action ready", "Press Enter to send to your teammate.", false);
+                            }
+                            if let Some((owner_cid, wid)) = ca.delete_widget {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let cid = if owner_cid.is_empty() {
+                                        self.active_conv_id.clone().unwrap_or_default()
+                                    } else {
+                                        owner_cid
+                                    };
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = c.delete_widget(&wid).await;
+                                        let _ = tx.send(AppEvent::WidgetDeleted {
+                                            conv_id: cid,
+                                            widget_id: wid,
+                                            result: res,
+                                        });
+                                        ctx_c.request_repaint();
+                                    });
+                                }
                             }
                             if let Some(fid) = ca.remove_folder {
                                 if let (Some(c), Some(cid)) = (self.gitu_client.clone(), self.active_conv_id.clone()) {
@@ -4671,6 +5556,7 @@ impl eframe::App for PikpamApp {
                                 &self.git_diff,
                                 checkpoints,
                                 self.models_catalog.as_ref(),
+                                &self.specialists,
                                 &self.session.server_url,
                                 &self.session.server_mode,
                                 time,
@@ -4727,6 +5613,19 @@ impl eframe::App for PikpamApp {
                                     });
                                 }
                             }
+                            if let Some((path, name, delete_files)) = ca.remove_project {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let result = c.remove_project(&path, &name, delete_files).await;
+                                        let _ = tx.send(AppEvent::ProjectRemoved { path, result });
+                                        ctx_c.request_repaint();
+                                    });
+                                } else {
+                                    self.show_toast("Offline", "Connect to a server first to remove projects.", true);
+                                }
+                            }
                             if let Some(p) = ca.select_project {
                                 self.git_diff.clear();
                                 if self.projects.iter().any(|proj| proj.local_pc && proj.path == p) {
@@ -4737,6 +5636,23 @@ impl eframe::App for PikpamApp {
                             }
                             if ca.open_cloud_chat {
                                 self.active_tab = RailTab::Chat;
+                            }
+                            if ca.open_providers_settings {
+                                self.active_tab = RailTab::Settings;
+                                self.secondary_state.settings_tab = crate::ui::views::SettingsSection::ProvidersModels;
+                                self.load_settings_console_data();
+                            }
+                            if ca.open_specialists_config {
+                                self.active_tab = RailTab::Agents;
+                                self.secondary_state.agents_section = "specialists".to_string();
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let _ = tx.send(AppEvent::SpecialistsLoaded(c.list_specialists().await));
+                                        ctx_c.request_repaint();
+                                    });
+                                }
                             }
                             if ca.open_tag_picker {
                                 self.tag_picker.open_picker(
@@ -4796,13 +5712,13 @@ impl eframe::App for PikpamApp {
                                     });
                                 }
                             }
-                            if let Some((goal, proj, mode, prov, model, eff, files)) = ca.start_run {
+                            if let Some((goal, proj, mode, prov, model, eff, specialist, files)) = ca.start_run {
                                 if let Some(c) = self.gitu_client.clone() {
                                     let pending_tags = std::mem::take(&mut self.coding_state.pending_tagged_folders);
                                     let tx = self.tx.clone();
                                     let ctx_c = ctx.clone();
                                     self.rt.spawn(async move {
-                                        let r = c.start_run(&goal, &proj, &mode, prov.as_deref(), model.as_deref(), Some(&eff), &files).await;
+                                        let r = c.start_run(&goal, &proj, &mode, prov.as_deref(), model.as_deref(), Some(&eff), specialist.as_deref(), &files).await;
                                         if let Ok(ref rid) = r {
                                             for folder in pending_tags {
                                                 let _ = c.tag_run_folder(rid, &folder).await;
@@ -5083,59 +5999,64 @@ impl eframe::App for PikpamApp {
                             }
                         }
                         RailTab::Workflows => {
-                            let wa = show_workflows(ctx, &mut self.workflow_state, &mut self.prefs.saved_workflows, &self.agents, time);
+                            let wa = show_workflows(
+                                ctx,
+                                &mut self.workflow_state,
+                                &mut self.prefs.saved_workflows,
+                                &self.agents,
+                                &self.conversations,
+                                self.models_catalog.as_ref(),
+                                &self.mail_accounts,
+                                time,
+                            );
                             if wa.dirty {
                                 let _ = save_prefs(&self.prefs);
                             }
-                            if let Some((src, sid, enabled)) = wa.toggle_enabled {
+                            if wa.stop_run {
+                                if let Some(cancel) = &self.workflow_run_cancel {
+                                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                                }
+                                self.show_toast("Workflow", "Stopping running workflow…", false);
+                            }
+                            if let Some((wf_idx, start_node)) = wa.run_workflow_graph {
+                                self.start_workflow_execution(wf_idx, start_node, false);
+                            }
+                            if let Some((wf_idx, node_id)) = wa.run_single_node {
+                                self.start_workflow_execution(wf_idx, Some(node_id), true);
+                            }
+                            if let Some(wf_idx) = wa.sync_schedule_index {
+                                self.sync_workflow_schedule(wf_idx, None);
+                            }
+                            if let Some((wf_idx, enabled)) = wa.toggle_enabled {
+                                let linked = self
+                                    .prefs
+                                    .saved_workflows
+                                    .get(wf_idx)
+                                    .is_some_and(|w| w.source.is_some() && w.source_id.is_some());
+                                if linked || enabled {
+                                    self.sync_workflow_schedule(wf_idx, Some(enabled));
+                                }
+                            }
+                            if let Some((src, sid)) = wa.delete_schedule {
                                 if let Some(client) = self.gitu_client.clone() {
                                     let tx = self.tx.clone();
                                     let ctx_c = ctx.clone();
                                     self.rt.spawn(async move {
-                                        let res = client.update_schedule(&src, &sid, Some(enabled), None, None).await;
-                                        let (ok, message) = match res {
-                                            Ok(_) => (true, if enabled { "Workflow resumed.".into() } else { "Workflow paused.".into() }),
-                                            Err(e) => (false, e),
-                                        };
-                                        let _ = tx.send(AppEvent::ScheduleActionResult { message, ok });
+                                        match client.delete_schedule(&src, &sid).await {
+                                            Ok(r) => {
+                                                let _ = tx.send(AppEvent::SchedulesLoaded(Ok(r)));
+                                                let _ = tx.send(AppEvent::ScheduleActionResult {
+                                                    message: "Deleted synced schedule from server.".into(),
+                                                    ok: true,
+                                                });
+                                            }
+                                            Err(e) => {
+                                                let _ = tx.send(AppEvent::ScheduleActionResult { message: e, ok: false });
+                                            }
+                                        }
                                         ctx_c.request_repaint();
                                     });
                                 }
-                            }
-                            if let Some((src, sid)) = wa.run_workflow {
-                                if let Some(client) = self.gitu_client.clone() {
-                                    let tx = self.tx.clone();
-                                    let ctx_c = ctx.clone();
-                                    self.rt.spawn(async move {
-                                        let res = client.run_schedule_now(&src, &sid).await;
-                                        let (ok, message) = match res {
-                                            Ok(_) => (true, "Workflow triggered!".into()),
-                                            Err(e) => (false, e),
-                                        };
-                                        let _ = tx.send(AppEvent::ScheduleActionResult { message, ok });
-                                        ctx_c.request_repaint();
-                                    });
-                                }
-                            }
-                            if let Some((title, goal, rec, at)) = wa.save_node_as_schedule {
-                                if let Some(client) = self.gitu_client.clone() {
-                                    let tx = self.tx.clone();
-                                    let ctx_c = ctx.clone();
-                                    self.rt.spawn(async move {
-                                        let res = client.create_schedule("cowork", &title, &goal, &rec, Some(&at), None).await;
-                                        let (ok, message) = match res {
-                                            Ok(_) => (true, "Saved & synced workflow to server.".into()),
-                                            Err(e) => (false, e),
-                                        };
-                                        let _ = tx.send(AppEvent::ScheduleActionResult { message, ok });
-                                        ctx_c.request_repaint();
-                                    });
-                                } else {
-                                    self.show_toast("Local workflow", "Connect to a server to run workflows live.", false);
-                                }
-                            }
-                            if let Some(note) = wa.run_local_notice {
-                                self.show_toast("Workflow", note, false);
                             }
                         }
                         RailTab::Agents => {
@@ -5143,6 +6064,8 @@ impl eframe::App for PikpamApp {
                                 ctx,
                                 &mut self.secondary_state,
                                 &self.agents,
+                                &self.specialists,
+                                self.models_catalog.as_ref(),
                                 &self.skills,
                                 self.connected_apps.as_ref(),
                                 &mut self.app_logos,
@@ -5501,6 +6424,10 @@ impl eframe::App for PikpamApp {
                             self.secondary_state.server_download = self.server_download.clone();
                             self.secondary_state.server_download_busy = self.server_download_busy;
                             self.secondary_state.server_update_checking = self.server_update_checking;
+                            self.secondary_state.app_update_progress = self.app_update_progress.clone();
+                            self.secondary_state.app_update_ready = self.app_update_ready.clone();
+                            self.secondary_state.app_update_checking = self.app_update_checking;
+                            self.secondary_state.app_update_applying = self.app_update_applying;
                             let sa = show_settings_view(
                                 ctx,
                                 &mut self.secondary_state,
@@ -5537,52 +6464,360 @@ impl eframe::App for PikpamApp {
         }
 
         // Modals.
+        if self.app_update_prompt_open {
+            if let Some(ready) = self.app_update_ready.clone() {
+                let mut do_install = false;
+                let mut do_later = false;
+                egui::Window::new(format!("Update Ready — Pikpam v{}", ready.version))
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                    .show(ctx, |ui| {
+                        ui.set_width(400.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Pikpam v{} has been downloaded and verified ({} · {}).",
+                                ready.version,
+                                ready.kind.display_label(),
+                                crate::local_server::format_bytes(ready.size_bytes)
+                            ))
+                            .strong(),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(format!(
+                            "Current version: v{}  →  New version: v{}",
+                            crate::app_updater::CURRENT_APP_VERSION,
+                            ready.version
+                        ));
+                        if !ready.release_notes.trim().is_empty() {
+                            ui.add_space(8.0);
+                            egui::Frame::group(ui.style()).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(egui::RichText::new(&ready.release_notes).small());
+                            });
+                        }
+                        ui.add_space(8.0);
+                        ui.label(
+                            "Would you like to install this update now? Pikpam will close, apply the update automatically, and restart.",
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            let btn_lbl = if self.app_update_applying {
+                                "Installing & restarting…"
+                            } else {
+                                "Update & Restart"
+                            };
+                            if ui
+                                .add_enabled(
+                                    !self.app_update_applying,
+                                    egui::Button::new(
+                                        egui::RichText::new(btn_lbl)
+                                            .strong()
+                                            .color(crate::theme::ACCENT_WHITE_BTN_TEXT()),
+                                    )
+                                    .fill(crate::theme::ACCENT_WHITE_BTN())
+                                    .corner_radius(egui::CornerRadius::same(8)),
+                                )
+                                .clicked()
+                            {
+                                do_install = true;
+                            }
+                            if ui
+                                .add_enabled(!self.app_update_applying, egui::Button::new("Later"))
+                                .clicked()
+                            {
+                                do_later = true;
+                            }
+                            if !ready.release_url.is_empty() && ui.link("Release notes").clicked() {
+                                open_url(&ready.release_url);
+                            }
+                        });
+                    });
+                if do_install {
+                    self.install_ready_app_update();
+                } else if do_later {
+                    self.app_update_prompt_open = false;
+                }
+            } else {
+                self.app_update_prompt_open = false;
+            }
+        }
+
         if self.new_chat_modal_open {
-            egui::Window::new("New chat")
+            use crate::theme::{
+                bold_font, field_label, medium_font, regular_font, ACCENT_WHITE_BTN,
+                ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED, BG_INPUT, BORDER_STRONG,
+                BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+            };
+            let mut close_now = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let mut create_now = false;
+            egui::Window::new("new_chat_modal")
+                .title_bar(false)
                 .collapsible(false)
                 .resizable(false)
+                .order(egui::Order::Foreground)
                 .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .frame(
+                    egui::Frame::NONE
+                        .fill(BG_CARD())
+                        .stroke(egui::Stroke::new(1.0, BORDER_STRONG()))
+                        .corner_radius(egui::CornerRadius::same(14))
+                        .inner_margin(egui::Margin::same(18))
+                        .shadow(egui::epaint::Shadow {
+                            offset: [0, 14],
+                            blur: 34,
+                            spread: 0,
+                            color: crate::theme::popover_shadow().color,
+                        }),
+                )
                 .show(ctx, |ui| {
-                    ui.set_width(300.0);
-                    let member_ids: Vec<String> = self.selected_chat_agent_id().into_iter().collect();
-                    if member_ids.is_empty() {
-                        ui.label("Create an AI agent first before starting a conversation.");
-                        ui.add_space(10.0);
+                    ui.set_width(390.0);
+                    ui.horizontal(|ui| {
+                        let heading = if self.new_chat_is_group {
+                            "New Group Chat"
+                        } else {
+                            "New Conversation"
+                        };
+                        ui.label(egui::RichText::new(heading).font(bold_font(15.5)).color(TEXT_PRIMARY()));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(egui::Button::new(egui::RichText::new("×").font(bold_font(15.0)).color(TEXT_MUTED())).frame(false))
+                                .clicked()
+                            {
+                                close_now = true;
+                            }
+                        });
+                    });
+                    ui.add_space(10.0);
+
+                    if self.agents.is_empty() {
+                        ui.label(
+                            egui::RichText::new("Create an AI agent first before starting a conversation.")
+                                .font(regular_font(12.0))
+                                .color(TEXT_MUTED()),
+                        );
+                        ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             if ui.button("Cancel").clicked() {
-                                self.new_chat_modal_open = false;
+                                close_now = true;
                             }
-                            if ui.button("Create Agent").clicked() {
-                                self.new_chat_modal_open = false;
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("Create Agent").font(bold_font(12.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                                        .fill(ACCENT_WHITE_BTN()),
+                                )
+                                .clicked()
+                            {
+                                close_now = true;
                                 self.active_tab = RailTab::Agents;
                                 self.agent_editor.open_create();
                             }
                         });
-                    } else {
-                        ui.add(TextEdit::singleline(&mut self.new_chat_title).hint_text("Conversation title").desired_width(f32::INFINITY));
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("Cancel").clicked() {
-                                self.new_chat_modal_open = false;
-                            }
-                            if ui.button("Create").clicked() {
-                                let title = if self.new_chat_title.trim().is_empty() { "New session".to_string() } else { self.new_chat_title.trim().to_string() };
-                                if let Some(client) = self.gitu_client.clone() {
-                                    let tx = self.tx.clone();
-                                    let ctx_c = ctx.clone();
-                                    self.rt.spawn(async move {
-                                        let _ = tx.send(AppEvent::ConversationCreated(client.create_conversation(&title, member_ids, "dm").await));
-                                        ctx_c.request_repaint();
-                                    });
-                                } else {
-                                    self.show_toast("Offline", "Connect to a server first to start a live chat.", true);
+                        return;
+                    }
+
+                    // Mode toggle: Direct Chat vs Group Chat
+                    ui.horizontal(|ui| {
+                        for (is_grp, lbl) in [(false, "Direct Chat"), (true, "Group Chat")] {
+                            let sel = self.new_chat_is_group == is_grp;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(lbl)
+                                            .font(if sel { bold_font(11.5) } else { medium_font(11.5) })
+                                            .color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() }),
+                                    )
+                                    .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                    .corner_radius(egui::CornerRadius::same(14))
+                                    .min_size(egui::vec2(104.0, 28.0)),
+                                )
+                                .clicked()
+                                && self.new_chat_is_group != is_grp
+                            {
+                                self.new_chat_is_group = is_grp;
+                                if is_grp && self.new_chat_members.len() < 2 {
+                                    for ag in &self.agents {
+                                        if !self.new_chat_members.contains(&ag.id) {
+                                            self.new_chat_members.push(ag.id.clone());
+                                            if self.new_chat_members.len() >= 2 {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                } else if !is_grp && self.new_chat_members.len() > 1 {
+                                    self.new_chat_members.truncate(1);
                                 }
-                                self.new_chat_title.clear();
-                                self.new_chat_modal_open = false;
+                            }
+                        }
+                    });
+                    ui.add_space(10.0);
+
+                    // Chat title input (auto-focused, Enter submits)
+                    field_label(
+                        ui,
+                        if self.new_chat_is_group { "Group name" } else { "Conversation name" },
+                        false,
+                        None,
+                    );
+                    let title_hint = if self.new_chat_is_group {
+                        "e.g. Launch War Room, Product Sync…"
+                    } else {
+                        "e.g. Q3 Roadmap, Bug Triage…"
+                    };
+                    let title_resp = ui.add(
+                        TextEdit::singleline(&mut self.new_chat_title)
+                            .id(Id::new("new_chat_title_input"))
+                            .hint_text(title_hint)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if self.new_chat_focus_requested {
+                        title_resp.request_focus();
+                        self.new_chat_focus_requested = false;
+                    }
+                    if title_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        create_now = true;
+                    }
+                    ui.add_space(10.0);
+
+                    // Member picker (1 agent for Direct, multi-select for Group)
+                    field_label(
+                        ui,
+                        if self.new_chat_is_group {
+                            "Select teammates for this group"
+                        } else {
+                            "Choose teammate"
+                        },
+                        true,
+                        None,
+                    );
+                    egui::ScrollArea::vertical()
+                        .id_salt("new_chat_members_scroll")
+                        .max_height(170.0)
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                                for ag in &self.agents {
+                                    let selected = self.new_chat_members.contains(&ag.id);
+                                    let btn = ui.add(
+                                        egui::Button::new(
+                                            egui::RichText::new(if selected {
+                                                format!("✓ {}", ag.name)
+                                            } else {
+                                                ag.name.clone()
+                                            })
+                                            .font(if selected { bold_font(11.5) } else { medium_font(11.5) })
+                                            .color(if selected { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() }),
+                                        )
+                                        .fill(if selected { ACCENT_WHITE_BTN() } else { BG_INPUT() })
+                                        .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE()))
+                                        .corner_radius(egui::CornerRadius::same(14))
+                                        .min_size(egui::vec2(0.0, 28.0)),
+                                    );
+                                    if btn.clicked() {
+                                        if self.new_chat_is_group {
+                                            if selected {
+                                                self.new_chat_members.retain(|x| x != &ag.id);
+                                            } else {
+                                                self.new_chat_members.push(ag.id.clone());
+                                            }
+                                        } else {
+                                            self.new_chat_members.clear();
+                                            self.new_chat_members.push(ag.id.clone());
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                    ui.add_space(14.0);
+
+                    let min_members = if self.new_chat_is_group { 2 } else { 1 };
+                    let can_create = self.new_chat_members.len() >= min_members
+                        || (self.new_chat_is_group && self.agents.len() == 1 && !self.new_chat_members.is_empty());
+                    ui.horizontal(|ui| {
+                        if self.new_chat_is_group && self.new_chat_members.len() < 2 && self.agents.len() > 1 {
+                            ui.label(
+                                egui::RichText::new("Select at least 2 teammates")
+                                    .font(regular_font(11.0))
+                                    .color(TEXT_MUTED()),
+                            );
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    can_create,
+                                    egui::Button::new(
+                                        egui::RichText::new(if self.new_chat_is_group { "Create Group" } else { "Create Chat" })
+                                            .font(bold_font(12.0))
+                                            .color(ACCENT_WHITE_BTN_TEXT()),
+                                    )
+                                    .fill(if can_create { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .min_size(egui::vec2(104.0, 30.0)),
+                                )
+                                .clicked()
+                            {
+                                create_now = true;
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new("Cancel")
+                                        .fill(BG_ELEVATED())
+                                        .corner_radius(egui::CornerRadius::same(8))
+                                        .min_size(egui::vec2(72.0, 30.0)),
+                                )
+                                .clicked()
+                            {
+                                close_now = true;
                             }
                         });
-                    }
+                    });
                 });
+
+            if close_now {
+                self.new_chat_modal_open = false;
+                self.new_chat_title.clear();
+            } else if create_now && !self.new_chat_members.is_empty() {
+                let is_group = self.new_chat_is_group;
+                let member_ids = self.new_chat_members.clone();
+                let fallback_title = if is_group {
+                    let names: Vec<&str> = member_ids
+                        .iter()
+                        .filter_map(|mid| self.agents.iter().find(|a| &a.id == mid).map(|a| a.name.as_str()))
+                        .take(3)
+                        .collect();
+                    if names.is_empty() {
+                        "Group chat".to_string()
+                    } else {
+                        names.join(", ")
+                    }
+                } else {
+                    member_ids
+                        .first()
+                        .and_then(|mid| self.agents.iter().find(|a| &a.id == mid))
+                        .map(|a| a.name.clone())
+                        .unwrap_or_else(|| "Conversation".to_string())
+                };
+                let title = if self.new_chat_title.trim().is_empty() {
+                    fallback_title
+                } else {
+                    self.new_chat_title.trim().to_string()
+                };
+                let kind = if is_group { "group" } else { "dm" };
+                if let Some(client) = self.gitu_client.clone() {
+                    let tx = self.tx.clone();
+                    let ctx_c = ctx.clone();
+                    self.rt.spawn(async move {
+                        let _ = tx.send(AppEvent::ConversationCreated(
+                            client.create_conversation(&title, member_ids, kind).await,
+                        ));
+                        ctx_c.request_repaint();
+                    });
+                } else {
+                    self.show_toast("Offline", "Connect to a server first to start a live chat.", true);
+                }
+                self.new_chat_title.clear();
+                self.new_chat_modal_open = false;
+            }
         }
 
         if let Some(platform) = self.mobile_modal_platform {
@@ -5625,6 +6860,10 @@ impl eframe::App for PikpamApp {
                         self.help_modal_open = false;
                     }
                 });
+        }
+
+        if self.add_widget_modal.open {
+            self.show_add_widget_modal(ctx);
         }
 
         if self.tag_picker.open {
@@ -5749,8 +6988,16 @@ impl eframe::App for PikpamApp {
             if ta.clicked_toast_action {
                 let pending = self.toast_action.take();
                 self.toast = None;
-                if pending == Some(PendingToastAction::UpdateLocalServer) {
-                    self.download_local_server();
+                match pending {
+                    Some(PendingToastAction::UpdateLocalServer) => self.download_local_server(),
+                    Some(PendingToastAction::InstallAppUpdate) => {
+                        if self.app_update_ready.is_some() {
+                            self.app_update_prompt_open = true;
+                        } else {
+                            self.check_and_download_app_update(false);
+                        }
+                    }
+                    None => {}
                 }
             }
         }
@@ -5781,11 +7028,322 @@ impl eframe::App for PikpamApp {
             let vma = show_voice_config_modal(ctx, &mut self.voice_state);
             self.handle_voice_action(vma);
         }
+
+        // Sync native embedded WebView2 host for interactive kind="app" widgets.
+        let overlay_blocking = self.new_chat_modal_open
+            || self.add_widget_modal.open
+            || self.tag_picker.open
+            || self.help_modal_open
+            || self.mobile_modal_platform.is_some()
+            || self.app_update_prompt_open
+            || self.rail_more_open
+            || self.rail_account_open
+            || self.voice_state.config_modal_open
+            || self.setup_wizard.open;
+        let on_chat_workspace = matches!(self.screen, AppScreen::Workspace) && self.active_tab == RailTab::Chat;
+        if on_chat_workspace {
+            if let Some((_, wid)) = self.chat_state.active_widget_viewer.clone() {
+                let maybe_app_widget = self
+                    .conv_widgets
+                    .values()
+                    .flat_map(|list| list.iter())
+                    .find(|w| w.id == wid && w.kind == "app")
+                    .cloned();
+                if let Some(widget) = maybe_app_widget {
+                    if !overlay_blocking {
+                        if let Some(vp_rect) = self.chat_state.widget_webview_rect {
+                            self.embedded_widget_webview.sync(
+                                frame,
+                                ctx,
+                                &widget,
+                                vp_rect,
+                                is_light_mode(),
+                                self.tx.clone(),
+                            );
+                            self.chat_state.widget_webview_error = self.embedded_widget_webview.last_error.clone();
+                        } else {
+                            self.embedded_widget_webview.hide();
+                        }
+                    } else {
+                        self.embedded_widget_webview.hide();
+                    }
+                } else {
+                    self.embedded_widget_webview.close();
+                }
+            } else {
+                self.embedded_widget_webview.close();
+            }
+        } else {
+            self.embedded_widget_webview.close();
+        }
         let _ = Id::new("pikpam_app");
     }
 }
 
 impl PikpamApp {
+    fn open_add_widget_modal(&mut self) {
+        let target_conv = self
+            .active_conv_id
+            .clone()
+            .or_else(|| self.conversations.first().map(|c| c.id.clone()));
+        self.add_widget_modal.open = true;
+        self.add_widget_modal.conv_id = target_conv;
+        self.add_widget_modal.saving = false;
+        if self.add_widget_modal.kind.is_empty() {
+            self.add_widget_modal.kind = "text".to_string();
+        }
+    }
+
+    fn show_add_widget_modal(&mut self, ctx: &egui::Context) {
+        use crate::theme::{
+            bold_font, field_label, medium_font, regular_font, styled_multiline_input,
+            styled_text_input, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED,
+            BORDER_STRONG, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+        };
+        let mut close_now = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut submit_now = false;
+        let mut ask_agent = false;
+
+        let conv_list: Vec<(String, String)> = self
+            .conversations
+            .iter()
+            .map(|c| {
+                let title = if c.title.trim().is_empty() {
+                    "Untitled chat".to_string()
+                } else {
+                    c.title.clone()
+                };
+                (c.id.clone(), title)
+            })
+            .collect();
+
+        if self.add_widget_modal.conv_id.is_none() {
+            self.add_widget_modal.conv_id = conv_list.first().map(|(id, _)| id.clone());
+        }
+
+        egui::Window::new("add_widget_modal")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .frame(
+                egui::Frame::NONE
+                    .fill(BG_CARD())
+                    .stroke(egui::Stroke::new(1.0, BORDER_STRONG()))
+                    .corner_radius(egui::CornerRadius::same(14))
+                    .inner_margin(egui::Margin::same(18))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 14],
+                        blur: 34,
+                        spread: 0,
+                        color: crate::theme::popover_shadow().color,
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Add Widget").font(bold_font(15.5)).color(TEXT_PRIMARY()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(egui::Button::new(egui::RichText::new("×").font(bold_font(15.0)).color(TEXT_MUTED())).frame(false))
+                            .clicked()
+                        {
+                            close_now = true;
+                        }
+                    });
+                });
+                ui.label(
+                    egui::RichText::new("Pin a live note, metrics card, checklist, progress tracker, or link list to a chat.")
+                        .font(regular_font(11.5))
+                        .color(TEXT_MUTED()),
+                );
+                ui.add_space(12.0);
+
+                if conv_list.is_empty() {
+                    ui.label(
+                        egui::RichText::new("Create or open a conversation first so the widget has a chat to live in.")
+                            .font(regular_font(12.0))
+                            .color(TEXT_MUTED()),
+                    );
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Close").clicked() {
+                            close_now = true;
+                        }
+                    });
+                    return;
+                }
+
+                if conv_list.len() > 1 {
+                    field_label(ui, "Conversation", false, None);
+                    let cur_title = self
+                        .add_widget_modal
+                        .conv_id
+                        .as_deref()
+                        .and_then(|id| conv_list.iter().find(|(cid, _)| cid == id))
+                        .map(|(_, t)| t.as_str())
+                        .unwrap_or("Select conversation");
+                    egui::ComboBox::from_id_salt("add_widget_conv_combo")
+                        .width(ui.available_width())
+                        .selected_text(cur_title)
+                        .show_ui(ui, |ui| {
+                            for (cid, title) in &conv_list {
+                                let sel = self.add_widget_modal.conv_id.as_deref() == Some(cid.as_str());
+                                if ui.selectable_label(sel, title).clicked() {
+                                    self.add_widget_modal.conv_id = Some(cid.clone());
+                                }
+                            }
+                        });
+                    ui.add_space(10.0);
+                }
+
+                field_label(ui, "Widget title", true, None);
+                styled_text_input(
+                    ui,
+                    &mut self.add_widget_modal.title,
+                    "e.g. Launch Checklist, Weekly KPIs, Project Links…",
+                    false,
+                    f32::INFINITY,
+                );
+                ui.add_space(10.0);
+
+                field_label(ui, "Widget type", false, None);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                    for (kind_id, label) in [
+                        ("text", "Note"),
+                        ("stats", "Stats"),
+                        ("list", "Checklist"),
+                        ("progress", "Progress"),
+                        ("links", "Links"),
+                    ] {
+                        let sel = self.add_widget_modal.kind == kind_id;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(label)
+                                        .font(if sel { bold_font(11.5) } else { medium_font(11.5) })
+                                        .color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() }),
+                                )
+                                .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                .stroke(egui::Stroke::new(1.0, if sel { egui::Color32::TRANSPARENT } else { BORDER_SUBTLE() }))
+                                .corner_radius(egui::CornerRadius::same(14))
+                                .min_size(egui::vec2(0.0, 28.0)),
+                            )
+                            .clicked()
+                        {
+                            self.add_widget_modal.kind = kind_id.to_string();
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+
+                let (hint_lbl, placeholder) = match self.add_widget_modal.kind.as_str() {
+                    "stats" => ("Metrics (one per line: Label: Value)", "Active users: 1,240\nUptime: 99.98%"),
+                    "list" => ("Checklist items (prefix [x] for done)", "[x] Build server bundle\n[ ] Verify installers\n[ ] Publish release"),
+                    "progress" => ("Progress (Label | 0–100)", "Release rollout | 75"),
+                    "links" => ("Links (one per line: Label | https://...)", "Pikpam Cloud | https://pikpam.com\nDocs | https://github.com/cmgzone/agent-gitu"),
+                    _ => ("Note content", "Write a pinned note or status summary for this chat…"),
+                };
+                field_label(ui, hint_lbl, false, None);
+                styled_multiline_input(ui, &mut self.add_widget_modal.body, placeholder, 4);
+                ui.add_space(8.0);
+                ui.checkbox(
+                    &mut self.add_widget_modal.shared,
+                    egui::RichText::new("Share across workspace conversations").font(regular_font(11.5)).color(TEXT_MUTED()),
+                );
+                ui.add_space(12.0);
+
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("Ask AI to build").font(medium_font(11.5)).color(TEXT_PRIMARY()))
+                                .fill(BG_ELEVATED())
+                                .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE()))
+                                .corner_radius(egui::CornerRadius::same(8))
+                                .min_size(egui::vec2(114.0, 32.0)),
+                        )
+                        .clicked()
+                    {
+                        ask_agent = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let can_save = !self.add_widget_modal.saving && !self.add_widget_modal.title.trim().is_empty();
+                        if ui
+                            .add_enabled(
+                                can_save,
+                                egui::Button::new(
+                                    egui::RichText::new(if self.add_widget_modal.saving { "Adding…" } else { "Add Widget" })
+                                        .font(bold_font(12.0))
+                                        .color(ACCENT_WHITE_BTN_TEXT()),
+                                )
+                                .fill(if can_save { ACCENT_WHITE_BTN() } else { egui::Color32::from_rgb(0x52, 0x52, 0x5B) })
+                                .corner_radius(egui::CornerRadius::same(8))
+                                .min_size(egui::vec2(104.0, 32.0)),
+                            )
+                            .clicked()
+                        {
+                            submit_now = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new("Cancel")
+                                    .fill(BG_ELEVATED())
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .min_size(egui::vec2(72.0, 32.0)),
+                            )
+                            .clicked()
+                        {
+                            close_now = true;
+                        }
+                    });
+                });
+            });
+
+        if close_now {
+            self.add_widget_modal.open = false;
+            return;
+        }
+        if ask_agent {
+            let prompt_title = self.add_widget_modal.title.trim().to_string();
+            let draft = if prompt_title.is_empty() {
+                "Create a helpful live widget for this conversation using widget_manage.".to_string()
+            } else {
+                format!("Create a live widget titled \"{prompt_title}\" for this conversation using widget_manage.")
+            };
+            self.add_widget_modal.open = false;
+            self.active_tab = RailTab::Chat;
+            if let Some(cid) = self.add_widget_modal.conv_id.clone() {
+                if self.active_conv_id.as_deref() != Some(cid.as_str()) {
+                    self.select_conversation(cid);
+                }
+            }
+            self.chat_state.composer_text = draft;
+            self.egui_ctx.memory_mut(|m| m.request_focus(egui::Id::new("chat_composer_input")));
+            return;
+        }
+        if submit_now {
+            let Some(cid) = self.add_widget_modal.conv_id.clone() else { return };
+            let Some(client) = self.gitu_client.clone() else {
+                self.show_toast("Offline", "Connect to a server first to save widgets.", true);
+                return;
+            };
+            let title = self.add_widget_modal.title.trim().to_string();
+            let kind = self.add_widget_modal.kind.clone();
+            let data = crate::api::gitu::build_widget_data(&kind, &self.add_widget_modal.body);
+            let shared = self.add_widget_modal.shared;
+            self.add_widget_modal.saving = true;
+            let tx = self.tx.clone();
+            let ctx_c = ctx.clone();
+            self.rt.spawn(async move {
+                let res = client.create_widget(&cid, &title, &kind, data, shared).await;
+                let _ = tx.send(AppEvent::WidgetSaved { conv_id: cid, result: res });
+                ctx_c.request_repaint();
+            });
+        }
+    }
+
     fn set_theme_mode(&mut self, mode: &str) {
         let parsed = ThemeMode::parse(mode);
         self.prefs.theme = parsed.as_str().to_string();
@@ -5907,6 +7465,100 @@ impl PikpamApp {
                 created_count,
                 error: None,
             });
+            ctx.request_repaint();
+        });
+    }
+
+    fn show_app_update_progress_toast(&mut self, p: &crate::app_updater::AppUpdateProgress) {
+        self.toast_action = None;
+        let fraction = p.percent.map(|pct| (pct.min(100) as f32) / 100.0);
+        let detail = if p.total_bytes > 0 && p.stage == "downloading" {
+            Some(format!(
+                "{} / {}",
+                crate::local_server::format_bytes(p.received_bytes),
+                crate::local_server::format_bytes(p.total_bytes)
+            ))
+        } else if p.stage == "verifying" {
+            Some("SHA-256 check".to_string())
+        } else {
+            None
+        };
+        let title = match p.version.as_deref() {
+            Some(v) => format!("Pikpam update v{v}"),
+            None => "Pikpam update".to_string(),
+        };
+        self.toast = Some(ToastNotice {
+            title,
+            subtitle: p.message.clone(),
+            action_label: None,
+            is_error: p.stage == "error",
+            progress: fraction,
+            progress_detail: detail,
+            created_at: self.egui_ctx.input(|i| i.time),
+        });
+    }
+
+    fn schedule_startup_app_update_check(&mut self) {
+        if self.app_update_checking {
+            return;
+        }
+        self.app_update_checking = true;
+        self.app_update_silent = true;
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let tx_prog = tx.clone();
+            let ctx_prog = ctx.clone();
+            let result = crate::app_updater::check_and_download_update(move |progress| {
+                let _ = tx_prog.send(AppEvent::AppUpdateProgress(progress));
+                ctx_prog.request_repaint();
+            })
+            .await;
+            let _ = tx.send(AppEvent::AppUpdateChecked(result));
+            ctx.request_repaint();
+        });
+    }
+
+    fn check_and_download_app_update(&mut self, silent: bool) {
+        if self.app_update_checking || self.app_update_applying {
+            return;
+        }
+        self.app_update_checking = true;
+        self.app_update_silent = silent;
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let tx_prog = tx.clone();
+            let ctx_prog = ctx.clone();
+            let result = crate::app_updater::check_and_download_update(move |progress| {
+                let _ = tx_prog.send(AppEvent::AppUpdateProgress(progress));
+                ctx_prog.request_repaint();
+            })
+            .await;
+            let _ = tx.send(AppEvent::AppUpdateChecked(result));
+            ctx.request_repaint();
+        });
+    }
+
+    fn install_ready_app_update(&mut self) {
+        if self.app_update_applying {
+            return;
+        }
+        let Some(ready) = self.app_update_ready.clone() else {
+            return;
+        };
+        self.app_update_applying = true;
+        self.show_toast(
+            format!("Updating to v{}", ready.version),
+            "Installing update and restarting Pikpam…",
+            false,
+        );
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let result = crate::app_updater::apply_update_and_restart(&ready).await;
+            let _ = tx.send(AppEvent::AppUpdateApplyResult(result));
             ctx.request_repaint();
         });
     }
@@ -6584,6 +8236,12 @@ impl PikpamApp {
         if sa.check_server_update {
             self.check_local_server_update(false);
         }
+        if sa.check_app_update {
+            self.check_and_download_app_update(false);
+        }
+        if sa.install_app_update {
+            self.install_ready_app_update();
+        }
         if let Some((url, key)) = sa.connect_local {
             self.connect_local_server(url, String::new(), String::new(), key);
         }
@@ -7126,6 +8784,158 @@ impl PikpamApp {
                 self.rt.spawn(async move {
                     let _ = c.save_host_desktop_settings(en, live, yield_m).await;
                     let _ = tx.send(AppEvent::HostDesktopSettingsLoaded(c.host_desktop_settings().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((id, name, role, provider, model, effort)) = sa.save_specialist {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let res = c
+                        .save_specialist(
+                            id.as_deref(),
+                            &name,
+                            &role,
+                            provider.as_deref(),
+                            model.as_deref(),
+                            effort.as_deref(),
+                        )
+                        .await;
+                    let _ = tx.send(AppEvent::SpecialistSaved(res));
+                    if let Ok(list) = c.list_specialists().await {
+                        let _ = tx.send(AppEvent::SpecialistsLoaded(Ok(list)));
+                    }
+                    ctx.request_repaint();
+                });
+            } else {
+                self.show_toast("Offline", "Connect to a server first to save specialists.", true);
+            }
+        }
+        if let Some(id) = sa.delete_specialist {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let res = c.delete_specialist(&id).await.map(|_| id);
+                    let _ = tx.send(AppEvent::SpecialistDeleted(res));
+                    if let Ok(list) = c.list_specialists().await {
+                        let _ = tx.send(AppEvent::SpecialistsLoaded(Ok(list)));
+                    }
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if sa.refresh_models {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let _ = tx.send(AppEvent::ModelsLoaded(c.models_catalog(true).await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((env_var, key)) = sa.save_provider_key {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let result = c.save_api_key(&env_var, &key).await;
+                    let _ = tx.send(AppEvent::ProviderKeySaved { env_var, result });
+                    ctx.request_repaint();
+                });
+            } else {
+                self.show_toast("Offline", "Connect to a server first to configure providers.", true);
+            }
+        }
+        if let Some(env_var) = sa.delete_provider_key {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let result = c.delete_api_key(&env_var).await;
+                    let _ = tx.send(AppEvent::ProviderKeyDeleted { env_var, result });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(provider_id) = sa.start_provider_oauth {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let result = c.start_provider_oauth(&provider_id).await;
+                    let _ = tx.send(AppEvent::ProviderOAuthStarted { provider_id, result });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((provider_id, login_id, code)) = sa.submit_provider_oauth_code {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let result = c.submit_provider_oauth_code(&provider_id, &login_id, &code).await;
+                    let _ = tx.send(AppEvent::ProviderOAuthCodeSubmitted { provider_id, result });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(provider_id) = sa.disconnect_provider_auth {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let result = c.disconnect_provider_auth(&provider_id).await;
+                    let _ = tx.send(AppEvent::ProviderDisconnected { provider_id, result });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((id, label, base_url, model, env_var, api_key, tool_mode)) = sa.save_custom_provider {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let res = c
+                        .save_custom_provider_profile(
+                            &id,
+                            &label,
+                            &base_url,
+                            &model,
+                            &env_var,
+                            vec![model.clone()],
+                            &tool_mode,
+                        )
+                        .await;
+                    if res.is_ok() && !api_key.trim().is_empty() {
+                        let _ = c.save_api_key(&env_var, &api_key).await;
+                    }
+                    let _ = tx.send(AppEvent::CustomProviderSaved(res));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(id) = sa.delete_custom_provider {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let res = c.delete_custom_provider_profile(&id).await.map(|_| id);
+                    let _ = tx.send(AppEvent::CustomProviderDeleted(res));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(id) = sa.test_custom_provider {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let result = c.test_custom_provider_profile(&id).await;
+                    let _ = tx.send(AppEvent::CustomProviderTested { id, result });
                     ctx.request_repaint();
                 });
             }

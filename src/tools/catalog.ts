@@ -317,8 +317,44 @@ const TOOLS: ToolDescriptor[] = [
 
   // ── Coding only ──────────────────────────────────────────────────────────
   { id: 'browser', routes: { coding: coding() } },
-  { id: 'delegate', routes: { coding: coding() } },
-  { id: 'agent_status', routes: { coding: coding() } },
+  {
+    id: 'delegate',
+    description:
+      'Delegate one or more focused sub-tasks to registered specialist agents (e.g. explore, backend, frontend, tester, reviewer, docs, or user-configured specialists) in parallel.',
+    schema: {
+      type: 'object',
+      properties: {
+        tasks: {
+          type: 'array',
+          description: 'Sub-tasks to assign to named specialists.',
+          items: {
+            type: 'object',
+            properties: {
+              agent: { type: 'string', description: 'Registered specialist name (e.g. "explore", "backend", "frontend", "tester", "reviewer", "docs").' },
+              task: { type: 'string', description: 'Clear, self-contained sub-task specification for the specialist.' },
+              scope: { type: 'array', items: { type: 'string' }, description: 'Optional file or directory paths this specialist should focus on.' },
+              acceptanceCriteria: { type: 'array', items: { type: 'string' }, description: 'Optional checks or outcomes the specialist must verify.' },
+            },
+            required: ['agent', 'task'],
+          },
+        },
+        background: { type: 'boolean', description: 'If true, start specialists in background and poll with agent_status.' },
+      },
+      required: ['tasks'],
+    },
+    routes: { coding: coding() },
+  },
+  {
+    id: 'agent_status',
+    description: 'Check status and output of background specialist delegation jobs.',
+    schema: {
+      type: 'object',
+      properties: {
+        ids: { type: 'array', items: { type: 'string' }, description: 'Optional list of background job IDs to inspect.' },
+      },
+    },
+    routes: { coding: coding() },
+  },
   { id: 'memory', routes: { coding: coding() } },
   { id: 'use_skill_reference', routes: { coding: coding() } },
   { id: 'lsp_diagnostics', routes: { coding: coding() } },

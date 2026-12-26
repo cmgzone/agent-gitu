@@ -20,6 +20,7 @@ pub mod tag_picker;
 pub mod vault;
 pub mod views;
 pub mod voice;
+pub mod widget_webview;
 pub mod wizard;
 pub mod workflows;
 

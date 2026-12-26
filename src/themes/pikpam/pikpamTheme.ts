@@ -21,21 +21,21 @@ export const pikpamTheme = defineTheme({
     '--font-family-heading': 'Geist, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
     '--font-family-code': '"Geist Mono", ui-monospace, "SF Mono", Monaco, Consolas, monospace',
 
-    '--color-background-body': ['#F7F8FA', '#000000'],
-    '--color-background-surface': ['#FFFFFF', '#181818'],
-    '--color-background-card': ['#FFFFFF', '#1F1F1F'],
-    '--color-background-popover': ['#FFFFFF', '#272727'],
-    '--color-background-muted': ['#EEF1F6', '#181818'],
+    '--color-background-body': ['#F4F4F6', '#111113'],
+    '--color-background-surface': ['#FFFFFF', '#0C0C0D'],
+    '--color-background-card': ['#F8F8FA', '#19191C'],
+    '--color-background-popover': ['#FFFFFF', '#242428'],
+    '--color-background-muted': ['#EBECF0', '#141416'],
 
-    '--color-accent': ['#0057D8', '#3B82F6'],
-    '--color-on-accent': ['#FFFFFF', '#FFFFFF'],
-    '--color-accent-muted': ['#E6F0FF', '#132440'],
-    '--color-text-accent': ['#0052CC', '#60A5FA'],
-    '--color-icon-accent': ['#0057D8', '#38BDF8'],
+    '--color-accent': ['#1D4ED8', '#60A5FA'],
+    '--color-on-accent': ['#FFFFFF', '#0C0C0D'],
+    '--color-accent-muted': ['#DBEAFE', '#162642'],
+    '--color-text-accent': ['#1D4ED8', '#60A5FA'],
+    '--color-icon-accent': ['#1D4ED8', '#60A5FA'],
     '--focus-outline-color': 'var(--color-accent)',
 
-    '--color-border': ['oklch(0 0 0 / 8%)', 'oklch(1 0 0 / 10%)'],
-    '--color-border-emphasized': ['oklch(0 0 0 / 15%)', 'oklch(1 0 0 / 18%)'],
+    '--color-border': ['#E4E4E7', '#27272A'],
+    '--color-border-emphasized': ['#A1A1AA', '#3F3F46'],
 
     '--shadow-low': [
       '0 2px 6px oklch(0 0 0 / 6%), 0 6px 16px oklch(0 0 0 / 6%)',

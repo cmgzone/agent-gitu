@@ -418,7 +418,7 @@
       }).catch(function () {});
     } catch (e) {}
   })();
-  var TITLE_BASE = 'Agent Gitu';
+  var TITLE_BASE = 'Pikpam';
   function updateTitle() {
     var anyWait = false;
     Object.keys(S.sessions || {}).forEach(function (id) {

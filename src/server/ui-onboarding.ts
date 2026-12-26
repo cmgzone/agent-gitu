@@ -14,7 +14,7 @@ export const ONBOARDING_CSS = String.raw`
      the app background, a floating pill nav, neutral cards, inverted (dark)
      selection, composer-style inputs and the shared rise-in motion. */
   .setup-wizard { position:fixed; inset:0; z-index:250; overflow:hidden; background:var(--bg); padding:10px; box-sizing:border-box; display:flex; flex-direction:column; height:100dvh; }
-  .setup-frame { position:relative; flex:1; min-height:0; width:100%; display:flex; flex-direction:column; overflow-y:auto; scrollbar-width:none; border:1px solid var(--border); background:var(--card); border-radius:24px; box-shadow:var(--shadow); }
+  .setup-frame { position:relative; flex:1; min-height:0; width:100%; display:flex; flex-direction:column; overflow-y:auto; scrollbar-width:none; border:1px solid var(--border); background:var(--workspace, var(--card)); border-radius:20px; box-shadow:none; }
   .setup-frame::-webkit-scrollbar { display:none; width:0; height:0; }
   .setup-aside { position:sticky; top:0; z-index:20; display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:16px; padding:12px 16px 18px; background:linear-gradient(to bottom,var(--card) 62%,transparent); border:0; }
   .setup-brand { justify-self:start; display:flex; align-items:center; gap:9px; font-size:13.5px; font-weight:600; letter-spacing:-.01em; color:var(--text); }
@@ -151,7 +151,7 @@ export const ONBOARDING_CSS = String.raw`
 `;
 
 export const ONBOARDING_HTML = String.raw`
-<div id="startupCover" class="gitu-opening"><div class="opening-content"><img src="/brand/agent-gitu-mark.svg" alt="Agent Gitu icon"><h1>Agent Gitu</h1><p id="startupMessage" role="status" aria-live="polite">Opening your workspace…</p><div class="opening-dots" aria-hidden="true"><i></i><i></i><i></i></div><button id="startupReload" class="btn dark" hidden>Try again</button></div></div>
+<div id="startupCover" class="gitu-opening"><div class="opening-content"><img src="/brand/agent-gitu-icon.png" alt="Pikpam icon" style="border-radius:16px"><h1>Pikpam</h1><p id="startupMessage" role="status" aria-live="polite">Opening your workspace…</p><div class="opening-dots" aria-hidden="true"><i></i><i></i><i></i></div><button id="startupReload" class="btn dark" hidden>Try again</button></div></div>
 <div id="setupWizard" class="setup-wizard" role="dialog" aria-modal="true" aria-labelledby="setupTitle" hidden></div>
 `;
 
@@ -541,7 +541,7 @@ export const ONBOARDING_JS = String.raw`
     var prevScroll = prevFrame ? prevFrame.scrollTop : 0;
     var entering = setupState.renderedStep !== step;
     setupState.renderedStep = step;
-    root.innerHTML = '<div class="setup-frame"><aside class="setup-aside"><div class="setup-brand"><img src="/brand/agent-gitu-mark.svg" alt=""><span>Agent Gitu</span></div><p>Your Pikpam team. Powered by PikRouter.</p><ol class="setup-steps">' + ['Agents', 'PikRouter', 'Finish'].map(function (name, i) {
+    root.innerHTML = '<div class="setup-frame"><aside class="setup-aside"><div class="setup-brand"><img src="/brand/agent-gitu-icon.png" alt=""><span>Pikpam</span></div><p>Step ' + (step + 1) + ' of 3 · Your AI team on PikRouter.</p><ol class="setup-steps">' + ['Agents', 'PikRouter', 'Finish'].map(function (name, i) {
       return '<li' + (i === step ? ' aria-current="step"' : i < step ? ' data-done="true"' : '') + '><span class="setup-step-number">' + (i + 1) + '</span>' + name + '</li>';
     }).join('') + '</ol></aside><section class="setup-main' + (step !== 0 ? ' setup-main-narrow' : '') + (entering ? ' is-entering' : '') + '"><h1 id="setupTitle" tabindex="-1">' + titles[step] + '</h1><p class="setup-description">' + descriptions[step] + '</p>' + content +
       '<div id="setupMessage" class="setup-message" role="status" aria-live="polite"></div><footer class="setup-footer"><button class="btn ghost" id="setupBack"' + (step === 0 ? ' hidden' : '') + '>Back</button><div>' + (step === 1 ? '<button class="btn ghost" id="setupSkip">Set up later</button>' : '') + '<button class="btn dark" id="setupNext">' + (step === 2 ? 'Open ' + (setupState.mode === 'cowork' ? 'Cowork' : 'Coding') : 'Continue') + '</button></div></footer></section></div>';

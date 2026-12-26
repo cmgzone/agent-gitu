@@ -3,7 +3,7 @@ use crate::models::{
     CoworkLearningResponse, CustomConnectionProfile, HostDesktopSettingsResponse,
     LocalLinkPairCodeResponse, LocalLinkStatusResponse, McpResponse, ModelsCatalogResponse,
     PendingSkillItem, PersonalVaultListResponse, PikpamAccountState, Run, RunEvent, RunFile,
-    SkillItem, TeamArtifact, TeamConversation, TeamProfileData, Teammate, UsageSummaryResponse,
+    SkillItem, SpecialistDef, TeamArtifact, TeamConversation, TeamProfileData, Teammate, UsageSummaryResponse,
 };
 use crate::system::open_url;
 use crate::theme::{
@@ -30,6 +30,7 @@ use std::collections::{HashMap, HashSet};
 pub enum SettingsSection {
     #[default]
     General,
+    ProvidersModels,
     ChiefSafety,
     PersonalVault,
     ConnectionsApps,
@@ -67,6 +68,10 @@ pub struct SecondaryViewState {
     pub server_download: Option<crate::local_server::ServerDownloadProgress>,
     pub server_download_busy: bool,
     pub server_update_checking: bool,
+    pub app_update_progress: Option<crate::app_updater::AppUpdateProgress>,
+    pub app_update_ready: Option<crate::app_updater::ReadyAppUpdate>,
+    pub app_update_checking: bool,
+    pub app_update_applying: bool,
 
     // Chief rules inputs
     pub chief_answer_pattern: String,
@@ -90,6 +95,30 @@ pub struct SecondaryViewState {
     pub profile_about: String,
     pub profile_prefs: String,
     pub profile_loaded: bool,
+
+    // Coding Specialists editor state
+    pub spec_edit_open: bool,
+    pub spec_edit_id: Option<String>,
+    pub spec_edit_is_builtin: bool,
+    pub spec_edit_name: String,
+    pub spec_edit_role: String,
+    pub spec_edit_provider: String,
+    pub spec_edit_model: String,
+    pub spec_edit_effort: String,
+
+    // Settings -> Providers & Models state
+    pub provider_key_inputs: HashMap<String, String>,
+    pub provider_key_reveal: HashSet<String>,
+    pub provider_oauth_pending: HashMap<String, (String, bool)>, // provider_id -> (login_id, needs_code)
+    pub provider_oauth_code_inputs: HashMap<String, String>,
+    pub custom_prov_open: bool,
+    pub custom_prov_id: String,
+    pub custom_prov_label: String,
+    pub custom_prov_base_url: String,
+    pub custom_prov_model: String,
+    pub custom_prov_env_var: String,
+    pub custom_prov_api_key: String,
+    pub custom_prov_tool_mode: String,
 }
 
 #[derive(Debug, Default)]
@@ -125,6 +154,8 @@ pub struct SecondaryAction {
     pub connect_local: Option<(String, String)>,
     pub download_local_server: bool,
     pub check_server_update: bool,
+    pub check_app_update: bool,
+    pub install_app_update: bool,
     pub save_model: Option<(String, String)>,
     pub set_language: Option<String>,
     pub set_theme: Option<String>,
@@ -159,15 +190,33 @@ pub struct SecondaryAction {
     pub resolve_pending_skill: Option<(String, bool)>,
     pub generate_pair_code: bool,
     pub save_host_desktop: Option<(bool, bool, bool)>,
+
+    // Specialists CRUD actions
+    pub save_specialist: Option<(Option<String>, String, String, Option<String>, Option<String>, Option<String>)>,
+    pub delete_specialist: Option<String>,
+
+    // Providers & Models settings actions
+    pub refresh_models: bool,
+    pub save_provider_key: Option<(String, String)>,        // (env_var, key)
+    pub delete_provider_key: Option<String>,                // env_var
+    pub start_provider_oauth: Option<String>,               // provider_id
+    pub submit_provider_oauth_code: Option<(String, String, String)>, // (provider_id, login_id, code)
+    pub disconnect_provider_auth: Option<String>,           // provider_id
+    pub save_custom_provider: Option<(String, String, String, String, String, String, String)>, // (id, label, base_url, model, env_var, api_key, tool_mode)
+    pub delete_custom_provider: Option<String>,
+    pub test_custom_provider: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
-// Agents, Skills & Connected Apps
+// Agents, Specialists, Skills & Connected Apps
 // ---------------------------------------------------------------------------
+#[allow(clippy::too_many_arguments)]
 pub fn show_agents_view(
     ctx: &egui::Context,
     state: &mut SecondaryViewState,
     agents: &[Teammate],
+    specialists: &[SpecialistDef],
+    models: Option<&ModelsCatalogResponse>,
     skills: &[SkillItem],
     apps: Option<&ConnectedAppsResponse>,
     app_logos: &mut AppLogoCache,
@@ -188,6 +237,16 @@ pub fn show_agents_view(
                 || a.name.to_ascii_lowercase().contains(&q)
                 || a.tagline.to_ascii_lowercase().contains(&q)
                 || a.skills.iter().any(|s| s.to_ascii_lowercase().contains(&q))
+        })
+        .collect();
+    let filtered_specialists: Vec<&SpecialistDef> = specialists
+        .iter()
+        .filter(|s| {
+            q.is_empty()
+                || s.name.to_ascii_lowercase().contains(&q)
+                || s.role.to_ascii_lowercase().contains(&q)
+                || s.provider.as_deref().unwrap_or("").to_ascii_lowercase().contains(&q)
+                || s.model.as_deref().unwrap_or("").to_ascii_lowercase().contains(&q)
         })
         .collect();
     let filtered_skills: Vec<&SkillItem> = skills
@@ -317,6 +376,7 @@ pub fn show_agents_view(
                         let tabs = [
                             ("all", "All".to_string()),
                             ("agents", format!("Teammates ({})", agents.len())),
+                            ("specialists", format!("Specialists ({})", specialists.len())),
                             ("skills", format!("Skills ({})", skills.len())),
                             ("apps", format!("Apps ({all_accounts_len})")),
                         ];
@@ -350,6 +410,7 @@ pub fn show_agents_view(
                     });
 
                     let show_agents = sec == "all" || sec == "agents";
+                    let show_specialists = sec == "all" || sec == "specialists";
                     let show_skills = sec == "all" || sec == "skills";
                     let show_apps = sec == "all" || sec == "apps";
 
@@ -474,6 +535,337 @@ pub fn show_agents_view(
                                         .clicked()
                                     {
                                         action.open_edit_agent = Some(ag.id.clone());
+                                    }
+                                }
+                                ui.add_space(gap);
+                            }
+                        }
+                    }
+
+                    // Section 1b: Coding Specialists (delegatable Agent Gitu workers)
+                    if show_specialists {
+                        ui.add_space(24.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Coding Specialists").font(bold_font(14.5)).color(TEXT_PRIMARY()));
+                            ui.label(egui::RichText::new(format!("{}", filtered_specialists.len())).font(mono_font(11.0)).color(TEXT_FAINT()));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(egui::RichText::new("+ New Specialist").font(medium_font(11.5)).color(TEXT_PRIMARY()))
+                                            .fill(BG_ELEVATED())
+                                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                            .corner_radius(CornerRadius::same(7))
+                                            .min_size(vec2(124.0, 28.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    state.spec_edit_open = true;
+                                    state.spec_edit_id = None;
+                                    state.spec_edit_is_builtin = false;
+                                    state.spec_edit_name.clear();
+                                    state.spec_edit_role.clear();
+                                    state.spec_edit_provider.clear();
+                                    state.spec_edit_model.clear();
+                                    state.spec_edit_effort.clear();
+                                }
+                            });
+                        });
+                        ui.label(
+                            egui::RichText::new("Named sub-agents Agent Gitu delegates parallel coding, review, test, and research tasks to. Configure each specialist's role, model, and reasoning effort.")
+                                .font(regular_font(11.5))
+                                .color(TEXT_MUTED()),
+                        );
+                        ui.add_space(10.0);
+
+                        if state.spec_edit_open {
+                            egui::Frame::NONE
+                                .fill(BG_CARD())
+                                .stroke(Stroke::new(1.0, BORDER_STRONG()))
+                                .corner_radius(CornerRadius::same(12))
+                                .inner_margin(egui::Margin::same(16))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    let heading = if state.spec_edit_id.is_some() {
+                                        format!("Configure Specialist · @{}", state.spec_edit_name)
+                                    } else {
+                                        "Create Custom Specialist".to_string()
+                                    };
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new(heading).font(bold_font(13.5)).color(TEXT_PRIMARY()));
+                                        if state.spec_edit_is_builtin {
+                                            paint_status_pill(ui, "Built-in override", ACCENT_BLUE());
+                                        }
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.add(egui::Button::new("Cancel").fill(BG_ELEVATED())).clicked() {
+                                                state.spec_edit_open = false;
+                                            }
+                                        });
+                                    });
+                                    ui.add_space(10.0);
+
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(egui::RichText::new("NAME (SLUG)").font(bold_font(9.5)).color(TEXT_FAINT()));
+                                            ui.add_enabled(
+                                                !state.spec_edit_is_builtin,
+                                                TextEdit::singleline(&mut state.spec_edit_name)
+                                                    .hint_text("e.g. security, mobile, sql")
+                                                    .desired_width(210.0),
+                                            );
+                                        });
+                                        ui.add_space(12.0);
+                                        ui.vertical(|ui| {
+                                            ui.label(egui::RichText::new("PROVIDER & MODEL").font(bold_font(9.5)).color(TEXT_FAINT()));
+                                            ui.horizontal(|ui| {
+                                                let connected_provs = models.map(ModelsCatalogResponse::connected_providers).unwrap_or_default();
+                                                let prov_lbl = if state.spec_edit_provider.is_empty() {
+                                                    "Inherit active run model".to_string()
+                                                } else {
+                                                    connected_provs
+                                                        .iter()
+                                                        .find(|p| p.id == state.spec_edit_provider)
+                                                        .map(|p| p.label.clone())
+                                                        .unwrap_or_else(|| state.spec_edit_provider.clone())
+                                                };
+                                                egui::ComboBox::from_id_salt("spec_provider_combo")
+                                                    .selected_text(prov_lbl)
+                                                    .width(190.0)
+                                                    .show_ui(ui, |ui| {
+                                                        if ui.selectable_label(state.spec_edit_provider.is_empty(), "Inherit active run model").clicked() {
+                                                            state.spec_edit_provider.clear();
+                                                            state.spec_edit_model.clear();
+                                                        }
+                                                        for p in &connected_provs {
+                                                            if ui.selectable_label(state.spec_edit_provider == p.id, &p.label).clicked() {
+                                                                state.spec_edit_provider = p.id.clone();
+                                                                state.spec_edit_model = p.default_model.clone();
+                                                            }
+                                                        }
+                                                    });
+
+                                                if !state.spec_edit_provider.is_empty() {
+                                                    let prov_models = connected_provs
+                                                        .iter()
+                                                        .find(|p| p.id == state.spec_edit_provider)
+                                                        .map(|p| p.models.as_slice())
+                                                        .unwrap_or(&[]);
+                                                    egui::ComboBox::from_id_salt("spec_model_combo")
+                                                        .selected_text(if state.spec_edit_model.is_empty() {
+                                                            "Provider default"
+                                                        } else {
+                                                            state.spec_edit_model.as_str()
+                                                        })
+                                                        .width(210.0)
+                                                        .show_ui(ui, |ui| {
+                                                            if ui.selectable_label(state.spec_edit_model.is_empty(), "Provider default").clicked() {
+                                                                state.spec_edit_model.clear();
+                                                            }
+                                                            for m in prov_models {
+                                                                if ui.selectable_label(state.spec_edit_model == m.id, m.display_label()).clicked() {
+                                                                    state.spec_edit_model = m.id.clone();
+                                                                }
+                                                            }
+                                                        });
+                                                }
+                                            });
+                                        });
+                                    });
+                                    ui.add_space(8.0);
+
+                                    ui.label(egui::RichText::new("REASONING EFFORT").font(bold_font(9.5)).color(TEXT_FAINT()));
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        for (val, lbl) in [("", "Inherit"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("max", "Max")] {
+                                            let sel = state.spec_edit_effort == val;
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        egui::RichText::new(lbl)
+                                                            .font(if sel { bold_font(11.0) } else { medium_font(11.0) })
+                                                            .color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_SECONDARY() }),
+                                                    )
+                                                    .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                                    .corner_radius(CornerRadius::same(14))
+                                                    .min_size(vec2(58.0, 26.0)),
+                                                )
+                                                .clicked()
+                                            {
+                                                state.spec_edit_effort = val.to_string();
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(8.0);
+
+                                    ui.label(egui::RichText::new("ROLE & INSTRUCTIONS").font(bold_font(9.5)).color(TEXT_FAINT()));
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        TextEdit::multiline(&mut state.spec_edit_role)
+                                            .hint_text("Describe this specialist's focus, constraints, and verification standards…")
+                                            .desired_rows(3)
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                    ui.add_space(10.0);
+
+                                    let can_save = !state.spec_edit_name.trim().is_empty() && !state.spec_edit_role.trim().is_empty();
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add_enabled(
+                                                can_save,
+                                                egui::Button::new(
+                                                    egui::RichText::new("Save Specialist")
+                                                        .font(bold_font(12.0))
+                                                        .color(ACCENT_WHITE_BTN_TEXT()),
+                                                )
+                                                .fill(if can_save { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                                .corner_radius(CornerRadius::same(8))
+                                                .min_size(vec2(124.0, 30.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            let prov = if state.spec_edit_provider.trim().is_empty() {
+                                                None
+                                            } else {
+                                                Some(state.spec_edit_provider.trim().to_string())
+                                            };
+                                            let mdl = if state.spec_edit_model.trim().is_empty() {
+                                                None
+                                            } else {
+                                                Some(state.spec_edit_model.trim().to_string())
+                                            };
+                                            let eff = if state.spec_edit_effort.trim().is_empty() {
+                                                None
+                                            } else {
+                                                Some(state.spec_edit_effort.trim().to_string())
+                                            };
+                                            action.save_specialist = Some((
+                                                state.spec_edit_id.clone(),
+                                                state.spec_edit_name.trim().to_string(),
+                                                state.spec_edit_role.trim().to_string(),
+                                                prov,
+                                                mdl,
+                                                eff,
+                                            ));
+                                            state.spec_edit_open = false;
+                                        }
+                                        if ui.button("Cancel").clicked() {
+                                            state.spec_edit_open = false;
+                                        }
+                                    });
+                                });
+                            ui.add_space(12.0);
+                        }
+
+                        if filtered_specialists.is_empty() {
+                            empty_card(
+                                ui,
+                                if specialists.is_empty() {
+                                    "Connect to a server to load Agent Gitu's coding specialists."
+                                } else {
+                                    "No specialists match your search."
+                                },
+                            );
+                        } else {
+                            let avail = ui.available_width();
+                            let gap = 12.0;
+                            let cols = if avail >= 980.0 { 3 } else if avail >= 600.0 { 2 } else { 1 };
+                            let card_w = ((avail - gap * (cols - 1) as f32) / cols as f32).max(240.0);
+                            let card_h = 136.0;
+                            for row in filtered_specialists.chunks(cols) {
+                                let (row_rect, _) = ui.allocate_exact_size(vec2(avail, card_h), Sense::empty());
+                                for (ri, sp) in row.iter().enumerate() {
+                                    let cr = Rect::from_min_size(
+                                        pos2(row_rect.min.x + ri as f32 * (card_w + gap), row_rect.min.y),
+                                        vec2(card_w, card_h),
+                                    );
+                                    let hovered = ui.rect_contains_pointer(cr);
+                                    ui.painter().rect_filled(cr, CornerRadius::same(12), if hovered { BG_ELEVATED() } else { BG_CARD() });
+                                    ui.painter().rect_stroke(
+                                        cr,
+                                        CornerRadius::same(12),
+                                        Stroke::new(1.0, if hovered { BORDER_STRONG() } else { BORDER_HAIRLINE() }),
+                                        StrokeKind::Inside,
+                                    );
+                                    let inner = cr.shrink(14.0);
+                                    let mut card_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                                    card_ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(format!("@{}", sp.name)).font(bold_font(13.0)).color(TEXT_PRIMARY()));
+                                            paint_status_pill(
+                                                ui,
+                                                if sp.builtin { "Built-in" } else { "Custom" },
+                                                if sp.builtin { ACCENT_BLUE() } else { ACCENT_GREEN() },
+                                            );
+                                            if let Some(eff) = sp.effort.as_deref().filter(|s| !s.is_empty()) {
+                                                ui.label(egui::RichText::new(eff).font(mono_font(9.5)).color(TEXT_FAINT()));
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        let max_r = ((inner.width() / 5.9) as usize * 2).clamp(48, 128);
+                                        let role_clip: String = if sp.role.chars().count() > max_r {
+                                            format!("{}…", sp.role.chars().take(max_r.saturating_sub(1)).collect::<String>())
+                                        } else {
+                                            sp.role.clone()
+                                        };
+                                        ui.label(egui::RichText::new(role_clip).font(regular_font(11.0)).color(TEXT_MUTED()));
+                                        ui.add_space(4.0);
+                                        let model_tag = match (sp.provider.as_deref(), sp.model.as_deref()) {
+                                            (Some(p), Some(m)) if !p.is_empty() && !m.is_empty() => format!("{p} / {m}"),
+                                            (Some(p), _) if !p.is_empty() => format!("{p} (default)"),
+                                            (_, Some(m)) if !m.is_empty() => m.to_string(),
+                                            _ => "Inherits coding run model".to_string(),
+                                        };
+                                        let clip_m: String = model_tag.chars().take(34).collect();
+                                        ui.label(egui::RichText::new(clip_m).font(mono_font(9.8)).color(TEXT_FAINT()));
+                                    });
+
+                                    let btn_h = 26.0;
+                                    let btn_y = inner.max.y - btn_h;
+                                    let cfg_w = if sp.builtin { inner.width() } else { (inner.width() - 8.0) * 0.65 };
+                                    let cfg_r = Rect::from_min_size(pos2(inner.min.x, btn_y), vec2(cfg_w, btn_h));
+                                    let mut cfg_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(cfg_r)
+                                            .layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
+                                    );
+                                    if cfg_ui
+                                        .add(
+                                            egui::Button::new(egui::RichText::new("Configure").font(medium_font(11.2)).color(TEXT_PRIMARY()))
+                                                .fill(BG_INPUT())
+                                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                                .corner_radius(CornerRadius::same(7)),
+                                        )
+                                        .clicked()
+                                    {
+                                        state.spec_edit_open = true;
+                                        state.spec_edit_id = Some(sp.id.clone());
+                                        state.spec_edit_is_builtin = sp.builtin;
+                                        state.spec_edit_name = sp.name.clone();
+                                        state.spec_edit_role = sp.role.clone();
+                                        state.spec_edit_provider = sp.provider.clone().unwrap_or_default();
+                                        state.spec_edit_model = sp.model.clone().unwrap_or_default();
+                                        state.spec_edit_effort = sp.effort.clone().unwrap_or_default();
+                                    }
+                                    if !sp.builtin {
+                                        let del_r = Rect::from_min_size(
+                                            pos2(inner.min.x + cfg_w + 8.0, btn_y),
+                                            vec2(inner.width() - cfg_w - 8.0, btn_h),
+                                        );
+                                        let mut del_ui = ui.new_child(
+                                            egui::UiBuilder::new()
+                                                .max_rect(del_r)
+                                                .layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
+                                        );
+                                        if del_ui
+                                            .add(
+                                                egui::Button::new(egui::RichText::new("Delete").font(medium_font(11.0)).color(ACCENT_RED()))
+                                                    .fill(BG_INPUT())
+                                                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                                                    .corner_radius(CornerRadius::same(7)),
+                                            )
+                                            .clicked()
+                                        {
+                                            action.delete_specialist = Some(sp.id.clone());
+                                        }
                                     }
                                 }
                                 ui.add_space(gap);
@@ -2231,6 +2623,7 @@ pub fn show_settings_view(
                 ui.add_space(12.0);
                 let nav_items: &[(SettingsSection, &str)] = &[
                     (SettingsSection::General, "General & Workspace"),
+                    (SettingsSection::ProvidersModels, "Providers & Models"),
                     (SettingsSection::ChiefSafety, "Chief & Safety"),
                     (SettingsSection::PersonalVault, "Personal Vault"),
                     (SettingsSection::ConnectionsApps, "Connections & Apps"),
@@ -2295,6 +2688,165 @@ pub fn show_settings_view(
                                             ui.add_space(4.0);
                                             if let Some(picked) = crate::theme::paint_scale_picker(ui, ui_scale, "settings_scale") {
                                                 action.set_ui_scale = Some(picked);
+                                            }
+                                        });
+                                        ui.add_space(12.0);
+
+                                        settings_section(ui, "Pikpam Desktop App", |ui| {
+                                            let os_label = if cfg!(windows) { "Windows" } else { "Linux" };
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "Installed app: Pikpam v{} ({os_label})",
+                                                        crate::app_updater::CURRENT_APP_VERSION
+                                                    ))
+                                                    .font(regular_font(12.0))
+                                                    .color(TEXT_SECONDARY()),
+                                                );
+                                                if let Some(ready) = &state.app_update_ready {
+                                                    ui.label(
+                                                        egui::RichText::new(format!(
+                                                            "· v{} downloaded & ready",
+                                                            ready.version
+                                                        ))
+                                                        .font(medium_font(11.5))
+                                                        .color(ACCENT_GREEN()),
+                                                    );
+                                                } else if state.app_update_checking {
+                                                    ui.label(
+                                                        egui::RichText::new("· Checking / downloading…")
+                                                            .font(regular_font(11.5))
+                                                            .color(ACCENT_BLUE()),
+                                                    );
+                                                }
+                                            });
+                                            ui.add_space(6.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                if let Some(ready) = &state.app_update_ready {
+                                                    let apply_lbl = if state.app_update_applying {
+                                                        "Installing & restarting…".to_string()
+                                                    } else {
+                                                        format!("Update & Restart (v{})", ready.version)
+                                                    };
+                                                    if ui
+                                                        .add_enabled(
+                                                            !state.app_update_applying,
+                                                            egui::Button::new(
+                                                                egui::RichText::new(apply_lbl)
+                                                                    .font(medium_font(12.0))
+                                                                    .color(ACCENT_WHITE_BTN_TEXT()),
+                                                            )
+                                                            .fill(ACCENT_WHITE_BTN())
+                                                            .corner_radius(CornerRadius::same(8)),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        action.install_app_update = true;
+                                                    }
+                                                    if !ready.release_url.is_empty()
+                                                        && ui
+                                                            .link(
+                                                                egui::RichText::new("Release notes")
+                                                                    .font(regular_font(11.5))
+                                                                    .color(ACCENT_BLUE()),
+                                                            )
+                                                            .clicked()
+                                                    {
+                                                        open_url(&ready.release_url);
+                                                    }
+                                                }
+                                                let check_app_lbl = if state.app_update_checking {
+                                                    "Checking…"
+                                                } else {
+                                                    "Check for app updates"
+                                                };
+                                                if ui
+                                                    .add_enabled(
+                                                        !state.app_update_checking && !state.app_update_applying,
+                                                        egui::Button::new(
+                                                            egui::RichText::new(check_app_lbl)
+                                                                .font(medium_font(12.0))
+                                                                .color(TEXT_PRIMARY()),
+                                                        )
+                                                        .fill(BG_ELEVATED())
+                                                        .corner_radius(CornerRadius::same(8)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action.check_app_update = true;
+                                                }
+                                            });
+                                            if let Some(progress) = &state.app_update_progress {
+                                                if progress.stage != "ready" || state.app_update_ready.is_none() {
+                                                    ui.add_space(8.0);
+                                                    let pct = progress.percent.unwrap_or(0).min(100);
+                                                    let frac = (pct as f32) / 100.0;
+                                                    ui.horizontal(|ui| {
+                                                        let c = if progress.stage == "error" {
+                                                            ACCENT_RED()
+                                                        } else {
+                                                            TEXT_MUTED()
+                                                        };
+                                                        ui.label(
+                                                            egui::RichText::new(&progress.message)
+                                                                .font(regular_font(11.5))
+                                                                .color(c),
+                                                        );
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(egui::Align::Center),
+                                                            |ui| {
+                                                                let right = if progress.percent.is_some() {
+                                                                    format!("{pct}%")
+                                                                } else if progress.stage == "error" {
+                                                                    "Failed".to_string()
+                                                                } else {
+                                                                    "Working…".to_string()
+                                                                };
+                                                                ui.label(
+                                                                    egui::RichText::new(right)
+                                                                        .font(bold_font(11.5))
+                                                                        .color(TEXT_PRIMARY()),
+                                                                );
+                                                            },
+                                                        );
+                                                    });
+                                                    ui.add_space(4.0);
+                                                    let (bar_rect, _) = ui.allocate_exact_size(
+                                                        vec2(ui.available_width(), 7.0),
+                                                        Sense::hover(),
+                                                    );
+                                                    ui.painter().rect_filled(
+                                                        bar_rect,
+                                                        CornerRadius::same(4),
+                                                        BG_INPUT(),
+                                                    );
+                                                    let fill_w = (bar_rect.width() * frac)
+                                                        .max(if frac > 0.0 { 8.0 } else { 0.0 });
+                                                    if fill_w > 0.0 {
+                                                        let fill_c = if progress.stage == "error" {
+                                                            ACCENT_RED()
+                                                        } else {
+                                                            ACCENT_BLUE()
+                                                        };
+                                                        ui.painter().rect_filled(
+                                                            Rect::from_min_size(
+                                                                bar_rect.min,
+                                                                vec2(fill_w, bar_rect.height()),
+                                                            ),
+                                                            CornerRadius::same(4),
+                                                            fill_c,
+                                                        );
+                                                    }
+                                                }
+                                            } else {
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        "Pikpam checks GitHub Releases automatically, downloads new updates in the background, and asks before installing and restarting.",
+                                                    )
+                                                    .font(regular_font(11.5))
+                                                    .color(TEXT_MUTED()),
+                                                );
                                             }
                                         });
                                         ui.add_space(12.0);
@@ -2444,7 +2996,7 @@ pub fn show_settings_view(
                                                 }
                                             } else {
                                                 ui.add_space(4.0);
-                                                ui.label(egui::RichText::new("No server yet? Installs or updates the Windows local server from the latest GitHub release and starts it automatically.").font(regular_font(11.5)).color(TEXT_MUTED()));
+                                                ui.label(egui::RichText::new("No server yet? Installs or updates the local server from the latest GitHub release and starts it automatically.").font(regular_font(11.5)).color(TEXT_MUTED()));
                                             }
                                         });
                                         ui.add_space(12.0);
@@ -2496,19 +3048,405 @@ pub fn show_settings_view(
                                             });
                                             ui.add_space(10.0);
                                             if let Some(cat) = models {
+                                                let connected = cat.connected_providers();
                                                 let cur = cat.effective_model().unwrap_or_else(|| "Unset".into());
-                                                ui.label(egui::RichText::new(format!("Default model: {cur}")).font(regular_font(12.0)).color(TEXT_SECONDARY()));
-                                                ui.horizontal_wrapped(|ui| {
-                                                    for p in &cat.providers {
-                                                        for m in p.models.iter().take(6) {
-                                                            if ui.button(m.display_label()).clicked() {
-                                                                action.save_model = Some((p.id.clone(), m.id.clone()));
+                                                ui.horizontal(|ui| {
+                                                    ui.label(egui::RichText::new(format!("Default model: {cur}")).font(regular_font(12.0)).color(TEXT_SECONDARY()));
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        if ui.button("Configure Providers →").clicked() {
+                                                            state.settings_tab = SettingsSection::ProvidersModels;
+                                                        }
+                                                    });
+                                                });
+                                                ui.add_space(4.0);
+                                                if connected.is_empty() {
+                                                    ui.label(egui::RichText::new("No providers connected yet. Configure an API key or sign in under Providers & Models.").font(regular_font(11.5)).color(TEXT_MUTED()));
+                                                } else {
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        for p in connected {
+                                                            for m in p.models.iter().take(6) {
+                                                                let sel = cur == m.id;
+                                                                if ui
+                                                                    .add(
+                                                                        egui::Button::new(
+                                                                            egui::RichText::new(m.display_label())
+                                                                                .color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() }),
+                                                                        )
+                                                                        .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() }),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    action.save_model = Some((p.id.clone(), m.id.clone()));
+                                                                }
                                                             }
                                                         }
-                                                    }
-                                                });
+                                                    });
+                                                }
                                             }
                                         });
+                                    }
+                                    SettingsSection::ProvidersModels => {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("Providers & Models").font(bold_font(20.0)).color(TEXT_PRIMARY()));
+                                            if let Some(cat) = models {
+                                                let connected_n = cat.providers.iter().filter(|p| p.is_connected()).count();
+                                                paint_status_pill(
+                                                    ui,
+                                                    &format!("{connected_n} connected"),
+                                                    if connected_n > 0 { ACCENT_GREEN() } else { ACCENT_AMBER() },
+                                                );
+                                            }
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(egui::RichText::new("Refresh Models").font(medium_font(11.5)).color(TEXT_PRIMARY()))
+                                                            .fill(BG_ELEVATED())
+                                                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                                            .corner_radius(CornerRadius::same(7)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action.refresh_models = true;
+                                                }
+                                            });
+                                        });
+                                        ui.label(
+                                            egui::RichText::new("Connect AI model providers with API keys or OAuth subscriptions. Only connected providers appear in chat and coding model pickers.")
+                                                .font(regular_font(12.0))
+                                                .color(TEXT_MUTED()),
+                                        );
+                                        ui.add_space(12.0);
+
+                                        if let Some(cat) = models {
+                                            let connected = cat.connected_providers();
+                                            settings_section(ui, "Default Model (Connected Providers Only)", |ui| {
+                                                let cur_prov = cat.effective_provider().unwrap_or_default();
+                                                let cur_model = cat.effective_model().unwrap_or_else(|| "None selected".into());
+                                                ui.label(
+                                                    egui::RichText::new(if cur_prov.is_empty() {
+                                                        format!("Active default: {cur_model}")
+                                                    } else {
+                                                        format!("Active default: {cur_prov} / {cur_model}")
+                                                    })
+                                                    .font(medium_font(12.0))
+                                                    .color(TEXT_SECONDARY()),
+                                                );
+                                                ui.add_space(6.0);
+                                                if connected.is_empty() {
+                                                    ui.label(
+                                                        egui::RichText::new("Connect at least one provider below to select a default model.")
+                                                            .font(regular_font(11.5))
+                                                            .color(TEXT_MUTED()),
+                                                    );
+                                                } else {
+                                                    for p in &connected {
+                                                        ui.label(egui::RichText::new(p.label.to_uppercase()).font(bold_font(9.5)).color(TEXT_FAINT()));
+                                                        ui.add_space(3.0);
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            for m in p.models.iter().take(12) {
+                                                                let sel = cur_prov == p.id && cur_model == m.id;
+                                                                if ui
+                                                                    .add(
+                                                                        egui::Button::new(
+                                                                            egui::RichText::new(m.display_label())
+                                                                                .font(if sel { bold_font(11.2) } else { regular_font(11.2) })
+                                                                                .color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() }),
+                                                                        )
+                                                                        .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                                                        .corner_radius(CornerRadius::same(7)),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    action.save_model = Some((p.id.clone(), m.id.clone()));
+                                                                }
+                                                            }
+                                                        });
+                                                        ui.add_space(6.0);
+                                                    }
+                                                }
+                                            });
+                                            ui.add_space(12.0);
+
+                                            // Sort providers: connected first, then alphabetical/server order.
+                                            let mut ordered: Vec<&crate::models::ModelProviderInfo> = cat.providers.iter().collect();
+                                            ordered.sort_by_key(|p| (!p.is_connected(), p.custom));
+
+                                            settings_section(ui, "Configure Providers", |ui| {
+                                                for (idx, p) in ordered.iter().enumerate() {
+                                                    if idx > 0 {
+                                                        ui.add_space(8.0);
+                                                        let (dr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                                                        ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE());
+                                                        ui.add_space(8.0);
+                                                    }
+                                                    let is_conn = p.is_connected();
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(egui::RichText::new(&p.label).font(bold_font(13.0)).color(TEXT_PRIMARY()));
+                                                        ui.label(egui::RichText::new(&p.id).font(mono_font(10.5)).color(TEXT_FAINT()));
+                                                        if is_conn {
+                                                            let badge = match p.plan_type.as_deref().filter(|s| !s.is_empty()) {
+                                                                Some(plan) => format!("Connected · {plan}"),
+                                                                None if p.signed_in => "Signed in".to_string(),
+                                                                None => "Connected".to_string(),
+                                                            };
+                                                            paint_status_pill(ui, &badge, ACCENT_GREEN());
+                                                        } else {
+                                                            paint_status_pill(ui, "Not connected", TEXT_MUTED());
+                                                        }
+                                                        if p.custom {
+                                                            paint_status_pill(ui, "Custom", ACCENT_BLUE());
+                                                        }
+                                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                            ui.label(
+                                                                egui::RichText::new(format!("{} models", p.models.len()))
+                                                                    .font(mono_font(10.5))
+                                                                    .color(TEXT_FAINT()),
+                                                            );
+                                                        });
+                                                    });
+
+                                                    if let Some(err) = p.error.as_deref().filter(|s| !s.trim().is_empty()) {
+                                                        ui.label(egui::RichText::new(err).font(regular_font(11.0)).color(ACCENT_AMBER()));
+                                                    }
+                                                    if !p.base_url.is_empty() && p.custom {
+                                                        ui.label(egui::RichText::new(&p.base_url).font(mono_font(10.5)).color(TEXT_MUTED()));
+                                                    }
+                                                    ui.add_space(6.0);
+
+                                                    if p.is_subscription() {
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            if p.signed_in {
+                                                                if ui
+                                                                    .add(
+                                                                        egui::Button::new(egui::RichText::new("Sign out").color(ACCENT_RED()))
+                                                                            .fill(BG_ELEVATED()),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    action.disconnect_provider_auth = Some(p.id.clone());
+                                                                }
+                                                            } else if ui
+                                                                .add(
+                                                                    egui::Button::new(
+                                                                        egui::RichText::new(format!("Sign in with {}", p.label))
+                                                                            .font(medium_font(11.5))
+                                                                            .color(ACCENT_WHITE_BTN_TEXT()),
+                                                                    )
+                                                                    .fill(ACCENT_WHITE_BTN())
+                                                                    .corner_radius(CornerRadius::same(7)),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                action.start_provider_oauth = Some(p.id.clone());
+                                                            }
+                                                        });
+                                                        if let Some((login_id, needs_code)) = state.provider_oauth_pending.get(&p.id).cloned() {
+                                                            if needs_code || p.id == "claude-code" || p.id == "antigravity" {
+                                                                ui.add_space(6.0);
+                                                                let code_buf = state.provider_oauth_code_inputs.entry(p.id.clone()).or_default();
+                                                                ui.horizontal(|ui| {
+                                                                    ui.add(
+                                                                        TextEdit::singleline(code_buf)
+                                                                            .hint_text("Paste authorization code from browser…")
+                                                                            .desired_width(280.0),
+                                                                    );
+                                                                    if ui
+                                                                        .add(
+                                                                            egui::Button::new(egui::RichText::new("Submit Code").color(ACCENT_WHITE_BTN_TEXT()))
+                                                                                .fill(ACCENT_WHITE_BTN()),
+                                                                        )
+                                                                        .clicked()
+                                                                        && !code_buf.trim().is_empty()
+                                                                    {
+                                                                        action.submit_provider_oauth_code = Some((
+                                                                            p.id.clone(),
+                                                                            login_id,
+                                                                            code_buf.trim().to_string(),
+                                                                        ));
+                                                                        code_buf.clear();
+                                                                    }
+                                                                });
+                                                            }
+                                                        }
+                                                    } else {
+                                                        if let Some(env_var) = p.primary_env_var() {
+                                                            let key_buf = state.provider_key_inputs.entry(p.id.clone()).or_default();
+                                                            let reveal = state.provider_key_reveal.contains(&p.id);
+                                                            ui.horizontal_wrapped(|ui| {
+                                                                ui.add(
+                                                                    TextEdit::singleline(key_buf)
+                                                                        .password(!reveal)
+                                                                        .hint_text(if p.has_key {
+                                                                            format!("Saved ({env_var}) · enter new key to replace")
+                                                                        } else {
+                                                                            format!("Paste {env_var}…")
+                                                                        })
+                                                                        .desired_width(300.0),
+                                                                );
+                                                                if ui
+                                                                    .add(egui::Button::new(if reveal { "Hide" } else { "Show" }).fill(BG_ELEVATED()))
+                                                                    .clicked()
+                                                                {
+                                                                    if reveal {
+                                                                        state.provider_key_reveal.remove(&p.id);
+                                                                    } else {
+                                                                        state.provider_key_reveal.insert(p.id.clone());
+                                                                    }
+                                                                }
+                                                                let can_save_key = !key_buf.trim().is_empty();
+                                                                if ui
+                                                                    .add_enabled(
+                                                                        can_save_key,
+                                                                        egui::Button::new(
+                                                                            egui::RichText::new("Save Key")
+                                                                                .color(if can_save_key { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() }),
+                                                                        )
+                                                                        .fill(if can_save_key { ACCENT_WHITE_BTN() } else { BG_ELEVATED() }),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    action.save_provider_key = Some((env_var.to_string(), key_buf.trim().to_string()));
+                                                                    key_buf.clear();
+                                                                }
+                                                                if p.has_key {
+                                                                    if p.id == "pikrouter" {
+                                                                        if ui
+                                                                            .add(egui::Button::new(egui::RichText::new("Disconnect").color(ACCENT_RED())).fill(BG_ELEVATED()))
+                                                                            .clicked()
+                                                                        {
+                                                                            action.disconnect_provider_auth = Some(p.id.clone());
+                                                                        }
+                                                                    } else if ui
+                                                                        .add(egui::Button::new(egui::RichText::new("Remove Key").color(ACCENT_RED())).fill(BG_ELEVATED()))
+                                                                        .clicked()
+                                                                    {
+                                                                        action.delete_provider_key = Some(env_var.to_string());
+                                                                    }
+                                                                }
+                                                                if p.custom {
+                                                                    if ui.add(egui::Button::new("Test").fill(BG_ELEVATED())).clicked() {
+                                                                        action.test_custom_provider = Some(p.id.clone());
+                                                                    }
+                                                                    if ui
+                                                                        .add(egui::Button::new(egui::RichText::new("Delete").color(ACCENT_RED())).fill(BG_ELEVATED()))
+                                                                        .clicked()
+                                                                    {
+                                                                        action.delete_custom_provider = Some(p.id.clone());
+                                                                    }
+                                                                }
+                                                            });
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                            ui.add_space(12.0);
+
+                                            settings_section(ui, "Custom OpenAI-Compatible Provider", |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Connect any OpenAI-compatible endpoint (Ollama, vLLM, LiteLLM, Azure, or custom gateway).")
+                                                            .font(regular_font(11.5))
+                                                            .color(TEXT_MUTED()),
+                                                    );
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        if ui
+                                                            .button(if state.custom_prov_open { "Hide form" } else { "+ Add Custom Provider" })
+                                                            .clicked()
+                                                        {
+                                                            state.custom_prov_open = !state.custom_prov_open;
+                                                            if state.custom_prov_tool_mode.is_empty() {
+                                                                state.custom_prov_tool_mode = "auto".to_string();
+                                                            }
+                                                        }
+                                                    });
+                                                });
+                                                if state.custom_prov_open {
+                                                    ui.add_space(8.0);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.add(TextEdit::singleline(&mut state.custom_prov_id).hint_text("ID (e.g. custom-ollama)").desired_width(180.0));
+                                                        ui.add(TextEdit::singleline(&mut state.custom_prov_label).hint_text("Display label").desired_width(180.0));
+                                                        ui.add(TextEdit::singleline(&mut state.custom_prov_model).hint_text("Default model ID").desired_width(200.0));
+                                                    });
+                                                    ui.add_space(6.0);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.add(TextEdit::singleline(&mut state.custom_prov_base_url).hint_text("Base URL (https://... or http://localhost:11434/v1)").desired_width(340.0));
+                                                        ui.add(TextEdit::singleline(&mut state.custom_prov_env_var).hint_text("Key var (HERMES_CUSTOM_...)").desired_width(220.0));
+                                                    });
+                                                    ui.add_space(6.0);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.add(
+                                                            TextEdit::singleline(&mut state.custom_prov_api_key)
+                                                                .password(true)
+                                                                .hint_text("API key (saved immediately)")
+                                                                .desired_width(300.0),
+                                                        );
+                                                        egui::ComboBox::from_id_salt("custom_prov_tool_mode")
+                                                            .selected_text(format!("Tools: {}", if state.custom_prov_tool_mode.is_empty() { "auto" } else { state.custom_prov_tool_mode.as_str() }))
+                                                            .show_ui(ui, |ui| {
+                                                                for mode in ["auto", "native", "structured_text", "text"] {
+                                                                    if ui.selectable_label(state.custom_prov_tool_mode == mode, mode).clicked() {
+                                                                        state.custom_prov_tool_mode = mode.to_string();
+                                                                    }
+                                                                }
+                                                            });
+                                                        let can_add = !state.custom_prov_id.trim().is_empty()
+                                                            && !state.custom_prov_base_url.trim().is_empty()
+                                                            && !state.custom_prov_model.trim().is_empty();
+                                                        if ui
+                                                            .add_enabled(
+                                                                can_add,
+                                                                egui::Button::new(egui::RichText::new("Save Provider").color(ACCENT_WHITE_BTN_TEXT()))
+                                                                    .fill(if can_add { ACCENT_WHITE_BTN() } else { BG_ELEVATED() }),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            let mut id = state.custom_prov_id.trim().to_ascii_lowercase();
+                                                            if !id.starts_with("custom-") {
+                                                                id = format!("custom-{id}");
+                                                            }
+                                                            let label = if state.custom_prov_label.trim().is_empty() {
+                                                                id.clone()
+                                                            } else {
+                                                                state.custom_prov_label.trim().to_string()
+                                                            };
+                                                            let mut env_var = state.custom_prov_env_var.trim().to_ascii_uppercase();
+                                                            if env_var.is_empty() {
+                                                                let suffix: String = id
+                                                                    .trim_start_matches("custom-")
+                                                                    .chars()
+                                                                    .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+                                                                    .collect();
+                                                                env_var = format!("HERMES_CUSTOM_{suffix}");
+                                                            } else if !env_var.starts_with("HERMES_CUSTOM_") {
+                                                                env_var = format!("HERMES_CUSTOM_{env_var}");
+                                                            }
+                                                            action.save_custom_provider = Some((
+                                                                id,
+                                                                label,
+                                                                state.custom_prov_base_url.trim().to_string(),
+                                                                state.custom_prov_model.trim().to_string(),
+                                                                env_var,
+                                                                state.custom_prov_api_key.trim().to_string(),
+                                                                if state.custom_prov_tool_mode.is_empty() {
+                                                                    "auto".to_string()
+                                                                } else {
+                                                                    state.custom_prov_tool_mode.clone()
+                                                                },
+                                                            ));
+                                                            state.custom_prov_id.clear();
+                                                            state.custom_prov_label.clear();
+                                                            state.custom_prov_base_url.clear();
+                                                            state.custom_prov_model.clear();
+                                                            state.custom_prov_env_var.clear();
+                                                            state.custom_prov_api_key.clear();
+                                                            state.custom_prov_open = false;
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                        } else {
+                                            empty_card(ui, "Connect to a local or cloud Agent Gitu server to configure model providers.");
+                                        }
                                     }
                                     SettingsSection::ChiefSafety => {
                                         ui.label(egui::RichText::new("Chief & Safety").font(bold_font(20.0)).color(TEXT_PRIMARY()));

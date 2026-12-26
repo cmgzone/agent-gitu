@@ -129,8 +129,10 @@ export function AgentProfileView({
   const memoryListSeq = useRef(0);
   const memorySelectSeq = useRef(0);
 
-  // Connected apps
+  // Connected apps & assignable workspace accounts/mailboxes
   const [connectedApps, setConnectedApps] = useState<ConnectedAppAccount[]>([]);
+  const [availableApps, setAvailableApps] = useState<ConnectedAppAccount[]>([]);
+  const [assigningId, setAssigningId] = useState<string | null>(null);
   const [appsConfigured, setAppsConfigured] = useState(true);
   const [appsLoading, setAppsLoading] = useState(false);
 
@@ -199,13 +201,44 @@ export function AgentProfileView({
         ...(res.accounts || []),
         ...(res.mail?.accounts || []),
       ];
+      const avail = [
+        ...(res.availableAccounts || []),
+        ...(res.mail?.available || []),
+      ].filter(
+        (acc, idx, arr) =>
+          !merged.some(m => m.id === acc.id) &&
+          arr.findIndex(item => item.id === acc.id) === idx,
+      );
       setConnectedApps(merged);
+      setAvailableApps(avail);
     } catch {
       setConnectedApps([]);
+      setAvailableApps([]);
     } finally {
       setAppsLoading(false);
     }
   }, [agent, host]);
+
+  const handleAssignExistingApp = async (accountId: string) => {
+    if (!host || !agent || assigningId) return;
+    setAssigningId(accountId);
+    try {
+      await host.api('/api/connected-apps/assign', {
+        method: 'POST',
+        headers: {'content-type': 'application/json'},
+        body: JSON.stringify({agentId: agent.id, accountId}),
+      });
+      host.toast(`Assigned connection to ${agent.name}`);
+      await loadConnectedApps();
+    } catch (err) {
+      host.toast(
+        err instanceof Error ? err.message : 'Could not assign connection.',
+        true,
+      );
+    } finally {
+      setAssigningId(null);
+    }
+  };
 
   useEffect(() => {
     if (!isOpen || !agent) return;
@@ -1135,7 +1168,7 @@ export function AgentProfileView({
                           <VStack gap={0.5}>
                             <Heading level={5}>{acc.toolkit}</Heading>
                             <Text color="secondary">
-                              {acc.email || acc.label || acc.status || 'Active'}
+                              {acc.address || acc.email || acc.label || acc.status || 'Active'}
                             </Text>
                           </VStack>
                           <Button
@@ -1149,6 +1182,35 @@ export function AgentProfileView({
                     ))}
                   </Grid>
                 )}
+
+                {availableApps.length > 0 ? (
+                  <VStack gap={2}>
+                    <Heading level={5}>
+                      Already connected in workspace — assign to {agent.name}
+                    </Heading>
+                    <Grid columns={isMobile ? 1 : 2} gap={3}>
+                      {availableApps.map(acc => (
+                        <Card key={acc.id} padding={3}>
+                          <HStack vAlign="center" hAlign="between" gap={2}>
+                            <VStack gap={0.5}>
+                              <Heading level={5}>{acc.toolkit}</Heading>
+                              <Text color="secondary">
+                                {acc.address || acc.email || acc.label || 'Connected account'}
+                              </Text>
+                            </VStack>
+                            <Button
+                              label="Use existing"
+                              variant="primary"
+                              size="sm"
+                              isLoading={assigningId === acc.id}
+                              onClick={() => void handleAssignExistingApp(acc.id)}
+                            />
+                          </HStack>
+                        </Card>
+                      ))}
+                    </Grid>
+                  </VStack>
+                ) : null}
               </VStack>
             ) : null}
             </VStack>

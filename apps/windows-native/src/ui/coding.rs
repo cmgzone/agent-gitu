@@ -1,13 +1,14 @@
 use crate::models::{
     GitStatus, ModelsCatalogResponse, Project, Run, RunCheckpoint, RunEvent, RunFile, RunFrame,
+    SpecialistDef,
 };
 use crate::system::open_url;
 use crate::theme::{
-    bold_font, highlight_text_bg, medium_font, mono_font, paint_curved_canvas, paint_curved_surface,
-    regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_COBALT, ACCENT_GREEN, ACCENT_RED,
-    ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP, BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT,
-    BG_RAIL, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, SHELL_GUTTER, TEXT_FAINT,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    bold_font, highlight_text_bg, is_light_mode, medium_font, mono_font, paint_curved_canvas,
+    paint_curved_surface, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_COBALT,
+    ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP, BG_CARD,
+    BG_ELEVATED, BG_HOVER, BG_INPUT, BG_RAIL, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG,
+    BORDER_SUBTLE, SHELL_GUTTER, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::a2ui::{
     doc_badge_for_name, format_bytes_short, parse_coding_rich_blocks, show_rich_block,
@@ -18,7 +19,8 @@ use crate::ui::icons::{
     paint_code_brackets, paint_copy, paint_plus, paint_refresh, paint_send_arrow,
     paint_sidebar_toggle, paint_sparkle, paint_stop_square, paint_wand,
 };
-use crate::ui::markdown::{render_rich_markdown, MarkdownStyle};
+use crate::ui::markdown::{measure_markdown_width, render_rich_markdown, MarkdownStyle};
+use crate::ui::chat::{blend_color, collapse_long_prompt, paint_prompt_chevron};
 use crate::ui::mascots::paint_agent_avatar;
 use crate::ui::AvatarExpression;
 use base64::Engine as _;
@@ -133,6 +135,7 @@ pub struct CodingState {
     pub effort: String, // "Low" | "Medium" | "High"
     pub selected_provider: Option<String>,
     pub selected_model: Option<String>,
+    pub selected_specialist: Option<String>,
     pub drawer_open: bool,
     pub sidebar_open: bool,
     pub left_width: f32,
@@ -145,12 +148,14 @@ pub struct CodingState {
     pub question_answers: HashMap<String, String>,
     pub model_picker_open: bool,
     pub plus_menu_open: bool,
+    pub specialist_picker_open: bool,
     pub refining_prompt: bool,
     pub attachments: Vec<PathBuf>,
     pub pending_tagged_folders: Vec<String>,
     pub expanded_steps: HashSet<usize>,
     pub expanded_groups: HashSet<usize>,
     pub expanded_thinking: HashSet<usize>,
+    pub expanded_user_prompts: HashSet<usize>,
     pub pin_to_bottom: bool,
     pub jump_to_bottom_now: bool,
     pub last_max_scroll_y: f32,
@@ -163,6 +168,7 @@ pub struct CodingState {
     pub a2ui: A2uiRuntimeState,
     pub new_project_open: bool,
     pub new_project_name: String,
+    pub confirm_remove_project: Option<Project>,
     auto_selected_git: bool,
 }
 
@@ -193,6 +199,7 @@ impl Default for CodingState {
             effort: "Medium".to_string(),
             selected_provider: None,
             selected_model: None,
+            selected_specialist: None,
             drawer_open: true,
             sidebar_open: true,
             left_width: 248.0,
@@ -205,12 +212,14 @@ impl Default for CodingState {
             question_answers: HashMap::new(),
             model_picker_open: false,
             plus_menu_open: false,
+            specialist_picker_open: false,
             refining_prompt: false,
             attachments: Vec::new(),
             pending_tagged_folders: Vec::new(),
             expanded_steps: HashSet::new(),
             expanded_groups: HashSet::new(),
             expanded_thinking: HashSet::new(),
+            expanded_user_prompts: HashSet::new(),
             pin_to_bottom: true,
             jump_to_bottom_now: false,
             last_max_scroll_y: 0.0,
@@ -223,6 +232,7 @@ impl Default for CodingState {
             a2ui: A2uiRuntimeState::default(),
             new_project_open: false,
             new_project_name: String::new(),
+            confirm_remove_project: None,
             auto_selected_git: false,
         }
     }
@@ -232,6 +242,7 @@ impl Default for CodingState {
 pub struct CodingAction {
     pub add_project_path: Option<String>,
     pub create_project: Option<String>,
+    pub remove_project: Option<(String, String, bool)>, // (path, name, delete_files)
     pub select_project: Option<String>,
     pub select_run: Option<String>,
     pub new_run_mode: bool,
@@ -240,7 +251,9 @@ pub struct CodingAction {
     pub untag_folder: Option<String>,
     pub set_folder_writable: Option<(String, bool)>,
     pub open_cloud_chat: bool,
-    pub start_run: Option<(String, String, String, Option<String>, Option<String>, String, Vec<(String, String, String)>)>, // goal, proj, mode, prov, model, effort, files
+    pub open_providers_settings: bool,
+    pub open_specialists_config: bool,
+    pub start_run: Option<(String, String, String, Option<String>, Option<String>, String, Option<String>, Vec<(String, String, String)>)>, // goal, proj, mode, prov, model, effort, specialist, files
     pub send_run_msg: Option<(String, String, String, Option<String>, Option<String>, String, Vec<(String, String, String)>)>, // run_id, text, mode, prov, model, effort, files
     pub refine_prompt: Option<String>,
     pub stop_run: Option<String>,
@@ -1390,11 +1403,20 @@ pub fn show_coding_view(
     git_diff: &str,
     checkpoints: &[RunCheckpoint],
     models: Option<&ModelsCatalogResponse>,
+    specialists: &[SpecialistDef],
     server_url: &str,
     server_mode: &str,
     time: f64,
 ) -> CodingAction {
     let mut action = CodingAction::default();
+
+    // Clear stale selected provider/model if that provider is no longer connected.
+    if let (Some(cat), Some(sel_p)) = (models, state.selected_provider.as_deref()) {
+        if !cat.is_provider_connected(sel_p) {
+            state.selected_provider = None;
+            state.selected_model = None;
+        }
+    }
 
     // Auto-select first project if none selected and trigger Git status load once.
     if state.selected_project_path.is_none() {
@@ -1458,6 +1480,8 @@ pub fn show_coding_view(
     let mut model_btn_rect = Rect::NOTHING;
     let mut plus_btn_anchor = pos2(260.0, 620.0);
     let mut plus_btn_rect = Rect::NOTHING;
+    let mut spec_btn_anchor = pos2(420.0, 620.0);
+    let mut spec_btn_rect = Rect::NOTHING;
 
     egui::CentralPanel::default()
         .frame(
@@ -1646,13 +1670,24 @@ pub fn show_coding_view(
                             } else if server_mode == "cloud" {
                                 label.push_str(" · Cloud");
                             }
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+                            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::empty());
+                            let row_hovered = ui.rect_contains_pointer(r);
+                            let del_r = Rect::from_center_size(pos2(r.max.x - 14.0, r.center().y), vec2(20.0, 20.0));
+                            let main_r = Rect::from_min_max(r.min, pos2(del_r.min.x - 2.0, r.max.y));
+                            let resp = ui.interact(main_r, Id::new(("code_proj_row", &p.path)), Sense::click());
+                            let del_resp = ui
+                                .interact(del_r, Id::new(("code_proj_del", &p.path)), Sense::click())
+                                .on_hover_text(if p.external || p.local_pc {
+                                    "Remove folder from Pikpam (keeps files on disk)"
+                                } else {
+                                    "Remove project"
+                                });
                             if sel {
                                 ui.painter().rect_filled(r, CornerRadius::same(12), BG_ELEVATED());
-                            } else if resp.hovered() {
+                            } else if row_hovered {
                                 ui.painter().rect_filled(r, CornerRadius::same(12), BG_CARD());
                             }
-                            if resp.hovered() {
+                            if resp.hovered() || del_resp.hovered() {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
                             let dot_col = if sel {
@@ -1663,7 +1698,7 @@ pub fn show_coding_view(
                                 TEXT_FAINT()
                             };
                             ui.painter().circle_filled(pos2(r.min.x + 12.0, r.center().y), 3.0, dot_col);
-                            let max_chars = ((r.width() - 48.0) / 6.5).max(12.0) as usize;
+                            let max_chars = ((main_r.width() - 28.0) / 6.5).max(10.0) as usize;
                             let clip: String = if label.chars().count() > max_chars {
                                 format!("{}…", label.chars().take(max_chars.saturating_sub(1)).collect::<String>())
                             } else {
@@ -1676,7 +1711,20 @@ pub fn show_coding_view(
                                 if sel { medium_font(12.5) } else { regular_font(12.5) },
                                 if sel { TEXT_PRIMARY() } else { TEXT_MUTED() },
                             );
-                            if resp.on_hover_text(&p.path).clicked() {
+                            if row_hovered || sel || del_resp.hovered() {
+                                if del_resp.hovered() {
+                                    ui.painter().rect_filled(del_r, CornerRadius::same(5), with_alpha(ACCENT_RED(), 38));
+                                }
+                                paint_close(
+                                    ui.painter(),
+                                    del_r.center(),
+                                    8.0,
+                                    if del_resp.hovered() { ACCENT_RED() } else { TEXT_MUTED() },
+                                );
+                            }
+                            if del_resp.clicked() {
+                                state.confirm_remove_project = Some(p.clone());
+                            } else if resp.on_hover_text(&p.path).clicked() {
                                 if state.selected_project_path.as_deref() != Some(p.path.as_str()) {
                                     state.active_run_id = None;
                                     action.new_run_mode = true;
@@ -1687,6 +1735,94 @@ pub fn show_coding_view(
                             ui.add_space(2.0);
                         }
                     });
+                }
+
+                // Confirm Remove Project modal
+                if let Some(proj) = state.confirm_remove_project.clone() {
+                    let mut close_confirm = ctx.input(|i| i.key_pressed(Key::Escape));
+                    let is_linked_only = proj.external || proj.local_pc;
+                    egui::Window::new("confirm_remove_project_modal")
+                        .title_bar(false)
+                        .collapsible(false)
+                        .resizable(false)
+                        .order(egui::Order::Foreground)
+                        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+                        .frame(
+                            egui::Frame::NONE
+                                .fill(BG_CARD())
+                                .stroke(Stroke::new(1.0, BORDER_STRONG()))
+                                .corner_radius(CornerRadius::same(14))
+                                .inner_margin(egui::Margin::same(18))
+                                .shadow(egui::epaint::Shadow {
+                                    offset: [0, 14],
+                                    blur: 34,
+                                    spread: 0,
+                                    color: crate::theme::popover_shadow().color,
+                                }),
+                        )
+                        .show(ctx, |ui| {
+                            ui.set_width(370.0);
+                            ui.label(
+                                egui::RichText::new(format!("Remove \"{}\"?", proj.name))
+                                    .font(bold_font(15.0))
+                                    .color(TEXT_PRIMARY()),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(&proj.path)
+                                    .font(mono_font(10.5))
+                                    .color(TEXT_FAINT()),
+                            );
+                            ui.add_space(8.0);
+                            ui.label(
+                                egui::RichText::new(if is_linked_only {
+                                    "Removes this folder from Pikpam and clears its coding sessions. Your files on disk will NOT be deleted."
+                                } else {
+                                    "Removes this managed project folder from Agent Gitu Projects and deletes its coding sessions."
+                                })
+                                .font(regular_font(12.0))
+                                .color(TEXT_SECONDARY()),
+                            );
+                            ui.add_space(14.0);
+                            ui.horizontal(|ui| {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(if is_linked_only { "Remove" } else { "Remove Project" })
+                                                    .font(bold_font(12.0))
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .fill(ACCENT_RED())
+                                            .corner_radius(CornerRadius::same(8))
+                                            .min_size(vec2(106.0, 30.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        action.remove_project = Some((
+                                            proj.path.clone(),
+                                            proj.name.clone(),
+                                            !is_linked_only,
+                                        ));
+                                        close_confirm = true;
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Button::new("Cancel")
+                                                .fill(BG_ELEVATED())
+                                                .corner_radius(CornerRadius::same(8))
+                                                .min_size(vec2(72.0, 30.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        close_confirm = true;
+                                    }
+                                });
+                            });
+                        });
+                    if close_confirm {
+                        state.confirm_remove_project = None;
+                    }
                 }
                 if server_mode == "cloud" {
                     ui.label(
@@ -2080,19 +2216,96 @@ pub fn show_coding_view(
                         for (item_idx, item) in feed.items.iter().enumerate() {
                             match item {
                                 CodingFeedItem::UserMessage(txt) => {
+                                    let agent_accent = ACCENT_COBALT();
+                                    let bubble_fill = if is_light_mode() {
+                                        blend_color(Color32::WHITE, agent_accent, 0.16)
+                                    } else {
+                                        blend_color(BG_CARD(), agent_accent, 0.25)
+                                    };
+                                    let bubble_border = with_alpha(agent_accent, if is_light_mode() { 175 } else { 155 });
+                                    let toggle_col = if is_light_mode() {
+                                        blend_color(TEXT_PRIMARY(), agent_accent, 0.55)
+                                    } else {
+                                        blend_color(Color32::WHITE, agent_accent, 0.55)
+                                    };
+                                    let collapsed_preview = collapse_long_prompt(txt);
+                                    let is_collapsible = collapsed_preview.is_some();
+                                    let is_expanded = state.expanded_user_prompts.contains(&item_idx);
+                                    let shown_text: &str = if is_collapsible && !is_expanded {
+                                        collapsed_preview.as_deref().unwrap_or(txt)
+                                    } else {
+                                        txt
+                                    };
+                                    let user_md_style = MarkdownStyle {
+                                        accent_color: agent_accent,
+                                        code_bg: with_alpha(agent_accent, if is_light_mode() { 26 } else { 38 }),
+                                        ..md_style.clone()
+                                    };
+                                    let max_bubble_w = (content_w * 0.78).clamp(180.0, 560.0);
+                                    let min_w = if is_collapsible { 196.0_f32.min(max_bubble_w) } else { 44.0 };
+                                    let inner_w = measure_markdown_width(ui, shown_text, &user_md_style, max_bubble_w)
+                                        .clamp(min_w, max_bubble_w);
+                                    let rounding = CornerRadius { nw: 18, ne: 18, sw: 18, se: 6 };
+
                                     ui.horizontal(|ui| {
                                         ui.add_space(left_pad);
-                                        let inner = ui.vertical(|ui| {
-                                            ui.set_width(content_w);
-                                            ui.label(egui::RichText::new("PROMPT").font(bold_font(9.0)).color(TEXT_FAINT()));
-                                            ui.add_space(2.0);
-                                            render_rich_markdown(ui, txt, &md_style, content_w);
-                                        });
-                                        let pr = inner.response.rect;
-                                        ui.painter().rect_filled(
-                                            Rect::from_min_max(pos2(pr.min.x - 10.0, pr.min.y + 2.0), pos2(pr.min.x - 8.0, pr.max.y - 2.0)),
-                                            CornerRadius::same(1),
-                                            BORDER_STRONG(),
+                                        ui.allocate_ui_with_layout(
+                                            vec2(content_w, 0.0),
+                                            egui::Layout::right_to_left(egui::Align::TOP),
+                                            |ui| {
+                                                egui::Frame::NONE
+                                                    .fill(bubble_fill)
+                                                    .stroke(Stroke::new(1.1, bubble_border))
+                                                    .corner_radius(rounding)
+                                                    .inner_margin(egui::Margin::symmetric(15, 10))
+                                                    .show(ui, |ui| {
+                                                        ui.set_width(inner_w);
+                                                        ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                                                            render_rich_markdown(ui, shown_text, &user_md_style, inner_w);
+                                                            if is_collapsible {
+                                                                ui.add_space(6.0);
+                                                                let (sep_r, _) = ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
+                                                                ui.painter().rect_filled(sep_r, CornerRadius::ZERO, with_alpha(agent_accent, 65));
+                                                                ui.add_space(4.0);
+                                                                let line_count = txt.lines().count().max(1);
+                                                                let toggle_text = if is_expanded {
+                                                                    "Collapse prompt".to_string()
+                                                                } else if line_count > 3 {
+                                                                    format!("Show full prompt ({line_count} lines)")
+                                                                } else {
+                                                                    format!("Show full prompt ({} chars)", txt.chars().count())
+                                                                };
+                                                                let (tr, _) = ui.allocate_exact_size(vec2(inner_w, 22.0), Sense::empty());
+                                                                let tresp = ui
+                                                                    .interact(tr, Id::new(("coding_prompt_toggle", item_idx)), Sense::click())
+                                                                    .on_hover_cursor(CursorIcon::PointingHand);
+                                                                if tresp.hovered() {
+                                                                    ui.painter().rect_filled(tr, CornerRadius::same(6), with_alpha(agent_accent, 34));
+                                                                }
+                                                                paint_prompt_chevron(
+                                                                    ui.painter(),
+                                                                    pos2(tr.min.x + 8.0, tr.center().y),
+                                                                    is_expanded,
+                                                                    toggle_col,
+                                                                );
+                                                                ui.painter().text(
+                                                                    pos2(tr.min.x + 19.0, tr.center().y),
+                                                                    Align2::LEFT_CENTER,
+                                                                    toggle_text,
+                                                                    medium_font(11.0),
+                                                                    toggle_col,
+                                                                );
+                                                                if tresp.clicked() {
+                                                                    if is_expanded {
+                                                                        state.expanded_user_prompts.remove(&item_idx);
+                                                                    } else {
+                                                                        state.expanded_user_prompts.insert(item_idx);
+                                                                    }
+                                                                }
+                                                            }
+                                                        });
+                                                    });
+                                            },
                                         );
                                     });
                                     ui.add_space(10.0);
@@ -2629,6 +2842,7 @@ pub fn show_coding_view(
                     state.plus_menu_open = !state.plus_menu_open;
                     if state.plus_menu_open {
                         state.model_picker_open = false;
+                        state.specialist_picker_open = false;
                     }
                 }
 
@@ -2667,6 +2881,7 @@ pub fn show_coding_view(
                     state.model_picker_open = !state.model_picker_open;
                     if state.model_picker_open {
                         state.plus_menu_open = false;
+                        state.specialist_picker_open = false;
                     }
                 }
                 tx = mr.max.x + 8.0;
@@ -2692,6 +2907,68 @@ pub fn show_coding_view(
                     state.plus_menu_open = !state.plus_menu_open;
                     if state.plus_menu_open {
                         state.model_picker_open = false;
+                        state.specialist_picker_open = false;
+                    }
+                }
+                tx = mode_r.max.x + 6.0;
+
+                // Specialists selector pill (Auto delegation across all specialists, or target a specific specialist).
+                let spec_lbl = match state.selected_specialist.as_deref().filter(|s| !s.is_empty()) {
+                    Some(name) => format!("@{name}"),
+                    None if !specialists.is_empty() => format!("Specialists ({})", specialists.len()),
+                    None => "Specialists".to_string(),
+                };
+                let spec_max_w = (pill_rect.max.x - 76.0 - tx).max(0.0);
+                if spec_max_w >= 68.0 {
+                    let spec_w = (spec_lbl.chars().count() as f32 * 5.8 + 26.0).clamp(68.0, spec_max_w.min(138.0));
+                    let spec_r = Rect::from_min_size(pos2(tx, toolbar_y - 11.5), vec2(spec_w, 23.0));
+                    spec_btn_rect = spec_r;
+                    spec_btn_anchor = pos2(spec_r.min.x, pill_rect.min.y - 8.0);
+                    let spec_resp = ui
+                        .interact(spec_r, Id::new("code_specialists_btn"), Sense::click())
+                        .on_hover_text("Delegate to coding specialists or configure specialist models & roles");
+                    let spec_active = state.specialist_picker_open || state.selected_specialist.is_some();
+                    ui.painter().rect_filled(
+                        spec_r,
+                        CornerRadius::same(7),
+                        if spec_resp.hovered() || spec_active { BG_ELEVATED() } else { BG_INPUT() },
+                    );
+                    ui.painter().rect_stroke(
+                        spec_r,
+                        CornerRadius::same(7),
+                        Stroke::new(
+                            1.0,
+                            if state.selected_specialist.is_some() {
+                                with_alpha(ACCENT_COBALT(), 160)
+                            } else {
+                                BORDER_SUBTLE()
+                            },
+                        ),
+                        StrokeKind::Inside,
+                    );
+                    let max_sc = ((spec_r.width() - 22.0) / 5.8).max(6.0) as usize;
+                    let clip_s: String = if spec_lbl.chars().count() > max_sc {
+                        format!("{}…", spec_lbl.chars().take(max_sc.saturating_sub(1)).collect::<String>())
+                    } else {
+                        spec_lbl
+                    };
+                    ui.painter().text(
+                        pos2(spec_r.min.x + 8.0, spec_r.center().y),
+                        Align2::LEFT_CENTER,
+                        clip_s,
+                        medium_font(10.8),
+                        if state.selected_specialist.is_some() { ACCENT_COBALT() } else { TEXT_PRIMARY() },
+                    );
+                    paint_chevron_down(ui.painter(), pos2(spec_r.max.x - 9.0, spec_r.center().y), 7.0, TEXT_MUTED());
+                    if spec_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if spec_resp.clicked() {
+                        state.specialist_picker_open = !state.specialist_picker_open;
+                        if state.specialist_picker_open {
+                            state.plus_menu_open = false;
+                            state.model_picker_open = false;
+                        }
                     }
                 }
 
@@ -2734,6 +3011,7 @@ pub fn show_coding_view(
                                     state.selected_provider.clone(),
                                     state.selected_model.clone(),
                                     state.effort.to_ascii_lowercase(),
+                                    state.selected_specialist.clone(),
                                     files,
                                 ));
                             }
@@ -2825,6 +3103,7 @@ pub fn show_coding_view(
                                             state.selected_provider.clone(),
                                             state.selected_model.clone(),
                                             state.effort.to_ascii_lowercase(),
+                                            state.selected_specialist.clone(),
                                             files,
                                         ));
                                     }
@@ -3549,45 +3828,65 @@ pub fn show_coding_view(
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical().id_salt("coding_models_list_scroll").max_height(260.0).show(ui, |ui| {
                     if let Some(cat) = models {
-                        for (p_idx, prov) in cat.providers.iter().enumerate() {
-                            if prov.models.is_empty() {
-                                continue;
+                        let connected = cat.connected_providers();
+                        if connected.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new("No model providers connected yet. Configure an API key or sign in under Settings → Providers & Models.")
+                                    .font(regular_font(11.5))
+                                    .color(TEXT_MUTED()),
+                            );
+                            ui.add_space(8.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("Configure Providers").font(bold_font(11.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                                        .fill(ACCENT_WHITE_BTN())
+                                        .corner_radius(CornerRadius::same(7))
+                                        .min_size(vec2(ui.available_width(), 28.0)),
+                                )
+                                .clicked()
+                            {
+                                action.open_providers_settings = true;
+                                close_now = true;
                             }
-                            if p_idx > 0 {
-                                ui.add_space(8.0);
-                            }
-                            ui.label(egui::RichText::new(prov.label.to_uppercase()).font(bold_font(9.5)).color(TEXT_MUTED()));
-                            ui.add_space(3.0);
-                            for m in &prov.models {
-                                let sel = state.selected_model.as_deref() == Some(m.id.as_str());
-                                let row_w = ui.available_width();
-                                let (rr, rresp) = ui.allocate_exact_size(vec2(row_w, 28.0), Sense::click());
-                                if sel {
-                                    ui.painter().rect_filled(rr, CornerRadius::same(7), BG_ELEVATED());
-                                    ui.painter().rect_stroke(rr, CornerRadius::same(7), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
-                                } else if rresp.hovered() {
-                                    ui.painter().rect_filled(rr, CornerRadius::same(7), crate::theme::hover_tint());
+                        } else {
+                            for (p_idx, prov) in connected.iter().enumerate() {
+                                if p_idx > 0 {
+                                    ui.add_space(8.0);
                                 }
-                                if rresp.hovered() {
-                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                ui.label(egui::RichText::new(prov.label.to_uppercase()).font(bold_font(9.5)).color(TEXT_MUTED()));
+                                ui.add_space(3.0);
+                                for m in &prov.models {
+                                    let sel = state.selected_model.as_deref() == Some(m.id.as_str());
+                                    let row_w = ui.available_width();
+                                    let (rr, rresp) = ui.allocate_exact_size(vec2(row_w, 28.0), Sense::click());
+                                    if sel {
+                                        ui.painter().rect_filled(rr, CornerRadius::same(7), BG_ELEVATED());
+                                        ui.painter().rect_stroke(rr, CornerRadius::same(7), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
+                                    } else if rresp.hovered() {
+                                        ui.painter().rect_filled(rr, CornerRadius::same(7), crate::theme::hover_tint());
+                                    }
+                                    if rresp.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    let clip_label: String = m.display_label().chars().take(34).collect();
+                                    ui.painter().text(
+                                        pos2(rr.min.x + 10.0, rr.center().y),
+                                        Align2::LEFT_CENTER,
+                                        clip_label,
+                                        if sel { medium_font(12.0) } else { regular_font(12.0) },
+                                        if sel { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
+                                    );
+                                    if sel {
+                                        paint_check(ui.painter(), pos2(rr.max.x - 14.0, rr.center().y), 11.0, TEXT_PRIMARY());
+                                    }
+                                    if rresp.clicked() {
+                                        state.selected_provider = Some(prov.id.clone());
+                                        state.selected_model = Some(m.id.clone());
+                                        close_now = true;
+                                    }
+                                    ui.add_space(2.0);
                                 }
-                                let clip_label: String = m.display_label().chars().take(34).collect();
-                                ui.painter().text(
-                                    pos2(rr.min.x + 10.0, rr.center().y),
-                                    Align2::LEFT_CENTER,
-                                    clip_label,
-                                    if sel { medium_font(12.0) } else { regular_font(12.0) },
-                                    if sel { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
-                                );
-                                if sel {
-                                    paint_check(ui.painter(), pos2(rr.max.x - 14.0, rr.center().y), 11.0, TEXT_PRIMARY());
-                                }
-                                if rresp.clicked() {
-                                    state.selected_provider = Some(prov.id.clone());
-                                    state.selected_model = Some(m.id.clone());
-                                    close_now = true;
-                                }
-                                ui.add_space(2.0);
                             }
                         }
                     } else {
@@ -3603,6 +3902,164 @@ pub fn show_coding_view(
                 let on_trigger = ptr.is_some_and(|p| model_btn_rect.contains(p));
                 if !on_trigger {
                     state.model_picker_open = false;
+                }
+            }
+        }
+    }
+
+    // Sleek frameless Coding Specialists popover (Auto delegation or focus a specialist + Configure).
+    if state.specialist_picker_open {
+        let mut close_now = ctx.input(|i| i.key_pressed(Key::Escape));
+        let pop_resp = egui::Window::new("coding_specialists_popover")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .pivot(Align2::LEFT_BOTTOM)
+            .fixed_pos(spec_btn_anchor)
+            .frame(
+                egui::Frame::NONE
+                    .fill(BG_CARD())
+                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(egui::Margin::same(12))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 12],
+                        blur: 32,
+                        spread: 0,
+                        color: crate::theme::popover_shadow().color,
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(304.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Coding Specialists").font(bold_font(13.0)).color(TEXT_PRIMARY()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (xr, xresp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+                        if xresp.hovered() {
+                            ui.painter().rect_filled(xr, CornerRadius::same(6), BG_HOVER());
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        paint_close(ui.painter(), xr.center(), 9.0, if xresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
+                        if xresp.clicked() {
+                            close_now = true;
+                        }
+                    });
+                });
+                ui.label(
+                    egui::RichText::new("Agent Gitu delegates parallel coding sub-tasks to specialists automatically, or focuses one you pick.")
+                        .font(regular_font(10.5))
+                        .color(TEXT_MUTED()),
+                );
+                ui.add_space(8.0);
+
+                // Auto option
+                let auto_sel = state.selected_specialist.is_none();
+                let (ar, aresp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+                if auto_sel {
+                    ui.painter().rect_filled(ar, CornerRadius::same(8), BG_ELEVATED());
+                } else if aresp.hovered() {
+                    ui.painter().rect_filled(ar, CornerRadius::same(8), BG_HOVER());
+                }
+                if aresp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                ui.painter().text(pos2(ar.min.x + 10.0, ar.min.y + 13.0), Align2::LEFT_CENTER, "Auto (All specialists)", bold_font(11.8), TEXT_PRIMARY());
+                ui.painter().text(pos2(ar.min.x + 10.0, ar.min.y + 27.0), Align2::LEFT_CENTER, "Let Agent Gitu choose & delegate specialists as needed", regular_font(10.0), TEXT_MUTED());
+                if auto_sel {
+                    paint_check(ui.painter(), pos2(ar.max.x - 14.0, ar.center().y), 11.0, ACCENT_COBALT());
+                }
+                if aresp.clicked() {
+                    state.selected_specialist = None;
+                    close_now = true;
+                }
+
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().id_salt("coding_specialists_scroll").max_height(220.0).show(ui, |ui| {
+                    if specialists.is_empty() {
+                        ui.label(egui::RichText::new("No specialists loaded yet.").font(regular_font(11.0)).color(TEXT_MUTED()));
+                    } else {
+                        for sp in specialists {
+                            let sel = state.selected_specialist.as_deref() == Some(sp.name.as_str());
+                            let (rr, rresp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+                            if sel {
+                                ui.painter().rect_filled(rr, CornerRadius::same(8), BG_ELEVATED());
+                            } else if rresp.hovered() {
+                                ui.painter().rect_filled(rr, CornerRadius::same(8), BG_HOVER());
+                            }
+                            if rresp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            ui.painter().text(
+                                pos2(rr.min.x + 10.0, rr.min.y + 14.0),
+                                Align2::LEFT_CENTER,
+                                format!("@{}", sp.name),
+                                bold_font(11.8),
+                                if sel { ACCENT_COBALT() } else { TEXT_PRIMARY() },
+                            );
+                            let model_hint = sp
+                                .model
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("Run model");
+                            let clip_m: String = model_hint.chars().take(18).collect();
+                            ui.painter().text(
+                                pos2(rr.max.x - if sel { 28.0 } else { 10.0 }, rr.min.y + 14.0),
+                                Align2::RIGHT_CENTER,
+                                clip_m,
+                                mono_font(9.5),
+                                TEXT_FAINT(),
+                            );
+                            let role_clip: String = if sp.role.chars().count() > 44 {
+                                format!("{}…", sp.role.chars().take(43).collect::<String>())
+                            } else {
+                                sp.role.clone()
+                            };
+                            ui.painter().text(
+                                pos2(rr.min.x + 10.0, rr.min.y + 30.0),
+                                Align2::LEFT_CENTER,
+                                role_clip,
+                                regular_font(10.0),
+                                TEXT_MUTED(),
+                            );
+                            if sel {
+                                paint_check(ui.painter(), pos2(rr.max.x - 14.0, rr.center().y), 11.0, ACCENT_COBALT());
+                            }
+                            if rresp.clicked() {
+                                state.selected_specialist = Some(sp.name.clone());
+                                close_now = true;
+                            }
+                            ui.add_space(2.0);
+                        }
+                    }
+                });
+
+                ui.add_space(8.0);
+                let (dr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE());
+                ui.add_space(8.0);
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("Configure Specialists…").font(medium_font(11.5)).color(TEXT_PRIMARY()))
+                            .fill(BG_ELEVATED())
+                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                            .corner_radius(CornerRadius::same(7))
+                            .min_size(vec2(ui.available_width(), 28.0)),
+                    )
+                    .clicked()
+                {
+                    action.open_specialists_config = true;
+                    close_now = true;
+                }
+            });
+        if close_now {
+            state.specialist_picker_open = false;
+        } else if let Some(inner) = pop_resp {
+            if ctx.input(|i| i.pointer.any_pressed()) && !inner.response.contains_pointer() {
+                let ptr = ctx.input(|i| i.pointer.press_origin());
+                let on_trigger = ptr.is_some_and(|p| spec_btn_rect.contains(p));
+                if !on_trigger {
+                    state.specialist_picker_open = false;
                 }
             }
         }
@@ -3781,7 +4238,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 850.0))), ..Default::default() };
             let output = ctx.run(input, |ctx| {
                 show_coding_view(ctx, &mut state, std::slice::from_ref(&project), std::slice::from_ref(&run),
-                    Some(&run), &events, &[], None, "", &[], None, "", "local", 0.0);
+                    Some(&run), &events, &[], None, "", &[], None, &[], "", "local", 0.0);
             });
             visible.clear();
             for shape in output.shapes {
@@ -3948,7 +4405,7 @@ mod tests {
         let _ = ctx.run(raw.clone(), |ctx| {
             show_coding_view(
                 ctx, &mut state, &projects, &runs, runs.first(), &[], &[],
-                None, "", &[], None, "http://127.0.0.1:4150", "local", 0.0,
+                None, "", &[], None, &[], "http://127.0.0.1:4150", "local", 0.0,
             );
         });
 
@@ -3966,7 +4423,7 @@ mod tests {
         let _ = ctx.run(raw.clone(), |ctx| {
             show_coding_view(
                 ctx, &mut state, &projects, &runs, runs.first(), &[], &[],
-                None, "", &[], None, "http://127.0.0.1:4150", "local", 0.016,
+                None, "", &[], None, &[], "http://127.0.0.1:4150", "local", 0.016,
             );
         });
 
@@ -3980,7 +4437,7 @@ mod tests {
         let _ = ctx.run(raw, |ctx| {
             action = show_coding_view(
                 ctx, &mut state, &projects, &runs, runs.first(), &[], &[],
-                None, "", &[], None, "http://127.0.0.1:4150", "local", 0.032,
+                None, "", &[], None, &[], "http://127.0.0.1:4150", "local", 0.032,
             );
         });
 

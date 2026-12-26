@@ -1,6 +1,5 @@
 import { execSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 function getGitToken() {
@@ -11,28 +10,26 @@ function getGitToken() {
   return token;
 }
 
-async function sha256File(filePath) {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(filePath)) hash.update(chunk);
-  return hash.digest('hex');
-}
-
 const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
 const version = pkg.version;
 const owner = 'cmgzone';
 const repo = 'agent-gitu';
 const tag = `v${version}`;
-const releaseName = `Agent Gitu v${version}`;
+const releaseName = `Pikpam v${version}`;
 
-const winServerArchiveName = `agent-gitu-${version}-win32-x64.tar.gz`;
-const winServerShaName = `${winServerArchiveName}.sha256`;
-const linuxServerArchiveName = `agent-gitu-${version}-linux-x64.tar.gz`;
-const linuxServerShaName = `${linuxServerArchiveName}.sha256`;
+const releaseDir = '.release';
 
-const winServerArchivePath = path.join('.release', winServerArchiveName);
-const winServerShaPath = path.join('.release', winServerShaName);
-const linuxServerArchivePath = path.join('.release', linuxServerArchiveName);
-const linuxServerShaPath = path.join('.release', linuxServerShaName);
+const assetCatalog = [
+  // Windows native desktop installer
+  { name: `Pikpam-Setup-${version}.exe`, contentType: 'application/vnd.microsoft.portable-executable', group: 'windows-app' },
+  // Linux native desktop installers (.deb, .rpm, .AppImage)
+  { name: `Pikpam-${version}-x86_64.AppImage`, contentType: 'application/octet-stream', group: 'linux-app' },
+  { name: `Pikpam-${version}-amd64.deb`, contentType: 'application/vnd.debian.binary-package', group: 'linux-app' },
+  { name: `Pikpam-${version}-x86_64.rpm`, contentType: 'application/x-rpm', group: 'linux-app' },
+  // Standalone local server archives (for CLI & in-app server updates)
+  { name: `agent-gitu-${version}-win32-x64.tar.gz`, contentType: 'application/gzip', group: 'server' },
+  { name: `agent-gitu-${version}-linux-x64.tar.gz`, contentType: 'application/gzip', group: 'server' },
+];
 
 async function getOrCreateRelease(headers, body) {
   const tagRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases/tags/${encodeURIComponent(tag)}`, {
@@ -41,7 +38,13 @@ async function getOrCreateRelease(headers, body) {
   });
   if (tagRes.ok) {
     const existing = await tagRes.json();
-    console.log(`Reusing existing release ${tag}: ${existing.html_url} (ID: ${existing.id})`);
+    console.log(`Updating existing release ${tag}: ${existing.html_url} (ID: ${existing.id})`);
+    const patchRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases/${existing.id}`, {
+      method: 'PATCH',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: releaseName, body }),
+    });
+    if (patchRes.ok) return await patchRes.json();
     return existing;
   }
   if (tagRes.status !== 404) {
@@ -160,27 +163,44 @@ async function fetchReleaseAssetsMap(headers, releaseId, fallbackMap) {
 }
 
 async function main() {
-  for (const required of [winServerArchivePath, winServerShaPath]) {
-    if (!existsSync(required)) throw new Error(`Missing server release artifact: ${required}. Run npm run package:cli first.`);
+  const files = [];
+  const checksumLines = [];
+  const present = new Set();
+
+  for (const entry of assetCatalog) {
+    const file = path.join(releaseDir, entry.name);
+    const shaFile = `${file}.sha256`;
+    if (!existsSync(file)) continue;
+    present.add(entry.name);
+    files.push({ name: entry.name, file, contentType: entry.contentType });
+    if (existsSync(shaFile)) {
+      files.push({ name: `${entry.name}.sha256`, file: shaFile, contentType: 'text/plain; charset=utf-8' });
+      checksumLines.push(readFileSync(shaFile, 'utf8').trim());
+    }
   }
 
-  const checksumLines = [];
-  if (existsSync(winServerShaPath)) checksumLines.push(readFileSync(winServerShaPath, 'utf8').trim());
-  if (existsSync(linuxServerShaPath)) checksumLines.push(readFileSync(linuxServerShaPath, 'utf8').trim());
+  if (files.length === 0) {
+    throw new Error(`No release artifacts found in ${releaseDir} for v${version}.`);
+  }
 
-  const serverSection =
-    existsSync(winServerArchivePath) || existsSync(linuxServerArchivePath)
-      ? `
-### Standalone Local Server Archives
+  const linesFor = (group) =>
+    assetCatalog
+      .filter((e) => e.group === group && present.has(e.name))
+      .map((e) => `- \`${e.name}\` (+ \`.sha256\`)`)
+      .join('\n');
 
-${existsSync(winServerArchivePath) ? `- **Windows x64:** \`${winServerArchiveName}\` (+ \`.sha256\`)\n` : ''}${existsSync(linuxServerArchivePath) ? `- **Linux x64:** \`${linuxServerArchiveName}\` (+ \`.sha256\`)\n` : ''}`
-      : '';
+  const winLines = linesFor('windows-app');
+  const linLines = linesFor('linux-app');
+  const srvLines = linesFor('server');
 
-  const body = `## What's Changed in Agent Gitu v${version}
+  const body = `## What's Changed in Pikpam v${version}
 
-- **Standalone Local Server:** Includes the Windows x64 local server archive (\`${winServerArchiveName}\`) and SHA-256 checksum.
-${serverSection}
-### Verification Checksums (SHA-256)
+- **Native Desktop App (Windows & Linux):** Built-in bundled local server for instant Local / Cloud switching with zero wait.
+- **Automatic In-App Updates:** Automatically checks GitHub Releases, downloads & verifies new releases in the background, asks before installing, and automatically installs & restarts on both Windows and Linux.
+- **Fast Local Server Startup:** Bundled single-file CLI with \`NODE_COMPILE_CACHE\` and parallel fast port probing.
+- **Web UI Parity:** Obsidian curved-canvas workspace matching the native desktop UI across Cowork, Coding, Library, Usage Analytics, Tag Picker, and Settings.
+
+${winLines ? `### Windows Desktop Installers\n${winLines}\n\n` : ''}${linLines ? `### Linux Desktop Installers\n${linLines}\n\n` : ''}${srvLines ? `### Standalone Local Server Archives\n${srvLines}\n\n` : ''}### Verification Checksums (SHA-256)
 \`\`\`
 ${checksumLines.join('\n')}
 \`\`\`
@@ -196,21 +216,6 @@ ${checksumLines.join('\n')}
   const release = await getOrCreateRelease(headers, body);
   const existingAssets = new Map((release.assets || []).map((asset) => [asset.name, asset]));
 
-  const files = [
-    ...(existsSync(winServerArchivePath) && existsSync(winServerShaPath)
-      ? [
-          { name: winServerArchiveName, file: winServerArchivePath, contentType: 'application/gzip' },
-          { name: winServerShaName, file: winServerShaPath, contentType: 'text/plain; charset=utf-8' },
-        ]
-      : []),
-    ...(existsSync(linuxServerArchivePath) && existsSync(linuxServerShaPath)
-      ? [
-          { name: linuxServerArchiveName, file: linuxServerArchivePath, contentType: 'application/gzip' },
-          { name: linuxServerShaName, file: linuxServerShaPath, contentType: 'text/plain; charset=utf-8' },
-        ]
-      : []),
-  ];
-
   for (const { name: filename, file, contentType } of files) {
     const stats = statSync(file);
     let uploaded = false;
@@ -225,7 +230,7 @@ ${checksumLines.join('\n')}
           uploaded = true;
           break;
         }
-        console.log(`Deleting incomplete/mismatched asset ${filename} (id=${existing.id}, state=${existing.state}, oldSize=${existing.size}, newSize=${stats.size})...`);
+        console.log(`Deleting mismatched asset ${filename} (id=${existing.id}, oldSize=${existing.size}, newSize=${stats.size})...`);
         const delRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases/assets/${existing.id}`, {
           method: 'DELETE',
           headers,

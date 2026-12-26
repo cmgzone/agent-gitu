@@ -69,9 +69,9 @@ export const CHAT_SURFACE_CSS = String.raw`
   :is(#cw,.home-sky,.run-chat) .cw-top-nav { background:var(--card2); border:1px solid var(--border); box-shadow:none; }
   :is(#cw,.home-sky,.run-chat) .cw-top-nav button { color:var(--muted); transition:background-color .18s ease,color .18s ease,transform .18s cubic-bezier(.16,1,.3,1); }
   :is(#cw,.home-sky,.run-chat) .cw-top-nav button:hover { background:var(--hover)!important; color:var(--text); }
-  :is(#cw,.home-sky,.run-chat) .cw-top-nav button[aria-pressed=true] { background:var(--dark)!important; color:var(--bg); }
+  :is(#cw,.home-sky,.run-chat) .cw-top-nav button[aria-pressed=true] { background:var(--elevated, var(--selected))!important; color:var(--text)!important; }
   :is(#cw,.home-sky,.run-chat) .cw-top-nav button:active { transform:scale(.96); }
-  :is(.home-sky,.run-chat) .composer { border-radius:var(--radius-chat,28px); background:var(--card2); border:1.5px solid var(--border2); box-shadow:var(--chat-composer-shadow); }
+  :is(.home-sky,.run-chat) .composer { border-radius:16px; background:transparent; border:1px solid var(--border); box-shadow:none; }
   body:has(.home-sky) .mobile-nav-btn,body:has(.run-chat) :is(.mobile-nav-btn,.topbar,.vresize,#mascotWrap) { display:none!important; }
   .run.run-chat { background:var(--cw-chat-surface); width:100%; }
   /* Raise only the content wrapper above the decorative card. Matching every
@@ -159,8 +159,8 @@ export const CHAT_SURFACE_CSS = String.raw`
   .run-chat .tool-group-details[open] { background:transparent; border-color:transparent; }
   .run-chat .bottom-composer { position:absolute; inset:auto 0 0; z-index:3; padding:12px max(24px,calc((100% - var(--code-measure))/2)) calc(16px + env(safe-area-inset-bottom, 0px)); max-height:60%; overflow:visible; background:linear-gradient(to bottom, transparent 0, var(--workspace, var(--card)) 8px); pointer-events:none; }
   .run-chat .bottom-composer > * { pointer-events:auto; }
-  .run-chat .composer { width:100%; padding:10px 12px; border-radius:var(--radius-chat,28px); border:1.5px solid var(--border2); background:var(--card2); box-shadow:var(--shadow-float); }
-  .run-chat .composer:focus-within { background:var(--card); border-color:var(--dark); }
+  .run-chat .composer { width:100%; padding:10px 12px; border-radius:16px; border:1px solid var(--border); background:transparent; box-shadow:none; }
+  .run-chat .composer:focus-within { background:transparent; border-color:var(--border2); }
   .run-chat .composer textarea { font-size:14px; padding:8px 4px; }
   .run-chat .composer-topline { display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:nowrap; padding:0 6px 8px; }
   .run-chat .composer-topline .composer-workspace { flex:0 1 auto; min-width:0; max-width:min(260px,100%); }

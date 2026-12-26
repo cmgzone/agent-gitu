@@ -64,6 +64,9 @@ export function EditAgentDialog({
   const [tagline, setTagline] = useState('');
   const [description, setDescription] = useState('');
   const [systemPrompt, setSystemPrompt] = useState('');
+  const [proactivity, setProactivity] = useState<'reactive' | 'suggest' | 'proactive'>('reactive');
+  const [communicationStyle, setCommunicationStyle] = useState('');
+  const [traitsText, setTraitsText] = useState('');
   const [shape, setShape] = useState('dot-orb');
   const [color, setColor] = useState('');
   const [avatarImageUrl, setAvatarImageUrl] = useState<string | undefined>(undefined);
@@ -98,6 +101,9 @@ export function EditAgentDialog({
     setTagline(agent?.tagline || '');
     setDescription(agent?.description || '');
     setSystemPrompt(agent?.systemPrompt || '');
+    setProactivity(agent?.personality?.proactivity || 'reactive');
+    setCommunicationStyle(agent?.personality?.communicationStyle || '');
+    setTraitsText((agent?.personality?.traits || []).join(', '));
     setShape(agent?.avatar?.shape || 'dot-orb');
     setColor(
       agent?.avatar?.color ||
@@ -306,6 +312,14 @@ export function EditAgentDialog({
             tagline,
             description,
             systemPrompt,
+            personality: {
+              proactivity,
+              communicationStyle: communicationStyle.trim(),
+              traits: traitsText
+                .split(',')
+                .map(t => t.trim())
+                .filter(Boolean),
+            },
             provider,
             model,
             effort,
@@ -679,6 +693,48 @@ export function EditAgentDialog({
                     />
                   </HStack>
                 ) : null}
+              </VStack>
+
+              <VStack gap={3}>
+                <Heading level={4}>Proactivity &amp; Learn</Heading>
+                <Grid columns={isMobile ? 1 : 2} gap={3}>
+                  <Selector
+                    label="Proactivity mode"
+                    value={proactivity}
+                    onChange={val =>
+                      setProactivity(
+                        val === 'proactive' || val === 'suggest'
+                          ? val
+                          : 'reactive',
+                      )
+                    }
+                    options={[
+                      {value: 'reactive', label: 'Follow my lead (reactive)'},
+                      {value: 'suggest', label: 'Suggest useful next steps'},
+                      {
+                        value: 'proactive',
+                        label: 'Take initiative & keep me informed',
+                      },
+                    ]}
+                    width="100%"
+                  />
+                  <TextInput
+                    label="Personality traits"
+                    value={traitsText}
+                    onChange={setTraitsText}
+                    placeholder="Focused, concise, proactive"
+                    width="100%"
+                  />
+                  <GridSpan columns={isMobile ? 1 : 2}>
+                    <TextInput
+                      label="Communication style"
+                      value={communicationStyle}
+                      onChange={setCommunicationStyle}
+                      placeholder="Clear, concise, warm, action-oriented…"
+                      width="100%"
+                    />
+                  </GridSpan>
+                </Grid>
               </VStack>
 
               <VStack gap={3}>

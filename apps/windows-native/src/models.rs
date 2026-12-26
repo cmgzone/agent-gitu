@@ -604,11 +604,40 @@ pub struct TeamFolder {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct TeamWidget {
+    pub id: String,
+    pub conversation_id: String,
+    pub title: String,
+    pub icon: Option<String>,
+    pub kind: String,
+    pub data: Value,
+    pub shared: bool,
+    pub created_by_agent_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WidgetsResponse {
+    pub widgets: Vec<TeamWidget>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SaveWidgetResponse {
+    pub ok: bool,
+    pub widget: TeamWidget,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct TeamView {
     pub messages: Vec<TeamMessage>,
     pub threads: Vec<TeamThread>,
     pub thread_id: Option<String>,
     pub folders: Vec<TeamFolder>,
+    pub widgets: Vec<TeamWidget>,
     pub busy: bool,
     pub working: Option<String>,
     pub queued: i64,
@@ -631,6 +660,7 @@ pub struct TeamStreamFrame {
     pub threads: Vec<TeamThread>,
     pub thread_id: Option<String>,
     pub folders: Vec<TeamFolder>,
+    pub widgets: Vec<TeamWidget>,
     pub busy: bool,
     pub working: Option<String>,
     pub queued: i64,
@@ -747,9 +777,38 @@ pub struct ModelProviderInfo {
     pub has_key: bool,
     pub auth: String,
     pub signed_in: bool,
+    pub plan_type: Option<String>,
+    pub error: Option<String>,
     pub available: bool,
     pub usable: bool,
+    pub live: bool,
+    pub custom: bool,
+    pub base_url: String,
+    pub tool_mode: String,
+    pub key_env_vars: Vec<String>,
     pub models: Vec<ModelOption>,
+}
+
+impl ModelProviderInfo {
+    /// True only when this provider has a configured API key or active OAuth sign-in.
+    /// Providers without credentials MUST NOT appear in model pickers.
+    pub fn is_connected(&self) -> bool {
+        self.usable || self.has_key || self.signed_in
+    }
+
+    pub fn is_subscription(&self) -> bool {
+        matches!(
+            self.auth.as_str(),
+            "chatgpt-subscription" | "claude-subscription" | "antigravity-subscription"
+        )
+    }
+
+    pub fn primary_env_var(&self) -> Option<&str> {
+        self.key_env_vars
+            .first()
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -771,32 +830,140 @@ pub struct ModelsCatalogResponse {
 }
 
 impl ModelsCatalogResponse {
+    /// Only providers that are actively connected (API key set or signed in) and expose models.
+    pub fn connected_providers(&self) -> Vec<&ModelProviderInfo> {
+        self.providers
+            .iter()
+            .filter(|p| p.is_connected() && !p.models.is_empty())
+            .collect()
+    }
+
+    pub fn is_provider_connected(&self, provider_id: &str) -> bool {
+        self.providers
+            .iter()
+            .any(|p| p.id == provider_id && p.is_connected())
+    }
+
     pub fn effective_provider(&self) -> Option<String> {
-        self.selection
+        let sel_prov = self
+            .selection
             .as_ref()
             .and_then(|s| s.provider.clone())
-            .filter(|s| !s.is_empty())
-            .or_else(|| self.provider.clone().filter(|s| !s.is_empty()))
-            .or_else(|| self.providers.iter().find(|p| p.usable).map(|p| p.id.clone()))
+            .filter(|s| !s.is_empty() && self.is_provider_connected(s));
+        sel_prov
+            .or_else(|| {
+                self.provider
+                    .clone()
+                    .filter(|s| !s.is_empty() && self.is_provider_connected(s))
+            })
+            .or_else(|| {
+                self.providers
+                    .iter()
+                    .find(|p| p.is_connected())
+                    .map(|p| p.id.clone())
+            })
     }
 
     pub fn effective_model(&self) -> Option<String> {
-        let prov = self.effective_provider();
-        self.selection
+        let prov = self.effective_provider()?;
+        let saved_matches_prov = self
+            .selection
             .as_ref()
-            .and_then(|s| s.model.clone())
-            .filter(|s| !s.is_empty())
-            .or_else(|| self.model.clone().filter(|s| !s.is_empty()))
+            .and_then(|s| s.provider.as_deref())
+            .is_none_or(|p| p.is_empty() || p == prov);
+        let from_selection = if saved_matches_prov {
+            self.selection
+                .as_ref()
+                .and_then(|s| s.model.clone())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        from_selection
             .or_else(|| {
-                prov.and_then(|id| {
-                    self.providers
-                        .iter()
-                        .find(|p| p.id == id)
-                        .map(|p| p.default_model.clone())
-                        .filter(|s| !s.is_empty())
-                })
+                if self.provider.as_deref().is_none_or(|p| p.is_empty() || p == prov) {
+                    self.model.clone().filter(|s| !s.is_empty())
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                self.providers
+                    .iter()
+                    .find(|p| p.id == prov)
+                    .and_then(|p| {
+                        if !p.default_model.is_empty() {
+                            Some(p.default_model.clone())
+                        } else {
+                            p.models.first().map(|m| m.id.clone())
+                        }
+                    })
             })
     }
+}
+
+/// Delegatable coding specialist agent (from `/api/agents`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SpecialistDef {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub created_at: Option<String>,
+    pub builtin: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SpecialistsResponse {
+    pub agents: Vec<SpecialistDef>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SaveSpecialistResponse {
+    pub ok: bool,
+    pub agent: SpecialistDef,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderOAuthStartResponse {
+    pub login_id: Option<String>,
+    pub auth_url: Option<String>,
+    pub url: Option<String>,
+    pub needs_code: bool,
+}
+
+impl ProviderOAuthStartResponse {
+    pub fn resolved_url(&self) -> Option<&str> {
+        self.auth_url
+            .as_deref()
+            .or(self.url.as_deref())
+            .filter(|s| !s.trim().is_empty())
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomProviderProfile {
+    pub id: String,
+    pub label: String,
+    pub base_url: String,
+    pub default_model: String,
+    pub key_env_var: String,
+    pub models: Vec<String>,
+    pub tool_mode: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SaveCustomProviderResponse {
+    pub ok: bool,
+    pub profile: CustomProviderProfile,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -831,6 +998,7 @@ pub struct ScheduleItem {
 #[serde(rename_all = "camelCase", default)]
 pub struct SchedulesResponse {
     pub ok: bool,
+    pub id: Option<String>,
     pub message: Option<String>,
     pub timezone: String,
     pub has_project: bool,
@@ -1970,9 +2138,10 @@ pub struct ConnectAppResponse {
 // Workflow Node-Graph Models
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum WorkflowNodeKind {
     Trigger,
+    #[default]
     Agent,
     Output,
     Condition,
@@ -1991,17 +2160,21 @@ pub struct WorkflowNode {
     pub recurrence: String,
     pub days_label: String,
     pub at_time: String,
+    pub test_input: String,
     // Agent fields
     pub prompt: String,
     pub agent_id: String,
     pub agent_name: String,
     pub agent_color: String,
     pub agent_shape: String,
+    pub model_provider: String,
     pub model_label: String,
     // Output fields
     pub output_type: String,
     pub output_title: String,
     pub output_body: String,
+    pub output_target_conv_id: String,
+    pub output_email_to: String,
     // Condition fields
     pub condition_expr: String,
 }
@@ -2018,18 +2191,43 @@ impl Default for WorkflowNode {
             recurrence: "Daily".to_string(),
             days_label: "Every day".to_string(),
             at_time: "08:00".to_string(),
+            test_input: String::new(),
             prompt: String::new(),
             agent_id: String::new(),
-            agent_name: "Inbox Helper".to_string(),
+            agent_name: "Assistant".to_string(),
             agent_color: "#ec4899".to_string(),
             agent_shape: "pill".to_string(),
-            model_label: "OpenCode/DeepSeek...".to_string(),
+            model_provider: String::new(),
+            model_label: "Default model".to_string(),
             output_type: "Notification".to_string(),
-            output_title: "Morning brief".to_string(),
+            output_title: "Workflow output".to_string(),
             output_body: String::new(),
-            condition_expr: "contains \"urgent\"".to_string(),
+            output_target_conv_id: String::new(),
+            output_email_to: String::new(),
+            condition_expr: "not_empty".to_string(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorkflowNodeRunState {
+    #[default]
+    Idle,
+    Running,
+    Done,
+    Skipped,
+    Failed,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WorkflowStepLog {
+    pub node_id: String,
+    pub node_title: String,
+    pub kind: WorkflowNodeKind,
+    pub state: WorkflowNodeRunState,
+    pub output: String,
+    pub duration_ms: Option<u64>,
+    pub timestamp: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2115,10 +2313,10 @@ impl WorkflowGraph {
                     x: 430.0,
                     y: 195.0,
                     prompt: "Find news from the last day about these topics: AI, startups. Write the 5 most important items, one line each, with a link.".to_string(),
-                    agent_name: "Inbox Helper".to_string(),
+                    agent_name: "Assistant".to_string(),
                     agent_color: "#ec4899".to_string(),
                     agent_shape: "pill".to_string(),
-                    model_label: "OpenCode/DeepSeek...".to_string(),
+                    model_label: "Default model".to_string(),
                     ..Default::default()
                 },
                 WorkflowNode {
@@ -2142,6 +2340,89 @@ impl WorkflowGraph {
                 WorkflowEdge {
                     id: "edge-2".to_string(),
                     from_node: agent_id,
+                    to_node: output_id,
+                },
+            ],
+            annotations: Vec::new(),
+        }
+    }
+
+    pub fn new_starter(
+        index: usize,
+        agents: &[Teammate],
+        default_provider: &str,
+        default_model: &str,
+    ) -> Self {
+        let trigger_id = format!("trig-{}", uuid::Uuid::new_v4().simple());
+        let agent_id_node = format!("agent-{}", uuid::Uuid::new_v4().simple());
+        let output_id = format!("out-{}", uuid::Uuid::new_v4().simple());
+        let first_agent = agents.first();
+        let name = format!("Workflow {index}");
+        Self {
+            id: format!("wf-{}", uuid::Uuid::new_v4().simple()),
+            name: name.clone(),
+            enabled: false,
+            source: None,
+            source_id: None,
+            nodes: vec![
+                WorkflowNode {
+                    id: trigger_id.clone(),
+                    kind: WorkflowNodeKind::Trigger,
+                    title: "Trigger".into(),
+                    x: 70.0,
+                    y: 200.0,
+                    trigger_type: "Schedule".into(),
+                    recurrence: "Daily".into(),
+                    days_label: "Every day".into(),
+                    at_time: "09:00".into(),
+                    ..Default::default()
+                },
+                WorkflowNode {
+                    id: agent_id_node.clone(),
+                    kind: WorkflowNodeKind::Agent,
+                    title: "Agent".into(),
+                    x: 410.0,
+                    y: 165.0,
+                    prompt: "Summarize today's priorities and highlight any urgent blockers.".into(),
+                    agent_id: first_agent.map(|a| a.id.clone()).unwrap_or_default(),
+                    agent_name: first_agent
+                        .map(|a| a.name.clone())
+                        .unwrap_or_else(|| "Assistant".into()),
+                    agent_color: first_agent
+                        .and_then(|a| a.avatar.color.clone())
+                        .unwrap_or_else(|| "#8b5cf6".into()),
+                    agent_shape: first_agent
+                        .and_then(|a| a.avatar.shape.clone())
+                        .unwrap_or_else(|| "orb".into()),
+                    model_provider: default_provider.to_string(),
+                    model_label: if default_model.trim().is_empty() {
+                        "Default model".into()
+                    } else {
+                        default_model.to_string()
+                    },
+                    ..Default::default()
+                },
+                WorkflowNode {
+                    id: output_id.clone(),
+                    kind: WorkflowNodeKind::Output,
+                    title: "Output".into(),
+                    x: 790.0,
+                    y: 200.0,
+                    output_type: "Notification".into(),
+                    output_title: name,
+                    output_body: String::new(),
+                    ..Default::default()
+                },
+            ],
+            edges: vec![
+                WorkflowEdge {
+                    id: format!("e1-{}", uuid::Uuid::new_v4().simple()),
+                    from_node: trigger_id,
+                    to_node: agent_id_node.clone(),
+                },
+                WorkflowEdge {
+                    id: format!("e2-{}", uuid::Uuid::new_v4().simple()),
+                    from_node: agent_id_node,
                     to_node: output_id,
                 },
             ],
@@ -2765,5 +3046,75 @@ mod tests {
         let avail: Vec<&str> = parsed.all_available_accounts().iter().map(|a| a.id.as_str()).collect();
         assert_eq!(assigned, vec!["mail-2"]);
         assert_eq!(avail, vec!["mail-1", "mail-3"]);
+    }
+
+    #[test]
+    fn filters_unconnected_providers_out_of_model_pickers() {
+        let raw = r#"{
+            "selection": { "provider": "openai", "model": "gpt-5.4" },
+            "providers": [
+                {
+                    "id": "openai",
+                    "label": "OpenAI",
+                    "defaultModel": "gpt-5.4",
+                    "hasKey": false,
+                    "signedIn": false,
+                    "available": true,
+                    "usable": false,
+                    "keyEnvVars": ["OPENAI_API_KEY"],
+                    "models": [{ "id": "gpt-5.4", "label": "GPT-5.4" }]
+                },
+                {
+                    "id": "pikrouter",
+                    "label": "PikRouter",
+                    "defaultModel": "subq-savant-1.4",
+                    "hasKey": true,
+                    "signedIn": false,
+                    "available": true,
+                    "usable": true,
+                    "keyEnvVars": ["PIKROUTER_API_KEY"],
+                    "models": [{ "id": "subq-savant-1.4", "label": "subq-savant-1.4" }]
+                },
+                {
+                    "id": "chatgpt",
+                    "label": "ChatGPT",
+                    "defaultModel": "gpt-5.3-codex",
+                    "auth": "chatgpt-subscription",
+                    "hasKey": false,
+                    "signedIn": true,
+                    "available": true,
+                    "usable": true,
+                    "models": [{ "id": "gpt-5.3-codex", "label": "GPT-5.3 Codex" }]
+                }
+            ]
+        }"#;
+        let cat: ModelsCatalogResponse = serde_json::from_str(raw).unwrap();
+        let connected_ids: Vec<&str> = cat.connected_providers().iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(connected_ids, vec!["pikrouter", "chatgpt"]);
+        // Saved selection points to disconnected "openai", so effective provider must fall back to a connected one.
+        assert_eq!(cat.effective_provider().as_deref(), Some("pikrouter"));
+        assert_eq!(cat.effective_model().as_deref(), Some("subq-savant-1.4"));
+    }
+
+    #[test]
+    fn parses_specialists_list_payload() {
+        let raw = r#"{
+            "agents": [
+                {
+                    "id": "frontend",
+                    "name": "frontend",
+                    "role": "UI and component engineer",
+                    "provider": "pikrouter",
+                    "model": "subq-savant-1.4",
+                    "effort": "high",
+                    "builtin": true
+                }
+            ]
+        }"#;
+        let resp: SpecialistsResponse = serde_json::from_str(raw).unwrap();
+        assert_eq!(resp.agents.len(), 1);
+        assert_eq!(resp.agents[0].name, "frontend");
+        assert!(resp.agents[0].builtin);
+        assert_eq!(resp.agents[0].effort.as_deref(), Some("high"));
     }
 }

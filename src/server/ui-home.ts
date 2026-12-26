@@ -27,7 +27,7 @@ export const HOME_CSS = String.raw`
   .home-sky .cw-top-nav button > span:not(.cw-chat-face) { display:inline!important; }
   .home-sky .cw-top-nav button:hover { background:var(--hover)!important; color:var(--text); }
   .home-sky .cw-top-nav button:active { transform:scale(.96); }
-  .home-sky .cw-top-nav button[aria-pressed=true] { background:var(--dark)!important; color:var(--bg)!important; font-weight:600; box-shadow:none; }
+  .home-sky .cw-top-nav button[aria-pressed=true] { background:var(--elevated, var(--selected))!important; color:var(--text)!important; font-weight:600; box-shadow:none; }
   .home-sky .cw-top-nav button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .home-sky .cw-top-nav button > svg { width:16px; height:16px; flex:none; }
   :is(.home-sky,.run-chat) .cw-top-nav .cw-chat-face { display:inline-flex!important; align-items:center; justify-content:center; flex:none; width:26px; height:26px; }
@@ -168,12 +168,16 @@ export const HOME_CSS = String.raw`
   .home-sky .composer-workspace svg { width:14px; height:14px; color:var(--accent); flex:none; }
   .home-sky .composer-workspace::after { content:'▾'; color:var(--muted); font-size:10px; margin-left:1px; }
   .home-proj-path-hint { min-width:0; flex:1 1 auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:11px var(--mono); color:var(--faint); }
-  .home-sky .composer { width:100%; padding:12px 14px 10px; border:1px solid var(--border2); border-radius:22px; background:var(--card); box-shadow:var(--shadow-float); transition:background-color .18s ease,border-color .18s ease,box-shadow .18s ease; }
-  .home-sky .composer:focus-within { background:var(--card); border-color:color-mix(in srgb,var(--accent) 55%,var(--border2)); box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent), var(--shadow-float); }
-  .home-sky .composer textarea { min-height:68px; padding:6px 6px 8px; font-size:15px; line-height:1.52; }
+  .home-sky .composer { width:100%; padding:12px 14px 10px; border:1px solid var(--border); border-radius:16px; background:transparent; box-shadow:none; transition:border-color .18s ease; }
+  .home-sky .composer:focus-within { background:transparent; border-color:var(--border2); box-shadow:none; }
+  .home-sky .composer textarea { min-height:68px; padding:6px 6px 8px; font-size:15px; line-height:1.52; background:transparent; }
   .home-sky .composer-bar { padding:4px 2px 0; gap:8px; align-items:center; }
   #view .home-sky .composer .send { display:inline-flex; align-items:center; justify-content:center; padding:0; width:34px; height:34px; border-radius:var(--radius-full, 9999px); flex:none; }
-  #view .home-sky .composer .send:not(.stop):not(:disabled) { background:var(--dark)!important; color:var(--bg)!important; }
+  #view .home-sky .composer .send:not(.stop):not(:disabled) { background:var(--dark)!important; color:var(--on-dark, var(--bg))!important; }
+  .code-refine-btn { width:32px; height:32px; padding:0; justify-content:center; color:var(--muted); border:1px solid transparent; border-radius:8px; background:transparent; cursor:pointer; }
+  .code-refine-btn:hover { background:var(--card); color:var(--text); }
+  .code-refine-btn:disabled { opacity:.45; cursor:default; }
+  .code-refine-btn svg { width:15px; height:15px; }
   #view .home-sky .composer .send:not(.stop):not(:disabled):hover { opacity:.88; }
   #view .home-sky .composer .send.stop { background:var(--err-dim)!important; color:var(--err)!important; border:1px solid var(--err-border)!important; }
   #view .home-sky .composer .send:disabled { background:var(--selected)!important; color:var(--faint)!important; }
@@ -298,26 +302,31 @@ export const HOME_CSS = String.raw`
   /* Desktop docked Sessions sidebar + slim shortcut rail */
   @media(min-width:721px) {
     .home-menu-trigger { display:none; }
-    .home-rail { position:fixed; inset:0 auto 0 0; z-index:15; width:56px; display:flex; flex-direction:column; align-items:center; padding:12px 0; gap:5px; background:var(--sidebar-faded, var(--bg)); }
-    .home-sky[data-nav-open=true] .home-rail { display:none; }
-    .home-rail button { display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; padding:0; border:0; border-radius:10px; background:transparent; color:var(--muted); cursor:pointer; transition:background-color .14s ease,color .14s ease,transform .14s ease; }
-    .home-rail button:hover { background:var(--hover); color:var(--text); }
+    .home-rail { position:fixed; inset:0 auto 0 0; z-index:52; width:56px; display:flex; flex-direction:column; align-items:center; padding:10px 0; gap:6px; background:var(--sidebar); }
+    .home-rail-logo { width:34px; height:34px; border-radius:10px; display:inline-flex; align-items:center; justify-content:center; padding:0; border:0; background:transparent; cursor:pointer; margin-bottom:4px; }
+    .home-rail-logo img { width:28px; height:28px; border-radius:8px; object-fit:cover; display:block; }
+    .home-rail button:not(.home-rail-logo):not(.cw-slim-credits) { display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; padding:0; border:1px solid transparent; border-radius:10px; background:transparent; color:var(--muted); cursor:pointer; transition:background-color .14s ease,color .14s ease,border-color .14s ease,transform .14s ease; }
+    .home-rail button:not(.home-rail-logo):not(.cw-slim-credits):hover { background:var(--card); color:var(--text); }
+    .home-rail button[aria-current="page"] { background:var(--elevated, var(--selected)); border-color:var(--border); color:var(--dark, var(--text)); }
     .home-rail button:active { transform:scale(.95); }
     .home-rail button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-    .home-rail button svg { width:17px; height:17px; flex:none; }
-    .home-rail #homeRailNew { background:var(--accent)!important; color:var(--on-accent)!important; margin:0 0 2px; }
-    .home-rail #homeRailNew:hover { filter:brightness(1.06); background:var(--accent)!important; color:var(--on-accent)!important; }
+    .home-rail button svg { width:18px; height:18px; flex:none; }
+    .home-rail #homeRailNew { background:var(--card)!important; border-color:var(--border)!important; color:var(--text)!important; margin:0 0 2px; }
+    .home-rail #homeRailNew:hover { background:var(--elevated, var(--hover))!important; border-color:var(--border2)!important; }
+    .home-rail #homeRailAvatar { width:28px !important; height:28px !important; border-radius:999px !important; background:var(--amber-avatar, #EAB308) !important; color:#111113 !important; font-size:12px; font-weight:700; border:0 !important; overflow:hidden; }
+    .home-rail #homeRailAvatar:hover { filter:brightness(1.08); }
+    .home-sidebar .home-sidebar-foot { display:none; }
     .home-rail-spacer { flex:1; }
     .home.home-sky { padding-left:calc(56px + 36px); }
-    .home.home-sky::before { inset:10px 10px 10px 56px; }
-    .run.run-chat.code-workspace { padding:10px 10px 10px 56px; }
+    .home.home-sky::before { inset:8px 8px 8px 56px; box-shadow:none; }
+    .run.run-chat.code-workspace { padding:8px 8px 8px 56px; }
     .home-sky .cw-page-nav, .run.code-workspace .cw-page-nav { left:calc(50% + 28px); }
-    .home-sky[data-nav-open=true] { padding-left:calc(278px + 36px); }
-    .home-sky[data-nav-open=true].home.home-sky::before { inset:10px 10px 10px 278px; }
-    .home-sky[data-nav-open=true].run.run-chat.code-workspace { padding:10px 10px 10px 278px; }
-    .home-sky[data-nav-open=true] .cw-page-nav { left:calc(50% + 139px); }
+    .home-sky[data-nav-open=true] { padding-left:calc(304px + 36px); }
+    .home-sky[data-nav-open=true].home.home-sky::before { inset:8px 8px 8px 304px; }
+    .home-sky[data-nav-open=true].run.run-chat.code-workspace { padding:8px 8px 8px 304px; }
+    .home-sky[data-nav-open=true] .cw-page-nav { left:calc(50% + 152px); }
     .home-sky[data-nav-open=true] .home-nav-backdrop { display:none; }
-    .home-sky[data-nav-open=true] .home-sidebar { inset:0 auto 0 0; width:276px; border:0; border-radius:0; background:var(--sidebar-faded, var(--bg)); box-shadow:none; padding-top:2px; }
+    .home-sky[data-nav-open=true] .home-sidebar { inset:0 auto 0 56px; width:248px; border:0; border-radius:0; background:var(--sidebar); box-shadow:none; padding-top:2px; }
   }
   @media(min-width:721px) and (max-height:800px) {
     .home-main { gap:28px; }
@@ -742,25 +751,33 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
   }
   function homeNavigationHtml(agent) {
     var inRun=S.active!=='home'&&S.active!=='cowork';
-    return '<aside class="home-rail" id="homeRail" aria-label="Workspace shortcuts">' +
-        '<button type="button" id="homeRailToggle" aria-label="Expand sessions sidebar" title="Expand sessions sidebar">'+cwIcon('panel')+'</button>' +
-        '<button type="button" id="homeRailNew" aria-label="'+(inRun?'New session':'New task')+'" title="'+(inRun?'New session':'New task')+'">'+cwIcon('plus')+'</button>' +
-        '<button type="button" id="homeRailSessions" aria-label="Sessions" title="Sessions">'+cwIcon('chat')+'</button>' +
+    var credTxt=(S&&S.railCreditsLabel)||'—';
+    var profileInfo=typeof cwProfileInitials==='function'?cwProfileInitials():{label:'P',name:'Pikpam'};
+    return '<aside class="home-rail" id="homeRail" aria-label="Primary workspace navigation">' +
+        '<button type="button" class="home-rail-logo" id="homeRailToggle" aria-label="Toggle sidebar" title="Toggle sidebar"><img src="/brand/agent-gitu-icon.png" alt="Pikpam"></button>' +
+        '<button type="button" id="homeRailCowork" aria-label="AI Agents" title="AI Agents">'+cwIcon('chat')+'</button>' +
+        '<button type="button" id="homeRailSessions" aria-current="page" aria-label="Coding Agent" title="Coding Agent">'+cwIcon('terminal')+'</button>' +
+        '<button type="button" id="homeRailScheduled" aria-label="Schedule" title="Schedule">'+cwIcon('calendar')+'</button>' +
+        '<button type="button" id="homeRailMail" aria-label="Mail" title="Mail">'+cwIcon('mail')+'</button>' +
         '<button type="button" id="homeRailProjects" aria-label="Projects" title="Projects">'+cwIcon('folder')+'</button>' +
+        '<button type="button" id="homeRailInbox" aria-label="Shared Inbox" title="Shared Inbox">'+cwIcon('users')+'</button>' +
         '<button type="button" id="homeRailBrowser" aria-label="Browser" title="Browser">'+icon('globe')+'</button>' +
         '<button type="button" id="homeRailGit" aria-label="Git" title="Git">'+icon('branch')+'</button>' +
         (inRun?'<button type="button" id="homeRailDetails" aria-label="Task details" title="Task details">'+icon('layers')+'</button>':'') +
         '<button type="button" id="homeRailSkills" aria-label="Skills" title="Skills">'+icon('bolt')+'</button>' +
-        '<button type="button" id="homeRailScheduled" aria-label="Scheduled" title="Scheduled">'+icon('clock')+'</button>' +
+        '<button type="button" id="homeRailNew" aria-label="'+(inRun?'New session':'New task')+'" title="'+(inRun?'New session':'New task')+'" hidden>'+cwIcon('plus')+'</button>' +
         '<span class="home-rail-spacer" aria-hidden="true"></span>' +
-        '<button type="button" id="homeRailSettings" aria-label="Settings" title="Settings">'+icon('gear')+'</button>' +
+        '<button type="button" class="cw-slim-credits" id="homeRailUsage" title="Usage &amp; credits" aria-label="Usage and credits"><span class="cw-slim-credits-ring"><span class="cw-slim-credits-dot"></span></span><span class="cw-slim-credits-val" id="homeRailCreditsVal">'+esc(credTxt)+'</span></button>' +
+        (typeof themeToggleHtml==='function'?themeToggleHtml():'') +
+        '<button type="button" id="homeRailSettings" aria-label="Settings" title="Settings">'+cwIcon('sliders')+'</button>' +
+        '<button type="button" id="homeRailAvatar" aria-label="'+esc(profileInfo.name)+' profile" title="'+esc(profileInfo.name)+' · Profile">'+esc(profileInfo.label)+'</button>' +
       '</aside>' +
       '<button type="button" class="home-menu-trigger" id="homeMenu" aria-label="Sessions" title="Sessions" aria-expanded="false" aria-controls="homeSidebar">'+cwIcon('chat')+'</button>' +
       '<div class="home-nav-backdrop" id="homeNavBackdrop" aria-hidden="true"></div>' +
       '<aside class="home-sidebar" id="homeSidebar" aria-label="Sessions navigation">' +
-        '<div class="home-sidebar-brand"><img src="/brand/agent-gitu-mark.svg" alt=""><div class="home-sidebar-brand-copy"><span class="home-sidebar-brand-title">Agent Gitu</span><span class="home-sidebar-brand-sub">Code sessions</span></div><button type="button" id="homeCollapse" aria-label="Collapse sidebar" title="Collapse sidebar">'+cwIcon('panel')+'</button></div>' +
+        '<div class="home-sidebar-brand"><img src="/brand/agent-gitu-icon.png" alt=""><div class="home-sidebar-brand-copy"><span class="home-sidebar-brand-title">Coding Agent</span><span class="home-sidebar-brand-sub">Pikpam</span></div><button type="button" id="homeCollapse" aria-label="Collapse sidebar" title="Collapse sidebar">'+cwIcon('panel')+'</button></div>' +
         '<div class="home-sidebar-top">' +
-          '<button type="button" class="home-sidebar-new" id="homeNewChat">'+icon('pencil')+'<span>New session</span></button>' +
+          '<button type="button" class="home-sidebar-new" id="homeNewChat">'+cwIcon('plus')+'<span>New Conversation</span></button>' +
           '<label class="home-sidebar-search" for="homeSidebarSearch">'+cwIcon('search')+'<input type="search" id="homeSidebarSearch" autocomplete="off" placeholder="Search sessions…" aria-label="Search sessions"></label>' +
         '</div>' +
         '<div class="home-sidebar-body">' +
@@ -819,6 +836,12 @@ export const HOME_WORKSPACE_JS = PROJECT_PREFERENCES_JS + String.raw`
     function toggleNav(){var open=root.dataset.navOpen!=='true';homeSetNavigation(open,true);if(open&&$('homeSidebarSearch'))$('homeSidebarSearch').focus();}
     if(menu)menu.onclick=toggleNav;
     if($('homeRailToggle'))$('homeRailToggle').onclick=toggleNav;
+    if($('homeRailCowork'))$('homeRailCowork').onclick=function(){homeCaptureDrafts();cwEnterWorkspace('chat',cwEnsure().selectedAgentId);};
+    if($('homeRailMail'))$('homeRailMail').onclick=function(){homeCaptureDrafts();if(typeof cwOpenConnections==='function')cwOpenConnections();else openSettings('connections');};
+    if($('homeRailInbox'))$('homeRailInbox').onclick=function(){homeCaptureDrafts();if(window.__gituAstryx&&typeof window.__gituAstryx.openInbox==='function')window.__gituAstryx.openInbox();else window.location.assign('/inbox');};
+    if($('homeRailUsage'))$('homeRailUsage').onclick=function(){homeCaptureDrafts();openSettings('usage');};
+    if($('homeRailAvatar'))$('homeRailAvatar').onclick=function(){homeCaptureDrafts();var a=cwProfileAgent()||cwEnsure().agents[0];if(a)cwEnterWorkspace('profile',a.id);else openSettings('overview');};
+    if(typeof cwLoadRailCredits==='function')cwLoadRailCredits();
     if($('homeRailNew'))$('homeRailNew').onclick=function(){if($('homeNewChat'))$('homeNewChat').click();else if($('homeNewProject'))$('homeNewProject').click();};
     if($('homeRailSessions'))$('homeRailSessions').onclick=function(){homeSetNavigation(true,true);if($('homeSessionsDropdown'))$('homeSessionsDropdown').open=true;if($('homeSidebarSearch'))$('homeSidebarSearch').focus();};
     if($('homeRailProjects'))$('homeRailProjects').onclick=function(){

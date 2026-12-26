@@ -6,12 +6,12 @@ use crate::theme::{
     BG_CARD, BG_ELEVATED, BG_HOVER, BG_RAIL, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE,
     SHELL_GUTTER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::ui::agent_editor::{AVATAR_SWATCHES, PIKPAM_TEMPLATES};
+use crate::ui::agent_editor::{normalize_avatar_hex, AVATAR_SWATCHES, PIKPAM_TEMPLATES};
 use crate::ui::icons::{
     paint_check, paint_close, paint_copy, paint_plus, paint_refresh, paint_wand,
 };
 use crate::ui::mascots::{
-    canonical_dot_shape, default_accent_hex_for, paint_character_png, paint_clay_avatar,
+    canonical_dot_shape, default_accent_hex_for, paint_character_with_color, paint_clay_avatar,
     paint_pikpam_logo, resolve_character_key, CHARACTER_KEYS,
 };
 use crate::ui::AvatarExpression;
@@ -34,6 +34,7 @@ pub struct CustomWizardAgent {
     pub tagline: String,
     pub shape: String,
     pub color: String,
+    pub custom_color_picked: bool,
     pub system_prompt: String,
 }
 
@@ -44,7 +45,25 @@ impl Default for CustomWizardAgent {
             tagline: String::new(),
             shape: "orb".to_string(),
             color: "#ff6b57".to_string(),
+            custom_color_picked: false,
             system_prompt: String::new(),
+        }
+    }
+}
+
+impl CustomWizardAgent {
+    pub fn select_character(&mut self, key: &str) {
+        let resolved = resolve_character_key(Some(key));
+        self.shape = resolved.to_string();
+        if !self.custom_color_picked {
+            self.color = default_accent_hex_for(resolved).to_string();
+        }
+    }
+
+    pub fn select_color(&mut self, hex: &str) {
+        if let Some(norm) = normalize_avatar_hex(hex) {
+            self.color = norm;
+            self.custom_color_picked = true;
         }
     }
 }
@@ -202,7 +221,7 @@ pub fn build_wizard_agent_specs(state: &SetupWizardState) -> (Vec<Value>, bool) 
                     "systemPrompt": prompt,
                     "avatar": {
                         "shape": canonical_dot_shape(&a.shape),
-                        "color": a.color,
+                        "color": normalize_avatar_hex(&a.color).unwrap_or_else(|| default_accent_hex_for(&a.shape).to_string()),
                     },
                     "skills": ["browser-workflow", "pikpam-ecosystem"],
                     "allowShell": true,
@@ -673,11 +692,31 @@ fn show_step_agents(ui: &mut egui::Ui, state: &mut SetupWizardState, content_w: 
             .inner_margin(egui::Margin::same(18))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.columns(2, |cols| {
-                    field_label(&mut cols[0], "Agent name", true, None);
-                    styled_text_input(&mut cols[0], &mut state.custom_draft.name, "e.g. Kira, Orion, Maya…", false, f32::INFINITY);
-                    field_label(&mut cols[1], "Role / specialty", false, None);
-                    styled_text_input(&mut cols[1], &mut state.custom_draft.tagline, "e.g. Pikpam Store Manager", false, f32::INFINITY);
+                let active_accent = crate::theme::parse_hex_color(Some(&state.custom_draft.color), ACCENT_BLUE());
+                ui.horizontal(|ui| {
+                    let (pr, _) = ui.allocate_exact_size(vec2(54.0, 54.0), Sense::hover());
+                    ui.painter().rect_filled(pr, CornerRadius::same(14), with_alpha(active_accent, 24));
+                    ui.painter().rect_stroke(pr, CornerRadius::same(14), Stroke::new(1.2, with_alpha(active_accent, 115)), StrokeKind::Inside);
+                    paint_clay_avatar(
+                        ui.ctx(),
+                        ui.painter(),
+                        pr.shrink(3.0),
+                        Some(&state.custom_draft.shape),
+                        Some(&state.custom_draft.color),
+                        AvatarExpression::Happy,
+                        time,
+                        0.0,
+                    );
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.set_width((ui.available_width() - 4.0).max(160.0));
+                        ui.columns(2, |cols| {
+                            field_label(&mut cols[0], "Agent name", true, None);
+                            styled_text_input(&mut cols[0], &mut state.custom_draft.name, "e.g. Kira, Orion, Maya…", false, f32::INFINITY);
+                            field_label(&mut cols[1], "Role / specialty", false, None);
+                            styled_text_input(&mut cols[1], &mut state.custom_draft.tagline, "e.g. Pikpam Store Manager", false, f32::INFINITY);
+                        });
+                    });
                 });
                 ui.add_space(12.0);
                 field_label(ui, "Character mascot", false, None);
@@ -692,32 +731,44 @@ fn show_step_agents(ui: &mut egui::Ui, state: &mut SetupWizardState, content_w: 
                         let cr = Rect::from_min_size(pos2(rr.min.x + ci as f32 * (cw + gap), rr.min.y), vec2(cw, 64.0));
                         let resp = ui.interact(cr, egui::Id::new(("wiz_char", *key)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                         let sel = cur_key == *key;
-                        ui.painter().rect_filled(cr, CornerRadius::same(12), if sel { card_highlight_bg() } else if resp.hovered() { BG_HOVER() } else { BG_ELEVATED() });
-                        ui.painter().rect_stroke(cr, CornerRadius::same(12), Stroke::new(if sel { 1.5 } else { 1.0 }, if sel { ACCENT_BLUE() } else { BORDER_HAIRLINE() }), StrokeKind::Inside);
-                        paint_character_png(ui.ctx(), ui.painter(), key, pos2(cr.center().x, cr.min.y + 25.0), 34.0);
+                        ui.painter().rect_filled(cr, CornerRadius::same(12), if sel { with_alpha(active_accent, 36) } else if resp.hovered() { BG_HOVER() } else { BG_ELEVATED() });
+                        ui.painter().rect_stroke(cr, CornerRadius::same(12), Stroke::new(if sel { 1.5 } else { 1.0 }, if sel { active_accent } else { BORDER_HAIRLINE() }), StrokeKind::Inside);
+                        paint_character_with_color(
+                            ui.ctx(),
+                            ui.painter(),
+                            key,
+                            if sel { Some(&state.custom_draft.color) } else { None },
+                            pos2(cr.center().x, cr.min.y + 25.0),
+                            34.0,
+                        );
                         ui.painter().text(pos2(cr.center().x, cr.max.y - 11.0), Align2::CENTER_CENTER, *label, medium_font(10.5), if sel { TEXT_PRIMARY() } else { TEXT_MUTED() });
                         if resp.clicked() {
-                            state.custom_draft.shape = (*key).to_string();
-                            state.custom_draft.color = default_accent_hex_for(key).to_string();
+                            state.custom_draft.select_character(key);
                         }
                     }
                     ui.add_space(gap);
                 }
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new("Character color").font(medium_font(11.5)).color(TEXT_MUTED()));
                     ui.add_space(6.0);
                     for hex in AVATAR_SWATCHES {
                         let col = crate::theme::parse_hex_color(Some(hex), ACCENT_BLUE());
                         let sel = state.custom_draft.color.eq_ignore_ascii_case(hex);
-                        let (sr, sresp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-                        let sresp = sresp.on_hover_cursor(CursorIcon::PointingHand);
-                        ui.painter().circle_filled(sr.center(), if sel { 9.0 } else { 7.5 }, col);
+                        let (sr, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::empty());
+                        let sresp = ui
+                            .interact(sr, egui::Id::new(("wiz_color_swatch", *hex)), Sense::click())
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(*hex);
+                        ui.painter().circle_filled(sr.center(), if sel { 9.0 } else if sresp.hovered() { 8.6 } else { 7.5 }, col);
                         if sel {
-                            ui.painter().circle_stroke(sr.center(), 11.0, Stroke::new(1.5, TEXT_PRIMARY()));
+                            ui.painter().circle_stroke(sr.center(), 11.2, Stroke::new(1.6, TEXT_PRIMARY()));
+                            paint_check(ui.painter(), sr.center(), 8.0, Color32::WHITE);
+                        } else if sresp.hovered() {
+                            ui.painter().circle_stroke(sr.center(), 10.8, Stroke::new(1.2, BORDER_STRONG()));
                         }
                         if sresp.clicked() {
-                            state.custom_draft.color = (*hex).to_string();
+                            state.custom_draft.select_color(hex);
                         }
                     }
                 });
@@ -960,29 +1011,29 @@ fn show_step_pikrouter(
                 .unwrap_or_else(|| "PikRouter (loading...)".to_string()),
         )
         .show_ui(ui, |ui| {
-            for p in providers {
-                let lbl = if p.id == "pikrouter" {
-                    format!("{} · Active", p.label)
-                } else {
-                    p.label.clone()
-                };
-                if ui.selectable_label(state.provider == p.id, lbl).clicked() {
-                    state.provider = p.id.clone();
-                    state.model = p.models.first().map(|m| m.id.clone()).unwrap_or_default();
-                }
-            }
+    for p in providers {
+        let lbl = if p.is_connected() {
+            format!("{} · Connected", p.label)
+        } else {
+            format!("{} · Not connected", p.label)
+        };
+        if ui.selectable_label(state.provider == p.id, lbl).clicked() {
+            state.provider = p.id.clone();
+            state.model = p.models.first().map(|m| m.id.clone()).unwrap_or_default();
+        }
+    }
         });
 
     ui.add_space(10.0);
     let is_pik = state.provider == "pikrouter" || active_provider.is_none();
-    let ready = active_provider.is_some_and(|p| p.available || !p.models.is_empty());
+    let ready = active_provider.is_some_and(crate::models::ModelProviderInfo::is_connected);
 
     if ready {
         ui.label(
             egui::RichText::new(if is_pik {
                 "Pikpam PikRouter is connected and ready to route all AI requests."
             } else {
-                "A key is already available for this provider."
+                "This provider is connected and ready to use."
             })
             .font(regular_font(12.0))
             .color(ACCENT_GREEN()),
@@ -1182,15 +1233,20 @@ mod tests {
             tagline: "Ops".into(),
             shape: "orb".into(),
             color: "#ff6b57".into(),
+            custom_color_picked: false,
             system_prompt: "Help with ops.".into(),
         });
         st.custom_draft.name = "Orion".into();
+        st.custom_draft.select_color("#29b7ad");
+        st.custom_draft.select_character("nova");
         assert!(st.summary_text().contains("2 custom teammates"));
         let (custom_specs, c_team) = build_wizard_agent_specs(&st);
         assert_eq!(custom_specs.len(), 2);
         assert!(!c_team);
         assert_eq!(custom_specs[0]["name"], "Kira");
         assert_eq!(custom_specs[1]["name"], "Orion");
+        assert_eq!(custom_specs[1]["avatar"]["shape"], "dot-nova");
+        assert_eq!(custom_specs[1]["avatar"]["color"], "#29b7ad");
     }
 
     #[test]

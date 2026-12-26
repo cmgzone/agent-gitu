@@ -1,9 +1,10 @@
 use crate::models::Teammate;
 use crate::theme::{
-    bold_font, medium_font, paint_status_pill, regular_font, with_alpha, ACCENT_AMBER,
-    ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_HOVER, ACCENT_WHITE_BTN_TEXT,
-    BG_CARD, BG_CHROME, BG_ELEVATED, BG_HOVER, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE,
-    CHROME_HEIGHT, RAIL_WIDTH, RESIZE_BORDER, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    bold_font, medium_font, paint_status_pill, parse_hex_color, regular_font, with_alpha,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_HOVER,
+    ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_CHROME, BG_ELEVATED, BG_HOVER, BORDER_HAIRLINE,
+    BORDER_STRONG, BORDER_SUBTLE, CHROME_HEIGHT, RAIL_WIDTH, RESIZE_BORDER, TEXT_FAINT, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::coding::RightDrawerTab;
 use crate::ui::icons::{
@@ -22,9 +23,15 @@ pub enum TopBarMode {
     Chat {
         sidebar_open: bool,
         agent_name: String,
+        agent_color: Option<String>,
         conv_title: String,
+        has_active_conv: bool,
+        threads: Vec<(String, String)>,
+        active_thread_id: String,
         busy: bool,
         inspector_open: bool,
+        widgets_open: bool,
+        widgets_count: usize,
         computer_open: bool,
         comp_running: bool,
         comp_handoff: bool,
@@ -73,8 +80,11 @@ pub struct ChromeAction {
     pub toggle_sidebar: bool,
     pub new_session: bool,
     pub toggle_computer: bool,
+    pub toggle_widgets: bool,
     pub toggle_inspector: bool,
     pub toggle_coding_drawer: Option<RightDrawerTab>,
+    pub select_thread_id: Option<String>,
+    pub open_new_thread: bool,
 }
 
 /// Invisible 6px border resize handles for all 8 edges/corners on frameless Windows window.
@@ -175,9 +185,15 @@ pub fn show_title_bar(
                 TopBarMode::Chat {
                     sidebar_open,
                     agent_name,
+                    agent_color,
                     conv_title,
+                    has_active_conv,
+                    threads,
+                    active_thread_id,
                     busy,
                     inspector_open,
+                    widgets_open,
+                    widgets_count,
                     computer_open,
                     comp_running,
                     comp_handoff,
@@ -195,41 +211,166 @@ pub fn show_title_bar(
                     ui.interact(dot_r, Id::new("chrome_conn_dot"), Sense::hover())
                         .on_hover_text(format!("Pikpam · {conn_tip}"));
 
-                    // Left workspace breadcrumb + sidebar toggle.
+                    // Split top bar into Left (breadcrumb + thread-only tabs outside chat) and Right (actions).
                     let content_rect = Rect::from_min_max(
                         pos2(full.min.x + RAIL_WIDTH + 6.0, full.min.y),
                         pos2(min_rect.min.x - 8.0, full.max.y),
                     );
-                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(content_rect), |ui| {
+                    let w_label = if *widgets_count > 0 {
+                        format!("Widgets ({widgets_count})")
+                    } else {
+                        "Widgets".to_string()
+                    };
+                    let w_btn_w: f32 = if *widgets_count > 0 { 88.0 } else { 66.0 };
+                    let right_controls_w = (w_btn_w + 188.0).min(content_rect.width());
+                    let right_rect = Rect::from_min_max(
+                        pos2((content_rect.max.x - right_controls_w).max(content_rect.min.x), content_rect.min.y),
+                        content_rect.max,
+                    );
+                    let left_rect = Rect::from_min_max(
+                        content_rect.min,
+                        pos2((right_rect.min.x - 8.0).max(content_rect.min.x), content_rect.max.y),
+                    );
+
+                    // Left: sidebar toggle + breadcrumb + thread-only tabs (outside the chat canvas).
+                    if left_rect.width() > 24.0 {
+                        let accent = parse_hex_color(agent_color.as_deref(), ACCENT_BLUE());
+                        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(left_rect), |ui| {
+                            ui.set_clip_rect(left_rect);
+                            ui.horizontal_centered(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                if !sidebar_open {
+                                    let (sr, sresp) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::click());
+                                    if sresp.hovered() {
+                                        ui.painter().rect_filled(sr, CornerRadius::same(6), BG_CARD());
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    paint_sidebar_toggle(ui.painter(), sr.center(), 13.5, if sresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
+                                    if sresp.on_hover_text("Open sidebar").clicked() {
+                                        action.toggle_sidebar = true;
+                                    }
+                                }
+
+                                ui.label(egui::RichText::new(agent_name.as_str()).font(regular_font(12.0)).color(TEXT_MUTED()));
+                                ui.label(egui::RichText::new("/").font(regular_font(12.0)).color(TEXT_FAINT()));
+                                let max_tc = if *has_active_conv { 20 } else { 36 };
+                                let clip_t: String = if conv_title.chars().count() > max_tc {
+                                    format!("{}…", conv_title.chars().take(max_tc.saturating_sub(1)).collect::<String>())
+                                } else {
+                                    conv_title.clone()
+                                };
+                                ui.label(egui::RichText::new(clip_t).font(medium_font(12.0)).color(TEXT_PRIMARY()))
+                                    .on_hover_text(conv_title.as_str());
+                                if *busy {
+                                    ui.add_space(2.0);
+                                    paint_status_pill(ui, "Working", ACCENT_GREEN());
+                                }
+
+                                // Thread-only tabs outside the chat canvas at the top.
+                                if *has_active_conv {
+                                    ui.add_space(4.0);
+                                    let (tdiv, _) = ui.allocate_exact_size(vec2(2.0, 14.0), Sense::hover());
+                                    ui.painter().line_segment(
+                                        [pos2(tdiv.center().x, tdiv.min.y), pos2(tdiv.center().x, tdiv.max.y)],
+                                        Stroke::new(1.0, BORDER_HAIRLINE()),
+                                    );
+                                    ui.add_space(2.0);
+
+                                    egui::ScrollArea::horizontal()
+                                        .id_salt("chrome_top_thread_tabs")
+                                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                                        .auto_shrink([false, true])
+                                        .show(ui, |ui| {
+                                            ui.horizontal_centered(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 4.0;
+                                                let main_sel = active_thread_id.is_empty() || active_thread_id == "main";
+                                                let (mr, mresp) = ui.allocate_exact_size(vec2(46.0, 23.0), Sense::click());
+                                                if main_sel {
+                                                    ui.painter().rect_filled(mr, CornerRadius::same(7), BG_ELEVATED());
+                                                    ui.painter().rect_stroke(mr, CornerRadius::same(7), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+                                                    ui.painter().rect_filled(
+                                                        Rect::from_min_max(pos2(mr.min.x + 8.0, mr.max.y - 2.0), pos2(mr.max.x - 8.0, mr.max.y)),
+                                                        CornerRadius::same(1),
+                                                        accent,
+                                                    );
+                                                } else if mresp.hovered() {
+                                                    ui.painter().rect_filled(mr, CornerRadius::same(7), BG_CARD());
+                                                }
+                                                if mresp.hovered() {
+                                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                }
+                                                ui.painter().text(
+                                                    mr.center(),
+                                                    Align2::CENTER_CENTER,
+                                                    "Main",
+                                                    if main_sel { medium_font(11.0) } else { regular_font(11.0) },
+                                                    if main_sel { TEXT_PRIMARY() } else { TEXT_MUTED() },
+                                                );
+                                                if mresp.on_hover_text("Main conversation thread").clicked() && !main_sel {
+                                                    action.select_thread_id = Some("main".to_string());
+                                                }
+
+                                                for (tid, raw_title) in threads {
+                                                    let sel = active_thread_id == tid;
+                                                    let raw = if raw_title.trim().is_empty() { "Thread" } else { raw_title.as_str() };
+                                                    let lbl: String = if raw.chars().count() > 18 {
+                                                        format!("{}…", raw.chars().take(17).collect::<String>())
+                                                    } else {
+                                                        raw.to_string()
+                                                    };
+                                                    let tw = (lbl.chars().count() as f32 * 6.2 + 20.0).clamp(50.0, 138.0);
+                                                    let (tr, tresp) = ui.allocate_exact_size(vec2(tw, 23.0), Sense::click());
+                                                    if sel {
+                                                        ui.painter().rect_filled(tr, CornerRadius::same(7), BG_ELEVATED());
+                                                        ui.painter().rect_stroke(tr, CornerRadius::same(7), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+                                                        ui.painter().rect_filled(
+                                                            Rect::from_min_max(pos2(tr.min.x + 8.0, tr.max.y - 2.0), pos2(tr.max.x - 8.0, tr.max.y)),
+                                                            CornerRadius::same(1),
+                                                            accent,
+                                                        );
+                                                    } else if tresp.hovered() {
+                                                        ui.painter().rect_filled(tr, CornerRadius::same(7), BG_CARD());
+                                                    }
+                                                    if tresp.hovered() {
+                                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                    }
+                                                    ui.painter().text(
+                                                        tr.center(),
+                                                        Align2::CENTER_CENTER,
+                                                        &lbl,
+                                                        if sel { medium_font(11.0) } else { regular_font(11.0) },
+                                                        if sel { TEXT_PRIMARY() } else { TEXT_MUTED() },
+                                                    );
+                                                    if tresp.on_hover_text(raw).clicked() && !sel {
+                                                        action.select_thread_id = Some(tid.clone());
+                                                    }
+                                                }
+
+                                                let (nt_r, nt_resp) = ui.allocate_exact_size(vec2(64.0, 22.0), Sense::click());
+                                                if nt_resp.hovered() {
+                                                    ui.painter().rect_filled(nt_r, CornerRadius::same(7), BG_CARD());
+                                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                }
+                                                ui.painter().text(
+                                                    nt_r.center(),
+                                                    Align2::CENTER_CENTER,
+                                                    "+ Thread",
+                                                    medium_font(10.8),
+                                                    if nt_resp.hovered() { TEXT_PRIMARY() } else { ACCENT_BLUE() },
+                                                );
+                                                if nt_resp.on_hover_text("Create a new thread").clicked() {
+                                                    action.open_new_thread = true;
+                                                }
+                                            });
+                                        });
+                                }
+                            });
+                        });
+                    }
+
+                    // Right side controls on the same compact top bar (before window buttons).
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(right_rect), |ui| {
                         ui.horizontal_centered(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            if !sidebar_open {
-                                let (sr, sresp) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::click());
-                                if sresp.hovered() {
-                                    ui.painter().rect_filled(sr, CornerRadius::same(6), BG_CARD());
-                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                }
-                                paint_sidebar_toggle(ui.painter(), sr.center(), 13.5, if sresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
-                                if sresp.on_hover_text("Open sidebar").clicked() {
-                                    action.toggle_sidebar = true;
-                                }
-                            }
-
-                            ui.label(egui::RichText::new(agent_name.as_str()).font(regular_font(12.5)).color(TEXT_MUTED()));
-                            ui.label(egui::RichText::new("/").font(regular_font(12.5)).color(TEXT_FAINT()));
-                            let max_tc = ((content_rect.width() - 320.0) / 7.2).clamp(12.0, 44.0) as usize;
-                            let clip_t: String = if conv_title.chars().count() > max_tc {
-                                format!("{}…", conv_title.chars().take(max_tc.saturating_sub(1)).collect::<String>())
-                            } else {
-                                conv_title.clone()
-                            };
-                            ui.label(egui::RichText::new(clip_t).font(medium_font(12.5)).color(TEXT_PRIMARY()));
-                            if *busy {
-                                ui.add_space(4.0);
-                                paint_status_pill(ui, "Working", ACCENT_GREEN());
-                            }
-
-                            // Right side controls on the same compact top bar (before window buttons).
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 // Subtle divider before window controls.
@@ -249,6 +390,36 @@ pub fn show_title_bar(
                                 paint_inspector_toggle(ui.painter(), ir.center(), 13.5, if *inspector_open || iresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
                                 if iresp.on_hover_text("Toggle agent inspector").clicked() {
                                     action.toggle_inspector = true;
+                                }
+
+                                // Widgets button (with live count badge) so created widgets are always one click away.
+                                let (wr, wresp) = ui.allocate_exact_size(vec2(w_btn_w, 24.0), Sense::click());
+                                let w_bg = if *widgets_open {
+                                    BG_ELEVATED()
+                                } else if wresp.hovered() {
+                                    BG_HOVER()
+                                } else {
+                                    BG_CARD()
+                                };
+                                let w_border = if *widgets_open || wresp.hovered() {
+                                    BORDER_STRONG()
+                                } else {
+                                    BORDER_SUBTLE()
+                                };
+                                ui.painter().rect_filled(wr, CornerRadius::same(8), w_bg);
+                                ui.painter().rect_stroke(wr, CornerRadius::same(8), Stroke::new(1.0, w_border), StrokeKind::Inside);
+                                ui.painter().text(
+                                    wr.center(),
+                                    Align2::CENTER_CENTER,
+                                    &w_label,
+                                    medium_font(11.0),
+                                    if *widgets_open || *widgets_count > 0 { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
+                                );
+                                if wresp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if wresp.on_hover_text("View & manage created widgets").clicked() {
+                                    action.toggle_widgets = true;
                                 }
 
                                 // Computer / Live Screen toggle button
@@ -553,4 +724,36 @@ pub fn show_floating_toast(ctx: &egui::Context, toast: &ToastNotice) -> ChromeAc
         });
 
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_bar_chat_mode_carries_thread_tabs_outside_chat() {
+        let mode = TopBarMode::Chat {
+            sidebar_open: true,
+            agent_name: "P.A".into(),
+            agent_color: Some("#8b5cf6".into()),
+            conv_title: "Daily Plan".into(),
+            has_active_conv: true,
+            threads: vec![("th-1".into(), "Research".into()), ("th-2".into(), "Budget".into())],
+            active_thread_id: "th-1".into(),
+            busy: false,
+            inspector_open: false,
+            widgets_open: false,
+            widgets_count: 1,
+            computer_open: false,
+            comp_running: false,
+            comp_handoff: false,
+        };
+        if let TopBarMode::Chat { threads, active_thread_id, has_active_conv, .. } = mode {
+            assert!(has_active_conv);
+            assert_eq!(threads.len(), 2);
+            assert_eq!(active_thread_id, "th-1");
+        } else {
+            panic!("expected TopBarMode::Chat");
+        }
+    }
 }

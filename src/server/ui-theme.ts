@@ -4,37 +4,37 @@ export const UI_THEME_CSS = String.raw`
     color-scheme: dark;
     --cw-chat-surface:var(--bg);
     --chat-cloud-light:transparent; --chat-cloud-shade:transparent;
-    --bg: #000000; --workspace: #000000; --sidebar-faded: #141417; --card: #1A1A1E; --card2: #121215; --sidebar: #141417;
-    --border: oklch(1 0 0 / 10%); --border2: oklch(1 0 0 / 18%); --line: oklch(1 0 0 / 10%);
-    --text: #F4F4F5; --muted: #A1A1AA; --faint: #85858F;
-    --accent: #3B82F6; --on-accent: #09090B; --dark: #FFFFFF;
-    --hover: #222227; --selected: #26262C; --selection: #132440;
-    --ok: #7cd49c; --err: #f0958d; --run: #60A5FA; --evidence: #e3b963;
-    --ok-dim: #1a2921; --err-dim: #311f1e; --run-dim: #132440; --amber-bg: #2b2416;
-    --ok-border: #2c4a3a; --err-border: #5a3431; --run-border: #2f4561; --warn-border: #524322;
+    --bg: #111113; --workspace: #0C0C0D; --sidebar-faded: #111113; --card: #19191C; --card2: #141416; --sidebar: #111113; --elevated: #242428;
+    --border: #27272A; --border2: #3F3F46; --line: #27272A;
+    --text: #F4F5F7; --muted: #A1A8B8; --faint: #8E95A5;
+    --accent: #60A5FA; --on-accent: #0C0C0D; --dark: #F4F4F5; --on-dark: #111113;
+    --hover: #1F1F24; --selected: #242428; --selection: #162642;
+    --ok: #34D399; --err: #F87171; --run: #60A5FA; --evidence: #EAB308; --primary-accent: #FF6B2C; --violet: #C084FC; --amber-avatar: #EAB308;
+    --ok-dim: #113227; --err-dim: #311F1E; --run-dim: #162642; --amber-bg: #2B2416;
+    --ok-border: #1E5A43; --err-border: #5A3431; --run-border: #25406B; --warn-border: #524322;
     --green: var(--ok); --red: var(--err); --blue: var(--run); --amber: var(--evidence);
-    --overlay: rgba(0,0,0,.72); --shadow: 0 4px 12px oklch(0 0 0 / 32%), 0 1px 2px oklch(0 0 0 / 24%);
-    --shadow-float: 0 8px 24px oklch(0 0 0 / 45%), 0 2px 6px oklch(0 0 0 / 30%); --thumb: #3c3c42;
-    --radius-inner: 0.5rem; --radius-el: 0.625rem; --radius-card: 0.875rem;
-    --radius-bubble: 1rem; --radius-chat: 1.25rem; --radius-page: 1.25rem; --radius-full: 9999px;
+    --overlay: rgba(0,0,0,.72); --shadow: 0 4px 14px rgba(0,0,0,.38), 0 1px 2px rgba(0,0,0,.28);
+    --shadow-float: 0 12px 32px rgba(0,0,0,.52), 0 2px 8px rgba(0,0,0,.34); --thumb: #3c3c42;
+    --radius-inner: 0.375rem; --radius-el: 0.625rem; --radius-card: 0.75rem;
+    --radius-bubble: 0.875rem; --radius-chat: 1rem; --radius-page: 1.25rem; --radius-full: 9999px;
   }
   :root[data-theme="light"] {
     color-scheme: light;
     --cw-chat-surface:var(--bg);
     --chat-cloud-light:transparent; --chat-cloud-shade:transparent;
-    --bg: #F7F8FA; --workspace: #FFFFFF; --sidebar-faded: #F7F8FA; --card: #FFFFFF; --card2: #EEF1F6; --sidebar: #FFFFFF;
-    --border: oklch(0 0 0 / 8%); --border2: oklch(0 0 0 / 15%); --line: oklch(0 0 0 / 8%);
-    --text: #09090B; --muted: #52525B; --faint: #6B6B73;
-    --accent: #0057D8; --on-accent: #FFFFFF; --dark: #09090B;
-    --hover: #EEF1F6; --selected: #E6F0FF; --selection: #E6F0FF;
-    --ok: #1f6d43; --err: #b42318; --run: #0057D8; --evidence: #7a5400;
-    --ok-dim: #ebf4ee; --err-dim: #fceeed; --run-dim: #E6F0FF; --amber-bg: #fbf5e6;
-    --ok-border: #c2decb; --err-border: #efc7c3; --run-border: #c2d6f2; --warn-border: #ead7a4;
-    --overlay: rgba(10,19,23,.32); --shadow: 0 2px 6px oklch(0 0 0 / 6%), 0 6px 16px oklch(0 0 0 / 6%);
-    --shadow-float: 0 4px 12px oklch(0 0 0 / 8%), 0 12px 24px oklch(0 0 0 / 8%); --thumb: #bcc6d1;
+    --bg: #F4F4F6; --workspace: #FFFFFF; --sidebar-faded: #F4F4F6; --card: #F8F8FA; --card2: #EBECF0; --sidebar: #F4F4F6; --elevated: #EBECF0;
+    --border: #E4E4E7; --border2: #A1A1AA; --line: #E4E4E7;
+    --text: #09090B; --muted: #52525B; --faint: #62626B;
+    --accent: #1D4ED8; --on-accent: #FFFFFF; --dark: #111113; --on-dark: #FFFFFF;
+    --hover: #E4E4EA; --selected: #E4E4EA; --selection: #DBEAFE;
+    --ok: #146C43; --err: #B42318; --run: #1D4ED8; --evidence: #854D0E; --primary-accent: #EA580C; --violet: #9333EA; --amber-avatar: #CA8A04;
+    --ok-dim: #EBF4EE; --err-dim: #FCEEED; --run-dim: #E6F0FF; --amber-bg: #FBF5E6;
+    --ok-border: #C2DECB; --err-border: #EFC7C3; --run-border: #C2D6F2; --warn-border: #EAD7A4;
+    --overlay: rgba(15,23,42,.36); --shadow: 0 2px 8px rgba(15,23,42,.06), 0 6px 18px rgba(15,23,42,.05);
+    --shadow-float: 0 6px 18px rgba(15,23,42,.09), 0 14px 28px rgba(15,23,42,.08); --thumb: #bcc6d1;
   }
   .theme-toggle { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; padding: 6px; color: var(--muted); border: 0; border-radius: var(--radius-inner); background: transparent; cursor: pointer; }
-  #view .cw-top-nav button[aria-pressed=true] { background: var(--dark) !important; color: var(--bg); }
+  #view .cw-top-nav button[aria-pressed=true] { background: var(--elevated, var(--selected)) !important; color: var(--text) !important; }
   .theme-toggle:hover { background: var(--hover); color: var(--text); }
   .theme-toggle svg { width: 17px; height: 17px; }
   .theme-toggle .theme-moon, [data-theme="light"] .theme-toggle .theme-sun { display: none; }
@@ -64,8 +64,10 @@ export const UI_THEME_CSS = String.raw`
   .sug .ico { color: var(--muted) !important; }
   .setup-card { background: var(--card); border-color: var(--border); }
   .setup-card:hover { background: var(--card2); border-color: var(--border2); }
-  .composer, .cw-composer { background: var(--card); border-radius: var(--radius-chat); box-shadow: var(--shadow); }
-  .composer:focus-within, .cw-composer:focus-within { border-color: var(--border2); box-shadow: var(--shadow-float); }
+  .composer, .cw-composer { background: transparent; border: 1px solid var(--border); border-radius: 16px; box-shadow: none; }
+  .composer:focus-within, .cw-composer:focus-within { background: transparent; border-color: var(--border2); box-shadow: none; }
+  .cw-composer .cw-send:not(.stop):not(:disabled), .composer .send:not(.stop):not(:disabled) { background: var(--dark) !important; color: var(--on-dark, var(--bg)) !important; }
+  .cw-composer .cw-send:not(.stop):not(:disabled):hover, .composer .send:not(.stop):not(:disabled):hover { filter: brightness(0.92); }
   .cw-item.cur { background: var(--selected); }
   .cw-item.cur { border-color: transparent; }
   .cw-bubble .cw-meta .nm, .usermsg .umeta .nm { font-weight: 600; }

@@ -703,7 +703,35 @@ fn paint_quad_arc(painter: &Painter, p0: Pos2, p1: Pos2, p2: Pos2, stroke: Strok
 // Public painting helpers used across the native app
 // ---------------------------------------------------------------------------
 
+/// Paints one of the 10 real Agent Gitu `<agent-avatar>` clay characters directly (no box behind it),
+/// optionally tinted with an explicit hex color instead of the character's default accent.
+pub fn paint_character_with_color(
+    ctx: &egui::Context,
+    painter: &Painter,
+    key: &str,
+    color_hex: Option<&str>,
+    center: Pos2,
+    size: f32,
+) {
+    let effective_hex = color_hex
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_accent_hex_for(key));
+    draw_clay_character_at(
+        ctx,
+        painter,
+        center,
+        size,
+        Some(key),
+        Some(effective_hex),
+        AvatarExpression::Idle,
+        0.0,
+        0.0,
+    );
+}
+
 /// Paints one of the 10 real Agent Gitu `<agent-avatar>` clay characters directly (no box behind it).
+#[allow(dead_code)]
 pub fn paint_character_png(
     ctx: &egui::Context,
     painter: &Painter,
@@ -711,17 +739,7 @@ pub fn paint_character_png(
     center: Pos2,
     size: f32,
 ) {
-    draw_clay_character_at(
-        ctx,
-        painter,
-        center,
-        size,
-        Some(key),
-        Some(default_accent_hex_for(key)),
-        AvatarExpression::Idle,
-        0.0,
-        0.0,
-    );
+    paint_character_with_color(ctx, painter, key, None, center, size);
 }
 
 fn get_or_load_pikpam_logo(ctx: &egui::Context, small: bool) -> Option<TextureHandle> {

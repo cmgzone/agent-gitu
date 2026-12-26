@@ -2,6 +2,7 @@
 
 mod api;
 mod app;
+mod app_updater;
 mod local_link;
 mod local_server;
 mod models;
@@ -10,6 +11,7 @@ mod system;
 mod theme;
 mod ui;
 mod voice_audio;
+mod workflow_runner;
 
 use app::PikpamApp;
 use eframe::egui;

@@ -39,6 +39,7 @@ export const FONT_FILES: Record<string, string> = {
 };
 
 export const BRAND_FILES: Record<string, string> = {
+  'agent-gitu-icon.png': 'image/png',
   'agent-gitu-mark.svg': 'image/svg+xml',
   'agent-gitu-logo.svg': 'image/svg+xml',
   'auth-hero.jpg': 'image/jpeg',

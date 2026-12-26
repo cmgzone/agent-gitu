@@ -10,7 +10,7 @@ export function authPage(
 ): string {
   const heading = setup ? 'Get started' : 'Sign in';
 
-  return `<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in — Agent Gitu</title><link rel="icon" type="image/svg+xml" href="/brand/agent-gitu-mark.svg"><style>${UI_THEME_CSS}
+  return `<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in — Pikpam</title><link rel="icon" type="image/png" href="/brand/agent-gitu-icon.png"><style>${UI_THEME_CSS}
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;height:100%;min-height:100dvh;background:var(--bg);color:var(--text);font:14px/1.5 'Inter',system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
 .auth-shell{min-height:100dvh;display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,0.92fr)}
@@ -57,11 +57,11 @@ h1{font-size:28px;line-height:1.15;letter-spacing:-.035em;font-weight:650;margin
   .auth-theme-btn{top:14px;right:14px}
 }
 </style></head><body><div class="auth-shell">
-<section class="hero-pane" aria-label="Agent Gitu">
+<section class="hero-pane" aria-label="Pikpam">
   <img class="hero-img" src="/brand/auth-hero.jpg" alt="" />
   <div class="hero-scrim" aria-hidden="true"></div>
   <div class="hero-top">
-    <div class="brand-lockup"><img src="/brand/agent-gitu-mark.svg" alt="Agent Gitu" /><span>Agent Gitu</span></div>
+    <div class="brand-lockup"><img src="/brand/agent-gitu-icon.png" alt="Pikpam" /><span>Pikpam</span></div>
   </div>
   <div class="hero-bottom">
     <p class="hero-caption">Your AI team, ready.</p>
@@ -72,7 +72,7 @@ h1{font-size:28px;line-height:1.15;letter-spacing:-.035em;font-weight:650;margin
   <button type="button" class="auth-theme-btn" id="themeToggle" aria-label="Toggle color theme"></button>
   <div class="auth-card">
     <div class="auth-head">
-      <span class="brand-mobile"><img src="/brand/agent-gitu-mark.svg" alt="" />Agent Gitu</span>
+      <span class="brand-mobile"><img src="/brand/agent-gitu-icon.png" alt="" />Pikpam</span>
       <h1 id="authHeading">${heading}</h1>
       <p class="hint" id="authHint">Continue to your workspace.</p>
     </div>

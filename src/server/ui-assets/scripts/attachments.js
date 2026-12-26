@@ -164,6 +164,26 @@
     var accessBtn = $('codeAccessToggle');
     if (accessBtn) accessBtn.onclick = function () { if (typeof toggleCodingFullAccess === 'function') toggleCodingFullAccess(accessBtn); };
     if (typeof updateCodingAccessControl === 'function') updateCodingAccessControl();
+    var codeRefineBtn = $('codeRefine');
+    if (codeRefineBtn) {
+      codeRefineBtn.onclick = function () {
+        var box = $('goal') || $('follow');
+        if (!box) return;
+        var text = String(box.value || '').trim();
+        if (!text) { toast('Write your prompt first, then refine it', true); return; }
+        codeRefineBtn.disabled = true;
+        api('/api/cowork/refine', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: text, kind: 'prompt' }) })
+          .then(function (d) {
+            if (!d || typeof d.text !== 'string' || !d.text.trim()) return;
+            box.value = d.text;
+            box.dispatchEvent(new Event('input'));
+            box.focus();
+            toast('Prompt refined — review it before sending.');
+          })
+          .catch(function (e) { toast((e && e.message) || 'Could not refine prompt.', true); })
+          .then(function () { codeRefineBtn.disabled = false; });
+      };
+    }
     // The plus menu holds task mode, file picking, and secondary actions.
     var plusBtn = $('homePlusBtn'), plusMenu = $('homePlusMenu');
     if (plusBtn && plusMenu) {

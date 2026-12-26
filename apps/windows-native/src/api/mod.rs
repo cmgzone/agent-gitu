@@ -5,16 +5,16 @@ pub mod sse;
 use crate::models::{
     AgentComputerStatus, AgentMemoryEntry, ChiefDecisionItem, ChiefSettingsResponse,
     CodingPermissions, ConnectedAppsResponse, CoworkHubSnapshot, CoworkLearningResponse,
-    CoworkSpace, CustomConnectionProfile, EventPage, FileListing, GitStatus,
+    CoworkSpace, CustomConnectionProfile, CustomProviderProfile, EventPage, FileListing, GitStatus,
     HostDesktopSettingsResponse, InboxMessage, InboxRoom, InboxStateResponse,
     InboxWorkspaceResponse, LocalLinkPairCodeResponse, LocalLinkStatusResponse,
     MailAccountsResponse, MailFoldersResponse, MailMessageDetail, MailMessagesResponse,
     MailSendResult, McpResponse,
     ModelsCatalogResponse, PendingSkillItem, PersonalVaultItemFull, PersonalVaultListResponse, PikpamAccountState,
-    PikpamCredits, PikpamUser, Project, Run, RunCheckpoint, RunFoldersResponse, SchedulesResponse,
+    PikpamCredits, PikpamUser, Project, ProviderOAuthStartResponse, Run, RunCheckpoint, RunFoldersResponse, SchedulesResponse,
     ServerBrowserState, SkillItem,
-    SpacesResponse, TeamConversation, TeamProfileData, TeamStreamFrame, TeamThread, TeamView,
-    Teammate, UsageSummaryResponse,
+    SpacesResponse, SpecialistDef, TeamConversation, TeamProfileData, TeamStreamFrame, TeamThread, TeamView,
+    TeamWidget, Teammate, UsageSummaryResponse,
 };
 
 #[allow(dead_code)]
@@ -66,6 +66,31 @@ pub enum AppEvent {
     ThreadCreated {
         conv_id: String,
         result: Result<TeamThread, String>,
+    },
+    WidgetsLoaded {
+        conv_id: String,
+        result: Result<Vec<TeamWidget>, String>,
+    },
+    WidgetSaved {
+        conv_id: String,
+        result: Result<TeamWidget, String>,
+    },
+    WidgetDeleted {
+        conv_id: String,
+        widget_id: String,
+        result: Result<(), String>,
+    },
+    WidgetIpcRequest {
+        widget_id: String,
+        rpc_id: String,
+        method: String,
+        payload: serde_json::Value,
+    },
+    WidgetIpcResponse {
+        widget_id: String,
+        rpc_id: String,
+        method: String,
+        result: Result<serde_json::Value, String>,
     },
     AvatarBytesLoaded {
         url: String,
@@ -148,19 +173,74 @@ pub enum AppEvent {
         ok: bool,
     },
     ProjectAdded(Result<Project, String>),
+    ProjectRemoved {
+        path: String,
+        result: Result<(), String>,
+    },
     RunFoldersUpdated {
         run_id: String,
         result: Result<RunFoldersResponse, String>,
     },
     FileSaved(Result<String, String>),
 
-    // Models, Schedules, Inbox, Files, Skills, Apps, Usage, Runs
+    // Models, Providers, Specialists, Schedules, Inbox, Files, Skills, Apps, Usage, Runs
     ModelsLoaded(Result<ModelsCatalogResponse, String>),
     ModelSelectionSaved(Result<(String, String), String>),
+    ProviderKeySaved {
+        env_var: String,
+        result: Result<(), String>,
+    },
+    ProviderKeyDeleted {
+        env_var: String,
+        result: Result<(), String>,
+    },
+    ProviderOAuthStarted {
+        provider_id: String,
+        result: Result<ProviderOAuthStartResponse, String>,
+    },
+    ProviderOAuthCodeSubmitted {
+        provider_id: String,
+        result: Result<bool, String>,
+    },
+    ProviderDisconnected {
+        provider_id: String,
+        result: Result<(), String>,
+    },
+    CustomProviderSaved(Result<CustomProviderProfile, String>),
+    CustomProviderDeleted(Result<String, String>),
+    CustomProviderTested {
+        id: String,
+        result: Result<String, String>,
+    },
+    SpecialistsLoaded(Result<Vec<SpecialistDef>, String>),
+    SpecialistSaved(Result<SpecialistDef, String>),
+    SpecialistDeleted(Result<String, String>),
     SchedulesLoaded(Result<SchedulesResponse, String>),
     ScheduleActionResult {
         message: String,
         ok: bool,
+    },
+    WorkflowScheduleSynced {
+        workflow_id: String,
+        source: String,
+        source_id: String,
+        schedules: SchedulesResponse,
+        message: String,
+    },
+    WorkflowNodeUpdate {
+        run_id: String,
+        workflow_id: String,
+        step: crate::models::WorkflowStepLog,
+    },
+    WorkflowOutputNotification {
+        title: String,
+        body: String,
+    },
+    WorkflowRunFinished {
+        run_id: String,
+        workflow_id: String,
+        ok: bool,
+        summary: String,
     },
     InboxStateLoaded(Result<InboxStateResponse, String>),
     InboxMessagesLoaded {
@@ -233,6 +313,9 @@ pub enum AppEvent {
     LocalServerReady(Result<String, String>),
     LocalServerProgress(crate::local_server::ServerDownloadProgress),
     LocalServerUpdateChecked(Result<crate::local_server::LocalServerUpdateInfo, String>),
+    AppUpdateProgress(crate::app_updater::AppUpdateProgress),
+    AppUpdateChecked(Result<crate::app_updater::AppUpdateCheckOutcome, String>),
+    AppUpdateApplyResult(Result<(), String>),
     HostDesktopSettingsLoaded(Result<HostDesktopSettingsResponse, String>),
     UsageLoaded(Result<UsageSummaryResponse, String>),
     RunsLoaded(Result<Vec<Run>, String>),

@@ -115,7 +115,7 @@ body.cowork .gitu-desktop-agent-bar--floating {
 /* ---- Shared Cowork-style pane chrome (Agent profile, Settings) ---- */
 .gitu-surface-shell {
   background: var(--bg, var(--color-background-body));
-  padding: 10px;
+  padding: 8px;
   box-sizing: border-box;
 }
 
@@ -125,10 +125,10 @@ body.cowork .gitu-desktop-agent-bar--floating {
   min-width: 0;
   min-height: 0;
   width: 100%;
-  background: var(--card, var(--color-background-card));
+  background: var(--workspace, var(--color-background-surface));
   border: 1px solid var(--border, var(--color-border));
-  border-radius: 24px;
-  box-shadow: var(--shadow, var(--shadow-low));
+  border-radius: 20px;
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -224,7 +224,7 @@ body.cowork .gitu-desktop-agent-bar--floating {
 /* ---- Unified Cowork-style Inbox shell ---- */
 .gitu-inbox-shell {
   background: var(--bg, var(--color-background-body));
-  padding: 10px;
+  padding: 8px;
   box-sizing: border-box;
 }
 
@@ -234,10 +234,10 @@ body.cowork .gitu-desktop-agent-bar--floating {
   min-width: 0;
   min-height: 0;
   width: 100%;
-  background: var(--card, var(--color-background-card));
+  background: var(--workspace, var(--color-background-surface));
   border: 1px solid var(--border, var(--color-border));
-  border-radius: 24px;
-  box-shadow: var(--shadow, var(--shadow-low));
+  border-radius: 20px;
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -458,6 +458,53 @@ body.cowork .gitu-desktop-agent-bar--floating {
 
 .gitu-inbox-composer-wrap > * {
   pointer-events: auto;
+}
+
+/* ---- Usage Analytics SVG Charts ---- */
+.gitu-usage-bar-svg {
+  width: 100%;
+  height: 8px;
+  display: block;
+}
+
+.gitu-usage-stack-svg {
+  width: 100%;
+  height: 14px;
+  display: block;
+}
+
+.gitu-usage-chart-svg {
+  width: 100%;
+  height: 156px;
+  display: block;
+}
+
+.gitu-usage-track,
+.gitu-usage-chart-bg {
+  fill: var(--card2, var(--color-background-muted));
+}
+
+.gitu-usage-grid {
+  stroke: var(--border, var(--color-border));
+  stroke-width: 1;
+}
+
+.gitu-usage-fill-input {
+  fill: var(--run, #60A5FA);
+}
+
+.gitu-usage-fill-output {
+  fill: var(--evidence, #EAB308);
+}
+
+.gitu-usage-fill-cached {
+  fill: var(--ok, #34D399);
+}
+
+.gitu-usage-axis-label {
+  fill: var(--muted, var(--color-text-secondary));
+  font-size: 10px;
+  font-family: var(--font-family-code);
 }
 
 .gitu-inbox-pill-btn {

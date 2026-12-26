@@ -1936,6 +1936,8 @@ export class GituServer {
       });
     });
     this.server = server;
+    // Let the event loop accept incoming /healthz probes immediately once bound.
+    await new Promise<void>((resolve) => setImmediate(resolve));
     let startupLock: ProjectLock | undefined;
     try {
       startupLock = ProjectGuard.detect(this.config.cwd, this.projectAccessOptions(this.config.cwd)).lock;
@@ -14543,7 +14545,15 @@ export class GituServer {
       }
       const criteria = Array.isArray(body['criteria']) ? (body['criteria'] as unknown[]).map(String).filter(Boolean) : undefined;
       const scope = Array.isArray(body['scope']) ? (body['scope'] as unknown[]).map(String).filter(Boolean) : undefined;
-      const constraints = Array.isArray(body['constraints']) ? (body['constraints'] as unknown[]).map(String).filter(Boolean) : undefined;
+      const requestedSpecialist = typeof body['specialist'] === 'string' ? body['specialist'].trim() : '';
+      const specialistDef = requestedSpecialist ? new AgentStore().get(requestedSpecialist) : undefined;
+      const rawConstraints = Array.isArray(body['constraints']) ? (body['constraints'] as unknown[]).map(String).filter(Boolean) : [];
+      if (specialistDef) {
+        rawConstraints.push(
+          `Delegate work for this request to the "${specialistDef.name}" specialist agent using the delegate / gitu_delegate tool (specialist role: ${specialistDef.role}).`,
+        );
+      }
+      const constraints = rawConstraints.length > 0 ? rawConstraints : undefined;
       const provider = typeof body['provider'] === 'string' ? body['provider'] : undefined;
       const model = typeof body['model'] === 'string' ? body['model'] : undefined;
       const detectedModelProvider = credentialInput.providerHint && allProviderSpecs()[credentialInput.providerHint]
@@ -16082,7 +16092,16 @@ export class GituServer {
                   `unknown specialist agent "${name}". Available agents: [${available || 'none'}]. Note: "agent" must be a registered specialist name (e.g. ${agentStore.list()[0]?.name ? `"${agentStore.list()[0]?.name}"` : '"explore"'}), NOT a model/provider identifier.`,
                 );
               }
-              const resolved = resolveLlm({ provider: def.provider, model: def.model, workingDirectory: root });
+              if (!def.provider && !def.model && this.config.llm) {
+                return new UsageTrackingClient(this.config.llm, (u) => trackUsage(u, modelMeta, false));
+              }
+              const fallbackProvider = session.activeProvider ?? session.provider;
+              const fallbackModel = !def.provider || def.provider === fallbackProvider ? (opts.model ?? session.model) : undefined;
+              const resolved = resolveLlm({
+                provider: def.provider ?? fallbackProvider,
+                model: def.model ?? fallbackModel,
+                workingDirectory: root,
+              });
               const pricing = modelMetadataFor(catalog, resolved.providerId, resolved.model);
               return new UsageTrackingClient(resolved.client, (u) => trackUsage(u, pricing, false));
             },

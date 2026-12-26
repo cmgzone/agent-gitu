@@ -14,8 +14,8 @@ use crate::theme::{
 use crate::ui::app_logos::AppLogoCache;
 use crate::ui::icons::{paint_arrow_left, paint_check, paint_close, paint_monitor, paint_wand};
 use crate::ui::mascots::{
-    canonical_dot_shape, default_accent_hex_for, effective_avatar_for_agent, paint_character_png,
-    paint_clay_avatar, resolve_character_key, CHARACTER_KEYS,
+    canonical_dot_shape, default_accent_hex_for, effective_avatar_for_agent,
+    paint_character_with_color, paint_clay_avatar, resolve_character_key, CHARACTER_KEYS,
 };
 use crate::ui::AvatarExpression;
 use base64::Engine as _;
@@ -233,6 +233,7 @@ pub struct AgentEditorState {
     pub system_prompt: String,
     pub shape: String,
     pub color: String,
+    pub custom_color_picked: bool,
     pub provider: String,
     pub model: String,
     pub effort: String,
@@ -283,6 +284,7 @@ impl Default for AgentEditorState {
             system_prompt: String::new(),
             shape: "pill".to_string(),
             color: "#ec4899".to_string(),
+            custom_color_picked: false,
             provider: String::new(),
             model: String::new(),
             effort: "medium".to_string(),
@@ -332,6 +334,7 @@ impl AgentEditorState {
 
     pub fn open_edit(&mut self, ag: &Teammate) {
         let eff = effective_avatar_for_agent(ag);
+        let custom_color = !eff.color_hex.eq_ignore_ascii_case(default_accent_hex_for(eff.key));
         *self = Self {
             open: true,
             editing_id: Some(ag.id.clone()),
@@ -342,6 +345,7 @@ impl AgentEditorState {
             system_prompt: ag.system_prompt.clone(),
             shape: eff.key.to_string(),
             color: eff.color_hex,
+            custom_color_picked: custom_color,
             provider: ag.provider.clone().unwrap_or_default(),
             model: ag.model.clone().unwrap_or_default(),
             effort: ag.effort.clone().unwrap_or_else(|| "medium".into()),
@@ -365,6 +369,21 @@ impl AgentEditorState {
         };
     }
 
+    pub fn select_character(&mut self, key: &str) {
+        let resolved = resolve_character_key(Some(key));
+        self.shape = resolved.to_string();
+        if !self.custom_color_picked {
+            self.color = default_accent_hex_for(resolved).to_string();
+        }
+    }
+
+    pub fn select_color(&mut self, hex: &str) {
+        if let Some(norm) = normalize_avatar_hex(hex) {
+            self.color = norm;
+            self.custom_color_picked = true;
+        }
+    }
+
     pub fn apply_template(&mut self, t: &PikpamTemplate) {
         self.name = t.name.to_string();
         self.tagline = t.tagline.to_string();
@@ -372,6 +391,7 @@ impl AgentEditorState {
         self.system_prompt = t.prompt.to_string();
         self.shape = t.shape.to_string();
         self.color = t.color.to_string();
+        self.custom_color_picked = false;
         self.chief_of_staff = t.chief_of_staff;
         self.delegate_only = t.delegate_only;
         self.allow_shell = t.allow_shell;
@@ -390,11 +410,13 @@ impl AgentEditorState {
         obj.insert("tagline".into(), json!(self.tagline.trim()));
         obj.insert("description".into(), json!(self.description.trim()));
         obj.insert("systemPrompt".into(), json!(self.system_prompt.trim()));
+        let effective_color = normalize_avatar_hex(&self.color)
+            .unwrap_or_else(|| default_accent_hex_for(&self.shape).to_string());
         obj.insert(
             "avatar".into(),
             json!({
                 "shape": canonical_dot_shape(&self.shape),
-                "color": self.color,
+                "color": effective_color,
             }),
         );
         obj.insert("chiefOfStaff".into(), json!(self.chief_of_staff));
@@ -471,6 +493,16 @@ pub struct AgentEditorAction {
     pub load_proactivity_learning: bool,
     pub save_learning: Option<Value>,
     pub save_proactivity: Option<Value>,
+}
+
+pub fn normalize_avatar_hex(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let body = trimmed.strip_prefix('#').unwrap_or(&trimmed);
+    if body.len() == 6 && body.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(format!("#{body}"))
+    } else {
+        None
+    }
 }
 
 pub fn normalize_proactivity(raw: &str) -> &'static str {
@@ -726,13 +758,16 @@ fn show_details_tab(
 
     // 2. Identity & Real Character Picker.
     card_frame(ui, |ui| {
+        let active_accent = parse_hex_color(Some(&state.color), ACCENT_BLUE());
         ui.horizontal(|ui| {
-            let (pr, _) = ui.allocate_exact_size(vec2(62.0, 62.0), Sense::hover());
-            paint_clay_avatar(ui.ctx(), ui.painter(), pr, Some(&state.shape), Some(&state.color), AvatarExpression::Happy, time, 0.0);
+            let (pr, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+            ui.painter().rect_filled(pr, CornerRadius::same(16), with_alpha(active_accent, 22));
+            ui.painter().rect_stroke(pr, CornerRadius::same(16), Stroke::new(1.2, with_alpha(active_accent, 110)), StrokeKind::Inside);
+            paint_clay_avatar(ui.ctx(), ui.painter(), pr.shrink(3.0), Some(&state.shape), Some(&state.color), AvatarExpression::Happy, time, 0.0);
             ui.add_space(12.0);
             ui.vertical(|ui| {
                 ui.label(egui::RichText::new("Character & Appearance").font(bold_font(14.0)).color(TEXT_PRIMARY()));
-                ui.label(egui::RichText::new("Choose one of the 10 real Agent Gitu characters or upload a custom portrait.").font(regular_font(11.5)).color(TEXT_MUTED()));
+                ui.label(egui::RichText::new("Choose one of the 10 real Agent Gitu characters and customize its color or upload a portrait.").font(regular_font(11.5)).color(TEXT_MUTED()));
                 if let Some(id) = state.editing_id.clone() {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
@@ -764,34 +799,79 @@ fn show_details_tab(
             let cur = resolve_character_key(Some(&state.shape));
             for (key, label) in CHARACTER_KEYS {
                 let sel = cur == *key;
-                let (cr, cresp) = ui.allocate_exact_size(vec2(58.0, 64.0), Sense::click());
-                ui.painter().rect_filled(cr, CornerRadius::same(10), if sel { with_alpha(ACCENT_BLUE(), 42) } else if cresp.hovered() { BG_ELEVATED() } else { BG_INPUT() });
-                ui.painter().rect_stroke(cr, CornerRadius::same(10), Stroke::new(1.2, if sel { ACCENT_BLUE() } else { BORDER_SUBTLE() }), StrokeKind::Inside);
-                paint_character_png(ui.ctx(), ui.painter(), key, pos2(cr.center().x, cr.min.y + 24.0), 36.0);
-                ui.painter().text(pos2(cr.center().x, cr.max.y - 11.0), Align2::CENTER_CENTER, *label, regular_font(10.0), if sel { TEXT_PRIMARY() } else { TEXT_MUTED() });
-                if cresp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
+                let (cr, _) = ui.allocate_exact_size(vec2(58.0, 64.0), Sense::empty());
+                let cresp = ui
+                    .interact(cr, egui::Id::new(("agent_char_tile", *key)), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                ui.painter().rect_filled(
+                    cr,
+                    CornerRadius::same(10),
+                    if sel { with_alpha(active_accent, 38) } else if cresp.hovered() { BG_ELEVATED() } else { BG_INPUT() },
+                );
+                ui.painter().rect_stroke(
+                    cr,
+                    CornerRadius::same(10),
+                    Stroke::new(if sel { 1.5 } else { 1.0 }, if sel { active_accent } else { BORDER_SUBTLE() }),
+                    StrokeKind::Inside,
+                );
+                paint_character_with_color(
+                    ui.ctx(),
+                    ui.painter(),
+                    key,
+                    if sel { Some(&state.color) } else { None },
+                    pos2(cr.center().x, cr.min.y + 24.0),
+                    36.0,
+                );
+                ui.painter().text(
+                    pos2(cr.center().x, cr.max.y - 11.0),
+                    Align2::CENTER_CENTER,
+                    *label,
+                    if sel { medium_font(10.0) } else { regular_font(10.0) },
+                    if sel { TEXT_PRIMARY() } else { TEXT_MUTED() },
+                );
                 if cresp.clicked() {
-                    state.shape = (*key).to_string();
-                    state.color = default_accent_hex_for(key).to_string();
+                    state.select_character(key);
                 }
             }
         });
 
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Accent:").font(regular_font(11.5)).color(TEXT_MUTED()));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(egui::RichText::new("Character color:").font(medium_font(11.5)).color(TEXT_MUTED()));
             for hex in AVATAR_SWATCHES {
                 let col = parse_hex_color(Some(hex), ACCENT_BLUE());
                 let sel = state.color.eq_ignore_ascii_case(hex);
-                let (sr, sresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                ui.painter().circle_filled(sr.center(), if sel { 10.0 } else { 8.5 }, col);
+                let (sr, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::empty());
+                let sresp = ui
+                    .interact(sr, egui::Id::new(("agent_accent_swatch", *hex)), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(*hex);
+                let radius = if sel { 9.5 } else if sresp.hovered() { 9.2 } else { 8.0 };
+                ui.painter().circle_filled(sr.center(), radius, col);
                 if sel {
-                    ui.painter().circle_stroke(sr.center(), 12.0, Stroke::new(1.6, Color32::WHITE));
+                    ui.painter().circle_stroke(sr.center(), 12.0, Stroke::new(1.8, TEXT_PRIMARY()));
+                    paint_check(ui.painter(), sr.center(), 8.5, Color32::WHITE);
+                } else if sresp.hovered() {
+                    ui.painter().circle_stroke(sr.center(), 11.5, Stroke::new(1.2, BORDER_STRONG()));
                 }
                 if sresp.clicked() {
-                    state.color = (*hex).to_string();
+                    state.select_color(hex);
+                }
+            }
+            ui.add_space(4.0);
+            let mut hex_edit = state.color.clone();
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut hex_edit)
+                    .desired_width(74.0)
+                    .font(mono_font(11.0))
+                    .hint_text("#ff6b57"),
+            );
+            if resp.changed() {
+                if let Some(norm) = normalize_avatar_hex(&hex_edit) {
+                    state.select_color(&norm);
+                } else {
+                    state.color = hex_edit;
                 }
             }
         });
@@ -907,6 +987,7 @@ fn show_details_tab(
             }
             ui.add_space(10.0);
             if let Some(cat) = models {
+                let connected = cat.connected_providers();
                 egui::ComboBox::from_id_salt("agent_model_combo")
                     .selected_text(if state.model.is_empty() { "Workspace default" } else { state.model.as_str() })
                     .show_ui(ui, |ui| {
@@ -914,11 +995,15 @@ fn show_details_tab(
                             state.provider.clear();
                             state.model.clear();
                         }
-                        for p in &cat.providers {
-                            for m in &p.models {
-                                if ui.selectable_label(state.model == m.id, format!("{} · {}", p.label, m.display_label())).clicked() {
-                                    state.provider = p.id.clone();
-                                    state.model = m.id.clone();
+                        if connected.is_empty() {
+                            ui.label(egui::RichText::new("No connected providers (configure in Settings)").font(regular_font(11.0)).color(TEXT_MUTED()));
+                        } else {
+                            for p in connected {
+                                for m in &p.models {
+                                    if ui.selectable_label(state.model == m.id, format!("{} · {}", p.label, m.display_label())).clicked() {
+                                        state.provider = p.id.clone();
+                                        state.model = m.id.clone();
+                                    }
                                 }
                             }
                         }
@@ -2036,5 +2121,30 @@ mod tests {
         assert_eq!(normalize_proactivity("helpful"), "suggest");
         assert_eq!(normalize_proactivity("proactive"), "proactive");
         assert_eq!(normalize_proactivity("quiet"), "reactive");
+    }
+
+    #[test]
+    fn create_agent_preserves_custom_character_color_across_shape_changes() {
+        let mut st = AgentEditorState::default();
+        st.open_create();
+        st.name = "Kira".into();
+        st.select_color("#3FD68F");
+        assert_eq!(st.color, "#3fd68f");
+        assert!(st.custom_color_picked);
+
+        // Switching character shape must preserve the color the user picked.
+        st.select_character("nova");
+        assert_eq!(st.shape, "nova");
+        assert_eq!(st.color, "#3fd68f");
+
+        let payload = st.build_payload();
+        assert_eq!(payload["avatar"]["shape"], "dot-nova");
+        assert_eq!(payload["avatar"]["color"], "#3fd68f");
+
+        // Before picking a custom color, selecting a shape adopts that shape's default accent.
+        let mut fresh = AgentEditorState::default();
+        fresh.open_create();
+        fresh.select_character("block");
+        assert_eq!(fresh.color, "#4c7df0");
     }
 }

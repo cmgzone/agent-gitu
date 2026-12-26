@@ -1335,31 +1335,54 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       btn.setAttribute('aria-label', info.name + ' profile');
     });
   }
+  function cwFormatCreditsCompact(raw) {
+    var n = Number(raw);
+    if (!Number.isFinite(n)) return '—';
+    if (n >= 1000) return (n / 1000).toFixed(1) + 'k';
+    return String(Math.round(n));
+  }
+  function cwLoadRailCredits() {
+    if (typeof api !== 'function') return;
+    api('/api/usage').then(function (data) {
+      var bal = data && data.credits && (data.credits.available !== undefined ? data.credits.available : data.credits.balance);
+      var txt = bal !== undefined && bal !== null ? cwFormatCreditsCompact(bal) : '—';
+      if (S) S.railCreditsLabel = txt;
+      ['cwSlimCreditsVal', 'homeRailCreditsVal'].forEach(function (id) {
+        var el = $(id);
+        if (el) el.textContent = txt;
+      });
+    }).catch(function () {});
+  }
   function cwSidebarHtml() {
     var info = cwProfileInitials();
+    var credTxt = (S && S.railCreditsLabel) || '—';
     return '' +
-      '<nav class="cw-slim-rail" id="cwSlimRail" aria-label="Cowork shortcuts">' +
-        '<button type="button" id="cwSlimToggle" title="Open sidebar" aria-label="Open sidebar" aria-controls="cwSidebar" aria-expanded="false">' + cwIcon('panel') + '</button>' +
-        '<button type="button" id="cwSlimNew" title="New session" aria-label="New session">' + cwIcon('plus') + '</button>' +
-        '<button type="button" id="cwSlimAgents" title="Agents &amp; teammates" aria-label="Agents switcher">' + cwIcon('grid') + '</button>' +
-        '<button type="button" id="cwSlimSessions" title="Sessions &amp; chats" aria-label="Sessions and chats">' + cwIcon('chat') + '</button>' +
-        '<button type="button" id="cwSlimGroups" title="Team groups" aria-label="Team groups">' + cwIcon('users') + '</button>' +
-        '<button type="button" id="cwSlimScheduled" title="Scheduled tasks" aria-label="Scheduled tasks">' + cwIcon('clock') + '</button>' +
+      '<nav class="cw-slim-rail" id="cwSlimRail" aria-label="Primary workspace navigation">' +
+        '<button type="button" class="cw-slim-logo" id="cwSlimToggle" title="Toggle sidebar" aria-label="Toggle sidebar" aria-controls="cwSidebar" aria-expanded="false"><img src="/brand/agent-gitu-icon.png" alt="Pikpam"></button>' +
+        '<button type="button" id="cwSlimSessions" aria-current="page" title="AI Agents" aria-label="AI Agents">' + cwIcon('chat') + '</button>' +
+        '<button type="button" id="cwSlimCode" title="Coding Agent" aria-label="Coding Agent">' + cwIcon('terminal') + '</button>' +
+        '<button type="button" id="cwSlimScheduled" title="Schedule" aria-label="Schedule">' + cwIcon('calendar') + '</button>' +
+        '<button type="button" id="cwSlimMail" title="Mail" aria-label="Mail">' + cwIcon('mail') + '</button>' +
+        '<button type="button" id="cwSlimAgents" title="Agents &amp; Skills" aria-label="Agents &amp; Skills">' + cwIcon('grid') + '</button>' +
+        '<button type="button" id="cwSlimGroups" title="Shared Inbox" aria-label="Shared Inbox">' + cwIcon('users') + '</button>' +
+        '<button type="button" id="cwSlimLibrary" title="Library (Media &amp; Files)" aria-label="Library">' + cwIcon('image') + '</button>' +
         '<button type="button" id="cwSlimConn" title="Connections" aria-label="Connections">' + cwIcon('link') + '</button>' +
-        '<button type="button" id="cwSlimUsage" title="Usage &amp; credits" aria-label="Usage and credits">' + cwIcon('wallet') + '</button>' +
         '<button type="button" id="cwSlimVault" title="Vault" aria-label="Vault">' + cwIcon('lock') + '</button>' +
+        '<button type="button" id="cwSlimNew" title="New Conversation" aria-label="New Conversation" hidden>' + cwIcon('plus') + '</button>' +
         '<span class="cw-slim-gap" aria-hidden="true"></span>' +
+        '<button type="button" class="cw-slim-credits" id="cwSlimUsage" title="Usage &amp; credits" aria-label="Usage and credits"><span class="cw-slim-credits-ring"><span class="cw-slim-credits-dot"></span></span><span class="cw-slim-credits-val" id="cwSlimCreditsVal">' + esc(credTxt) + '</span></button>' +
+        (typeof themeToggleHtml === 'function' ? themeToggleHtml() : '') +
         '<button type="button" id="cwSlimSettings" title="Settings" aria-label="Settings">' + cwIcon('sliders') + '</button>' +
         '<button type="button" id="cwSlimProfile" title="' + esc(info.name) + ' · Profile" aria-label="' + esc(info.name) + ' profile">' + esc(info.label) + '</button>' +
       '</nav>' +
       '<div class="cw-rail cw-sidebar" id="cwSidebar" role="navigation" aria-label="Cowork sidebar">' +
         '<div class="cw-rail-head">' +
-          '<span class="cw-rail-brand"><img class="cw-rail-brand-mark" src="/brand/agent-gitu-mark.svg" alt=""><span class="cw-rail-brand-copy"><span class="cw-rail-brand-title">Agent Gitu</span><span class="cw-rail-brand-sub">Cowork</span></span></span>' +
-          '<button type="button" class="iconbtn" id="cwSidebarNewSession" title="New session" aria-label="New session">' + cwIcon('plus') + '</button>' +
+          '<span class="cw-rail-brand"><img class="cw-rail-brand-mark" src="/brand/agent-gitu-icon.png" alt=""><span class="cw-rail-brand-copy"><span class="cw-rail-brand-title">Pikpam</span><span class="cw-rail-brand-sub">AI Agents</span></span></span>' +
           '<button type="button" class="iconbtn cw-rail-collapse" id="cwCollapseRail" title="Collapse sidebar" aria-label="Collapse sidebar">' + cwIcon('panel') + '</button>' +
           '<button type="button" class="iconbtn cw-panel-close" id="cwRailClose" title="Close sidebar" aria-label="Close sidebar">' + cwIcon('close') + '</button>' +
         '</div>' +
-        '<div class="cw-rail-search"><label class="cw-rail-search-field" for="cwSearch">' + cwIcon('search') + '<input type="search" id="cwSearch" placeholder="Search agents &amp; sessions…" autocomplete="off" aria-label="Search agents and sessions"></label></div>' +
+        '<button type="button" class="cw-rail-new-btn" id="cwSidebarNewSession" title="New Conversation" aria-label="New Conversation">' + cwIcon('plus') + '<span>New Conversation</span></button>' +
+        '<div class="cw-rail-search"><label class="cw-rail-search-field" for="cwSearch">' + cwIcon('search') + '<input type="search" id="cwSearch" placeholder="Search conversations…" autocomplete="off" aria-label="Search agents and sessions"></label></div>' +
         '<div class="cw-rail-scroll" id="cwRail"></div>' +
         '<div class="gitu-sidebar-agent-slot" data-desktop-agent-slot="cowork"></div>' +
         '<div class="cw-rail-foot">' +
@@ -1373,24 +1396,29 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
   }
   function cwBindSidebar() {
     var cw = cwEnsure();
-    var expand = function () {
-      cw.railCollapsed = false;
+    var toggleSidebar = function () {
+      cw.railCollapsed = !cw.railCollapsed;
       cwSavePanelPreferences();
-      cwSaveSidebarPreference(true);
+      cwSaveSidebarPreference(!cw.railCollapsed);
       cwSyncPanels();
-      var search = $('cwSearch');
-      if (search && search.focus) search.focus();
+      if (!cw.railCollapsed) {
+        var search = $('cwSearch');
+        if (search && search.focus) search.focus();
+      }
     };
     var openNew = function () {
       if ((cw.agents || []).length && typeof cwNewSessionModal === 'function') cwNewSessionModal();
       else cwAgentModal(null);
     };
-    if ($('cwSlimToggle')) $('cwSlimToggle').onclick = expand;
+    if ($('cwSlimToggle')) $('cwSlimToggle').onclick = toggleSidebar;
     if ($('cwSlimNew')) $('cwSlimNew').onclick = openNew;
     if ($('cwSidebarNewSession')) $('cwSidebarNewSession').onclick = openNew;
-    if ($('cwSlimAgents')) $('cwSlimAgents').onclick = function () { if (typeof cwOpenAgentSwitcherModal === 'function') cwOpenAgentSwitcherModal(); else expand(); };
-    if ($('cwSlimSessions')) $('cwSlimSessions').onclick = function () { if (typeof cwSessionsModal === 'function') cwSessionsModal('sessions'); else expand(); };
-    if ($('cwSlimGroups')) $('cwSlimGroups').onclick = function () { if (typeof cwSessionsModal === 'function') cwSessionsModal('groups'); else cwGroupModal(); };
+    if ($('cwSlimCode')) $('cwSlimCode').onclick = cwExit;
+    if ($('cwSlimMail')) $('cwSlimMail').onclick = function () { cwOpenConnections(); };
+    if ($('cwSlimLibrary')) $('cwSlimLibrary').onclick = function () { if (typeof cwOpenGallery === 'function') cwOpenGallery(); };
+    if ($('cwSlimAgents')) $('cwSlimAgents').onclick = function () { if (typeof cwOpenAgentSwitcherModal === 'function') cwOpenAgentSwitcherModal(); else toggleSidebar(); };
+    if ($('cwSlimSessions')) $('cwSlimSessions').onclick = function () { if (cw.railCollapsed) toggleSidebar(); else if (typeof cwSessionsModal === 'function') cwSessionsModal('sessions'); };
+    if ($('cwSlimGroups')) $('cwSlimGroups').onclick = function () { if (typeof window !== 'undefined' && window.__gituAstryx && typeof window.__gituAstryx.openInbox === 'function') window.__gituAstryx.openInbox(); else if (typeof cwSessionsModal === 'function') cwSessionsModal('groups'); };
     if ($('cwSlimScheduled')) $('cwSlimScheduled').onclick = function () { if (typeof openSettings === 'function') openSettings('cron'); };
     if ($('cwSlimConn')) $('cwSlimConn').onclick = function () { cwOpenConnections(); };
     if ($('cwSidebarConn')) $('cwSidebarConn').onclick = function () { cwOpenConnections(); };
@@ -1403,6 +1431,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     if ($('cwSlimProfile')) $('cwSlimProfile').onclick = function () { cwOpenProfile(); };
     if ($('cwSidebarProfile')) $('cwSidebarProfile').onclick = function () { cwOpenProfile(); };
     if ($('cwRailClose')) $('cwRailClose').onclick = cwClosePanels;
+    cwLoadRailCredits();
     var search = $('cwSearch');
     if (search) {
       search.value = cw.searchQuery || '';
@@ -1454,7 +1483,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     $('cwPanelBackdrop').onclick = cwClosePanels;
     cwBindPanelControls();
     var sbPref = cwSidebarPreference();
-    cw.railCollapsed = sbPref ? sbPref === 'collapsed' : window.innerWidth > 720;
+    cw.railCollapsed = sbPref ? sbPref === 'collapsed' : window.innerWidth <= 960;
     cwBindSidebar();
     cwSyncPanels();
     cwLearnLoad();
@@ -1509,7 +1538,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     else {root.classList.remove('rail-open','rail-collapsed','overlay-open');$('cwPanelBackdrop').hidden=true;$('cwChat').inert=false;}
     var slim = $('cwSlimRail');
     if (slim) {
-      var showSlim = window.innerWidth > 720 && !!cw.railCollapsed && !pageOpen && !isEmpty && !(root.classList && root.classList.contains('cw-empty'));
+      var showSlim = window.innerWidth > 720 && !pageOpen && !isEmpty && !(root.classList && root.classList.contains('cw-empty'));
       slim.hidden = !showSlim;
       slim.inert = !showSlim;
       var slimToggle = $('cwSlimToggle');
@@ -2209,9 +2238,19 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var activeThread = cw.threadId ? (cw.threads || []).filter(function (t) { return t.id === cw.threadId; })[0] : null;
     var headAgent = conv.kind === 'group' ? members.find(function(member){return member.id===(cw.selectedAgentId||conv.chiefId);})||members[0] : members[0];
     var headAva = headAgent ? cwAva(headAgent) : '<span class="cw-ava">'+cwAvaImg({shape:'dot-orb',color:'#ff6b57'})+'</span>';
+    var headAgentName = headAgent ? headAgent.name : 'Pikpam';
+    var headTitle = activeThread ? activeThread.title : (conv.title || headAgentName);
     chat.innerHTML =
       '<div class="cw-chat-head">' +
-        '<button class="cw-info-toggle" id="cwBack" aria-label="Sessions and groups" title="Sessions and groups">' + cwIcon('chat') + '</button>' +
+        '<div class="cw-head-left">' +
+          '<button class="cw-info-toggle" id="cwBack" aria-label="Open sidebar" title="Open sidebar">' + cwIcon('panel') + '</button>' +
+          '<div class="cw-head-crumb">' +
+            '<span class="cw-head-agent">' + esc(headAgentName) + '</span>' +
+            '<span class="cw-head-sep" aria-hidden="true">/</span>' +
+            '<span class="cw-head-title" id="cwHeadTitle">' + esc(headTitle) + '</span>' +
+            '<span class="cw-status-pill" id="cwHeadWorking"' + (cw.busy ? '' : ' hidden') + '>Working</span>' +
+          '</div>' +
+        '</div>' +
         '<nav class="cw-top-nav" aria-label="App modes">' +
           '<button type="button" id="cwCurrentChat" aria-label="Cowork mode" title="Cowork mode" aria-pressed="true"><span class="cw-chat-face" id="cwChatAvatar" aria-hidden="true">' + headAva + '</span><span>Cowork</span></button>' +
           '<button type="button" id="cwHomeBtn" aria-label="Code mode" title="Code mode">' + cwIcon('home') + '<span>Code</span></button>' +
@@ -2224,7 +2263,11 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         '<span id="cwMissionBadge"' + ((cw.missions || []).some(function (m) { return m.conversationId === conv.id && m.status === 'running'; }) ? '' : ' hidden') + '>Mission running</span>' +
         (conv.telegram && conv.telegram.enabled ? '<span class="chip ok" title="Telegram gateway on">' + cwIcon('plane') + 'Telegram</span>' : '') +
         (conv.schedule && conv.schedule.enabled ? '<span class="chip" title="Scheduled messages on">' + cwIcon('clock') + esc(conv.schedule.every) + '</span>' : '') + '</div>' +
-        '<button type="button" class="cw-tools-toggle" id="cwToolsBtn" aria-label="Tools and activities" title="Tools and activities" popovertarget="cwToolsMenu">' + cwIcon('dots') + '<span class="cw-tools-badge" id="cwToolsBadge" hidden></span></button>' +
+        '<div class="cw-head-right">' +
+          '<button type="button" class="cw-head-btn" id="cwHeadNewBtn" aria-label="New conversation" title="New conversation">' + cwIcon('plus') + '</button>' +
+          '<button type="button" class="cw-head-btn cw-head-computer" id="cwHeadComputerBtn" aria-label="Live computer" title="Open live computer">' + cwIcon('monitor') + '<span>Computer</span><span class="cw-comp-dot" aria-hidden="true"></span></button>' +
+          '<button type="button" class="cw-tools-toggle" id="cwToolsBtn" aria-label="Tools and activities" title="Tools and activities" popovertarget="cwToolsMenu">' + cwIcon('dots') + '<span class="cw-tools-badge" id="cwToolsBadge" hidden></span></button>' +
+        '</div>' +
         '<div class="cw-message-menu cw-tools-menu" id="cwToolsMenu" popover="auto" aria-label="Tools and activities">' +
           '<button type="button" class="cw-tool-item" id="cwGroupsMenuBtn" aria-label="Groups" title="Connected groups">' + cwIcon('users') + '<span>Groups</span></button>' +
           '<button type="button" class="cw-tool-item" id="cwInfoBtn" aria-label="Agent profile" title="Agent profile" aria-controls="cwChat" aria-pressed="false">' + cwIcon('user') + '<span>Profile</span></button>' +
@@ -2280,6 +2323,16 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       '</div>';
     var mediaBtn = $('cwMediaBtn');
     if (mediaBtn) mediaBtn.onclick = function () { cwOpenGallery(); };
+    var headNewBtn = $('cwHeadNewBtn');
+    if (headNewBtn) headNewBtn.onclick = function () { if (typeof cwNewSessionModal === 'function') cwNewSessionModal(); else cwAgentModal(null); };
+    var headCompBtn = $('cwHeadComputerBtn');
+    if (headCompBtn) headCompBtn.onclick = function () {
+      var hiddenComp = $('cwComputerBtn');
+      if (hiddenComp && !hiddenComp.hidden && typeof hiddenComp.click === 'function') { hiddenComp.click(); return; }
+      if (typeof cwToggleInlineComputer === 'function') cwToggleInlineComputer();
+      else if (typeof cwOpenDesktopDialog === 'function') cwOpenDesktopDialog();
+      else toast('Live computer starts automatically when your teammate opens a desktop or browser.');
+    };
     var toolsBtn = $('cwToolsBtn');
     var toolsMenu = $('cwToolsMenu');
     if (toolsBtn && toolsMenu) {
@@ -4269,46 +4322,233 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     cwBeginWidgetRequest('create');
   }
 
+  function cwJoinChildPath(root, rel) {
+    var r = String(root || '').trim();
+    var c = String(rel || '').trim().replace(/^[/\\]+|[/\\]+$/g, '');
+    if (!c) return r;
+    var isWin = r.indexOf('\\') >= 0 || /^[a-zA-Z]:/.test(r);
+    if (isWin) return r.replace(/[/\\]+$/, '') + '\\' + c.replace(/\//g, '\\');
+    return (r === '/' ? '' : r.replace(/\/+$/, '')) + '/' + c.replace(/\\/g, '/');
+  }
+  function cwPathKey(raw) {
+    return String(raw || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  }
   function cwFolderModal(conv) {
     var modal = document.createElement('div');
     modal.className = 'modal cw-modal';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', 'Tag a project or file');
     modal.innerHTML =
-      '<div class="box"><div class="bar"><span style="font-weight:600;font-size:13px">Tag a folder</span><span style="flex:1"></span><button class="btn ghost" id="cwFdCancel">Cancel</button></div>' +
-      '<div class="cw-body"><div class="meta" id="cwFdPath">Loading…</div><div id="cwFdList" style="max-height:300px;overflow:auto;border:1px solid var(--border);border-radius:8px;margin:6px 0"></div>' +
-      '<label>Label (optional)</label><input type="text" id="cwFdLabel" placeholder="site"></div>' +
-      '<div class="cw-foot"><span style="flex:1"></span><button class="btn dark" id="cwFdSave">Tag this folder</button></div></div>';
+      '<div class="box"><div class="bar"><span style="font-weight:600;font-size:13.5px">Tag project, folder, or file</span><span style="flex:1"></span><button type="button" class="btn ghost" id="cwFdCancel">Close</button></div>' +
+      '<div class="cw-body">' +
+        '<div id="cwFdTabs" style="display:flex;gap:6px;margin-bottom:8px" hidden>' +
+          '<button type="button" class="cw-fd-btn" id="cwFdTabOnline">Online folders</button>' +
+          '<button type="button" class="cw-fd-btn" id="cwFdTabLocal">Local PC folders</button>' +
+        '</div>' +
+        '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">' +
+          '<input type="search" id="cwFdSearch" placeholder="Filter projects or files…" aria-label="Filter projects or files" style="flex:1;margin:0">' +
+        '</div>' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">' +
+          '<div class="meta" id="cwFdCrumb" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Added projects</div>' +
+          '<div style="display:flex;gap:6px;flex:none">' +
+            '<button type="button" class="cw-fd-btn" id="cwFdBack" hidden>Back</button>' +
+            '<button type="button" class="cw-fd-btn is-primary" id="cwFdTagCurrent" hidden>Tag this folder</button>' +
+          '</div>' +
+        '</div>' +
+        '<div id="cwFdList" style="max-height:320px;overflow:auto;border:1px solid var(--border);border-radius:10px;background:var(--card2)"></div>' +
+        '<div class="cw-note">Only added projects and the folders or files inside them can be tagged for this conversation.</div>' +
+      '</div></div>';
     document.body.appendChild(modal);
-    var current = '';
-    function load(p) {
-      api('/api/browse?path=' + encodeURIComponent(p || '')).then(function (d) {
-        current = d.atRoot ? '' : d.path;
-        $('cwFdPath').textContent = d.atRoot ? 'This computer — pick a drive' : d.path;
-        var html = '';
-        if (!d.atRoot && d.path) html += '<div class="frow" data-up="1"><span class="ico">' + cwIcon('folder') + '</span>..</div>';
-        html += (d.dirs || []).map(function (n) { var leaf = String(n).split(/[\\/]/).filter(Boolean).pop() || n; return '<div class="frow" data-dir="' + esc(n) + '" title="' + esc(n) + '"><span class="ico">' + cwIcon('folder') + '</span>' + esc(leaf) + '</div>'; }).join('');
-        var box = $('cwFdList');
-        box.innerHTML = html || '<div class="meta" style="padding:8px">No subfolders</div>';
-        var up = box.querySelector('[data-up]');
-        if (up) up.onclick = function () { load(current.replace(/[\\/][^\\/]*$/, '')); };
-        box.querySelectorAll('[data-dir]').forEach(function (row) { row.onclick = function () { load(row.getAttribute('data-dir')); }; });
-      }).catch(function (e) { toast(e.message, true); });
+    var closeDialog = typeof cwBindDialog === 'function' ? cwBindDialog(modal, '#cwFdSearch') : function () { modal.remove(); };
+    modal.querySelector('#cwFdCancel').onclick = closeDialog;
+    var state = { projects: [], source: 'online', project: null, rel: '', entries: [], loading: true, error: '', query: '' };
+    function taggedSet() {
+      var s = Object.create(null);
+      (cwEnsure().folders || []).forEach(function (f) { if (f && f.path) s[cwPathKey(f.path)] = true; });
+      return s;
     }
-    load('');
-    modal.querySelector('#cwFdCancel').onclick = function () { modal.remove(); };
-    modal.querySelector('#cwFdSave').onclick = function () {
-      if (!current) { toast('Pick a folder first', true); return; }
-      api('/api/cowork/conversations/' + encodeURIComponent(conv.id) + '/folders', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: current, label: $('cwFdLabel').value.trim() }) })
+    function tagPath(targetPath) {
+      if (!targetPath) return;
+      api('/api/cowork/conversations/' + encodeURIComponent(conv.id) + '/folders', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: targetPath }),
+      }).then(function (d) {
+        if (cwEnsure().active === conv.id && d && d.folder) {
+          cwEnsure().folders = (cwEnsure().folders || []).filter(function (folder) { return folder.id !== d.folder.id; }).concat([d.folder]);
+          cwRenderFolders();
+          cwRenderInfo();
+        }
+        toast('Tagged: ' + ((d && d.folder && d.folder.label) || targetPath));
+        render();
+      }).catch(function (e) { toast((e && e.message) || 'Could not tag item.', true); });
+    }
+    function openDir(proj, rel) {
+      state.project = proj;
+      state.rel = String(rel || '').replace(/^\/+|\/+$/g, '');
+      state.loading = true;
+      state.error = '';
+      state.entries = [];
+      state.query = '';
+      var searchEl = modal.querySelector('#cwFdSearch');
+      if (searchEl) searchEl.value = '';
+      render();
+      api('/api/mobile/files?root=' + encodeURIComponent(proj.path) + '&path=' + encodeURIComponent(state.rel))
         .then(function (d) {
-          modal.remove();
-          if (cwEnsure().active === conv.id) {
-            cwEnsure().folders = (cwEnsure().folders || []).filter(function (folder) { return folder.id !== d.folder.id; }).concat([d.folder]);
-            cwRenderFolders();
-            cwRenderInfo();
-          }
-          toast('Folder tagged: ' + d.folder.label);
+          if (state.project !== proj) return;
+          state.loading = false;
+          state.entries = Array.isArray(d && d.entries) ? d.entries.slice() : [];
+          state.entries.sort(function (a, b) {
+            if (Boolean(b.directory) !== Boolean(a.directory)) return b.directory ? 1 : -1;
+            return String(a.name || '').toLowerCase().localeCompare(String(b.name || '').toLowerCase());
+          });
+          render();
         })
-        .catch(function (e) { toast(e.message, true); });
+        .catch(function (e) {
+          if (state.project !== proj) return;
+          state.loading = false;
+          state.error = (e && e.message) || 'Could not list folder contents.';
+          render();
+        });
+    }
+    function render() {
+      var listEl = modal.querySelector('#cwFdList');
+      var crumbEl = modal.querySelector('#cwFdCrumb');
+      var backEl = modal.querySelector('#cwFdBack');
+      var tagCurEl = modal.querySelector('#cwFdTagCurrent');
+      var tabsEl = modal.querySelector('#cwFdTabs');
+      var tabOnline = modal.querySelector('#cwFdTabOnline');
+      var tabLocal = modal.querySelector('#cwFdTabLocal');
+      var tagged = taggedSet();
+      var hasLocal = state.projects.some(function (p) { return Boolean(p && p.localPc); });
+      var hasOnline = state.projects.some(function (p) { return p && !p.localPc; });
+      if (tabsEl) tabsEl.hidden = Boolean(state.project) || !hasLocal;
+      if (tabOnline && tabLocal) {
+        tabOnline.className = 'cw-fd-btn' + (state.source === 'online' ? ' is-primary' : '');
+        tabLocal.className = 'cw-fd-btn' + (state.source === 'local' ? ' is-primary' : '');
+      }
+      if (backEl) backEl.hidden = !state.project;
+      if (tagCurEl) {
+        if (state.project) {
+          var curFull = cwJoinChildPath(state.project.path, state.rel);
+          var curTagged = Boolean(tagged[cwPathKey(curFull)]);
+          tagCurEl.hidden = false;
+          tagCurEl.disabled = curTagged;
+          tagCurEl.textContent = curTagged ? 'Tagged' : 'Tag this folder';
+        } else {
+          tagCurEl.hidden = true;
+        }
+      }
+      var q = String(state.query || '').trim().toLowerCase();
+      if (!state.project) {
+        crumbEl.textContent = hasLocal ? (state.source === 'local' ? 'Local PC projects' : 'Online projects') : 'Added projects';
+        if (state.loading) { listEl.innerHTML = '<div class="meta" style="padding:12px">Loading added projects…</div>'; return; }
+        if (state.error) { listEl.innerHTML = '<div class="meta" style="padding:12px;color:var(--err)">' + esc(state.error) + '</div>'; return; }
+        var filtered = state.projects.filter(function (p) {
+          if (hasLocal && hasOnline) {
+            if (state.source === 'local' && !p.localPc) return false;
+            if (state.source === 'online' && p.localPc) return false;
+          } else if (hasLocal && state.source === 'online' && p.localPc) {
+            return false;
+          } else if (hasLocal && state.source === 'local' && !p.localPc) {
+            return false;
+          }
+          if (!q) return true;
+          return String(p.name || '').toLowerCase().indexOf(q) >= 0 || String(p.path || '').toLowerCase().indexOf(q) >= 0;
+        });
+        if (!filtered.length) {
+          listEl.innerHTML = '<div class="meta" style="padding:14px">No added projects here yet. Add a project first to tag it or browse its files.</div>';
+          return;
+        }
+        listEl.innerHTML = filtered.map(function (p, idx) {
+          var isTagged = Boolean(tagged[cwPathKey(p.path)]);
+          return '<div class="frow" style="justify-content:space-between;gap:8px;padding:8px 10px">' +
+            '<div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;cursor:pointer" data-fd-open="' + idx + '">' +
+              '<span class="ico">' + cwIcon('folder') + '</span>' +
+              '<span style="min-width:0"><strong style="display:block;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(p.name || p.path) + '</strong><small style="display:block;font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(p.deviceName ? (p.deviceName + ' · ' + p.path) : p.path) + '</small></span>' +
+            '</div>' +
+            '<div style="display:flex;gap:6px;flex:none">' +
+              '<button type="button" class="cw-fd-btn" data-fd-open="' + idx + '">Open</button>' +
+              '<button type="button" class="cw-fd-btn' + (isTagged ? '' : ' is-primary') + '" data-fd-tag="' + idx + '"' + (isTagged ? ' disabled' : '') + '>' + (isTagged ? 'Tagged' : 'Tag') + '</button>' +
+            '</div>' +
+          '</div>';
+        }).join('');
+        listEl.querySelectorAll('[data-fd-open]').forEach(function (el) {
+          el.onclick = function () { var proj = filtered[Number(el.getAttribute('data-fd-open'))]; if (proj) openDir(proj, ''); };
+        });
+        listEl.querySelectorAll('[data-fd-tag]').forEach(function (el) {
+          el.onclick = function () { var proj = filtered[Number(el.getAttribute('data-fd-tag'))]; if (proj) tagPath(proj.path); };
+        });
+        return;
+      }
+      crumbEl.textContent = state.project.name + (state.rel ? ' / ' + state.rel : '');
+      if (state.loading) { listEl.innerHTML = '<div class="meta" style="padding:12px">Loading files…</div>'; return; }
+      if (state.error) { listEl.innerHTML = '<div class="meta" style="padding:12px;color:var(--err)">' + esc(state.error) + '</div>'; return; }
+      var entries = state.entries.filter(function (e) {
+        return !q || String(e.name || '').toLowerCase().indexOf(q) >= 0;
+      });
+      if (!entries.length) {
+        listEl.innerHTML = '<div class="meta" style="padding:14px">No matching folders or files inside this folder.</div>';
+        return;
+      }
+      listEl.innerHTML = entries.map(function (entry, idx) {
+        var fullPath = cwJoinChildPath(state.project.path, entry.path || (state.rel ? state.rel + '/' + entry.name : entry.name));
+        var isTagged = Boolean(tagged[cwPathKey(fullPath)]);
+        return '<div class="frow" style="justify-content:space-between;gap:8px;padding:7px 10px">' +
+          '<div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;' + (entry.directory ? 'cursor:pointer' : '') + '"' + (entry.directory ? ' data-fd-sub="' + idx + '"' : '') + '>' +
+            '<span class="ico">' + cwIcon(entry.directory ? 'folder' : 'file') + '</span>' +
+            '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px">' + esc(entry.name) + '</span>' +
+          '</div>' +
+          '<div style="display:flex;gap:6px;flex:none">' +
+            (entry.directory ? '<button type="button" class="cw-fd-btn" data-fd-sub="' + idx + '">Open</button>' : '') +
+            '<button type="button" class="cw-fd-btn' + (isTagged ? '' : ' is-primary') + '" data-fd-tag-entry="' + idx + '"' + (isTagged ? ' disabled' : '') + '>' + (isTagged ? 'Tagged' : 'Tag') + '</button>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+      listEl.querySelectorAll('[data-fd-sub]').forEach(function (el) {
+        el.onclick = function () {
+          var item = entries[Number(el.getAttribute('data-fd-sub'))];
+          if (item && item.directory) openDir(state.project, item.path || (state.rel ? state.rel + '/' + item.name : item.name));
+        };
+      });
+      listEl.querySelectorAll('[data-fd-tag-entry]').forEach(function (el) {
+        el.onclick = function () {
+          var item = entries[Number(el.getAttribute('data-fd-tag-entry'))];
+          if (!item) return;
+          var fullPath = cwJoinChildPath(state.project.path, item.path || (state.rel ? state.rel + '/' + item.name : item.name));
+          tagPath(fullPath);
+        };
+      });
+    }
+    modal.querySelector('#cwFdTabOnline').onclick = function () { state.source = 'online'; render(); };
+    modal.querySelector('#cwFdTabLocal').onclick = function () { state.source = 'local'; render(); };
+    modal.querySelector('#cwFdSearch').oninput = function (e) { state.query = e.target.value || ''; render(); };
+    modal.querySelector('#cwFdBack').onclick = function () {
+      if (!state.project) return;
+      if (!state.rel) { state.project = null; state.entries = []; render(); }
+      else {
+        var parentRel = state.rel.indexOf('/') >= 0 ? state.rel.slice(0, state.rel.lastIndexOf('/')) : '';
+        openDir(state.project, parentRel);
+      }
     };
+    modal.querySelector('#cwFdTagCurrent').onclick = function () {
+      if (!state.project) return;
+      tagPath(cwJoinChildPath(state.project.path, state.rel));
+    };
+    render();
+    api('/api/projects').then(function (d) {
+      state.loading = false;
+      state.projects = Array.isArray(d && d.projects) ? d.projects : [];
+      var hasOnline = state.projects.some(function (p) { return p && !p.localPc; });
+      var hasLocal = state.projects.some(function (p) { return Boolean(p && p.localPc); });
+      if (!hasOnline && hasLocal) state.source = 'local';
+      render();
+    }).catch(function (e) {
+      state.loading = false;
+      state.error = (e && e.message) || 'Could not load projects.';
+      render();
+    });
   }
 
   /** One line describing what a worker is doing right now, as plainly as possible. */
@@ -5322,6 +5562,8 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
   function cwRenderTyping() {
     cwRenderCleanActivity();
     var cw = cwEnsure();
+    var headWorking = $('cwHeadWorking');
+    if (headWorking) headWorking.hidden = !cw.busy;
     cwUpdateCharacterActivity();
     document.querySelectorAll('[data-cw-avatar]').forEach(function (node) {
       var id = node.getAttribute('data-cw-avatar');

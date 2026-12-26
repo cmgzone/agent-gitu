@@ -3,17 +3,18 @@ use crate::models::{
     AgentMemoryListResponse, AgentsResponse, AuthStatus, CheckpointsResponse, ChiefDecisionsResponse,
     ChiefSettingsResponse, CodingPermissions, ConnectAppResponse, ConnectedAppsResponse,
     ConversationsResponse, CoworkLearningResponse, CreateConversationResponse, CreateThreadResponse,
-    CustomConnectionProfile, CustomConnectionsResponse, ErrorPayload, EventPage, FileListing, GitDiffResponse, GitStatus,
+    CustomConnectionProfile, CustomConnectionsResponse, CustomProviderProfile, ErrorPayload, EventPage, FileListing, GitDiffResponse, GitStatus,
     HealthStatus, HostDesktopSettingsResponse, InboxCreateRoomResponse, InboxMessagesResponse,
     InboxRoom, InboxStateResponse, InboxWorkspaceResponse, LocalLinkActionResultResponse,
     LocalLinkClientStatus, LocalLinkHub, LocalLinkPairCodeResponse, LocalLinkStatusResponse,
     LocalLinkTestResponse, MailAccountsResponse, MailFoldersResponse, MailMessageDetail,
     MailMessagesResponse, MailSendResult, McpResponse, ModelSelection, ModelsCatalogResponse,
     PendingSkillsResponse, PersonalVaultItemFull, PersonalVaultListResponse, PersonalVaultRevealResponse, Project, ProjectsResponse,
-    RefinePromptResponse, Run, RunCheckpoint, RunFoldersResponse, SaveTeammateResponse, SchedulesResponse,
-    ServerBrowserActionResponse, ServerBrowserFrameResponse, SkillItem,
-    SkillsResponse, SpacesResponse, StartRunResponse, TeamConversation, TeamProfileData,
-    TeamProfileResponse, TeamThread, TeamView, Teammate, UploadAvatarResponse, UsageSummaryResponse,
+    ProviderOAuthStartResponse, RefinePromptResponse, Run, RunCheckpoint, RunFoldersResponse, SaveCustomProviderResponse,
+    SaveSpecialistResponse, SaveTeammateResponse, SaveWidgetResponse, SchedulesResponse, ServerBrowserActionResponse,
+    ServerBrowserFrameResponse, SkillItem, SkillsResponse, SpacesResponse, SpecialistDef, SpecialistsResponse,
+    StartRunResponse, TeamConversation, TeamProfileData, TeamProfileResponse, TeamThread, TeamView, TeamWidget,
+    Teammate, UploadAvatarResponse, UsageSummaryResponse, WidgetsResponse,
 };
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, COOKIE, ORIGIN, SET_COOKIE};
 use reqwest::{redirect, Client, Method};
@@ -860,17 +861,46 @@ impl GituApiClient {
         goal: Option<&str>,
         at_time: Option<&str>,
     ) -> Result<SchedulesResponse, String> {
+        self.update_schedule_full(source, source_id, None, enabled, goal, None, None, at_time, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_schedule_full(
+        &self,
+        source: &str,
+        source_id: &str,
+        title: Option<&str>,
+        enabled: Option<bool>,
+        goal: Option<&str>,
+        recurrence: Option<&str>,
+        every: Option<&str>,
+        at_time: Option<&str>,
+        days_of_week: Option<&[i32]>,
+    ) -> Result<SchedulesResponse, String> {
         let s = urlencoding_component(source);
         let sid = urlencoding_component(source_id);
         let mut obj = serde_json::Map::new();
+        if let Some(t) = title.filter(|v| !v.trim().is_empty()) {
+            obj.insert("title".into(), json!(t.trim()));
+        }
         if let Some(en) = enabled {
             obj.insert("enabled".into(), json!(en));
         }
         if let Some(g) = goal.filter(|v| !v.trim().is_empty()) {
             obj.insert("goal".into(), json!(g.trim()));
         }
+        if let Some(rec) = recurrence.filter(|v| !v.trim().is_empty()) {
+            obj.insert("recurrence".into(), json!(rec.trim()));
+        }
+        if let Some(ev) = every.filter(|v| !v.trim().is_empty()) {
+            obj.insert("every".into(), json!(ev.trim()));
+        }
         if let Some(t) = at_time.filter(|v| !v.trim().is_empty()) {
             obj.insert("atTime".into(), json!(t.trim()));
+        }
+        if let Some(days) = days_of_week.filter(|d| !d.is_empty()) {
+            obj.insert("daysOfWeek".into(), json!(days));
         }
         self.request(
             Method::PATCH,
@@ -1298,6 +1328,108 @@ impl GituApiClient {
         Ok(res.thread)
     }
 
+    pub async fn list_widgets(&self, conv_id: &str) -> Result<Vec<TeamWidget>, String> {
+        let cid = urlencoding_component(conv_id);
+        let res: WidgetsResponse = self
+            .request(
+                Method::GET,
+                &format!("/api/cowork/conversations/{cid}/widgets"),
+                None,
+            )
+            .await?;
+        Ok(res.widgets)
+    }
+
+    pub async fn create_widget(
+        &self,
+        conv_id: &str,
+        title: &str,
+        kind: &str,
+        data: Value,
+        shared: bool,
+    ) -> Result<TeamWidget, String> {
+        let cid = urlencoding_component(conv_id);
+        let res: SaveWidgetResponse = self
+            .request(
+                Method::POST,
+                &format!("/api/cowork/conversations/{cid}/widgets"),
+                Some(&json!({
+                    "title": title.trim(),
+                    "kind": kind,
+                    "data": data,
+                    "shared": shared,
+                })),
+            )
+            .await?;
+        Ok(res.widget)
+    }
+
+    pub async fn toggle_widget_checklist_item(
+        &self,
+        widget_id: &str,
+        index: usize,
+        done: bool,
+    ) -> Result<TeamWidget, String> {
+        let wid = urlencoding_component(widget_id);
+        let res: SaveWidgetResponse = self
+            .request(
+                Method::PATCH,
+                &format!("/api/cowork/widgets/{wid}"),
+                Some(&json!({ "op": "toggle", "index": index, "done": done })),
+            )
+            .await?;
+        Ok(res.widget)
+    }
+
+    pub async fn delete_widget(&self, widget_id: &str) -> Result<(), String> {
+        let wid = urlencoding_component(widget_id);
+        self.execute_raw(
+            Method::DELETE,
+            &format!("/api/cowork/widgets/{wid}"),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn update_widget_shared(&self, widget_id: &str, shared: bool) -> Result<TeamWidget, String> {
+        let wid = urlencoding_component(widget_id);
+        let res: SaveWidgetResponse = self
+            .request(
+                Method::PATCH,
+                &format!("/api/cowork/widgets/{wid}"),
+                Some(&json!({ "op": "layout", "shared": shared })),
+            )
+            .await?;
+        Ok(res.widget)
+    }
+
+    pub async fn widget_runtime(&self, widget_id: &str, body: Value) -> Result<Value, String> {
+        let wid = urlencoding_component(widget_id);
+        self.request(
+            Method::POST,
+            &format!("/api/cowork/widgets/{wid}/runtime"),
+            Some(&body),
+        )
+        .await
+    }
+
+    pub async fn remove_project(&self, path: &str, name: &str, delete_files: bool) -> Result<(), String> {
+        let mut obj = serde_json::Map::new();
+        if !path.trim().is_empty() {
+            obj.insert("path".into(), json!(path.trim()));
+        }
+        if !name.trim().is_empty() {
+            obj.insert("name".into(), json!(name.trim()));
+        }
+        if delete_files {
+            obj.insert("deleteFiles".into(), json!(true));
+        }
+        self.execute_raw(Method::DELETE, "/api/projects", Some(&Value::Object(obj)))
+            .await?;
+        Ok(())
+    }
+
     pub async fn send_team_message_with_files(
         &self,
         conv_id: &str,
@@ -1344,21 +1476,38 @@ impl GituApiClient {
     /// Add a project folder. Without `peer_id` the server registers a folder on
     /// its own filesystem, or a folder shared by a linked Local PC (laptop).
     pub async fn add_project_on_peer(&self, path: &str, peer_id: Option<&str>) -> Result<Project, String> {
+        let trimmed = path.trim();
+        let has_folder_name = std::path::Path::new(trimmed)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_folder_name {
+            return Err("Choose a project folder inside a drive.".to_string());
+        }
         let mut obj = serde_json::Map::new();
-        obj.insert("path".into(), json!(path.trim()));
-        // Older project endpoints also require a name. Keep the selected path
-        // in the request so folder-aware servers register the existing folder.
-        let name = std::path::Path::new(path.trim())
-            .file_name().and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| "Choose a project folder inside a drive.".to_string())?;
-        obj.insert("name".into(), json!(name));
+        // Send only `path` (and optional `peerId`) so folder-aware servers register
+        // the existing folder with its basename, while older name-only servers reject
+        // cleanly instead of creating bogus duplicate folders on disk.
+        obj.insert("path".into(), json!(trimmed));
         if let Some(pid) = peer_id.filter(|s| !s.trim().is_empty()) {
             obj.insert("peerId".into(), json!(pid.trim()));
         }
-        let project: Project = self.request(Method::POST, "/api/projects", Some(&Value::Object(obj))).await?;
+        let project: Project = match self
+            .request(Method::POST, "/api/projects", Some(&Value::Object(obj)))
+            .await
+        {
+            Ok(project) => project,
+            Err(err) if err.to_ascii_lowercase().contains("project name is required") => {
+                return Err(
+                    "The server did not register the selected folder. Update the Agent server to a version that supports adding existing folders."
+                        .to_string(),
+                );
+            }
+            Err(err) => return Err(err),
+        };
         // A name-only server can create a different folder instead of registering
         // the selected one. Never present that response as a successful import.
-        if !same_project_folder(path, &project.path) {
+        if !same_project_folder(trimmed, &project.path) {
             return Err(format!(
                 "The server did not register the selected folder. Update the Agent server to a version that supports adding existing folders. Server returned: {}",
                 project.path
@@ -1445,6 +1594,7 @@ impl GituApiClient {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn start_run(
         &self,
         goal: &str,
@@ -1453,6 +1603,7 @@ impl GituApiClient {
         provider: Option<&str>,
         model: Option<&str>,
         effort: Option<&str>,
+        specialist: Option<&str>,
         files: &[(String, String, String)],
     ) -> Result<String, String> {
         let (server_mode, review) = match mode {
@@ -1476,6 +1627,9 @@ impl GituApiClient {
         }
         if let Some(e) = effort.filter(|s| !s.is_empty()) {
             obj.insert("effort".into(), json!(e));
+        }
+        if let Some(sp) = specialist.filter(|s| !s.trim().is_empty()) {
+            obj.insert("specialist".into(), json!(sp.trim()));
         }
         if !files.is_empty() {
             let file_vals: Vec<Value> = files
@@ -2466,6 +2620,151 @@ impl GituApiClient {
         .await?;
         Ok(())
     }
+
+    pub async fn delete_api_key(&self, env_var: &str) -> Result<(), String> {
+        let var = urlencoding_component(env_var.trim());
+        self.execute_raw(Method::DELETE, &format!("/api/keys/{var}"), None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn start_provider_oauth(
+        &self,
+        provider_id: &str,
+    ) -> Result<ProviderOAuthStartResponse, String> {
+        let path = match provider_id {
+            "chatgpt" => "/api/chatgpt/login",
+            "claude-code" => "/api/claude-code/login",
+            "antigravity" => "/api/antigravity/login",
+            _ => return Err(format!("Unsupported OAuth provider: {provider_id}")),
+        };
+        self.request(Method::POST, path, Some(&json!({}))).await
+    }
+
+    pub async fn submit_provider_oauth_code(
+        &self,
+        provider_id: &str,
+        login_id: &str,
+        code: &str,
+    ) -> Result<bool, String> {
+        let path = match provider_id {
+            "claude-code" => "/api/claude-code/code",
+            "antigravity" => "/api/antigravity/code",
+            _ => return Err(format!("Code submission not supported for {provider_id}")),
+        };
+        let v: Value = self
+            .request(
+                Method::POST,
+                path,
+                Some(&json!({ "loginId": login_id.trim(), "code": code.trim() })),
+            )
+            .await?;
+        Ok(v.get("loggedIn").and_then(|x| x.as_bool()).unwrap_or(true))
+    }
+
+    pub async fn disconnect_provider_auth(&self, provider_id: &str) -> Result<(), String> {
+        let path = match provider_id {
+            "pikrouter" => "/api/pikrouter/auth",
+            "chatgpt" => "/api/chatgpt/auth",
+            "claude-code" => "/api/claude-code/auth",
+            "antigravity" => "/api/antigravity/auth",
+            _ => return Err(format!("Cannot disconnect provider: {provider_id}")),
+        };
+        self.execute_raw(Method::DELETE, path, None).await?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_custom_provider_profile(
+        &self,
+        id: &str,
+        label: &str,
+        base_url: &str,
+        default_model: &str,
+        key_env_var: &str,
+        models: Vec<String>,
+        tool_mode: &str,
+    ) -> Result<CustomProviderProfile, String> {
+        let body = json!({
+            "id": id.trim().to_ascii_lowercase(),
+            "label": label.trim(),
+            "baseUrl": base_url.trim(),
+            "defaultModel": default_model.trim(),
+            "keyEnvVar": key_env_var.trim().to_ascii_uppercase(),
+            "models": models,
+            "toolMode": if tool_mode.is_empty() { "auto" } else { tool_mode },
+        });
+        let res: SaveCustomProviderResponse = self
+            .request(Method::POST, "/api/provider-profiles", Some(&body))
+            .await?;
+        Ok(res.profile)
+    }
+
+    pub async fn delete_custom_provider_profile(&self, id: &str) -> Result<(), String> {
+        let pid = urlencoding_component(id.trim());
+        self.execute_raw(Method::DELETE, &format!("/api/provider-profiles/{pid}"), None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn test_custom_provider_profile(&self, id: &str) -> Result<String, String> {
+        let pid = urlencoding_component(id.trim());
+        let v: Value = self
+            .request(
+                Method::POST,
+                &format!("/api/provider-profiles/{pid}/test"),
+                Some(&json!({})),
+            )
+            .await?;
+        let model = v.get("model").and_then(|x| x.as_str()).unwrap_or("ok");
+        Ok(format!("Connected ({model})"))
+    }
+
+    pub async fn list_specialists(&self) -> Result<Vec<SpecialistDef>, String> {
+        let res: SpecialistsResponse = self.request(Method::GET, "/api/agents", None).await?;
+        Ok(res.agents)
+    }
+
+    pub async fn save_specialist(
+        &self,
+        id: Option<&str>,
+        name: &str,
+        role: &str,
+        provider: Option<&str>,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<SpecialistDef, String> {
+        let mut obj = serde_json::Map::new();
+        if let Some(sid) = id.filter(|s| !s.trim().is_empty()) {
+            obj.insert("id".into(), json!(sid.trim()));
+        }
+        obj.insert("name".into(), json!(name.trim()));
+        obj.insert("role".into(), json!(role.trim()));
+        if let Some(p) = provider.filter(|s| !s.trim().is_empty()) {
+            obj.insert("provider".into(), json!(p.trim()));
+        }
+        if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
+            obj.insert("model".into(), json!(m.trim()));
+        }
+        if let Some(e) = effort.filter(|s| !s.trim().is_empty()) {
+            obj.insert("effort".into(), json!(e.trim()));
+        }
+        let path = match id.filter(|s| !s.trim().is_empty()) {
+            Some(sid) => format!("/api/agents/{}", urlencoding_component(sid.trim())),
+            None => "/api/agents".to_string(),
+        };
+        let res: SaveSpecialistResponse = self
+            .request(Method::POST, &path, Some(&Value::Object(obj)))
+            .await?;
+        Ok(res.agent)
+    }
+
+    pub async fn delete_specialist(&self, id: &str) -> Result<(), String> {
+        let sid = urlencoding_component(id.trim());
+        self.execute_raw(Method::DELETE, &format!("/api/agents/{sid}"), None)
+            .await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -2487,5 +2786,143 @@ mod tests {
         );
         assert!(pick_local_server_download_url(&json!({ "assets": [] })).is_none());
         assert!(pick_local_server_download_url(&json!({})).is_none());
+    }
+
+    #[test]
+    fn matches_local_project_folders_across_separators_and_spaces() {
+        assert!(same_project_folder(
+            r"C:\Users\Admin\Documents\api router",
+            r"c:\users\admin\documents\api router\"
+        ));
+        assert!(same_project_folder(
+            r"C:\Users\Admin\Documents\api router",
+            r"\\?\C:\Users\Admin\Documents\api router"
+        ));
+        assert!(!same_project_folder(
+            r"C:\Users\Admin\Documents\api router",
+            r"C:\Users\Admin\AgentGitu\Projects\api-router-6"
+        ));
+    }
+
+    #[test]
+    fn builds_widget_payloads_matching_server_schema() {
+        let stats = build_widget_data("stats", "Active Users: 1,240\nUptime | 99.98%\n");
+        assert_eq!(stats["items"].as_array().unwrap().len(), 2);
+        assert_eq!(stats["items"][0]["label"], "Active Users");
+        assert_eq!(stats["items"][0]["value"], "1,240");
+        assert_eq!(stats["items"][1]["label"], "Uptime");
+        assert_eq!(stats["items"][1]["value"], "99.98%");
+
+        let list = build_widget_data("list", "[x] Ship release\nWrite notes\n✓ Verify build");
+        assert_eq!(list["items"].as_array().unwrap().len(), 3);
+        assert_eq!(list["items"][0]["done"], true);
+        assert_eq!(list["items"][0]["text"], "Ship release");
+        assert_eq!(list["items"][1]["done"], false);
+        assert_eq!(list["items"][2]["done"], true);
+
+        let prog = build_widget_data("progress", "Migration | 78");
+        assert_eq!(prog["label"], "Migration");
+        assert_eq!(prog["value"], 78);
+
+        let links = build_widget_data("links", "Pikpam | https://pikpam.com\nhttps://github.com/cmgzone/agent-gitu\nnot-a-url");
+        assert_eq!(links["items"].as_array().unwrap().len(), 2);
+        assert_eq!(links["items"][0]["label"], "Pikpam");
+        assert_eq!(links["items"][0]["url"], "https://pikpam.com");
+
+        let note = build_widget_data("text", "Remember to verify local server.");
+        assert_eq!(note["text"], "Remember to verify local server.");
+    }
+}
+
+/// Parses free-form user input into the exact strict JSON payload expected by
+/// `POST /api/cowork/conversations/:id/widgets` (`sanitizeWidgetData`).
+pub fn build_widget_data(kind: &str, body: &str) -> Value {
+    match kind {
+        "stats" => {
+            let items: Vec<Value> = body
+                .lines()
+                .filter_map(|line| {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        return None;
+                    }
+                    let (label, value) = trimmed
+                        .split_once(':')
+                        .or_else(|| trimmed.split_once('|'))
+                        .map(|(l, v)| (l.trim(), v.trim()))
+                        .unwrap_or((trimmed, ""));
+                    if label.is_empty() {
+                        None
+                    } else {
+                        Some(json!({ "label": label, "value": value }))
+                    }
+                })
+                .collect();
+            json!({ "items": items })
+        }
+        "list" => {
+            let items: Vec<Value> = body
+                .lines()
+                .filter_map(|line| {
+                    let t = line.trim();
+                    if t.is_empty() {
+                        return None;
+                    }
+                    let (done, rest) = if let Some(r) = t
+                        .strip_prefix("[x]")
+                        .or_else(|| t.strip_prefix("[X]"))
+                        .or_else(|| t.strip_prefix("✓"))
+                    {
+                        (true, r.trim())
+                    } else if let Some(r) = t.strip_prefix("[ ]").or_else(|| t.strip_prefix("- ")) {
+                        (false, r.trim())
+                    } else {
+                        (false, t)
+                    };
+                    if rest.is_empty() {
+                        None
+                    } else {
+                        Some(json!({ "text": rest, "done": done }))
+                    }
+                })
+                .collect();
+            json!({ "items": items })
+        }
+        "progress" => {
+            let trimmed = body.trim();
+            let (label, raw_val) = match trimmed.split_once('|').or_else(|| trimmed.split_once(':')) {
+                Some((l, v)) => (l.trim(), v.trim()),
+                None => ("Progress", trimmed),
+            };
+            let digits: String = raw_val.chars().filter(|c| c.is_ascii_digit()).collect();
+            let pct = digits.parse::<i64>().unwrap_or(0).clamp(0, 100);
+            json!({
+                "label": if label.is_empty() { "Progress" } else { label },
+                "value": pct,
+            })
+        }
+        "links" => {
+            let items: Vec<Value> = body
+                .lines()
+                .filter_map(|line| {
+                    let t = line.trim();
+                    if t.is_empty() {
+                        return None;
+                    }
+                    let (label, url) = match t.split_once('|') {
+                        Some((l, u)) => (l.trim(), u.trim()),
+                        None => (t, t),
+                    };
+                    let lower = url.to_ascii_lowercase();
+                    if !label.is_empty() && (lower.starts_with("http://") || lower.starts_with("https://")) {
+                        Some(json!({ "label": label, "url": url }))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            json!({ "items": items })
+        }
+        _ => json!({ "text": body.trim() }),
     }
 }

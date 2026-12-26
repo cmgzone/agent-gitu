@@ -7,18 +7,30 @@
 //! starts `serve` on a loopback port so the native app can connect to it.
 
 use crate::storage::app_data_dir;
+use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const PORT_CANDIDATES: [u16; 4] = [8321, 8322, 8323, 8324];
+const TCP_PROBE_TIMEOUT_MS: u64 = 160;
+const HEALTH_POLL_INTERVAL_MS: u64 = 120;
 const RELEASES_LATEST_API: &str = "https://api.github.com/repos/cmgzone/agent-gitu/releases/latest";
 const RELEASES_LATEST_PAGE: &str = "https://github.com/cmgzone/agent-gitu/releases/latest";
-const DOWNLOAD_USER_AGENT: &str = "Pikpam-Windows/0.1";
+const DOWNLOAD_USER_AGENT: &str = concat!("Pikpam-Desktop/", env!("CARGO_PKG_VERSION"));
 const HEALTH_WAIT_MS: u64 = 45_000;
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+const LOCAL_SERVER_ARCHIVE_SUFFIX: &str = "-win32-x64.tar.gz";
+#[cfg(target_os = "linux")]
+const LOCAL_SERVER_ARCHIVE_SUFFIX: &str = "-linux-x64.tar.gz";
+#[cfg(not(any(windows, target_os = "linux")))]
+const LOCAL_SERVER_ARCHIVE_SUFFIX: &str = "-darwin-x64.tar.gz";
 
 /// Progress snapshot emitted while downloading, verifying, installing, or starting the local server.
 #[derive(Debug, Clone, Default)]
@@ -176,6 +188,10 @@ fn manifest_path() -> PathBuf {
 }
 
 fn server_entry(app_dir: &Path) -> Option<PathBuf> {
+    let bundled = app_dir.join("dist").join("bundle").join("cli.js");
+    if bundled.is_file() {
+        return Some(bundled);
+    }
     let cli = app_dir.join("dist").join("cli.js");
     if cli.is_file() {
         Some(cli)
@@ -184,8 +200,90 @@ fn server_entry(app_dir: &Path) -> Option<PathBuf> {
     }
 }
 
-/// The server installed by this app, if complete.
-pub fn installed_server() -> Option<ServerManifest> {
+fn bundled_server_root() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    Some(dir.join("local-server"))
+}
+
+fn manifest_from_server_dir(root_dir: &Path) -> Option<ServerManifest> {
+    let app_dir = root_dir.join("app");
+    server_entry(&app_dir)?;
+    let node_candidate = if cfg!(windows) {
+        root_dir.join("runtime").join("node.exe")
+    } else {
+        root_dir.join("runtime").join("bin").join("node")
+    };
+    let release_meta = std::fs::read_to_string(root_dir.join("release.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let version = release_meta
+        .as_ref()
+        .and_then(|v| v.get("version").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| {
+            std::fs::read_to_string(app_dir.join("package.json"))
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .and_then(|v| v.get("version").and_then(Value::as_str).map(String::from))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "0.0.0".to_string());
+    let label = root_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("bundled-local-server")
+        .to_string();
+    Some(ServerManifest {
+        version,
+        label,
+        root_dir: root_dir.to_string_lossy().to_string(),
+        app_dir: app_dir.to_string_lossy().to_string(),
+        node_executable: if node_candidate.is_file() {
+            Some(node_candidate.to_string_lossy().to_string())
+        } else {
+            None
+        },
+        installed_at: String::new(),
+    })
+}
+
+/// Discovers a side-by-side bundled local server placed beside `pikpam.exe`
+/// (either `<exe_dir>/local-server/app/dist/...` or `<exe_dir>/local-server/agent-gitu-*/app/dist/...`).
+pub fn bundled_server_in_dir(base_dir: &Path) -> Option<ServerManifest> {
+    if !base_dir.is_dir() {
+        return None;
+    }
+    if let Some(direct) = manifest_from_server_dir(base_dir) {
+        return Some(direct);
+    }
+    let mut best: Option<ServerManifest> = None;
+    if let Ok(entries) = std::fs::read_dir(base_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if let Some(candidate) = manifest_from_server_dir(&path) {
+                best = pick_newer_manifest(best, Some(candidate));
+            }
+        }
+    }
+    best
+}
+
+/// Side-by-side local server bundled next to the executable, if present.
+pub fn bundled_server() -> Option<ServerManifest> {
+    let root = bundled_server_root()?;
+    bundled_server_in_dir(&root)
+}
+
+/// Previously downloaded local server under `%LOCALAPPDATA%\Pikpam\local-server`.
+fn downloaded_server() -> Option<ServerManifest> {
     let raw = std::fs::read_to_string(manifest_path()).ok()?;
     let manifest: ServerManifest = serde_json::from_str(&raw).ok()?;
     let entry = server_entry(Path::new(&manifest.app_dir))?;
@@ -195,6 +293,30 @@ pub fn installed_server() -> Option<ServerManifest> {
     Some(manifest)
 }
 
+pub fn pick_newer_manifest(
+    downloaded: Option<ServerManifest>,
+    bundled: Option<ServerManifest>,
+) -> Option<ServerManifest> {
+    match (downloaded, bundled) {
+        (Some(dl), Some(bn)) => {
+            if is_newer_version(&bn.version, &dl.version) {
+                Some(bn)
+            } else {
+                Some(dl)
+            }
+        }
+        (Some(dl), None) => Some(dl),
+        (None, Some(bn)) => Some(bn),
+        (None, None) => None,
+    }
+}
+
+/// The best available local server on this PC (preferring whichever of the
+/// downloaded install or the side-by-side bundled server is newer).
+pub fn installed_server() -> Option<ServerManifest> {
+    pick_newer_manifest(downloaded_server(), bundled_server())
+}
+
 fn now_unix_millis() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -202,7 +324,7 @@ fn now_unix_millis() -> u128 {
         .unwrap_or(0)
 }
 
-fn parse_sha256_text(raw: &str) -> Option<String> {
+pub(crate) fn parse_sha256_text(raw: &str) -> Option<String> {
     let first = raw.trim().split_whitespace().next()?;
     if first.len() == 64 && first.chars().all(|c| c.is_ascii_hexdigit()) {
         Some(first.to_ascii_lowercase())
@@ -212,7 +334,7 @@ fn parse_sha256_text(raw: &str) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn sha256_file_hex(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256_file_hex(path: &Path) -> Result<String, String> {
     let mut cmd = Command::new("certutil");
     cmd.args([
         "-hashfile",
@@ -243,7 +365,7 @@ fn sha256_file_hex(path: &Path) -> Result<String, String> {
 }
 
 #[cfg(not(windows))]
-fn sha256_file_hex(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256_file_hex(path: &Path) -> Result<String, String> {
     let out = Command::new("sha256sum")
         .arg(path)
         .output()
@@ -312,11 +434,10 @@ async fn resolve_latest_release(client: &reqwest::Client) -> Result<ReleaseAsset
         .iter()
         .find(|asset| {
             let name = asset.get("name").and_then(Value::as_str).unwrap_or("");
-            name.starts_with("agent-gitu-") && name.ends_with("-win32-x64.tar.gz")
+            name.starts_with("agent-gitu-") && name.ends_with(LOCAL_SERVER_ARCHIVE_SUFFIX)
         })
         .ok_or_else(|| {
-            "The latest GitHub release does not contain a Windows local server archive."
-                .to_string()
+            format!("The latest GitHub release does not contain a local server archive (*{LOCAL_SERVER_ARCHIVE_SUFFIX}).")
         })?;
     let archive_name = archive_obj
         .get("name")
@@ -332,9 +453,10 @@ async fn resolve_latest_release(client: &reqwest::Client) -> Result<ReleaseAsset
         .strip_suffix(".tar.gz")
         .unwrap_or(&archive_name)
         .to_string();
+    let suffix_no_ext = LOCAL_SERVER_ARCHIVE_SUFFIX.strip_suffix(".tar.gz").unwrap_or("");
     let version = label
         .strip_prefix("agent-gitu-")
-        .and_then(|rest| rest.strip_suffix("-win32-x64"))
+        .and_then(|rest| rest.strip_suffix(suffix_no_ext))
         .unwrap_or("latest")
         .to_string();
     Ok(ReleaseAsset {
@@ -365,12 +487,19 @@ pub async fn check_for_update() -> Result<LocalServerUpdateInfo, String> {
         .map_err(|e| format!("Could not check for updates: {e}"))?;
     let asset = resolve_latest_release(&client).await?;
     let installed_version = installed_server().map(|m| m.version);
-    let update_available = match installed_version.as_deref() {
+    let running_version = running_local_server_info().await.and_then(|(_, ver)| ver);
+    let effective_version = match (installed_version.as_deref(), running_version.as_deref()) {
+        (Some(inst), Some(run)) if is_newer_version(inst, run) => Some(run.to_string()),
+        (Some(inst), _) => Some(inst.to_string()),
+        (None, Some(run)) => Some(run.to_string()),
+        (None, None) => None,
+    };
+    let update_available = match effective_version.as_deref() {
         Some(current) => is_newer_version(&asset.version, current),
         None => true,
     };
     Ok(LocalServerUpdateInfo {
-        installed_version,
+        installed_version: effective_version,
         latest_version: asset.version,
         update_available,
         archive_size: asset.total_bytes,
@@ -418,7 +547,7 @@ async fn download_and_verify_release<F: FnMut(ServerDownloadProgress)>(
         && sha256_file_hex(&archive_path)
             .map(|hash| hash == expected_sha)
             .unwrap_or(false);
-    if already_verified {
+    let verify_path = if already_verified {
         let size = std::fs::metadata(&archive_path).map(|m| m.len()).unwrap_or(asset.total_bytes);
         on_progress(ServerDownloadProgress {
             stage: "downloading".into(),
@@ -428,7 +557,15 @@ async fn download_and_verify_release<F: FnMut(ServerDownloadProgress)>(
             total_bytes: size,
             message: format!("Using cached local server v{}… 100%", asset.version),
         });
+        archive_path.clone()
     } else {
+        let _ = std::fs::remove_file(&archive_path);
+        let part_path = archives_dir.join(format!(
+            "{}.{}.part",
+            asset.archive_name,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&part_path);
         let mut download = client
             .get(&asset.archive_url)
             .send()
@@ -444,7 +581,7 @@ async fn download_and_verify_release<F: FnMut(ServerDownloadProgress)>(
             .content_length()
             .filter(|&n| n > 0)
             .unwrap_or(asset.total_bytes);
-        let mut file = std::fs::File::create(&archive_path)
+        let mut file = std::fs::File::create(&part_path)
             .map_err(|e| format!("Could not save the server archive: {e}"))?;
         let mut received_bytes: u64 = 0;
         let mut last_percent: Option<u8> = None;
@@ -464,15 +601,20 @@ async fn download_and_verify_release<F: FnMut(ServerDownloadProgress)>(
         });
 
         loop {
-            let chunk = download
-                .chunk()
-                .await
-                .map_err(|e| format!("Server download interrupted: {e}"))?;
-            let Some(chunk) = chunk else {
-                break;
+            let chunk = match download.chunk().await {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(e) => {
+                    drop(file);
+                    let _ = std::fs::remove_file(&part_path);
+                    return Err(format!("Server download interrupted: {e}"));
+                }
             };
-            std::io::Write::write_all(&mut file, &chunk)
-                .map_err(|e| format!("Could not save the server archive: {e}"))?;
+            if let Err(e) = std::io::Write::write_all(&mut file, &chunk) {
+                drop(file);
+                let _ = std::fs::remove_file(&part_path);
+                return Err(format!("Could not save the server archive: {e}"));
+            }
             received_bytes = received_bytes.saturating_add(chunk.len() as u64);
             let percent = compute_download_percent(received_bytes, total_bytes);
             if percent != last_percent || last_emit.elapsed() >= Duration::from_millis(120) {
@@ -501,9 +643,13 @@ async fn download_and_verify_release<F: FnMut(ServerDownloadProgress)>(
                 });
             }
         }
-        std::io::Write::flush(&mut file)
-            .map_err(|e| format!("Could not save the server archive: {e}"))?;
-    }
+        if let Err(e) = std::io::Write::flush(&mut file) {
+            drop(file);
+            let _ = std::fs::remove_file(&part_path);
+            return Err(format!("Could not save the server archive: {e}"));
+        }
+        part_path
+    };
 
     on_progress(ServerDownloadProgress {
         stage: "verifying".into(),
@@ -514,21 +660,35 @@ async fn download_and_verify_release<F: FnMut(ServerDownloadProgress)>(
         message: format!("Verifying local server v{} checksum…", asset.version),
     });
 
-    let actual_sha = sha256_file_hex(&archive_path)?;
+    let actual_sha = match sha256_file_hex(&verify_path) {
+        Ok(hash) => hash,
+        Err(e) => {
+            let _ = std::fs::remove_file(&verify_path);
+            return Err(e);
+        }
+    };
     if actual_sha != expected_sha {
-        let _ = std::fs::remove_file(&archive_path);
+        let _ = std::fs::remove_file(&verify_path);
         return Err(
             "Local server checksum mismatch. Download aborted for your safety.".to_string(),
         );
+    }
+    if verify_path != archive_path {
+        let _ = std::fs::remove_file(&archive_path);
+        std::fs::rename(&verify_path, &archive_path)
+            .map_err(|e| format!("Could not finalize the server archive: {e}"))?;
     }
 
     Ok((archive_path, expected_sha))
 }
 
 #[cfg(windows)]
-async fn stop_managed_server_processes() {
+pub async fn stop_managed_server_processes() {
     let root = install_root().to_string_lossy().to_ascii_lowercase();
-    if root.is_empty() {
+    let bundled = bundled_server_root()
+        .map(|p| p.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if root.is_empty() && bundled.is_empty() {
         return;
     }
     let mut cmd = Command::new("powershell");
@@ -536,9 +696,10 @@ async fn stop_managed_server_processes() {
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        "$root = $env:GITU_LOCAL_SERVER_ROOT; if (-not $root) { exit 0 }; Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { ($_.ExecutablePath -and $_.ExecutablePath.ToLowerInvariant().Contains($root)) -or ($_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($root)) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
+        "$roots = @($env:GITU_LOCAL_SERVER_ROOT, $env:GITU_BUNDLED_SERVER_ROOT) | Where-Object { $_ }; if (-not $roots.Count) { exit 0 }; Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $exe = if ($_.ExecutablePath) { $_.ExecutablePath.ToLowerInvariant() } else { '' }; $cl = if ($_.CommandLine) { $_.CommandLine.ToLowerInvariant() } else { '' }; $matched = $false; foreach ($r in $roots) { if ($exe.Contains($r) -or $cl.Contains($r)) { $matched = $true; break } }; $matched } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
     ])
     .env("GITU_LOCAL_SERVER_ROOT", root)
+    .env("GITU_BUNDLED_SERVER_ROOT", bundled)
     .stdout(Stdio::null())
     .stderr(Stdio::null());
     {
@@ -556,7 +717,52 @@ async fn stop_managed_server_processes() {
 }
 
 #[cfg(not(windows))]
-async fn stop_managed_server_processes() {}
+pub async fn stop_managed_server_processes() {
+    let mut roots = Vec::new();
+    let r1 = install_root().to_string_lossy().to_string();
+    if !r1.is_empty() {
+        roots.push(r1);
+    }
+    if let Some(b) = bundled_server_root() {
+        let r2 = b.to_string_lossy().to_string();
+        if !r2.is_empty() {
+            roots.push(r2);
+        }
+    }
+    if roots.is_empty() {
+        return;
+    }
+    let my_pid = std::process::id();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let pid_str = entry.file_name();
+            let Some(pid) = pid_str.to_str().and_then(|s| s.parse::<u32>().ok()) else {
+                continue;
+            };
+            if pid == my_pid {
+                continue;
+            }
+            let Ok(raw) = std::fs::read(entry.path().join("cmdline")) else {
+                continue;
+            };
+            let cmdline = String::from_utf8_lossy(&raw).replace('\0', " ");
+            if cmdline.contains("node") && roots.iter().any(|r| cmdline.contains(r.as_str())) {
+                let _ = Command::new("kill")
+                    .args(["-TERM", &pid.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        if running_local_server_url().await.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
 
 fn extract_and_write_manifest(asset: &ReleaseAsset, archive_path: &Path) -> Result<ServerManifest, String> {
     let root = install_root();
@@ -674,23 +880,76 @@ pub async fn install_latest() -> Result<ServerManifest, String> {
     install_latest_with_progress(|_| {}).await
 }
 
-/// True when a Gitu server answers the public liveness probe on this port.
-pub async fn gitu_health_ok(port: u16) -> bool {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(1_500))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
-    match client
+fn loopback_health_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_millis(250))
+            .timeout(Duration::from_millis(900))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+async fn fast_tcp_open(port: u16) -> bool {
+    tokio::time::timeout(
+        Duration::from_millis(TCP_PROBE_TIMEOUT_MS),
+        tokio::net::TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .map(|res| res.is_ok())
+    .unwrap_or(false)
+}
+
+/// Probes `/healthz` on a loopback port.
+/// Returns `None` if no Gitu server answered `{"status":"ok"}`.
+/// Returns `Some(version_opt)` when healthy, with `version_opt` extracted from
+/// the `X-Agent-Gitu-Version` header (`None` for legacy servers <= 0.4.23).
+pub async fn gitu_health_version(port: u16) -> Option<Option<String>> {
+    if !fast_tcp_open(port).await {
+        return None;
+    }
+    match loopback_health_client()
         .get(format!("http://127.0.0.1:{port}/healthz"))
         .send()
         .await
     {
-        Ok(res) if res.status().is_success() => res
-            .json::<Value>()
-            .await
-            .map(|value| value.get("status").and_then(Value::as_str) == Some("ok"))
-            .unwrap_or(false),
-        _ => false,
+        Ok(res) if res.status().is_success() => {
+            let version = res
+                .headers()
+                .get("x-agent-gitu-version")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let ok = res
+                .json::<Value>()
+                .await
+                .map(|value| value.get("status").and_then(Value::as_str) == Some("ok"))
+                .unwrap_or(false);
+            if ok { Some(version) } else { None }
+        }
+        _ => None,
+    }
+}
+
+/// True when a Gitu server answers the public liveness probe on this port.
+/// Uses a fast TCP gate first so closed Windows loopback ports fail in <=160ms
+/// instead of waiting for Windows TCP SYN retransmissions (~2s).
+pub async fn gitu_health_ok(port: u16) -> bool {
+    gitu_health_version(port).await.is_some()
+}
+
+/// Returns `true` when an already-running loopback server is older than (or
+/// predates version reporting for) `target_version` and should be replaced.
+pub fn running_server_needs_restart(running_version: Option<&str>, target_version: &str) -> bool {
+    if parse_version(target_version).is_none() {
+        return false;
+    }
+    match running_version.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(running) => is_newer_version(target_version, running),
+        None => true,
     }
 }
 
@@ -723,12 +982,19 @@ fn spawn_server(manifest: &ServerManifest, port: u16) -> Result<std::process::Ch
         .map(Stdio::from)
         .unwrap_or_else(Stdio::null);
 
+    let cache_dir = root.join(".node-compile-cache");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let server_cwd = dirs::home_dir()
+        .map(|h| h.join("AgentGitu").join("Workspace"))
+        .unwrap_or_else(app_data_dir);
+    let _ = std::fs::create_dir_all(&server_cwd);
     let mut cmd = Command::new(&node);
     cmd.arg(&entry)
         .arg("serve")
         .arg("--port")
         .arg(port.to_string())
-        .current_dir(dirs::home_dir().unwrap_or_else(app_data_dir))
+        .env("NODE_COMPILE_CACHE", &cache_dir)
+        .current_dir(&server_cwd)
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
@@ -759,22 +1025,51 @@ pub fn is_loopback_url(raw: &str) -> bool {
     )
 }
 
+/// If a Gitu server is already answering on a loopback candidate port, return
+/// its URL and optional reported version.
+pub async fn running_local_server_info() -> Option<(String, Option<String>)> {
+    let checks = join_all(PORT_CANDIDATES.iter().map(|&port| async move {
+        (port, gitu_health_version(port).await)
+    }))
+    .await;
+    checks
+        .into_iter()
+        .find_map(|(port, ver)| ver.map(|v| (format!("http://127.0.0.1:{port}"), v)))
+}
+
 /// If a Gitu server is already answering on a loopback candidate port, return its URL.
+/// Probes all candidate ports in parallel so checking when offline takes ~160ms total.
 pub async fn running_local_server_url() -> Option<String> {
-    for port in PORT_CANDIDATES {
-        if gitu_health_ok(port).await {
-            return Some(format!("http://127.0.0.1:{port}"));
-        }
-    }
-    None
+    running_local_server_info().await.map(|(url, _)| url)
 }
 
 async fn start_server_with_manifest(manifest: &ServerManifest) -> Result<String, String> {
-    let mut last_error = String::new();
-    for port in PORT_CANDIDATES {
-        if gitu_health_ok(port).await {
-            return Ok(format!("http://127.0.0.1:{port}"));
+    if let Some((url, running_ver)) = running_local_server_info().await {
+        if !running_server_needs_restart(running_ver.as_deref(), &manifest.version) {
+            return Ok(url);
         }
+        // A stale local server (e.g. v0.4.22 before existing-folder support) is
+        // still holding the loopback port. Shut down managed processes so we
+        // launch the newer installed/bundled manifest instead of reusing it.
+        stop_managed_server_processes().await;
+    }
+
+    // Check which candidate ports are already occupied in parallel so we skip them cleanly.
+    let port_states = join_all(PORT_CANDIDATES.iter().map(|&port| async move {
+        (port, fast_tcp_open(port).await)
+    }))
+    .await;
+    let mut candidate_ports: Vec<u16> = port_states
+        .iter()
+        .filter(|(_, in_use)| !*in_use)
+        .map(|(port, _)| *port)
+        .collect();
+    if candidate_ports.is_empty() {
+        candidate_ports.extend_from_slice(&PORT_CANDIDATES);
+    }
+
+    let mut last_error = String::new();
+    for port in candidate_ports {
         let mut child = match spawn_server(manifest, port) {
             Ok(child) => child,
             Err(err) => {
@@ -799,7 +1094,7 @@ async fn start_server_with_manifest(manifest: &ServerManifest) -> Result<String,
                 last_error = format!("Local server did not respond on port {port} in time.");
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            tokio::time::sleep(Duration::from_millis(HEALTH_POLL_INTERVAL_MS)).await;
         }
     }
     Err(if last_error.is_empty() {
@@ -810,15 +1105,16 @@ async fn start_server_with_manifest(manifest: &ServerManifest) -> Result<String,
 }
 
 /// Start the already-installed local server if needed (never downloads).
+/// Automatically replaces an older running managed local server when a newer
+/// installed or bundled server is present.
 pub async fn start_installed_local_server() -> Result<String, String> {
+    if let Some(manifest) = installed_server() {
+        return start_server_with_manifest(&manifest).await;
+    }
     if let Some(url) = running_local_server_url().await {
         return Ok(url);
     }
-    let manifest = installed_server().ok_or_else(|| {
-        "The local server is not installed yet. Press Install & run local server to install it."
-            .to_string()
-    })?;
-    start_server_with_manifest(&manifest).await
+    Err("The local server is not installed yet. Press Install & run local server to install it.".to_string())
 }
 
 /// Ensure a local Gitu server is installed (optionally updating to the latest release) and running.
@@ -827,13 +1123,35 @@ pub async fn ensure_or_update_local_server<F: FnMut(ServerDownloadProgress)>(
     mut on_progress: F,
 ) -> Result<String, String> {
     if !check_for_updates {
+        if let Some(manifest) = installed_server() {
+            if let Some((url, running_ver)) = running_local_server_info().await {
+                if !running_server_needs_restart(running_ver.as_deref(), &manifest.version) {
+                    return Ok(url);
+                }
+            }
+            on_progress(ServerDownloadProgress {
+                stage: "starting".into(),
+                version: Some(manifest.version.clone()),
+                percent: Some(100),
+                received_bytes: 0,
+                total_bytes: 0,
+                message: format!("Starting local server v{}…", manifest.version),
+            });
+            let url = start_server_with_manifest(&manifest).await?;
+            on_progress(ServerDownloadProgress {
+                stage: "ready".into(),
+                version: Some(manifest.version.clone()),
+                percent: Some(100),
+                received_bytes: 0,
+                total_bytes: 0,
+                message: format!("Local server v{} is ready.", manifest.version),
+            });
+            return Ok(url);
+        }
         if let Some(url) = running_local_server_url().await {
             return Ok(url);
         }
-        let manifest = match installed_server() {
-            Some(manifest) => manifest,
-            None => install_latest_with_progress(&mut on_progress).await?,
-        };
+        let manifest = install_latest_with_progress(&mut on_progress).await?;
         on_progress(ServerDownloadProgress {
             stage: "starting".into(),
             version: Some(manifest.version.clone()),
@@ -967,12 +1285,84 @@ mod tests {
     }
 
     #[test]
+    fn detects_stale_running_servers_for_restart() {
+        assert!(running_server_needs_restart(None, "0.4.24"));
+        assert!(running_server_needs_restart(Some(""), "0.4.24"));
+        assert!(running_server_needs_restart(Some("0.4.22"), "0.4.24"));
+        assert!(!running_server_needs_restart(Some("0.4.24"), "0.4.24"));
+        assert!(!running_server_needs_restart(Some("0.4.25"), "0.4.24"));
+        assert!(!running_server_needs_restart(None, "unknown"));
+    }
+
+    #[test]
     fn detects_loopback_urls() {
         assert!(is_loopback_url("http://127.0.0.1:8321"));
         assert!(is_loopback_url("http://localhost:8321/"));
         assert!(is_loopback_url("http://[::1]:8321"));
         assert!(!is_loopback_url("https://gitu-charles-71e9-fb8a5470.pikpam.com"));
         assert!(!is_loopback_url("not a url"));
+    }
+
+    #[test]
+    fn discovers_bundled_server_and_prefers_newer_version() {
+        let tmp = std::env::temp_dir().join(format!(
+            "pikpam-bundled-test-{}-{}",
+            std::process::id(),
+            now_unix_millis()
+        ));
+        let bundled_dir = tmp.join("local-server");
+        let bundled_entry = bundled_dir.join("app").join("dist").join("bundle");
+        std::fs::create_dir_all(&bundled_entry).unwrap();
+        std::fs::write(bundled_entry.join("cli.js"), "console.log('ok');").unwrap();
+        std::fs::write(
+            bundled_dir.join("release.json"),
+            r#"{"version":"0.4.24","platform":"win32","arch":"x64"}"#,
+        )
+        .unwrap();
+
+        let discovered = bundled_server_in_dir(&bundled_dir).expect("should find bundled server");
+        assert_eq!(discovered.version, "0.4.24");
+        assert!(discovered.app_dir.ends_with("app"));
+
+        let older_dl = ServerManifest {
+            version: "0.4.22".into(),
+            label: "agent-gitu-0.4.22-win32-x64".into(),
+            ..Default::default()
+        };
+        let newer_dl = ServerManifest {
+            version: "0.4.25".into(),
+            label: "agent-gitu-0.4.25-win32-x64".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            pick_newer_manifest(Some(older_dl), Some(discovered.clone()))
+                .unwrap()
+                .version,
+            "0.4.24"
+        );
+        assert_eq!(
+            pick_newer_manifest(Some(newer_dl), Some(discovered))
+                .unwrap()
+                .version,
+            "0.4.25"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn fast_tcp_probe_rejects_closed_port_quickly() {
+        // Bind and immediately drop a loopback listener to obtain an unused ephemeral port.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let start = Instant::now();
+        assert!(!gitu_health_ok(port).await);
+        assert!(
+            start.elapsed() < Duration::from_millis(600),
+            "closed port probe took too long: {:?}",
+            start.elapsed()
+        );
     }
 
     #[tokio::test]

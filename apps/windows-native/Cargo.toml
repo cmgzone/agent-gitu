@@ -1,8 +1,8 @@
 [package]
 name = "pikpam-windows"
-version = "0.1.0"
+version = "0.4.24"
 edition = "2021"
-description = "Pikpam native Windows desktop application built with Rust and egui/eframe"
+description = "Pikpam native desktop application (Windows & Linux) built with Rust and egui/eframe"
 license = "Apache-2.0"
 
 [[bin]]
@@ -25,13 +25,14 @@ url = "2"
 base64 = "0.22"
 rand = "0.8"
 rfd = "0.15"
-tray-icon = "0.19"
 open = "5"
 dirs = "5"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 
 [target.'cfg(windows)'.dependencies]
+tray-icon = "0.19"
+wry = "0.50"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security_Cryptography",

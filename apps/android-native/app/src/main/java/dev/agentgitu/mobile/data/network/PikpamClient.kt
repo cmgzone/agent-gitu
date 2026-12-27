@@ -80,6 +80,44 @@ data class PikpamInstanceAccessResponse(
 )
 
 @Serializable
+data class PikpamAdminAgentDeployment(
+    val id: String = "",
+    val name: String = "",
+    val status: String = "PROVISIONING",
+    val domain: String? = null,
+    val hostId: String? = null,
+    val plan: String = "admin-agent",
+    val adminUserId: String = "",
+    val adminEmail: String? = null,
+    val ramLimitMb: Int = 4096,
+    val cpuLimit: Double = 2.0,
+    val storageLimitGb: Int = 40,
+    val allowApps: Boolean = true,
+    val maxApps: Int = 10,
+    val skillProfile: String = "ADMIN_MCP",
+    val nonExpiring: Boolean = true,
+    val agentApiKeyPrefix: String? = null,
+    val createdAt: String = "",
+) {
+    val isActive: Boolean
+        get() = status.equals("ACTIVE", ignoreCase = true)
+
+    val agentUrl: String?
+        get() = domain?.takeIf { it.isNotBlank() }?.let { "https://$it" }
+}
+
+@Serializable
+data class PikpamAdminAgentsResponse(
+    val deployments: List<PikpamAdminAgentDeployment> = emptyList(),
+)
+
+@Serializable
+data class PikpamAdminAgentResponse(
+    val deployment: PikpamAdminAgentDeployment? = null,
+    val message: String? = null,
+)
+
+@Serializable
 data class PikpamFreeClaimResponse(
     val eligible: Boolean = false,
     val available: Boolean = false,
@@ -224,6 +262,56 @@ class PikpamClient(
         val encoded = GituApiClient.encodeQuery(vpsId.trim())
         val raw = execute("/api/cloud/vps/instances/$encoded/access", token = token)
         return json.decodeFromString(raw)
+    }
+
+    suspend fun fetchAdminAgentDeployments(token: String): List<PikpamAdminAgentDeployment> {
+        val raw = execute("/api/admin/agent-deployments", token = token)
+        return json.decodeFromString<PikpamAdminAgentsResponse>(raw).deployments
+    }
+
+    suspend fun deployAdminAgent(
+        token: String,
+        name: String,
+        ramLimitMb: Int,
+        cpuLimit: Double,
+        storageLimitGb: Int,
+        maxApps: Int,
+    ): PikpamAdminAgentDeployment {
+        val body = buildJsonObject {
+            if (name.isNotBlank()) put("name", name.trim())
+            put("ramLimitMb", ramLimitMb)
+            put("cpuLimit", cpuLimit)
+            put("storageLimitGb", storageLimitGb)
+            put("maxApps", maxApps)
+        }
+        val raw = execute("/api/admin/agent-deployments", method = "POST", token = token, body = body)
+        return json.decodeFromString<PikpamAdminAgentResponse>(raw).deployment
+            ?: throw GituApiException("Pikpam did not return the new admin agent.")
+    }
+
+    suspend fun updateAdminAgent(
+        token: String,
+        id: String,
+        ramLimitMb: Int,
+        cpuLimit: Double,
+        storageLimitGb: Int,
+        maxApps: Int,
+    ): PikpamAdminAgentDeployment {
+        val encoded = GituApiClient.encodeQuery(id.trim())
+        val body = buildJsonObject {
+            put("ramLimitMb", ramLimitMb)
+            put("cpuLimit", cpuLimit)
+            put("storageLimitGb", storageLimitGb)
+            put("maxApps", maxApps)
+        }
+        val raw = execute("/api/admin/agent-deployments/$encoded", method = "PATCH", token = token, body = body)
+        return json.decodeFromString<PikpamAdminAgentResponse>(raw).deployment
+            ?: throw GituApiException("Pikpam did not return the updated admin agent.")
+    }
+
+    suspend fun deleteAdminAgent(token: String, id: String) {
+        val encoded = GituApiClient.encodeQuery(id.trim())
+        execute("/api/admin/agent-deployments/$encoded", method = "DELETE", token = token)
     }
 
     suspend fun claimFreeCloud(token: String, instanceName: String? = null) {

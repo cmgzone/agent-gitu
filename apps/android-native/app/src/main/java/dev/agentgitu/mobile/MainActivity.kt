@@ -155,12 +155,21 @@ private fun AgentGituRoot(vm: GituAppViewModel) {
     }
 
     if (!state.connected) {
+        if (state.showAdminAgentsScreen) {
+            AdminAgentsScreen(
+                state = state,
+                vm = vm,
+                onBack = { vm.closeAdminAgents() },
+            )
+            return
+        }
         ConnectScreen(
             state = state,
             onPikpamSignIn = { email, pass -> vm.signInWithPikpam(email, pass) },
             onPikpamSignOut = { vm.signOutPikpam() },
             onRefreshPikpamAgents = { vm.refreshPikpamAgents() },
             onConnectPikpamAgent = { inst -> vm.connectToPikpamAgent(inst) },
+            onOpenAdminAgents = { vm.openAdminAgents() },
             onClaimFreeCloud = { name -> vm.claimFreePikpamCloud(name) },
             onBuyCloud = { planId, name, method, country ->
                 vm.buyPikpamCloud(planId, name, method, country)
@@ -219,6 +228,12 @@ private fun AgentGituRoot(vm: GituAppViewModel) {
                     vm = vm,
                     onBack = { vm.closeVault() },
                 )
+            } else if (state.showAdminAgentsScreen) {
+                AdminAgentsScreen(
+                    state = state,
+                    vm = vm,
+                    onBack = { vm.closeAdminAgents() },
+                )
             } else {
                 val showBottomBar = state.selectedConversationId == null &&
                     state.selectedInboxRoomId == null &&
@@ -269,6 +284,7 @@ private fun AgentGituRoot(vm: GituAppViewModel) {
                 !state.showConnectionsScreen &&
                 !state.showSchedulesScreen &&
                 !state.showVaultScreen &&
+                !state.showAdminAgentsScreen &&
                 (
                     (state.activeTab == MainTab.CODING && !state.showFilesExplorer) ||
                         (

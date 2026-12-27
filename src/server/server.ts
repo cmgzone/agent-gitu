@@ -1750,6 +1750,7 @@ export class GituServer {
    */
   private detachRun(session: RunSession, reason: string): void {
     this.releaseSharedCheckout(session.runId);
+    this.abortCodingCheckpoint(session, reason);
     this.cancelModelRecovery(session);
     session.executionGeneration = (session.executionGeneration ?? 0) + 1;
     const gitu = session.gitu;
@@ -5553,6 +5554,7 @@ export class GituServer {
   private coworkRuntimeKey(agentId: string): string { return agentId; }
 
   private checkpointOperations?: Set<string>;
+  private checkpointAborts?: Map<string, AbortController>;
   private checkpointRestores?: Set<string>;
   private codingFollowupCards = new Map<string,{runId:string;gateId:string;kind:'approval'|'plan_review'|'questions'}>();
 
@@ -5736,19 +5738,50 @@ export class GituServer {
     return a === b || a.startsWith(b + nodePath.sep) || b.startsWith(a + nodePath.sep);
   }
 
-  private async codingCheckpoint(session: RunSession, operation: 'create' | 'seal' | 'list' | 'restore', id?: string, root?: string) {
-    const options = { root: root ?? session.checkpointRoot ?? session.worktreePath ?? session.projectPath ?? this.config.cwd, storage: nodePath.join(ensureGituHome().sessions, 'coding-checkpoints'), key: session.runId, id, label: 'Before coding · ' + session.goal.slice(0, 100) };
+  private abortCodingCheckpoint(session: RunSession, reason: string): void {
+    const controller = this.checkpointAborts?.get(session.runId);
+    if (controller && !controller.signal.aborted) controller.abort(new Error(reason));
+  }
+
+  private codingCheckpointEvent(session: RunSession, operation: string, progress: { phase: string; done: number; total?: number }): void {
+    if (this.stopping || session.status === 'aborted' || session.status === 'cancelled') return;
+    this.pushEvent(session, `activity checkpoint-progress ${operation} ${progress.phase} ${progress.done}${progress.total !== undefined ? ' ' + progress.total : ''}`, false);
+  }
+
+  private async codingCheckpoint(
+    session: RunSession,
+    operation: 'create' | 'seal' | 'list' | 'restore',
+    id?: string,
+    root?: string,
+    controls?: { signal?: AbortSignal; onProgress?: (progress: { phase: string; done: number; total?: number }) => void },
+  ) {
+    const base = {
+      root: root ?? session.checkpointRoot ?? session.worktreePath ?? session.projectPath ?? this.config.cwd,
+      storage: nodePath.join(ensureGituHome().sessions, 'coding-checkpoints'),
+      key: session.runId,
+      ...(id !== undefined ? { id } : {}),
+      label: 'Before coding · ' + session.goal.slice(0, 100),
+    };
+    const options = {
+      ...base,
+      ...(controls?.signal ? { signal: controls.signal } : {}),
+      ...(controls?.onProgress ? { onProgress: controls.onProgress } : {}),
+    };
     if (session.coworkTask?.execution !== 'private') return workspaceCheckpoint(operation, options);
     const source = session.coworkTask;
     const agent = this.cowork().getAgent(source.agentId);
     if (!agent) throw Error('Restore this task’s requesting teammate and private computer before managing checkpoints.');
     const computer = this.coworkComputer(agent.id, agent);
-    const remote = { ...options, root: '/workspace', storage: '/workspace/.hermes/coding-checkpoints' };
+    // Only plain data crosses to the private computer; abort/progress stay local.
+    const remote = { ...base, root: '/workspace', storage: '/workspace/.hermes/coding-checkpoints' };
+    controls?.onProgress?.({ phase: 'scan', done: 0 });
     const code = 'const __name=(fn)=>fn;const workspaceCheckpoint=' + workspaceCheckpoint.toString() + ';const result=await workspaceCheckpoint(' + JSON.stringify(operation) + ',' + JSON.stringify(remote) + ');if(result.checkpoints)result.checkpoints=result.checkpoints.slice(0,20);console.log(JSON.stringify(result));';
     const command = 'node --input-type=module -e ' + "'" + code.replace(/'/g, "'\\''") + "'";
-    const result = await computer.execute('run_command', { command, timeoutMs: 120000 });
+    const result = await computer.execute('run_command', { command, timeoutMs: 120000 }, controls?.signal);
     if (!result.ok) throw Error('Private checkpoint failed: ' + result.output.slice(0, 1000));
-    return JSON.parse(result.output.trim()) as Awaited<ReturnType<typeof workspaceCheckpoint>>;
+    const parsed = JSON.parse(result.output.trim()) as Awaited<ReturnType<typeof workspaceCheckpoint>>;
+    if (parsed.checkpoint) controls?.onProgress?.({ phase: 'done', done: parsed.checkpoint.files });
+    return parsed;
   }
 
   private async withCodingCheckpoint<T>(session: RunSession, root: string, work: () => Promise<T>): Promise<T> {
@@ -5758,22 +5791,51 @@ export class GituServer {
     const busy = this.checkpointOperations ??= new Set();
     if (busy.has(session.runId)) throw Error('This task already has a checkpoint operation in progress.');
     busy.add(session.runId);
+    const abort = new AbortController();
+    const aborts = this.checkpointAborts ??= new Map();
+    aborts.set(session.runId, abort);
+    const live = () => !abort.signal.aborted && !this.stopping && session.status !== 'aborted' && session.status !== 'cancelled';
+    let lastProgressAt = 0;
+    let lastProgressKey = '';
+    const progress = (operation: 'create' | 'seal') => (event: { phase: string; done: number; total?: number }) => {
+      if (!live()) return;
+      const now = Date.now();
+      const key = operation + ':' + event.phase;
+      if (key === lastProgressKey && event.done > 1 && event.done !== event.total && now - lastProgressAt < 300) return;
+      lastProgressKey = key; lastProgressAt = now;
+      this.codingCheckpointEvent(session, operation, event);
+    };
     let id: string | undefined;
     try {
       try {
-        const saved = await this.codingCheckpoint(session, 'create', undefined, root);
+        const saved = await this.codingCheckpoint(session, 'create', undefined, root, { signal: abort.signal, onProgress: progress('create') });
+        if (!live()) throw Error('Coding task stopped before execution.');
         id = saved.checkpoint?.id;
         if (id) this.pushEvent(session, 'checkpoint saved before coding · ' + id);
       } catch (cpError) {
+        if (!live()) throw Error('Coding task stopped before execution.');
         id = undefined;
         this.pushEvent(session, 'Rollback protection unavailable: checkpoint snapshot could not be created (' + (cpError as Error).message + '). Proceeding with coding without rollback protection.');
       }
-      if (session.status === 'aborted' || this.stopping) throw Error('Coding task stopped before execution.');
+      if (!live()) throw Error('Coding task stopped before execution.');
       return await work();
     } finally {
-      try { if (id) { await this.codingCheckpoint(session, 'seal', id, root); this.pushEvent(session, 'checkpoint ready for rollback · ' + id); } }
-      catch (error) { this.pushEvent(session, 'Checkpoint finalization needs attention: ' + (error as Error).message); }
-      busy.delete(session.runId);
+      const cleanup = () => {
+        busy.delete(session.runId);
+        if (aborts.get(session.runId) === abort) aborts.delete(session.runId);
+      };
+      try {
+        if (id && live()) {
+          try {
+            await this.codingCheckpoint(session, 'seal', id, root, { signal: abort.signal, onProgress: progress('seal') });
+            if (live()) this.pushEvent(session, 'checkpoint ready for rollback · ' + id);
+          } catch (error) {
+            if (live() && (error as Error).name !== 'AbortError') this.pushEvent(session, 'Checkpoint finalization needs attention: ' + (error as Error).message);
+          }
+        }
+      } finally {
+        cleanup();
+      }
     }
   }
 
@@ -5785,7 +5847,8 @@ export class GituServer {
     }
     restoring.add(workspace);
     try {
-      const restored = await this.codingCheckpoint(session, 'restore', id);
+      const onProgress = (event: { phase: string; done: number; total?: number }) => this.codingCheckpointEvent(session, 'restore', event);
+      const restored = await this.codingCheckpoint(session, 'restore', id, undefined, { onProgress });
       session.report = undefined; session.status = 'blocked'; session.modelRecovery = undefined;
       this.cancelModelRecovery(session);
       session.error = 'Checkpoint restored. Review the files or send instructions to continue coding.';
@@ -16038,7 +16101,14 @@ export class GituServer {
         return;
       }
       if (session.status !== 'running' && session.status !== 'waiting_for_model') {
-        this.sendJson(res, 200, { ok: true, alreadyStopped: true });
+        // A finished turn may still be sealing its checkpoint; Stop must still
+        // cancel that snapshot instead of leaving the workspace locked.
+        if (this.checkpointOperations?.has(session.runId)) {
+          this.abortCodingCheckpoint(session, 'Stopped by user.');
+          this.sendJson(res, 200, { ok: true, checkpointCancelled: true });
+        } else {
+          this.sendJson(res, 200, { ok: true, alreadyStopped: true });
+        }
         return;
       }
 
@@ -16066,6 +16136,7 @@ export class GituServer {
       session.status = 'aborted';
       session.error = 'Stopped by user.';
       session.finishedAt = nowIso();
+      this.abortCodingCheckpoint(session, 'Stopped by user.');
 
       // A run paused for a question, plan review, or approval is not waiting
       // on the LLM abort signal. The runtime owns all three gates, so cancelling

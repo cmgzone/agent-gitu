@@ -110,7 +110,7 @@ function renderer() {
     setupOutputFolding: (_details: Element, pre: Element, value: string) => { pre.textContent = value; },
     esc: (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
   });
-  const functions = ['toolKind', 'humanToolSummary', 'splitSummary', 'splitReason', 'publicThinkingStatus', 'workingTextFor', 'syncWorkingActivity',
+  const functions = ['toolKind', 'humanToolSummary', 'splitSummary', 'splitReason', 'publicThinkingStatus', 'checkpointProgressStatus', 'workingTextFor', 'syncWorkingActivity',
     'toolActivityGroupForRow', 'toolActivityHint', 'toolActivityChangeStats', 'refreshToolActivityGroup', 'sealToolActivityGroup',
     'createToolActivityGroup', 'ensureToolActivityGroup', 'followActiveToolActivity', 'toolActivityBoundary', 'appendEvent',
     'normalizeToolKey', 'activeToolRows', 'findToolRow',
@@ -182,6 +182,27 @@ describe('UI — parallel tool lifecycle', () => {
     expect(r.working.at(-1)).toBe('Thinking…');
     r.event(2, 'run      read src/search.ts — Inspect the selected result');
     expect(r.working.at(-1)).toBe('Thinking…');
+  });
+
+  it('shows checkpoint progress in the working indicator without adding timeline rows', () => {
+    const r = renderer();
+    r.session.chatish = true;
+    r.event(0, 'activity checkpoint-progress create scan 0');
+    expect(r.working.at(-1)).toBe('Saving rollback checkpoint…');
+    r.event(1, 'activity checkpoint-progress create scan 120');
+    expect(r.working.at(-1)).toBe('Saving rollback checkpoint… 120 files');
+    r.event(2, 'activity checkpoint-progress create save 120');
+    expect(r.working.at(-1)).toBe('Saving rollback checkpoint… 120 files');
+    r.event(3, 'activity checkpoint-progress seal scan 120');
+    expect(r.working.at(-1)).toBe('Finalizing rollback checkpoint… 120 files');
+    r.event(4, 'activity checkpoint-progress seal done 120');
+    expect(r.working.at(-1)).toBe('Rollback checkpoint ready.');
+    r.event(5, 'activity checkpoint-progress restore restore 3 10');
+    expect(r.working.at(-1)).toBe('Restoring checkpoint… 3/10 files');
+    r.event(6, 'activity checkpoint-progress restore done 10 10');
+    expect(r.working.at(-1)).toBe('Checkpoint restored.');
+    expect(r.stream.children).toHaveLength(0);
+    expect(r.rows()).toHaveLength(0);
   });
 
   it('shows real edit diff totals and colors only when output is a patch', () => {

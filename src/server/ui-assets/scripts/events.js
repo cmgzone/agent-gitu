@@ -24,7 +24,7 @@
       } catch { return; }
     }
     syncWorkingActivity(runId, text);
-    if (text === 'activity preparing-project' || text === 'activity indexing-project' || text === 'activity preparing-model') {
+    if (text === 'activity preparing-project' || text === 'activity indexing-project' || text === 'activity preparing-model' || text.indexOf('activity checkpoint-progress ') === 0) {
       return;
     }
     if (text === 'activity reasoning-reset' || text.indexOf('activity reasoning-delta ') === 0) {

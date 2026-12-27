@@ -1400,10 +1400,10 @@ fun AgentScreen(
                     onClick = { codingMode = "chat" },
                 )
                 CodingFloatingPill(
-                    label = if (state.codingPermissions.access == "auto") "Access: Auto" else "Access: Ask",
-                    selected = state.codingPermissions.access == "auto",
+                    label = if (state.codingPermissions.access == "full") "Access: Full" else "Access: Ask",
+                    selected = state.codingPermissions.access == "full",
                     onClick = {
-                        vm.updateCodingPermissions(if (state.codingPermissions.access == "auto") "ask" else "auto")
+                        vm.updateCodingPermissions(if (state.codingPermissions.access == "full") "ask" else "full")
                     },
                 )
                 state.gitStatus?.takeIf { it.isRepo }?.let { git ->
@@ -2085,10 +2085,10 @@ private fun CodingLandingPage(
                         }
                         Spacer(Modifier.width(8.dp))
                         CodingFloatingPill(
-                            label = if (state.codingPermissions.access == "auto") "Full access" else "Ask first",
-                            selected = state.codingPermissions.access == "auto",
+                            label = if (state.codingPermissions.access == "full") "Full access" else "Ask first",
+                            selected = state.codingPermissions.access == "full",
                             onClick = {
-                                vm.updateCodingPermissions(if (state.codingPermissions.access == "auto") "ask" else "auto")
+                                vm.updateCodingPermissions(if (state.codingPermissions.access == "full") "ask" else "full")
                             },
                         )
                     }

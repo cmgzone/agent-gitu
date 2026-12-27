@@ -516,7 +516,7 @@ export class Gitu {
     if (guard.fullAccess) {
       this.emit('access   Full Access enabled by the owner: project-only filesystem restrictions are lifted; Gitu and Git private state stay protected.');
     }
-    const initialGit = await gitInfo(guard.lock.repoRoot).catch(() => undefined);
+    const initialGit = await gitInfo(guard.lock.repoRoot, { timeoutMs: 3000 }).catch(() => undefined);
     if (initialGit?.available && (initialGit.files?.length ?? 0) > 0) {
       this.emit(`workspace uncommitted changes detected before task start (${initialGit.files!.length} modified/untracked files) — preserving existing changes`);
     }

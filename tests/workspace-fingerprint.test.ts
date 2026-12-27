@@ -121,4 +121,21 @@ describe('workspace fingerprint coverage', () => {
     writeFileSync(path.join(nested, 'source.txt'), 'after');
     expect(await getWorkspaceFingerprint(nested)).not.toBe(before);
   });
+
+  it('ignores hidden harness and generated build folders while still detecting source edits', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'gitu-scratch-fingerprint-'));
+    await gitExec(dir, ['init', '-q']);
+    writeFileSync(path.join(dir, 'source.ts'), 'before');
+    for (const name of ['.pwchange-harness', '.build', 'dist-build5', 'app/dist']) {
+      mkdirSync(path.join(dir, name), { recursive: true });
+    }
+    const before = await getWorkspaceFingerprint(dir);
+    writeFileSync(path.join(dir, '.pwchange-harness', 'spec.js'), 'generated harness');
+    writeFileSync(path.join(dir, '.build', 'out.json'), '{}');
+    writeFileSync(path.join(dir, 'dist-build5', 'bundle.js'), 'bundle');
+    writeFileSync(path.join(dir, 'app', 'dist', 'main.js'), 'bundle');
+    expect(await getWorkspaceFingerprint(dir)).toBe(before);
+    writeFileSync(path.join(dir, 'source.ts'), 'after');
+    expect(await getWorkspaceFingerprint(dir)).not.toBe(before);
+  });
 });

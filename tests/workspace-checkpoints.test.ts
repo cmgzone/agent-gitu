@@ -96,6 +96,19 @@ it('respects .gitignore and excludes common project build/generated directories 
   expect(readFileSync(path.join(options.root, 'main.dart'), 'utf8')).toBe('void main() {}');
 });
 
+it('excludes hidden scratch and harness folders while keeping project configuration folders', async () => {
+  const options = fixture();
+  for (const name of ['.pwchange-harness', '.build', '.claude']) {
+    mkdirSync(path.join(options.root, name), { recursive: true });
+    writeFileSync(path.join(options.root, name, 'scratch.js'), 'scratch');
+  }
+  mkdirSync(path.join(options.root, '.github', 'workflows'), { recursive: true });
+  writeFileSync(path.join(options.root, '.github', 'workflows', 'ci.yml'), 'name: ci');
+  writeFileSync(path.join(options.root, 'source.ts'), 'source');
+  const { checkpoint } = await workspaceCheckpoint('create', options);
+  expect(checkpoint!.files).toBe(2);
+});
+
 it('creates and restores checkpoints without arbitrary 2 GB or file count limits', async () => {
   const options = fixture();
   for (let i = 0; i < 15; i++) {
@@ -161,4 +174,76 @@ it('stages identical concurrent files race-free without leaving temp blobs', asy
   for (let i = 0; i < 5; i++) {
     expect(readFileSync(path.join(options.root, `dup_${i}.txt`), 'utf8')).toBe(payload);
   }
+});
+
+it('reports create, seal and restore progress phases', async () => {
+  const options = fixture();
+  writeFileSync(path.join(options.root, 'code.ts'), 'before');
+  const progress: { phase: string; done: number; total?: number }[] = [];
+  const created = await workspaceCheckpoint('create', { ...options, onProgress: (event) => progress.push(event) });
+  expect(new Set(progress.map((event) => event.phase))).toEqual(new Set(['scan', 'save', 'done']));
+  expect(progress.at(-1)).toMatchObject({ phase: 'done', done: 1 });
+  progress.length = 0;
+  writeFileSync(path.join(options.root, 'code.ts'), 'after');
+  await workspaceCheckpoint('seal', { ...options, id: created.checkpoint!.id, onProgress: (event) => progress.push(event) });
+  expect(new Set(progress.map((event) => event.phase))).toEqual(new Set(['scan', 'save', 'done']));
+  progress.length = 0;
+  await workspaceCheckpoint('restore', { ...options, id: created.checkpoint!.id, onProgress: (event) => progress.push(event) });
+  expect(progress.some((event) => event.phase === 'restore' && event.total === 1)).toBe(true);
+  expect(progress.at(-1)?.phase).toBe('done');
+});
+
+it('cancels create during scanning without saving a record or leaving temporary blobs', async () => {
+  const options = fixture();
+  for (let i = 0; i < 200; i++) writeFileSync(path.join(options.root, `file_${i}.ts`), String(i).repeat(16000));
+  const controller = new AbortController();
+  const progress: { phase: string; done: number; total?: number }[] = [];
+  await expect(
+    workspaceCheckpoint('create', {
+      ...options,
+      signal: controller.signal,
+      onProgress: (event) => {
+        progress.push(event);
+        if (event.phase === 'scan' && event.done === 0) {
+          setTimeout(() => controller.abort(new Error('Stopped by user.')), 1);
+        }
+      },
+    }),
+  ).rejects.toMatchObject({ name: 'AbortError', message: 'Checkpoint cancelled: Stopped by user.' });
+  expect(progress[0]).toMatchObject({ phase: 'scan', done: 0 });
+  const folder = path.join(options.storage, readdirSync(options.storage)[0]!);
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(path.join(dir, entry.name)) : [entry.name]));
+  expect(walk(folder).filter((name) => name.startsWith('cp_') || name.startsWith('.tmp_'))).toEqual([]);
+  expect((await workspaceCheckpoint('list', options)).checkpoints).toEqual([]);
+});
+
+it('cancels seal without marking the checkpoint sealed, then seals normally', async () => {
+  const options = fixture();
+  writeFileSync(path.join(options.root, 'code.ts'), 'before');
+  const created = await workspaceCheckpoint('create', options);
+  writeFileSync(path.join(options.root, 'code.ts'), 'after');
+  const folder = path.join(options.storage, readdirSync(options.storage)[0]!);
+  const recordFile = path.join(folder, created.checkpoint!.id + '.json');
+  const controller = new AbortController();
+  const progress: { phase: string; done: number; total?: number }[] = [];
+  await expect(
+    workspaceCheckpoint('seal', {
+      ...options,
+      id: created.checkpoint!.id,
+      signal: controller.signal,
+      onProgress: (event) => {
+        progress.push(event);
+        if (event.phase === 'scan' && event.done > 0) controller.abort(new Error('Stopped by user.'));
+      },
+    }),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(progress.some((event) => event.phase === 'scan' && event.done === 1)).toBe(true);
+  const record = JSON.parse(readFileSync(recordFile, 'utf8'));
+  expect(record.sealedAt).toBeUndefined();
+  expect(record.after).toBeUndefined();
+  expect(readdirSync(path.join(folder, 'blobs')).filter((name) => name.startsWith('.tmp_'))).toEqual([]);
+  const sealed = await workspaceCheckpoint('seal', { ...options, id: created.checkpoint!.id });
+  expect(sealed.checkpoint?.sealedAt).toBeTruthy();
+  expect(sealed.checkpoint?.changedFiles).toBe(1);
 });

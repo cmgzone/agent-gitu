@@ -175,7 +175,7 @@ it('remembers write capabilities and lets a personal P.A edit and execute a save
   expect((await executeCoworkTool(ctx, 'update_connection', { connectionId: 'coolify', token: 'forbidden' }, perms, f.scope as any)).ok).toBe(false);
 });
 
-it('keeps checkpoint startup failures failed, notifies the teammate once, and permits a real repair', async () => {
+it('continues coding without rollback protection when checkpoint startup fails and reports the verified result', async () => {
   const f = await fixture();
   const createEngine = vi.fn(() => ({ run: async () => ({ ledger: { data: { taskId: report.taskId } }, report }), stop() {}, queueMessage() {} } as unknown as Gitu));
   f.internals.gituRuntime = new GituSessionRuntime({ createEngine });
@@ -183,28 +183,124 @@ it('keeps checkpoint startup failures failed, notifies the teammate once, and pe
   const checkpoint = vi.spyOn(f.internals, 'codingCheckpoint').mockRejectedValueOnce(new Error('Checkpoint could not read "source.ts": EBUSY'));
   const accepted = await f.delegation.start(f.scope, { goal: 'Fix parser' });
   const handle = JSON.parse(accepted.output);
-  await vi.waitFor(() => expect(f.internals.sessions.get(handle.runId)?.runtime).toBeUndefined());
+  await vi.waitFor(() => expect(f.internals.sessions.get(handle.runId)?.status).toBe('completed'));
   const task = (await f.call('/api/runs/' + handle.runId)).data;
-  expect(task.status).toBe('failed');
-  expect(task.error).toContain('source.ts');
+  expect(task.status).toBe('completed');
+  expect(task.error).toBeUndefined();
   expect(task.finishedAt).toBeTruthy();
-  expect(createEngine).not.toHaveBeenCalled();
+  expect(createEngine).toHaveBeenCalledOnce();
+  const sessionEvents = f.internals.sessions.get(handle.runId).events.map((event: any) => event.text).join('\n');
+  expect(sessionEvents).toContain('Rollback protection unavailable');
+  expect(sessionEvents).toContain('source.ts');
   const outcomes = () => f.scope.store.messages(f.conv.id).filter((m: any) => m.text.startsWith('Result from Main Agent Gitu task ' + handle.runId));
-  expect(outcomes()).toHaveLength(1);
-  expect(outcomes()[0].text).toContain('(failed)');
-  expect(outcomes()[0].text).toContain('Diagnose the recorded error');
+  await vi.waitFor(() => expect(outcomes()).toHaveLength(1));
+  expect(outcomes()[0].text).toContain('(completed)');
   f.internals.notifyCodingOutcome(handle.runId);
   f.internals.notifyCodingOutcome(handle.runId);
   expect(outcomes()).toHaveLength(1);
   expect(f.scope.store.inboxFor(f.agent.id)).toHaveLength(1);
-  checkpoint.mockRestore();
-  const repaired = await f.delegation.start(f.scope, { retryOf: handle.runId, goal: 'The source file is unlocked; retry the verified task.' });
-  expect(repaired.ok, repaired.output).toBe(true);
-  const repairId = JSON.parse(repaired.output).runId;
-  await vi.waitFor(() => expect(f.internals.sessions.get(repairId)?.status).toBe('completed'));
-  expect(createEngine).toHaveBeenCalledOnce();
-  expect(outcomes()).toHaveLength(1);
-  expect(f.scope.store.messages(f.conv.id).some((m: any) => m.text.includes('(' + 'running):'))).toBe(false);
+  expect(checkpoint).toHaveBeenCalledOnce();
+});
+
+it('cancels checkpoint creation on Stop before coding starts and releases the checkpoint lock', async () => {
+  const f = await fixture();
+  const pushed: string[] = [];
+  vi.spyOn(f.internals, 'pushEvent').mockImplementation((_s: any, text: string) => pushed.push(text));
+  const run = vi.fn(async () => ({ ledger: { data: { taskId: report.taskId } }, report }));
+  f.internals.gituRuntime = new GituSessionRuntime({
+    createEngine: () => ({ run, stop() {}, queueMessage() {} }) as unknown as Gitu,
+  });
+  let createSignal: AbortSignal | undefined;
+  let createStarted!: () => void;
+  const started = new Promise<void>((resolve) => { createStarted = resolve; });
+  vi.spyOn(f.internals, 'codingCheckpoint').mockImplementation((_session: any, operation: string, _id?: string, _root?: string, controls?: { signal?: AbortSignal }) => {
+    if (operation !== 'create') return Promise.resolve({ checkpoint: { id: 'cp_fixture' } });
+    createSignal = controls?.signal;
+    createStarted();
+    return new Promise((_resolve, reject) => {
+      controls?.signal?.addEventListener('abort', () => {
+        const error = new Error('Checkpoint cancelled: Stopped by user.');
+        error.name = 'AbortError';
+        reject(error);
+      }, { once: true });
+    });
+  });
+  const accepted = await f.delegation.start(f.scope, { goal: 'Fix parser' });
+  const handle = JSON.parse(accepted.output);
+  await started;
+  expect(createSignal?.aborted).toBe(false);
+  const stopped = await f.call('/api/runs/' + handle.runId + '/stop', {});
+  expect(stopped.status).toBe(200);
+  expect(createSignal?.aborted).toBe(true);
+  await vi.waitFor(() => expect(f.internals.checkpointOperations?.size ?? 0).toBe(0));
+  expect(f.internals.checkpointAborts?.size ?? 0).toBe(0);
+  expect(run).not.toHaveBeenCalled();
+  expect(pushed.join('\n')).not.toContain('Rollback protection unavailable');
+  expect((await f.call('/api/runs/' + handle.runId)).data.status).toBe('aborted');
+});
+
+it('cancels an in-flight checkpoint seal on Stop after the turn finished', async () => {
+  const f = await fixture();
+  const pushed: string[] = [];
+  vi.spyOn(f.internals, 'pushEvent').mockImplementation((_s: any, text: string) => pushed.push(text));
+  f.internals.gituRuntime = new GituSessionRuntime({
+    createEngine: () => ({
+      run: async () => ({ ledger: { data: { taskId: report.taskId } }, report }),
+      stop() {},
+      queueMessage() {},
+    }) as unknown as Gitu,
+  });
+  let sealSignal: AbortSignal | undefined;
+  let sealStarted!: () => void;
+  const sealing = new Promise<void>((resolve) => { sealStarted = resolve; });
+  vi.spyOn(f.internals, 'codingCheckpoint').mockImplementation((_session: any, operation: string, _id?: string, _root?: string, controls?: { signal?: AbortSignal }) => {
+    if (operation === 'create') return Promise.resolve({ checkpoint: { id: 'cp_fixture' } });
+    if (operation === 'seal') {
+      sealSignal = controls?.signal;
+      sealStarted();
+      return new Promise((_resolve, reject) => {
+        controls?.signal?.addEventListener('abort', () => {
+          const error = new Error('Checkpoint cancelled: Stopped by user.');
+          error.name = 'AbortError';
+          reject(error);
+        }, { once: true });
+      });
+    }
+    return Promise.resolve({});
+  });
+  const accepted = await f.delegation.start(f.scope, { goal: 'Fix parser' });
+  const handle = JSON.parse(accepted.output);
+  await sealing;
+  const task = f.internals.sessions.get(handle.runId);
+  task.status = 'completed';
+  const stopped = await f.call('/api/runs/' + handle.runId + '/stop', {});
+  expect(stopped.status).toBe(200);
+  expect(stopped.data).toEqual({ ok: true, checkpointCancelled: true });
+  expect(sealSignal?.aborted).toBe(true);
+  await vi.waitFor(() => expect(f.internals.checkpointOperations?.size ?? 0).toBe(0));
+  expect(f.internals.checkpointAborts?.size ?? 0).toBe(0);
+  expect(pushed.join('\n')).not.toContain('Checkpoint finalization needs attention');
+});
+
+it('streams checkpoint progress as non-persisted activity events', async () => {
+  const f = await fixture();
+  writeFileSync(path.join(f.root, 'a.ts'), 'const a = 1;');
+  writeFileSync(path.join(f.root, 'b.ts'), 'const b = 2;');
+  const pushed: Array<{ text: string; persist: boolean | undefined }> = [];
+  vi.spyOn(f.internals, 'pushEvent').mockImplementation((_s: any, text: string, persist?: boolean) => pushed.push({ text, persist }));
+  f.internals.gituRuntime = new GituSessionRuntime({
+    createEngine: () => ({
+      run: async () => ({ ledger: { data: { taskId: report.taskId } }, report }),
+      stop() {},
+      queueMessage() {},
+    }) as unknown as Gitu,
+  });
+  expect((await f.delegation.run(f.scope, { goal: 'Fix parser' })).ok).toBe(true);
+  const progress = pushed.filter((event) => event.text.startsWith('activity checkpoint-progress '));
+  expect(progress.every((event) => event.persist === false)).toBe(true);
+  expect(progress.map((event) => event.text)).toContain('activity checkpoint-progress create scan 0');
+  expect(progress.some((event) => /^activity checkpoint-progress create done \d+$/.test(event.text))).toBe(true);
+  expect(progress.some((event) => /^activity checkpoint-progress seal done \d+$/.test(event.text))).toBe(true);
 });
 
 it('lets the teammate approve routine coding gates automatically and records the approval in Cowork',async()=>{
@@ -359,6 +455,35 @@ it('keeps private coding off the host and propagates Stop to the actual worker',
   expect(forwarded.data.directToCoding).toBe(true);
   expect(dispatch).not.toHaveBeenCalled();
   expect(f.scope.store.messages(f.conv.id).some((m:any)=>m.text.includes('Owner messaged Main Agent Gitu directly'))).toBe(true);
+});
+
+it('sends only JSON checkpoint options to a private computer and aborts its checkpoint on Stop', async () => {
+  const f = await fixture(false);
+  (f.internals.codingCheckpoint as any).mockRestore();
+  const execute = vi.fn((_tool: string, _params: Record<string, unknown>, signal?: AbortSignal) =>
+    new Promise<{ ok: boolean; output: string }>((resolve) => {
+      signal?.addEventListener('abort', () => resolve({ ok: false, output: 'Cancelled private checkpoint' }), { once: true });
+    }),
+  );
+  vi.spyOn(f.internals, 'coworkComputer').mockReturnValue({ execute });
+  const work = f.delegation.run({ ...f.scope, subAgents: { run: vi.fn(async () => ({ ok: true, output: 'Verified.' })) } }, { goal: 'Fix private repository' });
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  const [tool, params, signal] = execute.mock.calls[0]!;
+  expect(tool).toBe('run_command');
+  expect(params).toEqual({ command: expect.stringContaining('workspaceCheckpoint'), timeoutMs: 120000 });
+  const command = String(params.command);
+  const prefix = 'const result=await workspaceCheckpoint("create",';
+  const start = command.indexOf(prefix);
+  const payloadText = command.slice(start + prefix.length, command.indexOf(');if(result.checkpoints)', start));
+  const payload = JSON.parse(payloadText);
+  expect(Object.keys(payload)).toEqual(['root', 'storage', 'key', 'label']);
+  expect(payload).toMatchObject({ root: '/workspace', storage: '/workspace/.hermes/coding-checkpoints' });
+  expect(signal?.aborted).toBe(false);
+  const task = (await f.call('/api/runs')).data[0];
+  expect((await f.call('/api/runs/' + task.runId + '/stop', {})).status).toBe(200);
+  expect(signal?.aborted).toBe(true);
+  expect((await work).ok).toBe(false);
+  await vi.waitFor(() => expect(f.internals.checkpointOperations?.size ?? 0).toBe(0));
 });
 
 it('requires main-agent handoff for code edits and developer commands while allowing document writes', async () => {

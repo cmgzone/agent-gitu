@@ -3260,12 +3260,23 @@ pub fn show_settings_view(
 
                                         settings_section(ui, "Coding Permissions", |ui| {
                                             let cur = coding_perms.map(|p| p.access.as_str()).unwrap_or("ask");
-                                            ui.horizontal(|ui| {
-                                                for (val, lbl) in [("ask", "Ask before edits"), ("auto", "Auto-approve edits"), ("full", "Full access")] {
+                                            ui.label(
+                                                egui::RichText::new("Ask before commands and edits, or give coding runs full access inside your projects.")
+                                                    .font(regular_font(12.0))
+                                                    .color(TEXT_MUTED()),
+                                            );
+                                            ui.add_space(8.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                for (val, lbl, hint) in [
+                                                    ("ask", "Ask before edits", "Approve shell commands and file changes step by step."),
+                                                    ("full", "Full access", "Run edits and commands inside your project without prompts."),
+                                                ] {
                                                     let sel = cur == val;
                                                     if ui
                                                         .add(egui::Button::new(egui::RichText::new(lbl).color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() })).fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() }))
+                                                        .on_hover_text(hint)
                                                         .clicked()
+                                                        && !sel
                                                     {
                                                         action.save_coding_perms = Some(val.to_string());
                                                     }

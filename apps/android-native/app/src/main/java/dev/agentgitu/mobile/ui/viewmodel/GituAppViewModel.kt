@@ -18,6 +18,7 @@ import dev.agentgitu.mobile.data.network.ConnectionMode
 import dev.agentgitu.mobile.data.network.GituApiClient
 import dev.agentgitu.mobile.data.network.GituApiException
 import dev.agentgitu.mobile.data.network.PikpamClient
+import dev.agentgitu.mobile.data.network.PikpamAdminAgentDeployment
 import dev.agentgitu.mobile.data.network.PikpamCloudInstance
 import dev.agentgitu.mobile.data.network.PikpamCloudPlan
 import dev.agentgitu.mobile.data.network.ServerUrlValidator
@@ -89,6 +90,13 @@ data class AppUiState(
     val pikpamPendingReference: String? = null,
     val pikpamCheckoutUrl: String? = null,
     val connectingInstanceId: String? = null,
+    // Admin agent instances (discovered automatically when signed in as a Pikpam ADMIN)
+    val adminAgents: List<PikpamAdminAgentDeployment> = emptyList(),
+    val adminAgentsLoaded: Boolean = false,
+    val adminAgentsLoading: Boolean = false,
+    val adminAgentsError: String? = null,
+    val adminAgentActionBusy: Boolean = false,
+    val showAdminAgentsScreen: Boolean = false,
     val themePreference: ThemePreference = ThemePreference.DARK,
     val deviceId: String = "",
     val activeTab: MainTab = MainTab.COWORK,
@@ -391,6 +399,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 showConnectionsScreen = false,
                 showSchedulesScreen = false,
                 showVaultScreen = false,
+                showAdminAgentsScreen = false,
                 selectedProfileAgentId = null,
                 selectedInboxRoomId = null,
                 liveSurface = null,
@@ -556,7 +565,11 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private suspend fun loadPikpamAccountInternal(fallbackEmail: String, fallbackName: String?) {
+    private suspend fun loadPikpamAccountInternal(
+        fallbackEmail: String,
+        fallbackName: String?,
+        reloadAdmin: Boolean = true,
+    ) {
         val account = pikpam.fetchAccount(pikpamToken)
         val userEmail = account.user?.email?.ifBlank { fallbackEmail } ?: fallbackEmail
         val userName = account.user?.name?.ifBlank { fallbackName ?: userEmail.substringBefore('@') }
@@ -588,6 +601,34 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 },
             )
         }
+        if (reloadAdmin) loadAdminAgentsInternal(showErrors = false)
+    }
+
+    private suspend fun loadAdminAgentsInternal(showErrors: Boolean) {
+        if (pikpamToken.isBlank()) return
+        if (showErrors) _uiState.update { it.copy(adminAgentsLoading = true, adminAgentsError = null) }
+        try {
+            val deployments = pikpam.fetchAdminAgentDeployments(pikpamToken)
+            _uiState.update {
+                it.copy(
+                    adminAgents = deployments,
+                    adminAgentsLoaded = true,
+                    adminAgentsLoading = false,
+                    adminAgentsError = null,
+                )
+            }
+        } catch (err: Exception) {
+            val statusCode = (err as? GituApiException)?.statusCode ?: 0
+            val forbidden = statusCode == 401 || statusCode == 403
+            _uiState.update {
+                it.copy(
+                    adminAgents = if (forbidden) emptyList() else it.adminAgents,
+                    adminAgentsLoaded = if (forbidden) false else it.adminAgentsLoaded,
+                    adminAgentsLoading = false,
+                    adminAgentsError = if (showErrors) err.message ?: "Could not load admin agents." else it.adminAgentsError,
+                )
+            }
+        }
     }
 
     fun signOutPikpam() {
@@ -605,6 +646,12 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 pikpamPendingReference = null,
                 pikpamCheckoutUrl = null,
                 connectingInstanceId = null,
+                adminAgents = emptyList(),
+                adminAgentsLoaded = false,
+                adminAgentsLoading = false,
+                adminAgentsError = null,
+                adminAgentActionBusy = false,
+                showAdminAgentsScreen = false,
                 bannerMessage = "Signed out of Pikpam.",
                 errorMessage = null,
             )
@@ -763,6 +810,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                         connectedAgentName = access.name?.ifBlank { instance.name } ?: instance.name,
                         serverVersion = status.version.orEmpty(),
                         bannerMessage = "Connected to ${instance.name}",
+                        showAdminAgentsScreen = false,
                     )
                 }
                 refreshAll()
@@ -777,6 +825,157 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+    }
+
+    fun openAdminAgents() {
+        if (pikpamToken.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Sign in with Pikpam first.") }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                showAdminAgentsScreen = true,
+                adminAgentsError = null,
+                errorMessage = null,
+                bannerMessage = null,
+            )
+        }
+        viewModelScope.launch { loadAdminAgentsInternal(showErrors = true) }
+    }
+
+    fun closeAdminAgents() {
+        _uiState.update { it.copy(showAdminAgentsScreen = false) }
+    }
+
+    fun refreshAdminAgents() {
+        if (pikpamToken.isBlank()) return
+        viewModelScope.launch { loadAdminAgentsInternal(showErrors = true) }
+    }
+
+    fun deployAdminAgent(
+        name: String,
+        ramLimitMb: Int,
+        cpuLimit: Double,
+        storageLimitGb: Int,
+        maxApps: Int,
+    ) {
+        if (pikpamToken.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Sign in with Pikpam first.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(adminAgentActionBusy = true, adminAgentsError = null) }
+            try {
+                val created = pikpam.deployAdminAgent(
+                    token = pikpamToken,
+                    name = name,
+                    ramLimitMb = ramLimitMb,
+                    cpuLimit = cpuLimit,
+                    storageLimitGb = storageLimitGb,
+                    maxApps = maxApps,
+                )
+                runCatching {
+                    loadPikpamAccountInternal(_uiState.value.pikpamEmail, _uiState.value.pikpamUserName, reloadAdmin = false)
+                }
+                loadAdminAgentsInternal(showErrors = false)
+                _uiState.update {
+                    it.copy(
+                        adminAgentActionBusy = false,
+                        bannerMessage = "Admin agent \"${created.name}\" queued for provisioning.",
+                    )
+                }
+            } catch (err: Exception) {
+                _uiState.update {
+                    it.copy(
+                        adminAgentActionBusy = false,
+                        adminAgentsError = err.message ?: "Could not deploy the admin agent.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateAdminAgent(
+        id: String,
+        ramLimitMb: Int,
+        cpuLimit: Double,
+        storageLimitGb: Int,
+        maxApps: Int,
+    ) {
+        if (pikpamToken.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Sign in with Pikpam first.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(adminAgentActionBusy = true, adminAgentsError = null) }
+            try {
+                val updated = pikpam.updateAdminAgent(
+                    token = pikpamToken,
+                    id = id,
+                    ramLimitMb = ramLimitMb,
+                    cpuLimit = cpuLimit,
+                    storageLimitGb = storageLimitGb,
+                    maxApps = maxApps,
+                )
+                loadAdminAgentsInternal(showErrors = false)
+                _uiState.update {
+                    it.copy(
+                        adminAgentActionBusy = false,
+                        bannerMessage = "Admin agent \"${updated.name}\" updated.",
+                    )
+                }
+            } catch (err: Exception) {
+                _uiState.update {
+                    it.copy(
+                        adminAgentActionBusy = false,
+                        adminAgentsError = err.message ?: "Could not update the admin agent.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteAdminAgent(id: String) {
+        if (pikpamToken.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Sign in with Pikpam first.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(adminAgentActionBusy = true, adminAgentsError = null) }
+            try {
+                pikpam.deleteAdminAgent(pikpamToken, id)
+                runCatching {
+                    loadPikpamAccountInternal(_uiState.value.pikpamEmail, _uiState.value.pikpamUserName, reloadAdmin = false)
+                }
+                loadAdminAgentsInternal(showErrors = false)
+                _uiState.update {
+                    it.copy(
+                        adminAgentActionBusy = false,
+                        bannerMessage = "Admin agent removed.",
+                    )
+                }
+            } catch (err: Exception) {
+                _uiState.update {
+                    it.copy(
+                        adminAgentActionBusy = false,
+                        adminAgentsError = err.message ?: "Could not remove the admin agent.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun connectToAdminAgent(deployment: PikpamAdminAgentDeployment) {
+        connectToPikpamAgent(
+            PikpamCloudInstance(
+                id = deployment.id,
+                name = deployment.name,
+                plan = deployment.plan,
+                status = deployment.status,
+                domain = deployment.domain,
+                agentUrl = deployment.agentUrl,
+            ),
+        )
     }
 
     private fun persistSession(client: GituApiClient, serverUrl: String, mode: ConnectionMode) {

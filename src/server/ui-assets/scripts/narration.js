@@ -210,7 +210,20 @@
     if (!description || /[{}\[\]]/.test(description)) return 'Thinking…';
     return 'Thinking · ' + description.charAt(0).toUpperCase() + shortText(description.slice(1), 90).replace(/[.!?]+$/, '') + '…';
   }
+  function checkpointProgressStatus(text) {
+    var m = /^activity checkpoint-progress (create|seal|restore) ([a-z]+) (\d+)(?: (\d+))?$/.exec(text);
+    if (!m) return null;
+    var op = m[1], phase = m[2], done = Number(m[3]), total = m[4] ? Number(m[4]) : 0;
+    if (op === 'restore') {
+      if (phase === 'done') return 'Checkpoint restored.';
+      return 'Restoring checkpoint…' + (done > 0 || total ? ' ' + done + (total ? '/' + total : '') + ' files' : '');
+    }
+    if (phase === 'done') return op === 'create' ? 'Rollback checkpoint saved.' : 'Rollback checkpoint ready.';
+    var label = op === 'create' ? 'Saving rollback checkpoint…' : 'Finalizing rollback checkpoint…';
+    return done > 0 ? label + ' ' + done + ' files' : label;
+  }
   function workingTextFor(text) {
+    if (text.indexOf('activity checkpoint-progress ') === 0) return checkpointProgressStatus(text);
     if (text.indexOf('think') === 0) return publicThinkingStatus(text);
     if (text.indexOf('run ') === 0) {
       var summary = splitSummary(text.slice(4)).trim();
@@ -241,7 +254,10 @@
     if (text.indexOf('plan ') === 0) return 'Building plan…';
     if (text.indexOf('criteria') === 0) return 'Defining acceptance criteria…';
     if (text.indexOf('evidence') === 0) return 'Recording evidence…';
-    if (text.indexOf('verify ') === 0) return 'Verifying locally…';
+    if (text.indexOf('verify ') === 0) {
+      var verifyMatch = /Checking workspace files (\d+)\/(\d+)/.exec(text);
+      return verifyMatch ? 'Verifying locally… ' + verifyMatch[1] + '/' + verifyMatch[2] + ' files' : 'Verifying locally…';
+    }
     if (text.indexOf('claim') === 0) return 'Checking acceptance…';
     if (text.indexOf('problem') === 0) return 'Investigating a failure…';
     if (text.indexOf('resolved') === 0) return 'Resuming the plan…';

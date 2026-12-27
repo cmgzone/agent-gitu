@@ -9666,10 +9666,36 @@ impl PikpamApp {
                 let tx = self.tx.clone();
                 let ctx = self.egui_ctx.clone();
                 self.rt.spawn(async move {
-                    let _ = c.save_coding_permissions(&access).await;
-                    let _ = tx.send(AppEvent::CodingPermissionsLoaded(c.coding_permissions().await));
+                    match c.save_coding_permissions(&access).await {
+                        Ok(()) => {
+                            let _ = tx.send(AppEvent::CodingPermissionsLoaded(c.coding_permissions().await));
+                            let msg = if access == "full" {
+                                "Full coding access enabled"
+                            } else {
+                                "Coding runs will ask before edits"
+                            };
+                            let _ = tx.send(AppEvent::Toast {
+                                title: "Coding permissions".into(),
+                                message: msg.into(),
+                                is_error: false,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AppEvent::Toast {
+                                title: "Coding permissions not saved".into(),
+                                message: e,
+                                is_error: true,
+                            });
+                        }
+                    }
                     ctx.request_repaint();
                 });
+            } else {
+                self.show_toast(
+                    "Not connected",
+                    "Connect to a workspace before changing coding permissions.",
+                    true,
+                );
             }
         }
         if let Some(prof) = sa.save_team_profile {

@@ -167,6 +167,7 @@ fun ConnectScreen(
     onPikpamSignOut: () -> Unit,
     onRefreshPikpamAgents: () -> Unit,
     onConnectPikpamAgent: (PikpamCloudInstance) -> Unit,
+    onOpenAdminAgents: () -> Unit,
     onClaimFreeCloud: (name: String) -> Unit,
     onBuyCloud: (planId: String, instanceName: String, paymentMethod: String, countryCode: String) -> Unit,
     onVerifyCloudOrder: (reference: String) -> Unit,
@@ -642,6 +643,15 @@ fun ConnectScreen(
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
+                                                if (inst.plan.equals("admin-agent", ignoreCase = true)) {
+                                                    Text(
+                                                        text = "Admin agent · uses its own admin API key",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = s.primary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
                                             }
                                             StitchBadge(
                                                 text = if (inst.isActive) "Online" else inst.status,
@@ -660,6 +670,33 @@ fun ConnectScreen(
                                             modifier = Modifier.fillMaxWidth(),
                                         )
                                     }
+                                }
+                            }
+
+                            if (state.adminAgentsLoaded) {
+                                HorizontalDivider(color = s.outlineVariant)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "Admin Agents (${state.adminAgents.size})",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = s.onSurface,
+                                        )
+                                        Text(
+                                            text = "Admin-only instances with their own non-expiring admin API key.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = s.onSurfaceVariant,
+                                        )
+                                    }
+                                    StitchSecondaryButton(
+                                        text = "Manage",
+                                        onClick = onOpenAdminAgents,
+                                        outlined = true,
+                                    )
                                 }
                             }
 

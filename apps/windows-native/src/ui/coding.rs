@@ -128,6 +128,7 @@ pub fn map_browser_point(pos: Pos2, draw_rect: Rect, frame_size: [usize; 2]) -> 
 pub struct CodingState {
     pub selected_project_path: Option<String>,
     pub active_run_id: Option<String>,
+    pub selected_specialist_job: Option<String>,
     pub chat_load_error: Option<String>,
     pub chat_history_loaded: bool,
     pub composer_text: String,
@@ -159,6 +160,10 @@ pub struct CodingState {
     pub pin_to_bottom: bool,
     pub jump_to_bottom_now: bool,
     pub last_max_scroll_y: f32,
+    /// Identity of the pending approval/plan/question gates currently shown.
+    /// When a gate appears or changes, the timeline jumps to the bottom where
+    /// the decision card lives so the run never looks stuck at the top.
+    pub pending_gate_sig: String,
     pub copied_hint: Option<(String, f64)>,
     pub image_textures: HashMap<String, (egui::TextureHandle, [usize; 2])>,
     pub image_loading: HashSet<String>,
@@ -194,6 +199,7 @@ impl Default for CodingState {
         Self {
             selected_project_path: None,
             active_run_id: None,
+            selected_specialist_job: None,
             chat_load_error: None,
             chat_history_loaded: false,
             composer_text: String::new(),
@@ -225,6 +231,7 @@ impl Default for CodingState {
             pin_to_bottom: true,
             jump_to_bottom_now: false,
             last_max_scroll_y: 0.0,
+            pending_gate_sig: String::new(),
             copied_hint: None,
             image_textures: HashMap::new(),
             image_loading: HashSet::new(),
@@ -238,6 +245,43 @@ impl Default for CodingState {
             auto_selected_git: false,
             paste_key_down: false,
         }
+    }
+}
+
+fn pending_gate_signature(run: Option<&Run>) -> String {
+    run.map(|run| {
+        format!(
+            "{}|{}|{}",
+            run.pending_approvals
+                .iter()
+                .map(|a| a.id.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+            run.pending_plan_review
+                .as_ref()
+                .map(|p| p.id.as_str())
+                .unwrap_or(""),
+            run.pending_questions
+                .as_ref()
+                .map(|q| q.id.as_str())
+                .unwrap_or(""),
+        )
+    })
+    .unwrap_or_default()
+}
+
+/// Decision cards render at the tail of the timeline, next to the composer.
+/// Jump there when a gate appears or changes so it cannot look stuck at the top.
+fn sync_pending_gate_focus(state: &mut CodingState, run: Option<&Run>) {
+    let signature = pending_gate_signature(run);
+    if signature == state.pending_gate_sig {
+        return;
+    }
+    let gate_opened = !signature.is_empty();
+    state.pending_gate_sig = signature;
+    if gate_opened {
+        state.pin_to_bottom = true;
+        state.jump_to_bottom_now = true;
     }
 }
 
@@ -1280,6 +1324,478 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
 }
 
 // ---------------------------------------------------------------------------
+// Specialist (subagent) tracking for the coding stream
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default)]
+pub struct SpecialistTraceEntry {
+    pub at: String,
+    pub text: String,
+}
+
+#[derive(Debug, Default)]
+pub struct SpecialistJob {
+    pub id: String,
+    pub name: String,
+    pub task: String,
+    pub status: String,
+    pub phase: String,
+    pub current: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub context_tokens: Option<f64>,
+    pub turn: Option<i64>,
+    pub trace: Vec<SpecialistTraceEntry>,
+    pub feed: CodingFeed,
+}
+
+impl SpecialistJob {
+    pub fn is_active(&self) -> bool {
+        matches!(self.status.as_str(), "queued" | "running")
+            || (self.status.is_empty()
+                && matches!(self.phase.as_str(), "working" | "reasoning" | "tool" | "waiting"))
+    }
+
+    pub fn phase_label(&self) -> &'static str {
+        match self.phase.as_str() {
+            "working" => "Working",
+            "reasoning" => "Reasoning",
+            "tool" => "Using a tool",
+            "waiting" => "Waiting",
+            "blocked" => "Blocked",
+            "complete" => "Complete",
+            "failed" => "Failed",
+            "cancelled" => "Cancelled",
+            _ => match self.status.as_str() {
+                "queued" => "Waiting",
+                "running" => "Working",
+                "completed" => "Complete",
+                "failed" => "Failed",
+                "cancelled" => "Cancelled",
+                _ => "Idle",
+            },
+        }
+    }
+}
+
+fn push_specialist_trace(trace: &mut Vec<SpecialistTraceEntry>, at: &str, text: &str) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    if trace.last().is_some_and(|last| last.text == text) {
+        return;
+    }
+    trace.push(SpecialistTraceEntry { at: at.to_string(), text: text.to_string() });
+    if trace.len() > 400 {
+        let drop_n = trace.len() - 400;
+        trace.drain(0..drop_n);
+    }
+}
+
+/// Build the live list of delegated specialists for one run from the run's own
+/// event stream, including a per-specialist feed with the same event vocabulary
+/// as the coding agent (tool steps, diffs, streamed text, notes).
+pub fn build_specialist_jobs(run: &Run, events: &[RunEvent]) -> Vec<SpecialistJob> {
+    let mut jobs: Vec<SpecialistJob> = Vec::new();
+    let mut structured_names: HashSet<String> = HashSet::new();
+    let mut stream: HashMap<usize, Vec<RunEvent>> = HashMap::new();
+
+    for ev in events {
+        let text = ev.text.as_str();
+        if let Some(rest) = text.strip_prefix("subagent-state ") {
+            let Ok(v) = serde_json::from_str::<Value>(rest) else { continue };
+            let (Some(id), Some(name)) = (
+                v.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()),
+                v.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()),
+            ) else {
+                continue;
+            };
+            let idx = match jobs.iter().position(|job| job.id == id) {
+                Some(pos) => pos,
+                None => {
+                    jobs.push(SpecialistJob { id: id.to_string(), name: name.to_string(), ..Default::default() });
+                    jobs.len() - 1
+                }
+            };
+            let job = &mut jobs[idx];
+            job.name = name.to_string();
+            if let Some(s) = v.get("task").and_then(Value::as_str) {
+                job.task = s.to_string();
+            }
+            if let Some(s) = v.get("status").and_then(Value::as_str) {
+                job.status = s.to_string();
+            }
+            if let Some(s) = v.get("phase").and_then(Value::as_str) {
+                job.phase = s.to_string();
+            }
+            if let Some(s) = v.get("current").and_then(Value::as_str) {
+                job.current = s.to_string();
+            }
+            if let Some(s) = v.get("startedAt").and_then(Value::as_str) {
+                job.started_at = Some(s.to_string());
+            }
+            if let Some(s) = v.get("finishedAt").and_then(Value::as_str) {
+                job.finished_at = Some(s.to_string());
+            }
+            if let Some(n) = v.get("contextTokens").and_then(Value::as_f64) {
+                job.context_tokens = Some(n);
+            }
+            if let Some(n) = v.get("turn").and_then(Value::as_i64) {
+                job.turn = Some(n);
+            }
+            structured_names.insert(name.to_string());
+            if let Some(activity) = v.get("activity").and_then(Value::as_str) {
+                let at = v.get("at").and_then(Value::as_str).unwrap_or(ev.t.as_str());
+                push_specialist_trace(&mut job.trace, at, activity);
+            }
+            continue;
+        }
+        let Some(rest) = text.strip_prefix("subagent ") else { continue };
+        let name_end = rest.find(|c: char| c == ' ' || c == ':').unwrap_or(rest.len());
+        let name = &rest[..name_end];
+        if name.is_empty() {
+            continue;
+        }
+        let tail = &rest[name_end..];
+        if let Some(line) = tail.strip_prefix(':') {
+            let line = line.trim_start();
+            if line.is_empty() {
+                continue;
+            }
+            let Some(idx) = jobs.iter().rposition(|job| job.name == name) else { continue };
+            if !structured_names.contains(name) {
+                push_specialist_trace(&mut jobs[idx].trace, &ev.t, line);
+            }
+            stream.entry(idx).or_default().push(RunEvent {
+                i: ev.i,
+                t: ev.t.clone(),
+                text: line.to_string(),
+                typed: ev.typed.clone(),
+            });
+            continue;
+        }
+        // Lifecycle fallback: `subagent <name> [status] <job-id> — detail`
+        let tail = tail.trim_start();
+        let (status_tag, after_tag) = if let Some(inner) = tail.strip_prefix('[') {
+            match inner.split_once(']') {
+                Some((status, rest)) => (Some(status.trim().to_ascii_lowercase()), rest.trim_start()),
+                None => (None, tail),
+            }
+        } else {
+            (None, tail)
+        };
+        let mut after = after_tag;
+        let mut job_id: Option<String> = None;
+        if status_tag.is_some() {
+            let end = after.find(|c: char| c == ' ' || c == '—').unwrap_or(after.len());
+            let tok = after[..end].trim();
+            if !tok.is_empty() {
+                job_id = Some(tok.to_string());
+                after = after[end..].trim_start().trim_start_matches('—').trim_start();
+            }
+        }
+        let id = job_id.unwrap_or_else(|| format!("{name}-legacy"));
+        let idx = if let Some(pos) = jobs.iter().position(|job| job.id == id) {
+            pos
+        } else if let Some(pos) = jobs.iter().rposition(|job| job.name == name) {
+            pos
+        } else {
+            jobs.push(SpecialistJob { id, name: name.to_string(), ..Default::default() });
+            jobs.len() - 1
+        };
+        let job = &mut jobs[idx];
+        if let Some(tag) = status_tag.as_deref() {
+            let (status, phase) = match tag {
+                "queued" => ("queued", "waiting"),
+                "running" => ("running", "working"),
+                "completed" | "complete" => ("completed", "complete"),
+                "failed" => ("failed", "failed"),
+                "cancelled" | "canceled" => ("cancelled", "cancelled"),
+                "blocked" | "paused" => ("blocked", "blocked"),
+                _ => ("", ""),
+            };
+            if !status.is_empty() {
+                job.status = status.to_string();
+                job.phase = phase.to_string();
+            }
+        }
+        if !structured_names.contains(name) {
+            push_specialist_trace(&mut job.trace, &ev.t, after);
+        }
+    }
+
+    for (idx, job) in jobs.iter_mut().enumerate() {
+        let job_events = stream.remove(&idx).unwrap_or_default();
+        let active = job.is_active();
+        let synthetic = Run {
+            run_id: format!("{}-subagent-{}", run.run_id, job.id),
+            goal: job.task.clone(),
+            status: if active { "running".to_string() } else { "completed".to_string() },
+            ..Default::default()
+        };
+        let mut feed = build_coding_feed(&synthetic, &job_events, &[]);
+        if active && feed.live_status.is_empty() {
+            feed.live_status = if !job.current.trim().is_empty() {
+                job.current.clone()
+            } else {
+                job.phase_label().to_string()
+            };
+        }
+        job.feed = feed;
+    }
+    jobs
+}
+
+fn specialist_accent(id: &str) -> Color32 {
+    let seed: u32 = id.bytes().fold(0u32, |acc, b| acc.wrapping_add(b as u32));
+    match seed % 4 {
+        0 => ACCENT_COBALT(),
+        1 => Color32::from_rgb(0x9c, 0x6d, 0xf2),
+        2 => ACCENT_AMBER(),
+        _ => ACCENT_GREEN(),
+    }
+}
+
+fn clip_label(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn specialist_elapsed_secs(job: &SpecialistJob) -> Option<f64> {
+    let start = parse_iso_secs(job.started_at.as_deref()?)?;
+    let end = match job.finished_at.as_deref().and_then(parse_iso_secs) {
+        Some(t) => t,
+        None if job.is_active() => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs_f64(),
+        None => start,
+    };
+    Some((end - start).max(0.0))
+}
+
+fn render_specialist_bar(
+    ui: &mut egui::Ui,
+    state: &mut CodingState,
+    jobs: &[SpecialistJob],
+    content_w: f32,
+    left_pad: f32,
+    time: f64,
+) {
+    let active_count = jobs.iter().filter(|job| job.is_active()).count();
+    let mut choice: Option<Option<String>> = None;
+    ui.horizontal(|ui| {
+        ui.add_space(left_pad);
+        ui.vertical(|ui| {
+            ui.set_width(content_w);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("SPECIALISTS").font(bold_font(9.0)).color(TEXT_FAINT()));
+                let summary = if active_count > 0 {
+                    format!("{active_count} active · {} total", jobs.len())
+                } else {
+                    format!("{} finished", jobs.len())
+                };
+                ui.label(egui::RichText::new(summary).font(regular_font(10.0)).color(TEXT_FAINT()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let main_selected = state.selected_specialist_job.is_none();
+                    let back = if main_selected { "Main agent" } else { "← Back to main agent" };
+                    let btn = egui::Button::new(
+                        egui::RichText::new(back)
+                            .font(if main_selected { regular_font(10.5) } else { medium_font(10.5) })
+                            .color(if main_selected { TEXT_MUTED() } else { TEXT_PRIMARY() }),
+                    )
+                    .fill(if main_selected { Color32::TRANSPARENT } else { BG_ELEVATED() })
+                    .corner_radius(CornerRadius::same(7));
+                    if ui.add(btn).on_hover_text("Show the coding agent stream").clicked() {
+                        choice = Some(None);
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                for job in jobs {
+                    let selected = state.selected_specialist_job.as_deref() == Some(job.id.as_str());
+                    let accent = specialist_accent(&job.id);
+                    let active = job.is_active();
+                    let subtitle = if active && !job.current.trim().is_empty() {
+                        job.current.trim().to_string()
+                    } else {
+                        job.phase_label().to_string()
+                    };
+                    let name_txt = clip_label(&job.name, 18);
+                    let sub_txt = clip_label(&subtitle, 26);
+                    let max_chars = name_txt.chars().count().max(sub_txt.chars().count()) as f32;
+                    let chip_w = (max_chars * 6.2 + 58.0).clamp(124.0, 260.0);
+                    let (rect, _) = ui.allocate_exact_size(vec2(chip_w, 42.0), Sense::hover());
+                    let resp = ui.interact(rect, Id::new(("specialist_chip", &job.id)), Sense::click());
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let fill = if selected {
+                        BG_ELEVATED()
+                    } else if resp.hovered() {
+                        BG_CARD()
+                    } else {
+                        with_alpha(BG_CARD(), 150)
+                    };
+                    ui.painter().rect_filled(rect, CornerRadius::same(11), fill);
+                    let border = if selected {
+                        accent
+                    } else if resp.hovered() {
+                        BORDER_STRONG()
+                    } else {
+                        BORDER_SUBTLE()
+                    };
+                    ui.painter()
+                        .rect_stroke(rect, CornerRadius::same(11), Stroke::new(1.0, border), StrokeKind::Inside);
+                    let center = pos2(rect.min.x + 21.0, rect.center().y);
+                    ui.painter().circle_filled(center, 12.0, with_alpha(accent, 46));
+                    if active {
+                        paint_spinner(ui.painter(), center, 15.0, accent, time);
+                        ui.ctx().request_repaint();
+                    } else {
+                        ui.painter().circle_stroke(center, 12.0, Stroke::new(1.0, with_alpha(accent, 150)));
+                    }
+                    let initial = job
+                        .name
+                        .chars()
+                        .next()
+                        .map(|c| c.to_uppercase().to_string())
+                        .unwrap_or_else(|| "?".to_string());
+                    ui.painter().text(center, Align2::CENTER_CENTER, initial, bold_font(10.5), accent);
+                    ui.painter().text(
+                        pos2(rect.min.x + 40.0, rect.center().y - 7.5),
+                        Align2::LEFT_CENTER,
+                        name_txt,
+                        bold_font(11.5),
+                        if selected || active { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
+                    );
+                    ui.painter().text(
+                        pos2(rect.min.x + 40.0, rect.center().y + 8.0),
+                        Align2::LEFT_CENTER,
+                        sub_txt,
+                        regular_font(9.8),
+                        if active { TEXT_SECONDARY() } else { TEXT_MUTED() },
+                    );
+                    if resp.clicked() {
+                        choice = Some(Some(job.id.clone()));
+                    }
+                    ui.add_space(2.0);
+                }
+            });
+        });
+    });
+    if let Some(next) = choice {
+        let changed = state.selected_specialist_job != next;
+        state.selected_specialist_job = next;
+        if changed {
+            state.pin_to_bottom = true;
+            state.jump_to_bottom_now = true;
+        }
+    }
+}
+
+fn render_specialist_header(ui: &mut egui::Ui, job: &SpecialistJob, content_w: f32, left_pad: f32, time: f64) {
+    let accent = specialist_accent(&job.id);
+    ui.horizontal(|ui| {
+        ui.add_space(left_pad);
+        ui.vertical(|ui| {
+            ui.set_width(content_w);
+            ui.horizontal(|ui| {
+                let (avatar_rect, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
+                let center = avatar_rect.center();
+                ui.painter().circle_filled(center, 16.0, with_alpha(accent, 46));
+                if job.is_active() {
+                    paint_spinner(ui.painter(), center, 19.0, accent, time);
+                } else {
+                    ui.painter().circle_stroke(center, 16.0, Stroke::new(1.2, with_alpha(accent, 170)));
+                }
+                let initial = job
+                    .name
+                    .chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_else(|| "?".to_string());
+                ui.painter().text(center, Align2::CENTER_CENTER, initial, bold_font(13.5), accent);
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new(&job.name).font(bold_font(15.0)).color(TEXT_PRIMARY()));
+                    ui.label(
+                        egui::RichText::new(format!("Specialist · {}", job.phase_label()))
+                            .font(regular_font(10.5))
+                            .color(if job.is_active() { accent } else { TEXT_MUTED() }),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(elapsed) = specialist_elapsed_secs(job) {
+                        ui.label(
+                            egui::RichText::new(format_duration_short(elapsed))
+                                .font(mono_font(10.0))
+                                .color(TEXT_FAINT()),
+                        )
+                        .on_hover_text("Elapsed time");
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("ASSIGNMENT").font(bold_font(9.0)).color(TEXT_FAINT()));
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(egui::RichText::new(&job.task).font(regular_font(12.5)).color(TEXT_SECONDARY()))
+                    .selectable(true)
+                    .wrap(),
+            );
+            let mut parts: Vec<String> = Vec::new();
+            if !job.current.trim().is_empty() {
+                parts.push(format!("Current: {}", job.current.trim()));
+            }
+            if let Some(tokens) = job.context_tokens {
+                let shown = if tokens >= 1000.0 {
+                    format!("{:.1}k", tokens / 1000.0)
+                } else {
+                    format!("{}", tokens.round() as i64)
+                };
+                parts.push(format!("Context ≈{shown} tokens"));
+            }
+            if let Some(turn) = job.turn {
+                parts.push(format!("Turn {turn}"));
+            }
+            if !parts.is_empty() {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(parts.join(" · ")).font(regular_font(10.5)).color(TEXT_MUTED()));
+            }
+            if job.feed.items.is_empty() && job.feed.stream_text.trim().is_empty() && !job.trace.is_empty() {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("ACTIVITY").font(bold_font(9.0)).color(TEXT_FAINT()));
+                ui.add_space(2.0);
+                let recent: Vec<&SpecialistTraceEntry> = job.trace.iter().rev().take(8).collect();
+                for entry in recent.into_iter().rev() {
+                    ui.horizontal_wrapped(|ui| {
+                        let when = parse_iso_secs(&entry.at)
+                            .map(|secs| {
+                                let day = secs.rem_euclid(86400.0) as i64;
+                                format!("{:02}:{:02}:{:02}", day / 3600, (day % 3600) / 60, day % 60)
+                            })
+                            .unwrap_or_default();
+                        if !when.is_empty() {
+                            ui.label(egui::RichText::new(when).font(mono_font(9.5)).color(TEXT_FAINT()));
+                        }
+                        ui.label(egui::RichText::new(&entry.text).font(regular_font(11.0)).color(TEXT_SECONDARY()));
+                    });
+                }
+            }
+        });
+    });
+    ui.add_space(10.0);
+}
+
+// ---------------------------------------------------------------------------
 // Custom Crisp Vector Helpers (Spinner, Active Pulse Icon, Live Code Block)
 // ---------------------------------------------------------------------------
 
@@ -1658,6 +2174,449 @@ fn render_step_row(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn paint_coding_feed_items(
+    ui: &mut egui::Ui,
+    state: &mut CodingState,
+    action: &mut CodingAction,
+    feed: &CodingFeed,
+    run_id: &str,
+    md_style: &MarkdownStyle,
+    content_w: f32,
+    left_pad: f32,
+    server_url: &str,
+    time: f64,
+    item_base: usize,
+) {
+    for (item_idx, item) in feed.items.iter().enumerate() {
+        let item_idx = item_base + item_idx;
+        match item {
+            CodingFeedItem::UserMessage(txt) => {
+                let agent_accent = ACCENT_COBALT();
+                let bubble_fill = if is_light_mode() {
+                    blend_color(Color32::WHITE, agent_accent, 0.16)
+                } else {
+                    blend_color(BG_CARD(), agent_accent, 0.25)
+                };
+                let bubble_border = with_alpha(agent_accent, if is_light_mode() { 175 } else { 155 });
+                let toggle_col = if is_light_mode() {
+                    blend_color(TEXT_PRIMARY(), agent_accent, 0.55)
+                } else {
+                    blend_color(Color32::WHITE, agent_accent, 0.55)
+                };
+                let collapsed_preview = collapse_long_prompt(txt);
+                let is_collapsible = collapsed_preview.is_some();
+                let is_expanded = state.expanded_user_prompts.contains(&item_idx);
+                let shown_text: &str = if is_collapsible && !is_expanded {
+                    collapsed_preview.as_deref().unwrap_or(txt)
+                } else {
+                    txt
+                };
+                let user_md_style = MarkdownStyle {
+                    accent_color: agent_accent,
+                    code_bg: with_alpha(agent_accent, if is_light_mode() { 26 } else { 38 }),
+                    ..md_style.clone()
+                };
+                let max_bubble_w = (content_w * 0.78).clamp(180.0, 560.0);
+                let min_w = if is_collapsible { 196.0_f32.min(max_bubble_w) } else { 44.0 };
+                let inner_w = measure_markdown_width(ui, shown_text, &user_md_style, max_bubble_w)
+                    .clamp(min_w, max_bubble_w);
+                let rounding = CornerRadius { nw: 18, ne: 18, sw: 18, se: 6 };
+
+                ui.horizontal(|ui| {
+                    ui.add_space(left_pad);
+                    ui.allocate_ui_with_layout(
+                        vec2(content_w, 0.0),
+                        egui::Layout::right_to_left(egui::Align::TOP),
+                        |ui| {
+                            egui::Frame::NONE
+                                .fill(bubble_fill)
+                                .stroke(Stroke::new(1.1, bubble_border))
+                                .corner_radius(rounding)
+                                .inner_margin(egui::Margin::symmetric(15, 10))
+                                .show(ui, |ui| {
+                                    ui.set_width(inner_w);
+                                    ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                                        render_rich_markdown(ui, shown_text, &user_md_style, inner_w);
+                                        if is_collapsible {
+                                            ui.add_space(6.0);
+                                            let (sep_r, _) = ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
+                                            ui.painter().rect_filled(sep_r, CornerRadius::ZERO, with_alpha(agent_accent, 65));
+                                            ui.add_space(4.0);
+                                            let line_count = txt.lines().count().max(1);
+                                            let toggle_text = if is_expanded {
+                                                "Collapse prompt".to_string()
+                                            } else if line_count > 3 {
+                                                format!("Show full prompt ({line_count} lines)")
+                                            } else {
+                                                format!("Show full prompt ({} chars)", txt.chars().count())
+                                            };
+                                            let (tr, _) = ui.allocate_exact_size(vec2(inner_w, 22.0), Sense::empty());
+                                            let tresp = ui
+                                                .interact(tr, Id::new(("coding_prompt_toggle", item_idx)), Sense::click())
+                                                .on_hover_cursor(CursorIcon::PointingHand);
+                                            if tresp.hovered() {
+                                                ui.painter().rect_filled(tr, CornerRadius::same(6), with_alpha(agent_accent, 34));
+                                            }
+                                            paint_prompt_chevron(
+                                                ui.painter(),
+                                                pos2(tr.min.x + 8.0, tr.center().y),
+                                                is_expanded,
+                                                toggle_col,
+                                            );
+                                            ui.painter().text(
+                                                pos2(tr.min.x + 19.0, tr.center().y),
+                                                Align2::LEFT_CENTER,
+                                                toggle_text,
+                                                medium_font(11.0),
+                                                toggle_col,
+                                            );
+                                            if tresp.clicked() {
+                                                if is_expanded {
+                                                    state.expanded_user_prompts.remove(&item_idx);
+                                                } else {
+                                                    state.expanded_user_prompts.insert(item_idx);
+                                                }
+                                            }
+                                        }
+                                    });
+                                });
+                        },
+                    );
+                });
+                ui.add_space(10.0);
+            }
+            CodingFeedItem::ThinkingBlock { id, text, duration_secs, active } => {
+                let expanded = state.expanded_thinking.contains(id);
+                ui.horizontal(|ui| {
+                    ui.add_space(left_pad);
+                    ui.vertical(|ui| {
+                        ui.set_width(content_w);
+                        let (hr, hresp) = ui.allocate_exact_size(vec2(content_w, 22.0), Sense::click());
+                        if hresp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if *active {
+                            paint_spinner(ui.painter(), pos2(hr.min.x + 8.0, hr.center().y), 4.8, TEXT_MUTED(), time);
+                            let shimmer = (130.0 + ((time * 3.0).sin() as f32 * 0.5 + 0.5) * 80.0) as u8;
+                            ui.painter().text(
+                                pos2(hr.min.x + 22.0, hr.center().y),
+                                Align2::LEFT_CENTER,
+                                "Thinking…",
+                                regular_font(11.5),
+                                with_alpha(TEXT_SECONDARY(), shimmer),
+                            );
+                            ui.ctx().request_repaint();
+                        } else {
+                            let col = if hresp.hovered() { TEXT_SECONDARY() } else { TEXT_MUTED() };
+                            paint_chevron(ui.painter(), pos2(hr.min.x + 5.0, hr.center().y), 3.5, expanded, col);
+                            let lbl = duration_secs
+                                .map(|d| format!("Thought for {}", format_duration_short(d)))
+                                .unwrap_or_else(|| "Thought process".to_string());
+                            ui.painter().text(
+                                pos2(hr.min.x + 16.0, hr.center().y),
+                                Align2::LEFT_CENTER,
+                                lbl,
+                                regular_font(11.5),
+                                col,
+                            );
+                        }
+                        if hresp.clicked() && !text.trim().is_empty() {
+                            if expanded {
+                                state.expanded_thinking.remove(id);
+                            } else {
+                                state.expanded_thinking.insert(*id);
+                            }
+                        }
+                        if expanded && !text.trim().is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(12.0);
+                                let t_inner = ui.vertical(|ui| {
+                                    ui.set_width((content_w - 16.0).max(160.0));
+                                    ui.add(egui::Label::new(egui::RichText::new(text.trim()).font(regular_font(11.2)).color(TEXT_MUTED())).selectable(true).wrap());
+                                });
+                                let tr = t_inner.response.rect;
+                                ui.painter().rect_filled(
+                                    Rect::from_min_max(pos2(tr.min.x - 8.0, tr.min.y + 1.0), pos2(tr.min.x - 6.5, tr.max.y - 1.0)),
+                                    CornerRadius::same(1),
+                                    BORDER_HAIRLINE(),
+                                );
+                            });
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+            }
+            CodingFeedItem::StepGroup { id, steps, total_secs, all_done } => {
+                let should_collapse = *all_done && steps.len() >= 2;
+                let expanded = !should_collapse || state.expanded_groups.contains(id);
+                ui.horizontal(|ui| {
+                    ui.add_space(left_pad);
+                    ui.vertical(|ui| {
+                        ui.set_width(content_w);
+                        if should_collapse {
+                            let summary = format_group_summary(steps, *total_secs);
+                            let (gr, gresp) = ui.allocate_exact_size(vec2(content_w, 24.0), Sense::click());
+                            if gresp.hovered() {
+                                ui.painter().rect_filled(gr, CornerRadius::same(6), crate::theme::hover_tint());
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            let col = if gresp.hovered() { TEXT_PRIMARY() } else { TEXT_SECONDARY() };
+                            paint_chevron(ui.painter(), pos2(gr.min.x + 5.0, gr.center().y), 3.5, expanded, col);
+                            ui.painter().text(
+                                pos2(gr.min.x + 16.0, gr.center().y),
+                                Align2::LEFT_CENTER,
+                                summary,
+                                medium_font(11.5),
+                                col,
+                            );
+                            if gresp.clicked() {
+                                if expanded {
+                                    state.expanded_groups.remove(id);
+                                } else {
+                                    state.expanded_groups.insert(*id);
+                                }
+                            }
+                        }
+                        if expanded {
+                            if should_collapse {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(12.0);
+                                    let blk = ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        for step in steps {
+                                            render_step_row(ui, state, step, (content_w - 14.0).max(180.0), time);
+                                        }
+                                    });
+                                    let br = blk.response.rect;
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_max(pos2(br.min.x - 8.0, br.min.y + 2.0), pos2(br.min.x - 6.5, br.max.y - 2.0)),
+                                        CornerRadius::same(1),
+                                        BORDER_HAIRLINE(),
+                                    );
+                                });
+                            } else {
+                                for step in steps {
+                                    render_step_row(ui, state, step, content_w, time);
+                                }
+                            }
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+            }
+            CodingFeedItem::AssistantMessage(txt) => {
+                // Clean frameless prose + flat dark code blocks directly on BG_APP (ZERO bubble).
+                ui.horizontal(|ui| {
+                    ui.add_space(left_pad);
+                    ui.vertical(|ui| {
+                        ui.set_width(content_w);
+                        let has_rich = txt.contains("```output")
+                            || txt.contains("```image")
+                            || txt.contains("```gallery")
+                            || txt.contains("![");
+                        if has_rich {
+                            let blocks = parse_coding_rich_blocks(txt);
+                            let mut p_actions = Vec::new();
+                            for (bi, blk) in blocks.iter().enumerate() {
+                                match blk {
+                                    RichBlock::Text(t) => render_rich_markdown(ui, t, &md_style, content_w),
+                                    RichBlock::Code { lang, content } => {
+                                        render_flat_code_block(ui, state, format!("msg_{item_idx}_{bi}"), lang, content, content_w, time);
+                                    }
+                                    other => {
+                                        show_rich_block(ui, &mut state.a2ui, other, run_id, bi, content_w, &state.image_textures, &state.image_failed, time, &mut p_actions);
+                                    }
+                                }
+                                ui.add_space(6.0);
+                            }
+                            for pa in p_actions {
+                                match pa {
+                                    PreviewAction::OpenUrl(u) => open_url(&u),
+                                    PreviewAction::OpenLightbox { url, title } => {
+                                        state.lightbox = Some((url, title));
+                                    }
+                                    PreviewAction::RequestImage(url) => {
+                                        request_coding_image(state, action, &url, &url);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        } else {
+                            render_coding_prose_and_code(
+                                ui,
+                                state,
+                                &format!("msg_{item_idx}"),
+                                txt,
+                                &md_style,
+                                content_w,
+                                false,
+                                time,
+                            );
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+            }
+            CodingFeedItem::Note { label, text, tone } => {
+                ui.horizontal(|ui| {
+                    ui.add_space(left_pad);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(label).font(bold_font(10.0)).color(*tone));
+                        ui.add(egui::Label::new(egui::RichText::new(text).font(regular_font(11.2)).color(TEXT_MUTED())).selectable(true).wrap());
+                    });
+                });
+                ui.add_space(5.0);
+            }
+            CodingFeedItem::Screenshot { key, label, src } => {
+                let card_w = content_w.min(680.0);
+                let inner_w = (card_w - 16.0).max(160.0);
+                let is_loaded = state.image_textures.contains_key(key);
+                ui.horizontal(|ui| {
+                    ui.add_space(left_pad);
+                    egui::Frame::NONE
+                        .fill(BG_CARD())
+                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.set_max_width(card_w);
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("Visual check").font(bold_font(11.0)).color(TEXT_PRIMARY()));
+                                    ui.label(egui::RichText::new(label).font(regular_font(11.0)).color(TEXT_MUTED()));
+                                    if is_loaded {
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label(egui::RichText::new("Click to expand").font(regular_font(10.0)).color(TEXT_FAINT()));
+                                        });
+                                    }
+                                });
+                                ui.add_space(6.0);
+                                if let Some((tex, sz)) = state.image_textures.get(key) {
+                                    let iw = sz[0].max(1) as f32;
+                                    let ih = sz[1].max(1) as f32;
+                                    let scale = (inner_w / iw).min(420.0 / ih).min(1.0);
+                                    let draw_size = vec2((iw * scale).max(60.0), (ih * scale).max(40.0));
+                                    let resp = ui.add(
+                                        egui::Image::new((tex.id(), draw_size))
+                                            .corner_radius(CornerRadius::same(7))
+                                            .sense(Sense::click()),
+                                    );
+                                    if resp.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if resp.on_hover_text("Click to expand").clicked() {
+                                        state.lightbox = Some((key.clone(), label.clone()));
+                                    }
+                                } else if state.image_failed.contains(key) {
+                                    ui.label(egui::RichText::new("Screenshot unavailable").font(regular_font(11.0)).color(TEXT_MUTED()));
+                                } else {
+                                    request_coding_image(state, action, key, src);
+                                    let (sr, _) = ui.allocate_exact_size(vec2(inner_w.min(360.0), 120.0), Sense::hover());
+                                    ui.painter().rect_filled(sr, CornerRadius::same(7), BG_ELEVATED());
+                                    ui.painter().text(
+                                        sr.center(),
+                                        Align2::CENTER_CENTER,
+                                        "Loading screenshot…",
+                                        regular_font(11.0),
+                                        TEXT_MUTED(),
+                                    );
+                                    ui.ctx().request_repaint();
+                                }
+                            });
+                        });
+                });
+                ui.add_space(8.0);
+            }
+            CodingFeedItem::FileCard(rf) => {
+                let (badge, bcol) = doc_badge_for_name(&rf.mime, &rf.name);
+                let size_str = format_bytes_short(rf.size);
+                let is_image = rf.mime.to_ascii_lowercase().starts_with("image/");
+                let img_url = if is_image {
+                    rf.preview_url
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&rf.download_url)
+                } else {
+                    ""
+                };
+                let card_w = if is_image && !img_url.is_empty() {
+                    content_w.min(680.0)
+                } else {
+                    (content_w - 20.0).min(460.0)
+                };
+                let inner_w = (card_w - 20.0).max(160.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(left_pad);
+                    egui::Frame::NONE
+                        .fill(BG_CARD())
+                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(egui::Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(card_w);
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    let (br, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+                                    ui.painter().rect_filled(br, CornerRadius::same(6), with_alpha(bcol, 24));
+                                    ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, bold_font(9.0), bcol);
+                                    ui.vertical(|ui| {
+                                        ui.label(egui::RichText::new(&rf.name).font(medium_font(11.8)).color(TEXT_PRIMARY()));
+                                        if !size_str.is_empty() {
+                                            ui.label(egui::RichText::new(size_str).font(regular_font(10.0)).color(TEXT_MUTED()));
+                                        }
+                                    });
+                                    if !rf.download_url.is_empty() && !server_url.is_empty() {
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.add(egui::Button::new("Open").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(6))).clicked() {
+                                                let base = server_url.trim_end_matches('/');
+                                                let url = if rf.download_url.starts_with("http") {
+                                                    rf.download_url.clone()
+                                                } else {
+                                                    format!("{base}{}", rf.download_url)
+                                                };
+                                                open_url(&url);
+                                            }
+                                        });
+                                    }
+                                });
+                                if is_image && !img_url.is_empty() {
+                                    ui.add_space(6.0);
+                                    if let Some((tex, sz)) = state.image_textures.get(img_url) {
+                                        let iw = sz[0].max(1) as f32;
+                                        let ih = sz[1].max(1) as f32;
+                                        let scale = (inner_w / iw).min(380.0 / ih).min(1.0);
+                                        let draw_size = vec2((iw * scale).max(60.0), (ih * scale).max(40.0));
+                                        let resp = ui.add(
+                                            egui::Image::new((tex.id(), draw_size))
+                                                .corner_radius(CornerRadius::same(7))
+                                                .sense(Sense::click()),
+                                        );
+                                        if resp.hovered() {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        if resp.on_hover_text("Click to expand").clicked() {
+                                            state.lightbox = Some((img_url.to_string(), rf.name.clone()));
+                                        }
+                                    } else if state.image_failed.contains(img_url) {
+                                        ui.label(egui::RichText::new("Preview unavailable").font(regular_font(10.5)).color(TEXT_MUTED()));
+                                    } else {
+                                        request_coding_image(state, action, img_url, img_url);
+                                        let (sr, _) = ui.allocate_exact_size(vec2(inner_w.min(320.0), 100.0), Sense::hover());
+                                        ui.painter().rect_filled(sr, CornerRadius::same(7), BG_ELEVATED());
+                                        ui.painter().text(sr.center(), Align2::CENTER_CENTER, "Loading image…", regular_font(11.0), TEXT_MUTED());
+                                        ui.ctx().request_repaint();
+                                    }
+                                }
+                            });
+                        });
+                });
+                ui.add_space(6.0);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn show_coding_view(
     ctx: &egui::Context,
     state: &mut CodingState,
@@ -1765,11 +2724,26 @@ pub fn show_coding_view(
     let active_run = active_run.filter(|run| {
         state.active_run_id.as_deref() == Some(run.run_id.as_str())
     });
+    sync_pending_gate_focus(state, active_run);
+    let waiting_status = active_run.and_then(|run| {
+        if !run.pending_approvals.is_empty() {
+            Some("Waiting for your approval")
+        } else if run.pending_plan_review.is_some() {
+            Some("Waiting for plan approval")
+        } else if run.pending_questions.is_some() {
+            Some("Waiting for your answers")
+        } else {
+            None
+        }
+    });
     let project_runs: Vec<&Run> = runs
         .iter()
         .filter(|run| run_in_selected_project(run))
         .collect();
     let is_running = active_run.is_some_and(Run::is_running);
+    if active_run.is_none() {
+        state.selected_specialist_job = None;
+    }
     let mut model_btn_anchor = pos2(300.0, 620.0);
     let mut model_btn_rect = Rect::NOTHING;
     let mut plus_btn_anchor = pos2(260.0, 620.0);
@@ -1867,6 +2841,7 @@ pub fn show_coding_view(
                 }
                 if nresp.on_hover_text("Start a new coding session").clicked() {
                     state.active_run_id = None;
+                    state.selected_specialist_job = None;
                     state.chat_load_error = None;
                     state.chat_history_loaded = false;
                     state.pin_to_bottom = true;
@@ -2318,6 +3293,13 @@ pub fn show_coding_view(
                             thick_body: false,
                         };
 
+                        let specialist_jobs = build_specialist_jobs(run, events);
+                        if let Some(selected) = state.selected_specialist_job.as_deref() {
+                            if !specialist_jobs.iter().any(|job| job.id == selected) {
+                                state.selected_specialist_job = None;
+                            }
+                        }
+
                         // Clean frameless left-bar Task header (no bubble).
                         ui.horizontal(|ui| {
                             ui.add_space(left_pad);
@@ -2344,6 +3326,142 @@ pub fn show_coding_view(
                         });
                         ui.add_space(12.0);
 
+                        if !specialist_jobs.is_empty() {
+                            render_specialist_bar(ui, state, &specialist_jobs, content_w, left_pad, time);
+                            ui.add_space(6.0);
+                        }
+
+                        // Structured Cursor / Claude Code / Codex streaming feed.
+                        let feed = build_coding_feed(run, events, frames);
+                        let selected_specialist_id = state.selected_specialist_job.clone();
+                        let selected_specialist = selected_specialist_id
+                            .as_deref()
+                            .and_then(|id| specialist_jobs.iter().find(|job| job.id == id));
+                        if let Some(job) = selected_specialist {
+                            render_specialist_header(ui, job, content_w, left_pad, time);
+                            if !job.feed.stream_text.trim().is_empty() {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(left_pad);
+                                    ui.vertical(|ui| {
+                                        ui.set_width(content_w);
+                                        render_coding_prose_and_code(
+                                            ui,
+                                            state,
+                                            "specialist_live_stream",
+                                            &job.feed.stream_text,
+                                            &md_style,
+                                            content_w,
+                                            true,
+                                            time,
+                                        );
+                                    });
+                                });
+                                ui.add_space(6.0);
+                            }
+                            paint_coding_feed_items(
+                                ui,
+                                state,
+                                &mut action,
+                                &job.feed,
+                                &run.run_id,
+                                &md_style,
+                                content_w,
+                                left_pad,
+                                server_url,
+                                time,
+                                100_000,
+                            );
+                            if job.is_active() {
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(left_pad);
+                                    let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                    paint_active_agent_dot(ctx, ui.painter(), ir.center(), 13.0, time);
+                                    let status_txt = if !job.feed.live_status.is_empty() {
+                                        job.feed.live_status.as_str()
+                                    } else if !job.current.trim().is_empty() {
+                                        job.current.as_str()
+                                    } else {
+                                        job.phase_label()
+                                    };
+                                    ui.label(egui::RichText::new(status_txt).font(regular_font(11.5)).color(TEXT_MUTED()));
+                                    let dots = ".".repeat(((time * 2.5) as usize) % 4);
+                                    if !dots.is_empty() {
+                                        ui.label(egui::RichText::new(dots).font(regular_font(11.5)).color(TEXT_FAINT()));
+                                    }
+                                });
+                            }
+                            ctx.request_repaint();
+                        } else {
+                            paint_coding_feed_items(
+                                ui,
+                                state,
+                                &mut action,
+                                &feed,
+                                &run.run_id,
+                                &md_style,
+                                content_w,
+                                left_pad,
+                                server_url,
+                                time,
+                                0,
+                            );
+                        }
+
+                        // Live streaming turn — pulsing agent icon shown ONLY while actively streaming/working.
+                        if state.selected_specialist_job.is_none()
+                            && (is_running || !feed.stream_text.trim().is_empty())
+                        {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(left_pad);
+                                ui.vertical(|ui| {
+                                    ui.set_width(content_w);
+                                    if !feed.stream_text.trim().is_empty() {
+                                        render_coding_prose_and_code(
+                                            ui,
+                                            state,
+                                            "live_stream",
+                                            &feed.stream_text,
+                                            &md_style,
+                                            content_w,
+                                            true,
+                                            time,
+                                        );
+                                        ui.add_space(6.0);
+                                    }
+                                    if is_running {
+                                        ui.horizontal(|ui| {
+                                            let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                            paint_active_agent_dot(ctx, ui.painter(), ir.center(), 13.0, time);
+                                            let status_txt = if let Some(waiting) = waiting_status {
+                                                waiting
+                                            } else if !feed.live_status.is_empty() {
+                                                feed.live_status.as_str()
+                                            } else if !feed.stream_text.trim().is_empty() {
+                                                "Streaming response"
+                                            } else {
+                                                "Thinking"
+                                            };
+                                            ui.label(egui::RichText::new(status_txt).font(regular_font(11.5)).color(TEXT_MUTED()));
+                                            let dots = ".".repeat(((time * 2.5) as usize) % 4);
+                                            if !dots.is_empty() {
+                                                ui.label(egui::RichText::new(dots).font(regular_font(11.5)).color(TEXT_FAINT()));
+                                            }
+                                        });
+                                    }
+                                });
+                            });
+                            ctx.request_repaint();
+                        }
+
+                        if let Some(err) = run.error.as_deref().filter(|s| !s.is_empty()) {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(left_pad);
+                                ui.add(egui::Label::new(egui::RichText::new(format!("Error: {err}")).font(mono_font(11.2)).color(ACCENT_RED())).selectable(true).wrap());
+                            });
+                        }
                         // Pending Approvals gates.
                         for ap in &run.pending_approvals {
                             ui.horizontal(|ui| {
@@ -2357,6 +3475,7 @@ pub fn show_coding_view(
                                         ui.set_width((content_w - 24.0).max(200.0));
                                         ui.vertical(|ui| {
                                             ui.label(egui::RichText::new(format!("Approval Required · {}", ap.tool)).font(bold_font(12.5)).color(ACCENT_AMBER()));
+                                            ui.label(egui::RichText::new("The task is paused until you approve or deny this action.").font(regular_font(11.0)).color(TEXT_MUTED()));
                                             if !ap.why.is_empty() {
                                                 ui.label(egui::RichText::new(&ap.why).font(regular_font(11.5)).color(TEXT_SECONDARY()));
                                             }
@@ -2495,486 +3614,6 @@ pub fn show_coding_view(
                             ui.add_space(8.0);
                         }
 
-                        // Structured Cursor / Claude Code / Codex streaming feed.
-                        let feed = build_coding_feed(run, events, frames);
-
-                        for (item_idx, item) in feed.items.iter().enumerate() {
-                            match item {
-                                CodingFeedItem::UserMessage(txt) => {
-                                    let agent_accent = ACCENT_COBALT();
-                                    let bubble_fill = if is_light_mode() {
-                                        blend_color(Color32::WHITE, agent_accent, 0.16)
-                                    } else {
-                                        blend_color(BG_CARD(), agent_accent, 0.25)
-                                    };
-                                    let bubble_border = with_alpha(agent_accent, if is_light_mode() { 175 } else { 155 });
-                                    let toggle_col = if is_light_mode() {
-                                        blend_color(TEXT_PRIMARY(), agent_accent, 0.55)
-                                    } else {
-                                        blend_color(Color32::WHITE, agent_accent, 0.55)
-                                    };
-                                    let collapsed_preview = collapse_long_prompt(txt);
-                                    let is_collapsible = collapsed_preview.is_some();
-                                    let is_expanded = state.expanded_user_prompts.contains(&item_idx);
-                                    let shown_text: &str = if is_collapsible && !is_expanded {
-                                        collapsed_preview.as_deref().unwrap_or(txt)
-                                    } else {
-                                        txt
-                                    };
-                                    let user_md_style = MarkdownStyle {
-                                        accent_color: agent_accent,
-                                        code_bg: with_alpha(agent_accent, if is_light_mode() { 26 } else { 38 }),
-                                        ..md_style.clone()
-                                    };
-                                    let max_bubble_w = (content_w * 0.78).clamp(180.0, 560.0);
-                                    let min_w = if is_collapsible { 196.0_f32.min(max_bubble_w) } else { 44.0 };
-                                    let inner_w = measure_markdown_width(ui, shown_text, &user_md_style, max_bubble_w)
-                                        .clamp(min_w, max_bubble_w);
-                                    let rounding = CornerRadius { nw: 18, ne: 18, sw: 18, se: 6 };
-
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(left_pad);
-                                        ui.allocate_ui_with_layout(
-                                            vec2(content_w, 0.0),
-                                            egui::Layout::right_to_left(egui::Align::TOP),
-                                            |ui| {
-                                                egui::Frame::NONE
-                                                    .fill(bubble_fill)
-                                                    .stroke(Stroke::new(1.1, bubble_border))
-                                                    .corner_radius(rounding)
-                                                    .inner_margin(egui::Margin::symmetric(15, 10))
-                                                    .show(ui, |ui| {
-                                                        ui.set_width(inner_w);
-                                                        ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                                                            render_rich_markdown(ui, shown_text, &user_md_style, inner_w);
-                                                            if is_collapsible {
-                                                                ui.add_space(6.0);
-                                                                let (sep_r, _) = ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
-                                                                ui.painter().rect_filled(sep_r, CornerRadius::ZERO, with_alpha(agent_accent, 65));
-                                                                ui.add_space(4.0);
-                                                                let line_count = txt.lines().count().max(1);
-                                                                let toggle_text = if is_expanded {
-                                                                    "Collapse prompt".to_string()
-                                                                } else if line_count > 3 {
-                                                                    format!("Show full prompt ({line_count} lines)")
-                                                                } else {
-                                                                    format!("Show full prompt ({} chars)", txt.chars().count())
-                                                                };
-                                                                let (tr, _) = ui.allocate_exact_size(vec2(inner_w, 22.0), Sense::empty());
-                                                                let tresp = ui
-                                                                    .interact(tr, Id::new(("coding_prompt_toggle", item_idx)), Sense::click())
-                                                                    .on_hover_cursor(CursorIcon::PointingHand);
-                                                                if tresp.hovered() {
-                                                                    ui.painter().rect_filled(tr, CornerRadius::same(6), with_alpha(agent_accent, 34));
-                                                                }
-                                                                paint_prompt_chevron(
-                                                                    ui.painter(),
-                                                                    pos2(tr.min.x + 8.0, tr.center().y),
-                                                                    is_expanded,
-                                                                    toggle_col,
-                                                                );
-                                                                ui.painter().text(
-                                                                    pos2(tr.min.x + 19.0, tr.center().y),
-                                                                    Align2::LEFT_CENTER,
-                                                                    toggle_text,
-                                                                    medium_font(11.0),
-                                                                    toggle_col,
-                                                                );
-                                                                if tresp.clicked() {
-                                                                    if is_expanded {
-                                                                        state.expanded_user_prompts.remove(&item_idx);
-                                                                    } else {
-                                                                        state.expanded_user_prompts.insert(item_idx);
-                                                                    }
-                                                                }
-                                                            }
-                                                        });
-                                                    });
-                                            },
-                                        );
-                                    });
-                                    ui.add_space(10.0);
-                                }
-                                CodingFeedItem::ThinkingBlock { id, text, duration_secs, active } => {
-                                    let expanded = state.expanded_thinking.contains(id);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(left_pad);
-                                        ui.vertical(|ui| {
-                                            ui.set_width(content_w);
-                                            let (hr, hresp) = ui.allocate_exact_size(vec2(content_w, 22.0), Sense::click());
-                                            if hresp.hovered() {
-                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                            }
-                                            if *active {
-                                                paint_spinner(ui.painter(), pos2(hr.min.x + 8.0, hr.center().y), 4.8, TEXT_MUTED(), time);
-                                                let shimmer = (130.0 + ((time * 3.0).sin() as f32 * 0.5 + 0.5) * 80.0) as u8;
-                                                ui.painter().text(
-                                                    pos2(hr.min.x + 22.0, hr.center().y),
-                                                    Align2::LEFT_CENTER,
-                                                    "Thinking…",
-                                                    regular_font(11.5),
-                                                    with_alpha(TEXT_SECONDARY(), shimmer),
-                                                );
-                                                ui.ctx().request_repaint();
-                                            } else {
-                                                let col = if hresp.hovered() { TEXT_SECONDARY() } else { TEXT_MUTED() };
-                                                paint_chevron(ui.painter(), pos2(hr.min.x + 5.0, hr.center().y), 3.5, expanded, col);
-                                                let lbl = duration_secs
-                                                    .map(|d| format!("Thought for {}", format_duration_short(d)))
-                                                    .unwrap_or_else(|| "Thought process".to_string());
-                                                ui.painter().text(
-                                                    pos2(hr.min.x + 16.0, hr.center().y),
-                                                    Align2::LEFT_CENTER,
-                                                    lbl,
-                                                    regular_font(11.5),
-                                                    col,
-                                                );
-                                            }
-                                            if hresp.clicked() && !text.trim().is_empty() {
-                                                if expanded {
-                                                    state.expanded_thinking.remove(id);
-                                                } else {
-                                                    state.expanded_thinking.insert(*id);
-                                                }
-                                            }
-                                            if expanded && !text.trim().is_empty() {
-                                                ui.horizontal(|ui| {
-                                                    ui.add_space(12.0);
-                                                    let t_inner = ui.vertical(|ui| {
-                                                        ui.set_width((content_w - 16.0).max(160.0));
-                                                        ui.add(egui::Label::new(egui::RichText::new(text.trim()).font(regular_font(11.2)).color(TEXT_MUTED())).selectable(true).wrap());
-                                                    });
-                                                    let tr = t_inner.response.rect;
-                                                    ui.painter().rect_filled(
-                                                        Rect::from_min_max(pos2(tr.min.x - 8.0, tr.min.y + 1.0), pos2(tr.min.x - 6.5, tr.max.y - 1.0)),
-                                                        CornerRadius::same(1),
-                                                        BORDER_HAIRLINE(),
-                                                    );
-                                                });
-                                            }
-                                        });
-                                    });
-                                    ui.add_space(6.0);
-                                }
-                                CodingFeedItem::StepGroup { id, steps, total_secs, all_done } => {
-                                    let should_collapse = *all_done && steps.len() >= 2;
-                                    let expanded = !should_collapse || state.expanded_groups.contains(id);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(left_pad);
-                                        ui.vertical(|ui| {
-                                            ui.set_width(content_w);
-                                            if should_collapse {
-                                                let summary = format_group_summary(steps, *total_secs);
-                                                let (gr, gresp) = ui.allocate_exact_size(vec2(content_w, 24.0), Sense::click());
-                                                if gresp.hovered() {
-                                                    ui.painter().rect_filled(gr, CornerRadius::same(6), crate::theme::hover_tint());
-                                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                                }
-                                                let col = if gresp.hovered() { TEXT_PRIMARY() } else { TEXT_SECONDARY() };
-                                                paint_chevron(ui.painter(), pos2(gr.min.x + 5.0, gr.center().y), 3.5, expanded, col);
-                                                ui.painter().text(
-                                                    pos2(gr.min.x + 16.0, gr.center().y),
-                                                    Align2::LEFT_CENTER,
-                                                    summary,
-                                                    medium_font(11.5),
-                                                    col,
-                                                );
-                                                if gresp.clicked() {
-                                                    if expanded {
-                                                        state.expanded_groups.remove(id);
-                                                    } else {
-                                                        state.expanded_groups.insert(*id);
-                                                    }
-                                                }
-                                            }
-                                            if expanded {
-                                                if should_collapse {
-                                                    ui.horizontal(|ui| {
-                                                        ui.add_space(12.0);
-                                                        let blk = ui.vertical(|ui| {
-                                                            ui.spacing_mut().item_spacing.y = 2.0;
-                                                            for step in steps {
-                                                                render_step_row(ui, state, step, (content_w - 14.0).max(180.0), time);
-                                                            }
-                                                        });
-                                                        let br = blk.response.rect;
-                                                        ui.painter().rect_filled(
-                                                            Rect::from_min_max(pos2(br.min.x - 8.0, br.min.y + 2.0), pos2(br.min.x - 6.5, br.max.y - 2.0)),
-                                                            CornerRadius::same(1),
-                                                            BORDER_HAIRLINE(),
-                                                        );
-                                                    });
-                                                } else {
-                                                    for step in steps {
-                                                        render_step_row(ui, state, step, content_w, time);
-                                                    }
-                                                }
-                                            }
-                                        });
-                                    });
-                                    ui.add_space(8.0);
-                                }
-                                CodingFeedItem::AssistantMessage(txt) => {
-                                    // Clean frameless prose + flat dark code blocks directly on BG_APP (ZERO bubble).
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(left_pad);
-                                        ui.vertical(|ui| {
-                                            ui.set_width(content_w);
-                                            let has_rich = txt.contains("```output")
-                                                || txt.contains("```image")
-                                                || txt.contains("```gallery")
-                                                || txt.contains("![");
-                                            if has_rich {
-                                                let blocks = parse_coding_rich_blocks(txt);
-                                                let mut p_actions = Vec::new();
-                                                for (bi, blk) in blocks.iter().enumerate() {
-                                                    match blk {
-                                                        RichBlock::Text(t) => render_rich_markdown(ui, t, &md_style, content_w),
-                                                        RichBlock::Code { lang, content } => {
-                                                            render_flat_code_block(ui, state, format!("msg_{item_idx}_{bi}"), lang, content, content_w, time);
-                                                        }
-                                                        other => {
-                                                            show_rich_block(ui, &mut state.a2ui, other, &run.run_id, bi, content_w, &state.image_textures, &state.image_failed, time, &mut p_actions);
-                                                        }
-                                                    }
-                                                    ui.add_space(6.0);
-                                                }
-                                                for pa in p_actions {
-                                                    match pa {
-                                                        PreviewAction::OpenUrl(u) => open_url(&u),
-                                                        PreviewAction::OpenLightbox { url, title } => {
-                                                            state.lightbox = Some((url, title));
-                                                        }
-                                                        PreviewAction::RequestImage(url) => {
-                                                            request_coding_image(state, &mut action, &url, &url);
-                                                        }
-                                                        _ => {}
-                                                    }
-                                                }
-                                            } else {
-                                                render_coding_prose_and_code(
-                                                    ui,
-                                                    state,
-                                                    &format!("msg_{item_idx}"),
-                                                    txt,
-                                                    &md_style,
-                                                    content_w,
-                                                    false,
-                                                    time,
-                                                );
-                                            }
-                                        });
-                                    });
-                                    ui.add_space(10.0);
-                                }
-                                CodingFeedItem::Note { label, text, tone } => {
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(left_pad);
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label(egui::RichText::new(label).font(bold_font(10.0)).color(*tone));
-                                            ui.add(egui::Label::new(egui::RichText::new(text).font(regular_font(11.2)).color(TEXT_MUTED())).selectable(true).wrap());
-                                        });
-                                    });
-                                    ui.add_space(5.0);
-                                }
-                                CodingFeedItem::Screenshot { key, label, src } => {
-                                    let card_w = content_w.min(680.0);
-                                    let inner_w = (card_w - 16.0).max(160.0);
-                                    let is_loaded = state.image_textures.contains_key(key);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(left_pad);
-                                        egui::Frame::NONE
-                                            .fill(BG_CARD())
-                                            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
-                                            .corner_radius(CornerRadius::same(10))
-                                            .inner_margin(egui::Margin::same(8))
-                                            .show(ui, |ui| {
-                                                ui.set_max_width(card_w);
-                                                ui.vertical(|ui| {
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(egui::RichText::new("Visual check").font(bold_font(11.0)).color(TEXT_PRIMARY()));
-                                                        ui.label(egui::RichText::new(label).font(regular_font(11.0)).color(TEXT_MUTED()));
-                                                        if is_loaded {
-                                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                                ui.label(egui::RichText::new("Click to expand").font(regular_font(10.0)).color(TEXT_FAINT()));
-                                                            });
-                                                        }
-                                                    });
-                                                    ui.add_space(6.0);
-                                                    if let Some((tex, sz)) = state.image_textures.get(key) {
-                                                        let iw = sz[0].max(1) as f32;
-                                                        let ih = sz[1].max(1) as f32;
-                                                        let scale = (inner_w / iw).min(420.0 / ih).min(1.0);
-                                                        let draw_size = vec2((iw * scale).max(60.0), (ih * scale).max(40.0));
-                                                        let resp = ui.add(
-                                                            egui::Image::new((tex.id(), draw_size))
-                                                                .corner_radius(CornerRadius::same(7))
-                                                                .sense(Sense::click()),
-                                                        );
-                                                        if resp.hovered() {
-                                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                                        }
-                                                        if resp.on_hover_text("Click to expand").clicked() {
-                                                            state.lightbox = Some((key.clone(), label.clone()));
-                                                        }
-                                                    } else if state.image_failed.contains(key) {
-                                                        ui.label(egui::RichText::new("Screenshot unavailable").font(regular_font(11.0)).color(TEXT_MUTED()));
-                                                    } else {
-                                                        request_coding_image(state, &mut action, key, src);
-                                                        let (sr, _) = ui.allocate_exact_size(vec2(inner_w.min(360.0), 120.0), Sense::hover());
-                                                        ui.painter().rect_filled(sr, CornerRadius::same(7), BG_ELEVATED());
-                                                        ui.painter().text(
-                                                            sr.center(),
-                                                            Align2::CENTER_CENTER,
-                                                            "Loading screenshot…",
-                                                            regular_font(11.0),
-                                                            TEXT_MUTED(),
-                                                        );
-                                                        ui.ctx().request_repaint();
-                                                    }
-                                                });
-                                            });
-                                    });
-                                    ui.add_space(8.0);
-                                }
-                                CodingFeedItem::FileCard(rf) => {
-                                    let (badge, bcol) = doc_badge_for_name(&rf.mime, &rf.name);
-                                    let size_str = format_bytes_short(rf.size);
-                                    let is_image = rf.mime.to_ascii_lowercase().starts_with("image/");
-                                    let img_url = if is_image {
-                                        rf.preview_url
-                                            .as_deref()
-                                            .filter(|s| !s.is_empty())
-                                            .unwrap_or(&rf.download_url)
-                                    } else {
-                                        ""
-                                    };
-                                    let card_w = if is_image && !img_url.is_empty() {
-                                        content_w.min(680.0)
-                                    } else {
-                                        (content_w - 20.0).min(460.0)
-                                    };
-                                    let inner_w = (card_w - 20.0).max(160.0);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(left_pad);
-                                        egui::Frame::NONE
-                                            .fill(BG_CARD())
-                                            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
-                                            .corner_radius(CornerRadius::same(9))
-                                            .inner_margin(egui::Margin::symmetric(10, 7))
-                                            .show(ui, |ui| {
-                                                ui.set_width(card_w);
-                                                ui.vertical(|ui| {
-                                                    ui.horizontal(|ui| {
-                                                        let (br, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
-                                                        ui.painter().rect_filled(br, CornerRadius::same(6), with_alpha(bcol, 24));
-                                                        ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, bold_font(9.0), bcol);
-                                                        ui.vertical(|ui| {
-                                                            ui.label(egui::RichText::new(&rf.name).font(medium_font(11.8)).color(TEXT_PRIMARY()));
-                                                            if !size_str.is_empty() {
-                                                                ui.label(egui::RichText::new(size_str).font(regular_font(10.0)).color(TEXT_MUTED()));
-                                                            }
-                                                        });
-                                                        if !rf.download_url.is_empty() && !server_url.is_empty() {
-                                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                                if ui.add(egui::Button::new("Open").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(6))).clicked() {
-                                                                    let base = server_url.trim_end_matches('/');
-                                                                    let url = if rf.download_url.starts_with("http") {
-                                                                        rf.download_url.clone()
-                                                                    } else {
-                                                                        format!("{base}{}", rf.download_url)
-                                                                    };
-                                                                    open_url(&url);
-                                                                }
-                                                            });
-                                                        }
-                                                    });
-                                                    if is_image && !img_url.is_empty() {
-                                                        ui.add_space(6.0);
-                                                        if let Some((tex, sz)) = state.image_textures.get(img_url) {
-                                                            let iw = sz[0].max(1) as f32;
-                                                            let ih = sz[1].max(1) as f32;
-                                                            let scale = (inner_w / iw).min(380.0 / ih).min(1.0);
-                                                            let draw_size = vec2((iw * scale).max(60.0), (ih * scale).max(40.0));
-                                                            let resp = ui.add(
-                                                                egui::Image::new((tex.id(), draw_size))
-                                                                    .corner_radius(CornerRadius::same(7))
-                                                                    .sense(Sense::click()),
-                                                            );
-                                                            if resp.hovered() {
-                                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                                            }
-                                                            if resp.on_hover_text("Click to expand").clicked() {
-                                                                state.lightbox = Some((img_url.to_string(), rf.name.clone()));
-                                                            }
-                                                        } else if state.image_failed.contains(img_url) {
-                                                            ui.label(egui::RichText::new("Preview unavailable").font(regular_font(10.5)).color(TEXT_MUTED()));
-                                                        } else {
-                                                            request_coding_image(state, &mut action, img_url, img_url);
-                                                            let (sr, _) = ui.allocate_exact_size(vec2(inner_w.min(320.0), 100.0), Sense::hover());
-                                                            ui.painter().rect_filled(sr, CornerRadius::same(7), BG_ELEVATED());
-                                                            ui.painter().text(sr.center(), Align2::CENTER_CENTER, "Loading image…", regular_font(11.0), TEXT_MUTED());
-                                                            ui.ctx().request_repaint();
-                                                        }
-                                                    }
-                                                });
-                                            });
-                                    });
-                                    ui.add_space(6.0);
-                                }
-                            }
-                        }
-
-                        // Live streaming turn — pulsing agent icon shown ONLY while actively streaming/working.
-                        if is_running || !feed.stream_text.trim().is_empty() {
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.add_space(left_pad);
-                                ui.vertical(|ui| {
-                                    ui.set_width(content_w);
-                                    if !feed.stream_text.trim().is_empty() {
-                                        render_coding_prose_and_code(
-                                            ui,
-                                            state,
-                                            "live_stream",
-                                            &feed.stream_text,
-                                            &md_style,
-                                            content_w,
-                                            true,
-                                            time,
-                                        );
-                                        ui.add_space(6.0);
-                                    }
-                                    if is_running {
-                                        ui.horizontal(|ui| {
-                                            let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                                            paint_active_agent_dot(ctx, ui.painter(), ir.center(), 13.0, time);
-                                            let status_txt = if !feed.live_status.is_empty() {
-                                                feed.live_status.as_str()
-                                            } else if !feed.stream_text.trim().is_empty() {
-                                                "Streaming response"
-                                            } else {
-                                                "Thinking"
-                                            };
-                                            ui.label(egui::RichText::new(status_txt).font(regular_font(11.5)).color(TEXT_MUTED()));
-                                            let dots = ".".repeat(((time * 2.5) as usize) % 4);
-                                            if !dots.is_empty() {
-                                                ui.label(egui::RichText::new(dots).font(regular_font(11.5)).color(TEXT_FAINT()));
-                                            }
-                                        });
-                                    }
-                                });
-                            });
-                            ctx.request_repaint();
-                        }
-
-                        if let Some(err) = run.error.as_deref().filter(|s| !s.is_empty()) {
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.add_space(left_pad);
-                                ui.add(egui::Label::new(egui::RichText::new(format!("Error: {err}")).font(mono_font(11.2)).color(ACCENT_RED())).selectable(true).wrap());
-                            });
-                        }
                     } else {
                         // Empty / New Coding Run hero.
                         ui.add_space((timeline_rect.height() * 0.24).max(32.0));
@@ -4450,7 +5089,129 @@ pub(crate) fn run_status_badge(run: &Run) -> (Color32, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{PendingApproval, PendingPlanReview};
     use serde_json::json;
+
+    #[test]
+    fn builds_specialist_jobs_from_structured_events() {
+        let run = Run {
+            run_id: "r-spec".into(),
+            goal: "Fix bugs".into(),
+            status: "running".into(),
+            ..Default::default()
+        };
+        let events = vec![
+            RunEvent {
+                i: 0,
+                t: "2026-12-27T10:00:00Z".into(),
+                text: r#"subagent-state {"id":"sub-1","name":"reviewer","task":"Review auth","status":"running","phase":"working","current":"Reading auth.ts","startedAt":"2026-12-27T10:00:00Z","contextTokens":1200,"turn":2}"#.into(),
+                typed: None,
+            },
+            RunEvent {
+                i: 1,
+                t: "2026-12-27T10:00:01Z".into(),
+                text: "subagent reviewer: run read src/auth.ts".into(),
+                typed: None,
+            },
+            RunEvent {
+                i: 2,
+                t: "2026-12-27T10:00:02Z".into(),
+                text: "subagent reviewer: ok src/auth.ts".into(),
+                typed: None,
+            },
+            RunEvent {
+                i: 3,
+                t: "2026-12-27T10:00:05Z".into(),
+                text: r#"subagent-state {"id":"sub-1","name":"reviewer","task":"Review auth","status":"completed","phase":"complete","finishedAt":"2026-12-27T10:00:05Z","contextTokens":1300,"turn":3}"#.into(),
+                typed: None,
+            },
+        ];
+        let jobs = build_specialist_jobs(&run, &events);
+        assert_eq!(jobs.len(), 1);
+        let job = &jobs[0];
+        assert_eq!(job.id, "sub-1");
+        assert_eq!(job.name, "reviewer");
+        assert_eq!(job.task, "Review auth");
+        assert_eq!(job.status, "completed");
+        assert_eq!(job.phase_label(), "Complete");
+        assert!(!job.is_active());
+        assert_eq!(job.context_tokens, Some(1300.0));
+        assert_eq!(job.turn, Some(3));
+        assert!(job.trace.is_empty());
+        assert!(matches!(
+            job.feed.items.first(),
+            Some(CodingFeedItem::StepGroup { steps, .. }) if steps.len() == 1
+        ));
+    }
+
+    #[test]
+    fn builds_specialist_jobs_from_legacy_lifecycle_and_trace_lines() {
+        let run = Run {
+            run_id: "r-legacy".into(),
+            goal: "Inspect".into(),
+            status: "running".into(),
+            ..Default::default()
+        };
+        let events = vec![
+            RunEvent {
+                i: 0,
+                t: "2026-12-27T10:00:00Z".into(),
+                text: "subagent reviewer [running] job-9 — Inspect tests".into(),
+                typed: None,
+            },
+            RunEvent {
+                i: 1,
+                t: "2026-12-27T10:00:02Z".into(),
+                text: "subagent reviewer: searching tests".into(),
+                typed: None,
+            },
+        ];
+        let jobs = build_specialist_jobs(&run, &events);
+        assert_eq!(jobs.len(), 1);
+        let job = &jobs[0];
+        assert_eq!(job.id, "job-9");
+        assert_eq!(job.name, "reviewer");
+        assert_eq!(job.status, "running");
+        assert_eq!(job.phase_label(), "Working");
+        assert!(job.is_active());
+        assert_eq!(
+            job.trace.iter().map(|entry| entry.text.as_str()).collect::<Vec<_>>(),
+            vec!["Inspect tests", "searching tests"]
+        );
+    }
+
+    #[test]
+    fn pending_gate_focus_jumps_to_the_bottom_when_a_gate_appears() {
+        let mut state = CodingState::default();
+        let mut run = Run::default();
+        sync_pending_gate_focus(&mut state, Some(&run));
+        assert!(!state.jump_to_bottom_now);
+        run.pending_approvals.push(PendingApproval {
+            id: "ap-1".into(),
+            tool: "run_command".into(),
+            why: "Run checks".into(),
+            summary: "npm test".into(),
+        });
+        state.jump_to_bottom_now = false;
+        sync_pending_gate_focus(&mut state, Some(&run));
+        assert!(state.pin_to_bottom);
+        assert!(state.jump_to_bottom_now);
+        assert_eq!(state.pending_gate_sig, "ap-1||");
+        // The same pending gate must not keep yanking the user back to the bottom.
+        state.jump_to_bottom_now = false;
+        state.pin_to_bottom = false;
+        sync_pending_gate_focus(&mut state, Some(&run));
+        assert!(!state.jump_to_bottom_now);
+        assert!(!state.pin_to_bottom);
+        // Resolving clears the signature; a later gate jumps again.
+        run.pending_approvals.clear();
+        sync_pending_gate_focus(&mut state, Some(&run));
+        assert_eq!(state.pending_gate_sig, "");
+        run.pending_plan_review = Some(PendingPlanReview { id: "plan-1".into(), ..Default::default() });
+        sync_pending_gate_focus(&mut state, Some(&run));
+        assert!(state.jump_to_bottom_now);
+        assert_eq!(state.pending_gate_sig, "|plan-1|");
+    }
 
     #[test]
     fn run_status_badge_uses_green_for_done_and_red_only_for_failed() {

@@ -95,7 +95,7 @@ export async function runNativeCodexTask(input: {
   const typed = config.onCodingEvent;
   const initialGit = input.initialGit !== undefined
     ? input.initialGit
-    : await gitInfo(guard.lock.repoRoot).catch(() => undefined);
+    : await gitInfo(guard.lock.repoRoot, { timeoutMs: 3000 }).catch(() => undefined);
   if (input.initialGit === undefined && initialGit?.available && (initialGit.files?.length ?? 0) > 0) {
     emit(`workspace uncommitted changes detected before task start (${initialGit.files!.length} modified/untracked files) — preserving existing changes`);
   }

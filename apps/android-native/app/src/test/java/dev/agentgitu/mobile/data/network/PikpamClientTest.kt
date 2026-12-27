@@ -97,6 +97,88 @@ class PikpamClientTest {
     }
 
     @Test
+    fun managesAdminAgentInstancesWithSignedInAdminToken() = runTest {
+        val pikpam = PikpamClient(pikpamServer.url("/").toString().trimEnd('/'))
+
+        pikpamServer.enqueue(
+            MockResponse().setBody(
+                """{"deployments":[{"id":"admin-1","name":"admin-agent-ops-1","status":"ACTIVE","domain":"admin-ops.pikpam.com","plan":"admin-agent","adminEmail":"admin@pikpam.com","ramLimitMb":8192,"cpuLimit":4,"storageLimitGb":80,"maxApps":10,"agentApiKeyPrefix":"sk-live-vps_ab...","nonExpiring":true,"skillProfile":"ADMIN_MCP"}]}""",
+            ),
+        )
+        val agents = pikpam.fetchAdminAgentDeployments("admin_jwt_token")
+        assertEquals(1, agents.size)
+        assertEquals("admin-1", agents[0].id)
+        assertEquals("admin-agent-ops-1", agents[0].name)
+        assertEquals("admin-agent", agents[0].plan)
+        assertEquals(8192, agents[0].ramLimitMb)
+        assertEquals(4.0, agents[0].cpuLimit, 0.001)
+        assertEquals("sk-live-vps_ab...", agents[0].agentApiKeyPrefix)
+        assertTrue(agents[0].isActive)
+        assertEquals("https://admin-ops.pikpam.com", agents[0].agentUrl)
+        val listReq = pikpamServer.takeRequest()
+        assertEquals("GET", listReq.method)
+        assertEquals("/api/admin/agent-deployments", listReq.path)
+        assertEquals("Bearer admin_jwt_token", listReq.getHeader("Authorization"))
+
+        pikpamServer.enqueue(
+            MockResponse().setBody(
+                """{"deployment":{"id":"admin-2","name":"admin-agent-new","status":"PROVISIONING","plan":"admin-agent","ramLimitMb":8192,"cpuLimit":4,"storageLimitGb":80,"maxApps":12},"message":"Admin agent deployment queued for provisioning."}""",
+            ),
+        )
+        val created = pikpam.deployAdminAgent(
+            token = "admin_jwt_token",
+            name = "ops",
+            ramLimitMb = 8192,
+            cpuLimit = 4.0,
+            storageLimitGb = 80,
+            maxApps = 12,
+        )
+        assertEquals("admin-2", created.id)
+        assertEquals("PROVISIONING", created.status)
+        val createReq = pikpamServer.takeRequest()
+        assertEquals("POST", createReq.method)
+        assertEquals("/api/admin/agent-deployments", createReq.path)
+        val createBody = createReq.body.readUtf8()
+        assertTrue(createBody.contains("\"name\":\"ops\""))
+        assertTrue(createBody.contains("\"ramLimitMb\":8192"))
+        assertTrue(createBody.contains("\"storageLimitGb\":80"))
+        assertTrue(createBody.contains("\"maxApps\":12"))
+        assertEquals("Bearer admin_jwt_token", createReq.getHeader("Authorization"))
+
+        pikpamServer.enqueue(
+            MockResponse().setBody(
+                """{"deployment":{"id":"admin-2","name":"admin-agent-new","status":"PROVISIONING","plan":"admin-agent","ramLimitMb":16384,"cpuLimit":8,"storageLimitGb":200,"maxApps":20}}""",
+            ),
+        )
+        val updated = pikpam.updateAdminAgent(
+            token = "admin_jwt_token",
+            id = "admin-2",
+            ramLimitMb = 16384,
+            cpuLimit = 8.0,
+            storageLimitGb = 200,
+            maxApps = 20,
+        )
+        assertEquals(16384, updated.ramLimitMb)
+        val updateReq = pikpamServer.takeRequest()
+        assertEquals("PATCH", updateReq.method)
+        assertEquals("/api/admin/agent-deployments/admin-2", updateReq.path)
+        assertTrue(updateReq.body.readUtf8().contains("\"ramLimitMb\":16384"))
+
+        pikpamServer.enqueue(MockResponse().setBody("""{"deleted":true}"""))
+        pikpam.deleteAdminAgent("admin_jwt_token", "admin-2")
+        val deleteReq = pikpamServer.takeRequest()
+        assertEquals("DELETE", deleteReq.method)
+        assertEquals("/api/admin/agent-deployments/admin-2", deleteReq.path)
+
+        pikpamServer.enqueue(
+            MockResponse().setResponseCode(403).setBody("""{"error":"Access denied. Administrator privileges required."}"""),
+        )
+        val denied = runCatching { pikpam.fetchAdminAgentDeployments("customer_token") }.exceptionOrNull()
+        assertEquals("Access denied. Administrator privileges required.", denied?.message)
+        assertEquals(403, (denied as? GituApiException)?.statusCode)
+    }
+
+    @Test
     fun logsIntoPikpamDiscoversCloudAgentAndAutoConnectsWithStateCookie() = runTest {
         val cloudOrigin = cloudAgentServer.url("/").toString().trimEnd('/')
         val pikpam = PikpamClient(pikpamServer.url("/").toString().trimEnd('/'))

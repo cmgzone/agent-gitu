@@ -21,6 +21,11 @@ export interface GitInfo {
   error?: string;
 }
 
+export interface GitInfoOptions {
+  /** Upper bound for advisory status scans so large repositories cannot block startup. */
+  timeoutMs?: number;
+}
+
 const FINGERPRINT_MAX_FILE_BYTES = 256 * 1024;
 export interface FingerprintOptions {
   signal?: AbortSignal;
@@ -148,16 +153,7 @@ async function computeWorkspaceFingerprint(root: string, options: FingerprintOpt
     const included: string[] = [];
     for (const p of paths) {
       const normPath = p.replace(/\\/g, '/');
-      if (
-        normPath.startsWith('.hermes/') ||
-        normPath === '.hermes' ||
-        normPath.startsWith('.git/') ||
-        normPath === '.git' ||
-        normPath.startsWith('node_modules/') ||
-        normPath === 'node_modules'
-      ) {
-        continue;
-      }
+      if (isFingerprintSkippedPath(normPath)) continue;
       if (inFingerprintScope(normPath, options)) included.push(normPath);
     }
     const { signatures, partial } = await contentSignatures(root, included, options);
@@ -170,9 +166,9 @@ async function computeWorkspaceFingerprint(root: string, options: FingerprintOpt
   }
 }
 
-export function gitExec(root: string, args: string[]): Promise<string> {
+export function gitExec(root: string, args: string[], options: { timeoutMs?: number } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, maxBuffer: 8 * 1024 * 1024, timeout: options.timeoutMs }, (err, stdout, stderr) => {
       if (err) reject(new Error((stderr || err.message).trim().slice(0, 500)));
       else resolve(stdout);
     });
@@ -189,7 +185,27 @@ export function isGitRepo(root: string): boolean {
   }
 }
 
-const NON_GIT_SKIP = new Set(['.git', '.hermes', 'node_modules', 'coverage', '.cache', '.freebuff']);
+const FINGERPRINT_SKIP_DIRS = new Set(['.git', '.hermes', 'node_modules', 'coverage', '.cache', '.freebuff']);
+/** Hidden directories that hold project configuration rather than agent or
+ *  build scratch state. Everything else starting with "." (harnesses,
+ *  extraction probes, tool caches, backups) is ignored by verification. */
+const FINGERPRINT_KEEP_HIDDEN_DIRS = new Set(['.github', '.gitlab', '.vscode', '.devcontainer', '.husky', '.storybook', '.changeset', '.circleci']);
+const FINGERPRINT_GENERATED_DIRS = /^(?:dist(?:[-_].*|\d+)?|build(?:[-_].*|\d+)?|release(?:[-_].*)?|win-unpacked|app\.asar(?:\.unpacked)?|browser-profiles|venv|pods|deriveddata|htmlcov|captures)$/i;
+
+export function isFingerprintSkippedDirectory(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (FINGERPRINT_SKIP_DIRS.has(lower)) return true;
+  if (lower.startsWith('.')) return !FINGERPRINT_KEEP_HIDDEN_DIRS.has(lower);
+  return FINGERPRINT_GENERATED_DIRS.test(lower);
+}
+
+function isFingerprintSkippedPath(relative: string): boolean {
+  const parts = relative.split('/');
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (isFingerprintSkippedDirectory(parts[i]!)) return true;
+  }
+  return false;
+}
 
 /**
  * Fallback fingerprint for non-git workspaces: sorted paths and content hashes.
@@ -209,7 +225,6 @@ async function nonGitFingerprint(root: string, options: FingerprintOptions): Pro
       return;
     }
     for (const name of entries.sort()) {
-      if (NON_GIT_SKIP.has(name)) continue;
       const full = path.join(dir, name);
       let st;
       try {
@@ -219,8 +234,10 @@ async function nonGitFingerprint(root: string, options: FingerprintOptions): Pro
         continue;
       }
       if (st.isDirectory()) {
+        if (isFingerprintSkippedDirectory(name)) continue;
         await walk(full);
       } else {
+        if (FINGERPRINT_SKIP_DIRS.has(name.toLowerCase())) continue;
         const rel = path.relative(root, full).replace(/\\/g, '/');
         if (inFingerprintScope(rel, options)) paths.push(rel);
       }
@@ -240,13 +257,13 @@ async function nonGitFingerprint(root: string, options: FingerprintOptions): Pro
   return partial || scanned.partial ? `partial-${fingerprint}` : fingerprint;
 }
 
-export async function gitInfo(root: string): Promise<GitInfo> {
+export async function gitInfo(root: string, options: GitInfoOptions = {}): Promise<GitInfo> {
   if (!isGitRepo(root)) return { available: false };
   try {
     // -z gives NUL-separated, unquoted paths and full rename pairs — the
     // line-based parse mangled renames ("old -> new") and quoted/escaped
     // filenames.
-    const head = await gitExec(root, ['status', '--porcelain=v1', '-z', '-b', '-uall']);
+    const head = await gitExec(root, ['status', '--porcelain=v1', '-z', '-b', '-uall'], options.timeoutMs ? { timeoutMs: options.timeoutMs } : {});
     const tokens = head.split('\0').filter(Boolean);
     let branch = '';
     let ahead = 0;

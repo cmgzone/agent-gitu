@@ -14,7 +14,15 @@ export interface WorkspaceCheckpoint {
  * Never changes Git's HEAD, index, branches or the user's existing commits. */
 export async function workspaceCheckpoint(
   operation: 'create' | 'seal' | 'list' | 'restore',
-  options: { root: string; storage: string; key: string; id?: string; label?: string },
+  options: {
+    root: string;
+    storage: string;
+    key: string;
+    id?: string;
+    label?: string;
+    signal?: AbortSignal;
+    onProgress?: (progress: { phase: string; done: number; total?: number }) => void;
+  },
 ): Promise<{ checkpoints?: WorkspaceCheckpoint[]; checkpoint?: WorkspaceCheckpoint; recoveryId?: string }> {
   const fs = await import('node:fs/promises');
   const path = await import('node:path');
@@ -26,6 +34,29 @@ export async function workspaceCheckpoint(
   const storage = path.resolve(options.storage);
   const folder = path.join(storage, crypto.createHash('sha256').update(root).digest('hex'));
   const blobs = path.join(folder, 'blobs');
+  const signal = options.signal;
+  let progressPhase = '';
+  let progressDone = -1;
+  let progressTotal: number | undefined;
+  let progressAt = 0;
+  const report = (phase: string, done: number, total?: number, force = false) => {
+    if (!options.onProgress) return;
+    const now = Date.now();
+    if (!force && phase === progressPhase && done > 1 && now - progressAt < 200) return;
+    if (phase === progressPhase && done === progressDone && total === progressTotal) return;
+    progressPhase = phase; progressDone = done; progressTotal = total; progressAt = now;
+    try { options.onProgress({ phase, done, ...(total !== undefined ? { total } : {}) }); } catch { /* progress is advisory */ }
+  };
+  const abortError = () => {
+    const reason = signal?.reason as unknown;
+    const message = reason && typeof reason === 'object' && 'message' in reason
+      ? String((reason as { message?: unknown }).message ?? '')
+      : typeof reason === 'string' ? reason : '';
+    const error = new Error(message ? 'Checkpoint cancelled: ' + message : 'Checkpoint cancelled.');
+    error.name = 'AbortError';
+    return error;
+  };
+  const checkAborted = () => { if (signal?.aborted) throw abortError(); };
   // Embedded-browser profiles are live runtime state, not project source. They
   // contain locked databases and must never be copied into rollback snapshots.
   // Common dependency, cache and generated build directories across Node, Python,
@@ -103,18 +134,37 @@ export async function workspaceCheckpoint(
   };
   const same = (a?: Entry, b?: Entry) => a?.hash === b?.hash && a?.link === b?.link && a?.mode === b?.mode;
   const digest = async (file: string) => {
+    checkAborted();
     const hash = crypto.createHash('sha256');
     try {
-      for await (const chunk of createReadStream(file)) hash.update(chunk);
+      for await (const chunk of createReadStream(file, signal ? { signal } : {})) hash.update(chunk);
     } catch (error) {
+      checkAborted();
       throw new Error('Checkpoint could not read ' + JSON.stringify(path.relative(root, file)) + ': ' + (error as Error).message + '. Close the program locking this project file and retry.', { cause: error });
     }
+    checkAborted();
     return hash.digest('hex');
   };
-  const save = async (record: Record) => {
+  const save = async (record: Record, guard?: () => void) => {
+    guard?.();
     const target = path.join(folder, record.id + '.json'), temporary = target + '.' + crypto.randomUUID() + '.tmp';
-    await fs.writeFile(temporary, JSON.stringify(record), { mode: 0o600 });
-    await fs.rename(temporary, target);
+    try {
+      await fs.writeFile(temporary, JSON.stringify(record), { mode: 0o600 });
+      guard?.();
+      await fs.rename(temporary, target);
+    } catch (error) {
+      try { await fs.unlink(temporary); } catch { /* best effort */ }
+      throw error;
+    }
+  };
+  const loadRecord = async (id: string): Promise<Record | undefined> => {
+    if (!/^cp_[a-f0-9-]+$/.test(id)) return undefined;
+    try {
+      const record = JSON.parse(await fs.readFile(path.join(folder, id + '.json'), 'utf8')) as Record;
+      return record.root === root && record.key === options.key ? record : undefined;
+    } catch {
+      return undefined;
+    }
   };
   const view = ({ before: _before, after: _after, ...record }: Record): WorkspaceCheckpoint => record;
   const records = async (): Promise<Record[]> => {
@@ -159,14 +209,16 @@ export async function workspaceCheckpoint(
     }
     return {};
   };
-  const digestAndStage = async (file: string): Promise<string> => {
+  const digestAndStage = async (file: string, known?: Set<string>): Promise<string> => {
+    checkAborted();
     const hash = crypto.createHash('sha256');
     const tmpBlob = path.join(blobs, '.tmp_' + crypto.randomUUID());
     const out = await fs.open(tmpBlob, 'w', 0o600);
+    let closed = false;
     let moved = false;
     try {
       try {
-        for await (const chunk of createReadStream(file)) {
+        for await (const chunk of createReadStream(file, signal ? { signal } : {})) {
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           hash.update(buf);
           let written = 0;
@@ -176,36 +228,53 @@ export async function workspaceCheckpoint(
           }
         }
       } catch (error) {
+        checkAborted();
         throw new Error('Checkpoint could not read ' + JSON.stringify(path.relative(root, file)) + ': ' + (error as Error).message + '. Close the program locking this project file and retry.', { cause: error });
       }
+      checkAborted();
       await out.close();
+      closed = true;
       const hex = hash.digest('hex');
+      if (known?.has(hex)) return hex;
       const targetBlob = path.join(blobs, hex);
+      checkAborted();
       try {
-        await fs.access(targetBlob);
-      } catch {
+        // Content-addressed: replacing an identical concurrent copy is harmless.
+        await fs.rename(tmpBlob, targetBlob);
+        moved = true;
+        known?.add(hex);
+      } catch (renameError) {
         try {
-          await fs.rename(tmpBlob, targetBlob);
-          moved = true;
-        } catch (renameError) {
-          try {
-            await fs.access(targetBlob);
-          } catch {
-            throw renameError;
-          }
+          await fs.access(targetBlob);
+          known?.add(hex);
+        } catch {
+          throw renameError;
         }
       }
       return hex;
     } finally {
-      if (!moved) {
-        try { await out.close(); } catch { /* already closed */ }
-        try { await fs.unlink(tmpBlob); } catch { /* best effort */ }
-      }
+      if (!closed) { try { await out.close(); } catch { /* already closed */ } }
+      if (!moved) { try { await fs.unlink(tmpBlob); } catch { /* best effort */ } }
     }
   };
+  let knownBlobs: Set<string> | undefined;
+  let loadingBlobs: Promise<Set<string>> | undefined;
+  const blobSet = async (): Promise<Set<string>> => {
+    if (knownBlobs) return knownBlobs;
+    loadingBlobs ??= fs.readdir(blobs).then((files) => new Set(files)).catch(() => new Set<string>());
+    knownBlobs = await loadingBlobs;
+    return knownBlobs;
+  };
+  // Hidden tooling, build and test-harness folders are scratch state, like the
+  // skipped build directories above. Hidden folders holding project
+  // configuration remain part of the rollback snapshot.
+  const keptHiddenDirectories = new Set(['.github', '.gitlab', '.vscode', '.devcontainer', '.husky', '.storybook', '.changeset', '.circleci']);
+  const isHiddenScratchDirectory = (name: string) => name.startsWith('.') && name !== '.' && name !== '..' && !keptHiddenDirectories.has(name.toLowerCase());
   const scan = async (copy: boolean) => {
+    checkAborted();
     const entries: { [name: string]: Entry } = {};
     const priorEntries = await latestPriorEntries();
+    checkAborted();
     try {
       const rootGitignore = path.join(root, '.gitignore');
       const content = await fs.readFile(rootGitignore, 'utf8');
@@ -213,13 +282,18 @@ export async function workspaceCheckpoint(
     } catch {
       /* no root .gitignore */
     }
+    let processed = 0;
+    report('scan', 0, undefined, true);
+    const mark = () => { processed++; report('scan', processed); };
     const visit = async (directory: string) => {
+      checkAborted();
       let dirChildren;
       try {
         dirChildren = await fs.readdir(directory, { withFileTypes: true });
       } catch {
         return; // directory unreadable or disappeared - skip gracefully
       }
+      checkAborted();
       // If directory contains a nested .gitignore, parse it first before filtering other files
       for (const child of dirChildren) {
         if (child.name === '.gitignore' && directory !== root) {
@@ -234,7 +308,7 @@ export async function workspaceCheckpoint(
       }
       const subdirs: string[] = [];
       const workItems = dirChildren.filter((child) => {
-        if (skipped.has(child.name)) return false;
+        if (skipped.has(child.name) || (child.isDirectory() && isHiddenScratchDirectory(child.name))) return false;
         const file = path.join(directory, child.name);
         return file !== storage && file !== folder;
       });
@@ -243,6 +317,7 @@ export async function workspaceCheckpoint(
       await Promise.all(
         Array.from({ length: workerCount }, async () => {
           for (;;) {
+            if (signal?.aborted) return;
             const idx = nextIdx++;
             if (idx >= workItems.length) return;
             const child = workItems[idx]!;
@@ -252,83 +327,114 @@ export async function workspaceCheckpoint(
             try {
               stat = await fs.lstat(file);
             } catch {
+              mark();
               continue; // unreadable/locked/transient file, skip gracefully
             }
-            if (isIgnored(name, stat.isDirectory())) continue;
+            if (signal?.aborted) return;
+            if (isIgnored(name, stat.isDirectory())) { if (!stat.isDirectory()) mark(); continue; }
             if (stat.isSymbolicLink()) {
               try {
                 entries[name] = { link: await fs.readlink(file), mode: stat.mode & 0o777 };
-              } catch {
-                continue;
-              }
+              } catch { /* unreadable link */ }
+              mark();
             } else if (stat.isDirectory()) {
               subdirs.push(file);
             } else if (stat.isFile()) {
               const prior = priorEntries[name];
               const hitPrior = Boolean(prior?.hash && prior.size === stat.size && prior.mtimeMs === stat.mtimeMs);
-              let hash: string;
+              let hash: string | undefined;
               if (hitPrior) {
                 hash = prior!.hash!;
                 if (copy) {
-                  const blob = path.join(blobs, hash);
-                  try { await fs.access(blob); } catch {
-                    try {
-                      const staged = await digestAndStage(file);
-                      if (staged !== hash) continue;
-                    } catch {
-                      continue;
+                  try {
+                    const known = await blobSet();
+                    if (!known.has(hash)) {
+                      const staged = await digestAndStage(file, known);
+                      if (staged !== hash) { mark(); continue; }
+                      known.add(staged);
                     }
+                  } catch (error) {
+                    if (signal?.aborted) return;
+                    mark();
+                    continue;
                   }
                 }
               } else if (copy) {
                 try {
-                  hash = await digestAndStage(file);
-                } catch {
+                  hash = await digestAndStage(file, await blobSet());
+                } catch (error) {
+                  if (signal?.aborted) return;
+                  mark();
                   continue; // file unreadable or disappeared during digest/stage
                 }
               } else {
                 try {
                   hash = await digest(file);
-                } catch {
+                } catch (error) {
+                  if (signal?.aborted) return;
+                  mark();
                   continue;
                 }
               }
-              entries[name] = { hash, mode: stat.mode & 0o777, size: stat.size, mtimeMs: stat.mtimeMs };
+              if (hash) entries[name] = { hash, mode: stat.mode & 0o777, size: stat.size, mtimeMs: stat.mtimeMs };
+              mark();
+            } else {
+              mark();
             }
           }
         }),
       );
+      checkAborted();
       for (const subdir of subdirs) {
+        checkAborted();
         await visit(subdir);
       }
     };
     await visit(root);
+    checkAborted();
+    report('scan', processed, undefined, true);
     return entries;
   };
   if (operation === 'list') return { checkpoints: (await records()).map(view) };
+  checkAborted();
   await fs.mkdir(blobs, { recursive: true, mode: 0o700 });
   if (operation === 'create') {
     const before = await scan(true);
+    checkAborted();
     const checkpoint: Record = { id: 'cp_' + crypto.randomUUID(), key: options.key, root, label: (options.label || 'Before coding').slice(0, 160), createdAt: new Date().toISOString(), files: Object.keys(before).length, before };
-    await save(checkpoint);
+    report('save', checkpoint.files, undefined, true);
+    try {
+      await save(checkpoint, checkAborted);
+      checkAborted();
+    } catch (error) {
+      try { await fs.unlink(path.join(folder, checkpoint.id + '.json')); } catch { /* nothing was saved */ }
+      throw error;
+    }
+    report('done', checkpoint.files, undefined, true);
     return { checkpoint: view(checkpoint) };
   }
   if (!options.id || !/^cp_[a-f0-9-]+$/.test(options.id)) throw Error('Choose a saved checkpoint.');
-  const record = (await records()).find(record => record.id === options.id);
+  const record = await loadRecord(options.id);
   if (!record) throw Error('Checkpoint not found for this task and project.');
   if (operation === 'seal') {
     if (!record.sealedAt) {
+      checkAborted();
       record.after = await scan(false);
+      checkAborted();
       record.changedFiles = [...new Set([...Object.keys(record.before), ...Object.keys(record.after)])].filter(name => !same(record.before[name], record.after![name])).length;
       record.sealedAt = new Date().toISOString();
-      await save(record);
+      report('save', Object.keys(record.after).length, undefined, true);
+      await save(record, checkAborted);
     }
+    report('done', Object.keys(record.after ?? record.before).length, undefined, true);
     return { checkpoint: view(record) };
   }
   if (!record.after || !record.sealedAt) throw Error('Stop the coding task before rolling back its checkpoint.');
   if (record.restoredAt) throw Error('This checkpoint has already been restored. Use its recovery checkpoint to undo the rollback.');
+  checkAborted();
   const changed = [...new Set([...Object.keys(record.before), ...Object.keys(record.after)])].filter(name => !same(record.before[name], record.after![name]));
   const current = await scan(false);
+  checkAborted();
   const conflicts = changed.filter(name => !same(current[name], record.after![name]));
   const changing = new Set(changed);
   for (const name of changed) if (record.before[name] && Object.keys(current).some(file => file.startsWith(name + '/') && !changing.has(file))) conflicts.push(name);
@@ -345,14 +451,21 @@ export async function workspaceCheckpoint(
     }
     return file;
   };
+  let verified = 0;
+  report('restore', 0, changed.length, true);
   for (const name of changed) {
+    checkAborted();
     await target(name);
     const hash = record.before[name]?.hash;
     if (hash && (!/^[a-f0-9]{64}$/.test(hash) || await digest(path.join(blobs, hash)) !== hash)) throw Error('Checkpoint recovery file is missing or damaged. Project files were preserved.');
+    verified++;
+    report('restore', verified, changed.length);
   }
+  checkAborted();
   const recovery = await workspaceCheckpoint('create', { ...options, label: 'Before rollback · ' + record.label });
   try {
   const directories = new Set<string>();
+  let restored = 0;
   // Remove only files changed by this task. Never recursively delete a project folder.
   for (const name of changed.sort((a, b) => b.split('/').length - a.split('/').length)) {
     const file = await target(name);
@@ -371,11 +484,16 @@ export async function workspaceCheckpoint(
     await fs.mkdir(path.dirname(file), { recursive: true });
     if (entry.link !== undefined) await fs.symlink(entry.link, file);
     else { await fs.copyFile(path.join(blobs, entry.hash!), file); await fs.chmod(file, entry.mode); }
+    restored++;
+    report('restore', restored, changed.length);
   }
+  // Once project files are being changed, finish the rollback even if a cancel
+  // arrives; the recovery checkpoint keeps the result reversible.
   record.restoredAt = new Date().toISOString();
   await save(record);
+  report('done', changed.length, changed.length, true);
   return { checkpoint: view(record), recoveryId: recovery.checkpoint!.id };
   } finally {
-    await workspaceCheckpoint('seal', { ...options, id: recovery.checkpoint!.id });
+    await workspaceCheckpoint('seal', { root: options.root, storage: options.storage, key: options.key, id: recovery.checkpoint!.id });
   }
 }

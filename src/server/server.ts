@@ -133,7 +133,16 @@ import { samePath } from '../ledger/project-identity.js';
 import { acquireTaskLock } from '../ledger/task-lock.js';
 import { gitExec, isGitRepo } from '../git/git.js';
 import type { LlmClient, LlmMessage, LlmOptions, LlmToolCall, LlmToolDefinition, LlmTurnResult, LlmUsage } from '../llm/llm.js';
-import { LlmError, UsageTrackingClient, extractLastJsonObject } from '../llm/llm.js';
+import {
+  LlmError,
+  UsageTrackingClient,
+  compactDialectMarkers,
+  extractLastJsonObject,
+  findXmlCallStart,
+  parseXmlFunctionCall,
+  requestLlmTurn,
+  xmlMarkerHoldBack,
+} from '../llm/llm.js';
 import { CoworkStore, MAX_ARTIFACT_BYTES, type CoworkBudgetData, type CoworkConversation, type CoworkMessage, type CoworkAgent, type CoworkWidget, type CoworkWidgetKind, type CoworkMission, type CoworkRequest, type SubAgentInstance } from '../cowork/store.js';
 import { CoworkMemory } from '../cowork/memory.js';
 import { DEFAULT_SPACE_ID } from '../cowork/spaces.js';
@@ -477,7 +486,7 @@ interface RunSession {
   usage?: SessionUsage;
   files: StoredSessionFile[];
   /** Messages sent with delivery:'queue' while a run was active; delivered as a continuation when the run completes. */
-  queuedUserMessages?: { text: string; attachmentContext?: string; newTask?: boolean }[];
+  queuedUserMessages?: { text: string; attachmentContext?: string; newTask?: boolean; attachments?: ModelContextAttachment[]; images?: { name: string; dataUrl: string }[] }[];
   /** Steered messages that arrived before the run's Gitu instance existed (the
    *  executeRun prelude can take seconds); drained into the run on attach. */
   pendingSteer?: { text: string; attachmentContext?: string }[];
@@ -16113,13 +16122,24 @@ export class GituServer {
           const wasRunning = prevStatus === 'running';
           try {
             const body = await this.readBody(req);
-            const text = credentialChatInput(typeof body['text'] === 'string' ? body['text'].trim() : '').safeText;
+            const rawFiles = Array.isArray(body['files']) ? body['files'] : [];
+            const text = credentialChatInput(typeof body['text'] === 'string' ? body['text'].trim() : '').safeText
+              || (rawFiles.length > 0 ? 'Please review the attached file or document.' : '');
             if (!text) {
               this.sendJson(res, 400, { error: 'text is required' });
               return;
             }
+            // Attachments live on the server running this run (not on the linked
+            // PC), so persist them here and pass their context into the remote turn.
+            const stored = this.storeUserFiles(session, rawFiles, this.projectRoot() ?? this.config.cwd);
             if (wasRunning) {
-              (session.queuedUserMessages ??= []).push({ text, attachmentContext: '' });
+              (session.queuedUserMessages ??= []).push({
+                text,
+                attachmentContext: this.attachmentContext(stored.attachments) ?? '',
+                ...(stored.attachments.length ? { attachments: stored.attachments } : {}),
+                ...(stored.images.length ? { images: stored.images } : {}),
+              });
+              for (const file of stored.files) this.pushEvent(session, `file ${JSON.stringify(this.fileView(file))}`);
               this.pushEvent(session, `queued  "${text}" — will be delivered when the current step completes`);
               this.sendJson(res, 200, { ok: true, queued: true, safeText: text });
               return;
@@ -16142,11 +16162,14 @@ export class GituServer {
             session.finishedAt = undefined;
             session.error = undefined;
             this.pushEvent(session, `user-msg ${text}`);
+            for (const file of stored.files) this.pushEvent(session, `file ${JSON.stringify(this.fileView(file))}`);
             this.pushEvent(session, `continue — working on ${laptop.name} (${laptop.deviceName ?? laptop.peerId}) via Local Link`);
             void this.executeRemoteLaptopRun(session, resolvedLlm, laptop, {
               goal: text,
               mode: session.mode ?? 'agent',
               effort,
+              attachments: stored.attachments,
+              images: stored.images.length ? stored.images : undefined,
             });
             this.sendJson(res, 200, { ok: true, resumed: true, runId: session.runId, safeText: text });
           } catch (error) {
@@ -17401,13 +17424,26 @@ export class GituServer {
 
     const sep = peer.path.includes('\\') && !peer.path.startsWith('/') ? '\\' : '/';
     const rootClean = peer.path.replace(/[\\/]+$/, '');
+    const normRemote = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const rootNorm = normRemote(rootClean);
     const joinRemote = (raw?: string): string => {
       const p = String(raw ?? '').trim();
       if (!p || p === '.' || p === './') return rootClean;
-      if (/^[a-zA-Z]:[\\/]/.test(p) || p.startsWith('/') || p.startsWith('\\\\')) return p;
+      if (/^[a-zA-Z]:[\\/]/.test(p) || p.startsWith('/') || p.startsWith('\\\\')) {
+        const normalized = normRemote(p);
+        if (normalized !== rootNorm && !normalized.startsWith(`${rootNorm}/`)) {
+          throw new Error(`Path is outside the linked PC project folder: ${p}`);
+        }
+        return p;
+      }
       const parts = p.replace(/\\/g, '/').replace(/^\/+/, '').split('/').filter((s) => s && s !== '.');
       if (parts.includes('..')) throw new Error('Path traversal outside project root is not allowed.');
       return `${rootClean}${sep}${parts.join(sep)}`;
+    };
+    const numArg = (value: unknown): number | undefined => {
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+      if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) return Number(value);
+      return undefined;
     };
 
     const tools: LlmToolDefinition[] = [
@@ -17489,15 +17525,29 @@ export class GituServer {
     const systemPrompt =
       `You are Agent Gitu, a senior software engineer working remotely on the user's linked PC (${deviceLabel}) via Local Link.\n` +
       `Active project: "${peer.name}" at ${peer.path}.\n` +
-      `Use the provided tools (list_files, read_file, search_files, write_file, edit_file, run_command) to inspect, edit, and verify code directly on that PC.\n` +
+      `Use the provided tools (list_files, read_file, search_files, write_file, edit_file, run_command) with relative paths inside the project root to inspect, edit, and verify code directly on that PC.\n` +
+      `Prefer the native function-calling interface when it is available. If you cannot call tools natively, emit each tool call as <tool_call>{"name":"list_files","arguments":{"path":"."}}</tool_call> (or your provider's standard XML/DSML function-call markup) and never show tool-call markup to the user.\n` +
       `If write_file/edit_file or run_command reports that writes or commands are disabled on the PC, clearly tell the user they can toggle Allow Writes / Allow Commands in Settings -> Local Link & Host.\n` +
       `Be concise, accurate, and always verify changes when possible.`;
+    const systemMessage: LlmMessage = { role: 'system', content: systemPrompt };
 
     const messages: LlmMessage[] = session.remoteMessages?.length
       ? [...session.remoteMessages]
-      : [{ role: 'system', content: systemPrompt }];
+      : [systemMessage];
+    if (messages[0]?.role !== 'system') messages.unshift(systemMessage);
 
-    const attachmentNote = opts.attachments?.length ? `\n\n${this.attachmentContext(opts.attachments)}` : '';
+    // Attachments are stored on the server running this run, not on the linked
+    // PC, so describe them inline instead of pointing the model at a laptop path.
+    const attachmentNote = opts.attachments?.length
+      ? `\n\nUSER ATTACHED FILES (${opts.attachments.length}):\n` +
+        opts.attachments
+          .map(
+            (file) =>
+              `- ${file.name} (${file.mime}, ${file.size} bytes)` +
+              (file.textExcerpt ? `\n  TEXT EXCERPT:\n${file.textExcerpt}` : ''),
+          )
+          .join('\n')
+      : '';
     const userPrompt = `${opts.goal}${attachmentNote}`;
     if (opts.images?.length) {
       messages.push({
@@ -17528,8 +17578,24 @@ export class GituServer {
         if (call.name === 'read_file') {
           const abs = joinRemote(String(args['path'] ?? ''));
           const params: Record<string, unknown> = { path: abs };
-          if (typeof args['startLine'] === 'number') params['startLine'] = args['startLine'];
-          if (typeof args['endLine'] === 'number') params['endLine'] = args['endLine'];
+          // Linked-PC peers read `offset`/`limit` (1-based line offset, line count);
+          // forward `startLine`/`endLine` too for compatibility with older peers.
+          const startLine = numArg(args['startLine']);
+          const endLine = numArg(args['endLine']);
+          if (startLine !== undefined) {
+            const offset = Math.max(1, Math.floor(startLine));
+            params['offset'] = offset;
+            params['startLine'] = offset;
+            if (endLine !== undefined) {
+              const limit = Math.max(1, Math.floor(endLine) - offset + 1);
+              params['limit'] = limit;
+              params['endLine'] = Math.floor(endLine);
+            }
+          } else if (endLine !== undefined) {
+            const limit = Math.max(1, Math.floor(endLine));
+            params['limit'] = limit;
+            params['endLine'] = Math.floor(endLine);
+          }
           const res = await this.localLinkHub.request('read_file', params, { peer: peer.peerId, signal: abort.signal });
           if (!res.ok) throw new Error(res.error || 'read_file failed');
           this.pushEvent(session, `ok ${targetLabel}`);
@@ -17537,7 +17603,14 @@ export class GituServer {
         }
         if (call.name === 'search_files') {
           const abs = joinRemote(typeof args['path'] === 'string' ? args['path'] : undefined);
-          const res = await this.localLinkHub.request('search_files', { path: abs, query: String(args['query'] ?? '') }, { peer: peer.peerId, signal: abort.signal });
+          const query = String(args['query'] ?? args['pattern'] ?? '');
+          if (!query.trim()) throw new Error('search_files requires a non-empty "query".');
+          // The linked-PC peer action expects "pattern"; keep "query" for older peers.
+          const res = await this.localLinkHub.request(
+            'search_files',
+            { path: abs, pattern: query, query, mode: 'literal' },
+            { peer: peer.peerId, signal: abort.signal },
+          );
           if (!res.ok) throw new Error(res.error || 'search_files failed');
           this.pushEvent(session, `ok ${targetLabel}`);
           return res.output || '(no matches)';
@@ -17554,6 +17627,7 @@ export class GituServer {
           const abs = joinRemote(String(args['path'] ?? ''));
           const oldText = String(args['oldText'] ?? '');
           const newText = String(args['newText'] ?? '');
+          if (!oldText) throw new Error('edit_file requires a non-empty "oldText".');
           const readRes = await this.localLinkHub.request(
             'browse_files',
             { mode: 'read', root: rootClean, path: abs },
@@ -17579,7 +17653,7 @@ export class GituServer {
         if (call.name === 'run_command') {
           const abs = joinRemote(typeof args['cwd'] === 'string' ? args['cwd'] : undefined);
           const command = String(args['command'] ?? '').trim();
-          const res = await this.localLinkHub.request('run_command', { command, cwd: abs }, { peer: peer.peerId, signal: abort.signal, timeoutMs: 120_000 });
+          const res = await this.localLinkHub.request('run_command', { command, cwd: abs, timeoutMs: 120_000 }, { peer: peer.peerId, signal: abort.signal, timeoutMs: 130_000 });
           if (!res.ok) throw new Error(res.error || 'run_command failed');
           this.pushEvent(session, `ok ${command.slice(0, 80)}`);
           return res.output || '(no output)';
@@ -17592,18 +17666,152 @@ export class GituServer {
       }
     };
 
+    const knownToolNames = new Set(tools.map((tool) => tool.name));
+    const parseJsonArgs = (raw: string): Record<string, unknown> | undefined => {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+      } catch {
+        /* not JSON */
+      }
+      return undefined;
+    };
+    const toolCallFromObject = (obj: Record<string, unknown>): { name: string; arguments: Record<string, unknown> } | undefined => {
+      const name = typeof obj['name'] === 'string'
+        ? obj['name']
+        : typeof obj['tool'] === 'string'
+          ? obj['tool']
+          : typeof obj['function'] === 'string'
+            ? obj['function']
+            : '';
+      if (!name || !knownToolNames.has(name)) return undefined;
+      const rawArgs = obj['arguments'] ?? obj['parameters'] ?? obj['params'] ?? obj['input'];
+      const args = typeof rawArgs === 'string'
+        ? parseJsonArgs(rawArgs) ?? {}
+        : rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+          ? rawArgs as Record<string, unknown>
+          : {};
+      return { name, arguments: args };
+    };
+    /**
+     * Extract text-channel tool calls (DeepSeek/SubQ DSML/XML markup, `<tool_call>JSON</tool_call>`,
+     * fenced JSON blocks and bare JSON action objects) so they execute instead of leaking as prose.
+     */
+    const extractTextToolCalls = (rawText: string): { cleanText: string; calls: LlmToolCall[] } => {
+      const xmlIdx = findXmlCallStart(rawText);
+      if (xmlIdx >= 0) {
+        const cleanText = rawText.slice(0, xmlIdx).trim();
+        const compacted = compactDialectMarkers(rawText.slice(xmlIdx));
+        const invokeRe = /<(?:\|[^|<>]*\|)?(?:[\w]+:)?(?:invoke|function|function_call|tool_call|tool)\s+name\s*=\s*"[^"]+"[^>]*>[\s\S]*?(?:<\/(?:\|[^|<>]*\|)?(?:[\w]+:)?(?:invoke|function|function_call|tool_call|tool)\s*>|$)/gi;
+        const chunks = compacted.match(invokeRe) ?? [];
+        const parsedCalls: LlmToolCall[] = [];
+        let idx = 0;
+        for (const chunk of chunks.length > 0 ? chunks : [compacted]) {
+          const parsed = parseXmlFunctionCall(chunk);
+          if (!parsed || typeof parsed['type'] !== 'string') continue;
+          const name = parsed['type'];
+          const args: Record<string, unknown> = { ...parsed };
+          delete args['type'];
+          parsedCalls.push({ id: `text-${Date.now()}-${idx++}`, name, arguments: args });
+        }
+        // `<tool_call>{"name":...}</tool_call>` also matches the XML marker list;
+        // only stop here when the attribute-style XML/DSML parser found calls.
+        if (parsedCalls.length > 0) return { cleanText, calls: parsedCalls };
+      }
+
+      const calls: LlmToolCall[] = [];
+      const now = Date.now();
+      // <tool_call>{"name":"list_files","arguments":{...}}</tool_call>
+      const toolCallRe = /<\s*(?:tool_call|function_call)\s*>([\s\S]*?)<\s*\/\s*(?:tool_call|function_call)\s*>/gi;
+      let match: RegExpExecArray | null;
+      let sawToolCallBlock = false;
+      while ((match = toolCallRe.exec(rawText))) {
+        const body = String(match[1] ?? '').trim();
+        const unfenced = /^```(?:json|tool_call)?\s*([\s\S]*?)```$/i.exec(body)?.[1] ?? body;
+        const obj = parseJsonArgs(unfenced.trim());
+        const call = obj ? toolCallFromObject(obj) : undefined;
+        if (!call) continue;
+        sawToolCallBlock = true;
+        calls.push({ id: `text-${now}-${calls.length}`, name: call.name, arguments: call.arguments });
+      }
+      if (sawToolCallBlock) {
+        return { cleanText: rawText.replace(toolCallRe, '').trim(), calls };
+      }
+
+      // ```json {"name":"read_file","arguments":{...}} ```
+      const fenceRe = /```(?:json|tool_call)?\s*([\s\S]*?)```/gi;
+      const fencedCalls: LlmToolCall[] = [];
+      while ((match = fenceRe.exec(rawText))) {
+        const obj = parseJsonArgs(String(match[1] ?? '').trim());
+        const call = obj ? toolCallFromObject(obj) : undefined;
+        if (!call) continue;
+        fencedCalls.push({ id: `text-${now}-${fencedCalls.length}`, name: call.name, arguments: call.arguments });
+      }
+      if (fencedCalls.length > 0) {
+        const cleaned = rawText.replace(fenceRe, (whole, inner: string) => {
+          const obj = parseJsonArgs(String(inner ?? '').trim());
+          const call = obj ? toolCallFromObject(obj) : undefined;
+          return call ? '' : whole;
+        }).trim();
+        return { cleanText: cleaned, calls: fencedCalls.map((call, index) => ({ ...call, id: `text-${now}-f${index}` })) };
+      }
+
+      // Bare JSON action object: {"name":"write_file","arguments":{...}}
+      const bare = /^\s*\{[\s\S]*\}\s*$/.test(rawText) ? parseJsonArgs(rawText.trim()) : undefined;
+      const bareCall = bare ? toolCallFromObject(bare) : undefined;
+      if (bareCall) {
+        return { cleanText: '', calls: [{ id: `text-${now}-0`, name: bareCall.name, arguments: bareCall.arguments }] };
+      }
+      // Never leak malformed DSML/XML tool-call markup as visible prose.
+      if (xmlIdx >= 0) return { cleanText: rawText.slice(0, xmlIdx).trim(), calls: [] };
+      return { cleanText: rawText, calls: [] };
+    };
+
     try {
       let finalReply = '';
+      let hitStepLimit = true;
+      let protocolMode: 'native' | 'text' = 'native';
+      let toolProtocolFallbackTried = false;
+      const isToolProtocolRejection = (err: unknown): boolean => {
+        if (!(err instanceof LlmError)) return false;
+        const status = err.details.status;
+        if (status === 401 || status === 403 || status === 429) return false;
+        const message = `${err.message} ${err.details.kind}`.toLowerCase();
+        if (/tool|function[_ ]?call|tool_choice|tools/.test(message)) return true;
+        return status === 400 || status === 404 || status === 422 || status === 501;
+      };
+      // Where a text-channel tool call begins (DSML/XML invoke markup or <tool_call> JSON).
+      const textToolCallStart = (text: string): number => {
+        const xml = findXmlCallStart(text);
+        const bracket = text.search(/<\s*(?:tool_call|function_call)\b/i);
+        if (xml < 0) return bracket;
+        if (bracket < 0) return xml;
+        return Math.min(xml, bracket);
+      };
       const maxRounds = opts.mode === 'chat' ? 6 : 24;
       for (let round = 0; round < maxRounds; round += 1) {
         if (!isCurrent() || abort.signal.aborted) return;
         this.pushEvent(session, 'activity reasoning');
         let streamedText = '';
+        let emittedLen = 0;
+        let xmlMuted = false;
+        const resetStream = () => {
+          streamedText = '';
+          emittedLen = 0;
+          xmlMuted = false;
+        };
         const llmOpts: LlmOptions = {
           signal: abort.signal,
           effort: opts.effort,
-          tools: opts.mode === 'chat' ? tools.slice(0, 3) : tools,
-          toolChoice: 'auto',
+          protocolMode,
+          // Native function tools are only sent when protocolMode is 'native'.
+          ...(protocolMode === 'native'
+            ? { tools: opts.mode === 'chat' ? tools.slice(0, 3) : tools, toolChoice: 'auto' as const }
+            : {}),
+          onStreamReset: () => {
+            resetStream();
+            if (isCurrent()) this.pushEvent(session, 'activity reasoning-reset');
+          },
           onActivity: (ev) => {
             if (!isCurrent()) return;
             if (ev.type === 'reasoning') this.pushEvent(session, 'activity reasoning');
@@ -17623,20 +17831,39 @@ export class GituServer {
         const onDelta = (delta: string) => {
           if (!isCurrent() || !delta) return;
           streamedText += delta;
-          this.pushEvent(session, `tdelta ${JSON.stringify(delta)}`);
+          if (xmlMuted) return;
+          const xmlAt = textToolCallStart(streamedText);
+          if (xmlAt >= 0) {
+            xmlMuted = true;
+            if (xmlAt > emittedLen) {
+              const safe = streamedText.slice(emittedLen, xmlAt);
+              emittedLen = xmlAt;
+              if (safe) this.pushEvent(session, `tdelta ${safe}`);
+            }
+            return;
+          }
+          const hold = xmlMarkerHoldBack(streamedText);
+          const safeEnd = Math.max(emittedLen, streamedText.length - hold);
+          if (safeEnd > emittedLen) {
+            const safe = streamedText.slice(emittedLen, safeEnd);
+            emittedLen = safeEnd;
+            if (safe) this.pushEvent(session, `tdelta ${safe}`);
+          }
         };
 
         let turn: LlmTurnResult;
-        if (llm.completeTurnStream) {
-          turn = await llm.completeTurnStream(messages, llmOpts, onDelta);
-        } else if (llm.completeTurn) {
-          turn = await llm.completeTurn(messages, llmOpts);
-        } else if (llm.completeStream) {
-          const text = await llm.completeStream(messages, llmOpts, onDelta);
-          turn = { kind: 'text', text, metadata: {} };
-        } else {
-          const text = await llm.complete(messages, llmOpts);
-          turn = { kind: 'text', text, metadata: {} };
+        try {
+          turn = await requestLlmTurn(llm, messages, llmOpts, onDelta);
+        } catch (err) {
+          if (!isCurrent() || abort.signal.aborted) return;
+          if (protocolMode === 'native' && !toolProtocolFallbackTried && isToolProtocolRejection(err)) {
+            toolProtocolFallbackTried = true;
+            protocolMode = 'text';
+            resetStream();
+            this.pushEvent(session, 'warn native tool calling was rejected by the provider — continuing with text tool calls');
+            continue;
+          }
+          throw err;
         }
         if (!isCurrent() || abort.signal.aborted) return;
 
@@ -17658,18 +17885,64 @@ export class GituServer {
           }
           continue;
         }
+        if (turn.kind === 'empty') {
+          finalReply = 'I did not receive a response from the model. Please try again.';
+          hitStepLimit = false;
+          break;
+        }
 
-        finalReply = turn.kind === 'text'
+        const rawReply = turn.kind === 'text'
           ? (turn.text || streamedText)
           : turn.kind === 'refusal'
             ? turn.reason
             : streamedText;
+
+        // DeepSeek / SubQ models may emit DSML/XML tool calls in the text channel
+        // (e.g. `< | DSML | calls>< | DSML | invoke name="list_files">...`) when
+        // native tool calling is unavailable. Parse and execute them seamlessly
+        // instead of leaking raw markup to the user.
+        const extracted = extractTextToolCalls(rawReply);
+        if (extracted.calls.length > 0) {
+          // Keep the assistant history clean: replaying raw DSML markup makes
+          // models echo it again, and it must never reach the visible reply.
+          messages.push({
+            role: 'assistant',
+            content: extracted.cleanText || 'Let me check that with the tools.',
+          });
+          const resultBlocks: string[] = [];
+          for (const call of extracted.calls) {
+            if (!isCurrent() || abort.signal.aborted) return;
+            const out = await executeTool(call);
+            resultBlocks.push(`[Tool result: ${call.name}]\n${out.slice(0, 20_000)}`);
+          }
+          messages.push({
+            role: 'user',
+            content: `${resultBlocks.join('\n\n')}\n\nContinue answering or working on the user's request based on these tool results.${protocolMode === 'native' ? '' : ' Use the same text tool-call format for any further tool calls.'}`,
+          });
+          continue;
+        }
+
+        // Flush any remaining held-back non-XML characters cleanly
+        if (!xmlMuted && streamedText.length > emittedLen) {
+          const tail = streamedText.slice(emittedLen);
+          if (tail && textToolCallStart(tail) < 0) {
+            this.pushEvent(session, `tdelta ${tail}`);
+          }
+        }
+
+        finalReply = extracted.cleanText;
         messages.push({ role: 'assistant', content: finalReply });
+        hitStepLimit = false;
         break;
       }
 
       if (!isCurrent()) return;
-      session.remoteMessages = messages.slice(-60);
+      if (!finalReply.trim() && hitStepLimit) {
+        finalReply = 'I reached the step limit for this request. Tell me to continue and I will pick up from here.';
+      }
+      // Keep the system prompt pinned so long sessions cannot slice it away.
+      const history = messages[0]?.role === 'system' ? messages.slice(1) : messages;
+      session.remoteMessages = [systemMessage, ...history.slice(-59)];
       if (finalReply.trim()) {
         this.pushEvent(session, `say ${finalReply.trim()}`);
       }
@@ -17682,11 +17955,19 @@ export class GituServer {
       if (queued.length > 0 && isCurrent()) {
         session.queuedUserMessages = [];
         const nextText = queued.map((q) => q.text).join('\n\n');
+        const nextAttachments = queued.flatMap((q) => q.attachments ?? []);
+        const nextImages = queued.flatMap((q) => q.images ?? []);
         session.status = 'running';
         session.workingSince = nowIso();
         session.finishedAt = undefined;
         this.pushEvent(session, `user-msg ${nextText}`);
-        void this.executeRemoteLaptopRun(session, llm, peer, { goal: nextText, mode: opts.mode, effort: opts.effort });
+        void this.executeRemoteLaptopRun(session, llm, peer, {
+          goal: nextText,
+          mode: opts.mode,
+          effort: opts.effort,
+          attachments: nextAttachments,
+          images: nextImages.length ? nextImages : undefined,
+        });
       }
     } catch (err) {
       if (!isCurrent()) return;

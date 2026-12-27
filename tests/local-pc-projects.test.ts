@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { CoworkMemory } from '../src/cowork/memory.js';
 import { runConversationTurn } from '../src/cowork/runner.js';
 import type { CoworkStore } from '../src/cowork/store.js';
-import type { LlmClient, LlmTurnResult } from '../src/llm/llm.js';
+import { LlmError, type LlmClient, type LlmMessage, type LlmOptions, type LlmTurnResult } from '../src/llm/llm.js';
 import type { LocalLinkHub } from '../src/peer/local-link-hub.js';
 import { GituServer } from '../src/server/server.js';
 
@@ -23,7 +23,7 @@ function makeTempDir(prefix: string): string {
   return mkdtempSync(path.join(tmpdir(), prefix));
 }
 
-async function createNode(name: string): Promise<TestNode> {
+async function createNode(name: string, llm?: LlmClient): Promise<TestNode> {
   const root = makeTempDir(`gitu-laptop-${name}-`);
   const settingsDir = path.join(root, 'Settings');
   const workspaceDir = path.join(root, 'Workspace');
@@ -47,6 +47,7 @@ async function createNode(name: string): Promise<TestNode> {
     localLinkForbiddenDirs: [settingsDir, sessionsDir],
     localLinkAutoStart: true,
     coworkStorePath: coworkPath,
+    ...(llm ? { llm } : {}),
   });
 
   const port = await server.start();
@@ -449,5 +450,367 @@ describe('Local PC (laptop) cloud projects', () => {
     const projRes = await apiJson<{ projects: Array<{ path: string }> }>(cloud.origin, '/api/projects');
     expect(projRes.status).toBe(200);
     expect(projRes.data.projects.filter((p) => p.path.toLowerCase().includes('spec.md'))).toHaveLength(0);
+  });
+
+  async function waitForRun(
+    origin: string,
+    runId: string,
+    timeoutMs = 20_000,
+  ): Promise<{ status: string; events: Array<{ text: string }>; session: Record<string, unknown> }> {
+    const deadline = Date.now() + timeoutMs;
+    let last: { status: string; events: Array<{ text: string }>; session: Record<string, unknown> } = {
+      status: 'running',
+      events: [],
+      session: {},
+    };
+    while (Date.now() < deadline) {
+      const page = await apiJson<{
+        session: Record<string, unknown>;
+        events: Array<{ text: string }>;
+      }>(origin, `/api/mobile/runs/${runId}/events?after=-1&framesAfter=-1`);
+      expect(page.status).toBe(200);
+      last = {
+        status: String(page.data.session?.['status'] ?? ''),
+        events: page.data.events ?? [],
+        session: page.data.session ?? {},
+      };
+      if (last.status && last.status !== 'running' && last.status !== 'waiting_for_model') return last;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    return last;
+  }
+
+  it('runs cloud coding turns on a linked laptop with native tools and maps file/search params', { timeout: 60_000 }, async () => {
+    const seenMessageSnapshots: LlmMessage[][] = [];
+    const seenOpts: LlmOptions[] = [];
+    let round = 0;
+    const llm: LlmClient = {
+      name: 'mock-native',
+      complete: async () => '',
+      completeTurnStream: async (messages, opts, onDelta): Promise<LlmTurnResult> => {
+        round += 1;
+        seenMessageSnapshots.push(messages.map((m) => ({ ...m })));
+        seenOpts.push(opts);
+        if (round === 1) {
+          expect(opts.protocolMode).toBe('native');
+          expect(opts.toolChoice).toBe('auto');
+          expect((opts.tools ?? []).map((tool) => tool.name)).toEqual([
+            'list_files',
+            'read_file',
+            'search_files',
+            'write_file',
+            'edit_file',
+            'run_command',
+          ]);
+          return {
+            kind: 'tool_calls',
+            calls: [{ id: 'c1', name: 'list_files', arguments: { path: '.' } }],
+            metadata: {},
+          };
+        }
+        if (round === 2) {
+          return {
+            kind: 'tool_calls',
+            calls: [
+              // Numeric args may arrive as strings from text-parsed calls; the
+              // server must coerce startLine/endLine into the peer's offset/limit.
+              { id: 'c2', name: 'read_file', arguments: { path: 'src/index.ts', startLine: '1', endLine: '2' } },
+              { id: 'c3', name: 'search_files', arguments: { query: 'answer', path: '.' } },
+            ],
+            metadata: {},
+          };
+        }
+        if (round === 3) {
+          return {
+            kind: 'tool_calls',
+            calls: [
+              {
+                id: 'c4',
+                name: 'edit_file',
+                arguments: { path: 'src/index.ts', oldText: 'answer = 41', newText: 'answer = 42' },
+              },
+              { id: 'c5', name: 'write_file', arguments: { path: 'notes/out.txt', content: 'hello laptop' } },
+              { id: 'c6', name: 'run_command', arguments: { command: 'echo remote-ok', cwd: '.' } },
+            ],
+            metadata: {},
+          };
+        }
+        const final = 'Updated src/index.ts on your laptop.';
+        onDelta(final);
+        return { kind: 'text', text: final, metadata: {} };
+      },
+    };
+
+    const cloud = await createNode('cloud', llm);
+    const local = await createNode('local');
+    cleanupNodes.push(cloud, local);
+
+    const laptopFolder = path.join(local.root, 'LaptopApp');
+    mkdirSync(path.join(laptopFolder, 'src'), { recursive: true });
+    writeFileSync(path.join(laptopFolder, 'src', 'index.ts'), 'export const answer = 41;\n');
+    writeFileSync(path.join(laptopFolder, 'README.md'), '# LaptopApp\nThis is the answer key.\n');
+
+    const peerId = await pairNodes(cloud, local, 'My Laptop');
+    const addRes = await apiJson(cloud.origin, '/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ path: laptopFolder, peerId }),
+    });
+    expect(addRes.status).toBe(200);
+
+    const policyRes = await apiJson(local.origin, '/api/local-link/policy', {
+      method: 'PATCH',
+      body: JSON.stringify({ allowWrites: true, allowCommands: true }),
+    });
+    expect(policyRes.status).toBe(200);
+
+    const runRes = await apiJson<{ runId?: string; remotePeer?: string }>(cloud.origin, '/api/runs', {
+      method: 'POST',
+      body: JSON.stringify({ goal: 'Fix the answer on my laptop', projectPath: laptopFolder, mode: 'agent' }),
+    });
+    expect(runRes.status).toBe(202);
+    expect(runRes.data.remotePeer).toBe('My Laptop');
+    const runId = runRes.data.runId!;
+
+    const finished = await waitForRun(cloud.origin, runId);
+    expect(finished.status).toBe('completed');
+    const eventTexts = finished.events.map((event) => event.text);
+    expect(eventTexts.join('\n')).not.toContain('DSML');
+    expect(eventTexts.some((text) => text.startsWith('run list_files'))).toBe(true);
+    expect(eventTexts.some((text) => text.startsWith('run read_file'))).toBe(true);
+    expect(eventTexts.some((text) => text.startsWith('run edit_file'))).toBe(true);
+    expect(eventTexts.some((text) => text.startsWith('err '))).toBe(false);
+    expect(eventTexts.some((text) => text === 'say Updated src/index.ts on your laptop.')).toBe(true);
+
+    // Tool outputs from the laptop actually reached the model.
+    const afterList = seenMessageSnapshots[1]!;
+    const lastAfterList = afterList[afterList.length - 1]!;
+    expect(lastAfterList.role).toBe('tool');
+    expect(String(lastAfterList.content)).toContain('src');
+    expect(String(lastAfterList.content)).toContain('README.md');
+
+    // `query` is forwarded as `pattern`, string line numbers map to offset/limit.
+    const afterReadSearch = seenMessageSnapshots[2]!;
+    const toolResults = afterReadSearch
+      .filter((m) => m.role === 'tool')
+      .map((m) => String(m.content))
+      .join('\n---\n');
+    expect(toolResults).toContain('export const answer = 41;');
+    expect(toolResults).not.toContain('offset must');
+    expect(toolResults).toMatch(/index\.ts|README\.md/);
+
+    const afterEdits = seenMessageSnapshots[3]!
+      .filter((m) => m.role === 'tool')
+      .map((m) => String(m.content))
+      .join('\n---\n');
+    expect(afterEdits).toContain('remote-ok');
+    expect(afterEdits).not.toContain('ERROR:');
+
+    // The edits and write landed on the laptop's real filesystem.
+    expect(readFileSync(path.join(laptopFolder, 'src', 'index.ts'), 'utf8')).toBe('export const answer = 42;\n');
+    expect(readFileSync(path.join(laptopFolder, 'notes', 'out.txt'), 'utf8')).toBe('hello laptop');
+    expect(seenOpts.every((opts) => opts.protocolMode === 'native')).toBe(true);
+  });
+
+  it('executes spaced DSML tool calls from a text reply on the laptop without leaking markup', { timeout: 60_000 }, async () => {
+    const seenMessageSnapshots: LlmMessage[][] = [];
+    const dsml =
+      'Let me look at your laptop files first.\n' +
+      '< | DSML | calls>\n' +
+      '< | DSML | invoke name="list_files">\n' +
+      '  < | DSML | parameter name="path" string="true">.</ | DSML | parameter>\n' +
+      '</ | DSML | invoke>\n' +
+      '</ | DSML | calls>';
+    let round = 0;
+    const llm: LlmClient = {
+      name: 'mock-dsml',
+      complete: async () => '',
+      completeTurnStream: async (messages, opts, onDelta): Promise<LlmTurnResult> => {
+        round += 1;
+        seenMessageSnapshots.push(messages.map((m) => ({ ...m })));
+        if (round === 1) {
+          expect(opts.protocolMode).toBe('native');
+          for (let i = 0; i < dsml.length; i += 5) onDelta(dsml.slice(i, i + 5));
+          return { kind: 'text', text: dsml, metadata: {} };
+        }
+        onDelta('Listed ');
+        onDelta('the laptop folder.');
+        return { kind: 'text', text: 'Listed the laptop folder.', metadata: {} };
+      },
+    };
+
+    const cloud = await createNode('cloud', llm);
+    const local = await createNode('local');
+    cleanupNodes.push(cloud, local);
+
+    const laptopFolder = path.join(local.root, 'LaptopApp');
+    mkdirSync(path.join(laptopFolder, 'src'), { recursive: true });
+    writeFileSync(path.join(laptopFolder, 'src', 'index.ts'), 'export const answer = 41;\n');
+    const peerId = await pairNodes(cloud, local, 'My Laptop');
+    const addRes = await apiJson(cloud.origin, '/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ path: laptopFolder, peerId }),
+    });
+    expect(addRes.status).toBe(200);
+
+    const runRes = await apiJson<{ runId?: string }>(cloud.origin, '/api/runs', {
+      method: 'POST',
+      body: JSON.stringify({ goal: 'What files are on my laptop?', projectPath: laptopFolder, mode: 'agent' }),
+    });
+    expect(runRes.status).toBe(202);
+    const finished = await waitForRun(cloud.origin, runRes.data.runId!);
+    expect(finished.status).toBe('completed');
+
+    const eventTexts = finished.events.map((event) => event.text);
+    expect(eventTexts.join('\n')).not.toMatch(/DSML/i);
+    expect(eventTexts.join('\n')).not.toContain('<');
+    expect(eventTexts.some((text) => text.startsWith('run list_files'))).toBe(true);
+    expect(eventTexts.some((text) => text.startsWith('ok '))).toBe(true);
+    expect(eventTexts.some((text) => text === 'say Listed the laptop folder.')).toBe(true);
+    const streamed = eventTexts
+      .filter((text) => text.startsWith('tdelta '))
+      .map((text) => text.slice('tdelta '.length))
+      .join('');
+    expect(streamed).toContain('Let me look at your laptop files first.');
+    expect(streamed).not.toMatch(/DSML/i);
+
+    // The tool ran on the laptop and its output was fed back cleanly.
+    const afterTool = seenMessageSnapshots[1]!;
+    const nonSystemAfterTool = afterTool.filter((m) => m.role !== 'system');
+    const joinedAfterTool = nonSystemAfterTool
+      .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
+      .join('\n');
+    expect(joinedAfterTool).not.toMatch(/<\s*[|｜]\s*DSML/i);
+    expect(joinedAfterTool).not.toContain('< | DSML');
+    expect(joinedAfterTool).toContain('index.ts');
+    const assistantAfterTool = nonSystemAfterTool.find((m) => m.role === 'assistant');
+    expect(assistantAfterTool?.content).toBe('Let me look at your laptop files first.');
+    expect(nonSystemAfterTool[nonSystemAfterTool.length - 1]?.role).toBe('user');
+  });
+
+  it('falls back to text tool protocol when a provider rejects native tools, and parses tool_call JSON', { timeout: 60_000 }, async () => {
+    const seenOpts: LlmOptions[] = [];
+    let round = 0;
+    const llm: LlmClient = {
+      name: 'mock-reject-native',
+      complete: async () => '',
+      completeTurnStream: async (_messages, opts, onDelta): Promise<LlmTurnResult> => {
+        round += 1;
+        seenOpts.push(opts);
+        if (round === 1) {
+          throw new LlmError('tools are not supported by this model', { status: 400, kind: 'bad_request' });
+        }
+        if (round === 2) {
+          expect(opts.protocolMode).toBe('text');
+          expect(opts.tools).toBeUndefined();
+          const text =
+            'Sure.\n<tool_call>{"name":"search_files","arguments":{"query":"answer","path":"."}}</tool_call>';
+          for (let i = 0; i < text.length; i += 9) onDelta(text.slice(i, i + 9));
+          return { kind: 'text', text, metadata: {} };
+        }
+        const final = 'Found the answer in the laptop project.';
+        onDelta(final);
+        return { kind: 'text', text: final, metadata: {} };
+      },
+    };
+
+    const cloud = await createNode('cloud', llm);
+    const local = await createNode('local');
+    cleanupNodes.push(cloud, local);
+
+    const laptopFolder = path.join(local.root, 'LaptopApp');
+    mkdirSync(laptopFolder, { recursive: true });
+    writeFileSync(path.join(laptopFolder, 'app.ts'), 'export const answer = 41;\n');
+    const peerId = await pairNodes(cloud, local, 'My Laptop');
+    await apiJson(cloud.origin, '/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ path: laptopFolder, peerId }),
+    });
+
+    const runRes = await apiJson<{ runId?: string }>(cloud.origin, '/api/runs', {
+      method: 'POST',
+      body: JSON.stringify({ goal: 'Find the answer', projectPath: laptopFolder, mode: 'agent' }),
+    });
+    expect(runRes.status).toBe(202);
+    const finished = await waitForRun(cloud.origin, runRes.data.runId!);
+    expect(finished.status).toBe('completed');
+    const eventTexts = finished.events.map((event) => event.text);
+    expect(eventTexts.some((text) => text.startsWith('warn native tool calling was rejected'))).toBe(true);
+    expect(eventTexts.some((text) => text.startsWith('run search_files'))).toBe(true);
+    expect(eventTexts.some((text) => text === 'say Found the answer in the laptop project.')).toBe(true);
+    expect(eventTexts.join('\n')).not.toContain('<tool_call>');
+    expect(eventTexts.join('\n')).not.toContain('"arguments"');
+    expect(seenOpts[0]?.protocolMode).toBe('native');
+    expect(seenOpts[1]?.protocolMode).toBe('text');
+  });
+
+  it('accepts file attachments on linked-laptop run follow-ups, even without text', { timeout: 60_000 }, async () => {
+    const seenMessages: LlmMessage[][] = [];
+    let round = 0;
+    const llm: LlmClient = {
+      name: 'mock-attachments',
+      complete: async () => '',
+      completeTurnStream: async (messages): Promise<LlmTurnResult> => {
+        round += 1;
+        seenMessages.push(messages.map((m) => ({ ...m })));
+        if (round === 1) return { kind: 'text', text: 'Ready for your laptop project.', metadata: {} };
+        return { kind: 'text', text: 'I received the attached notes.txt.', metadata: {} };
+      },
+    };
+
+    const cloud = await createNode('cloud', llm);
+    const local = await createNode('local');
+    cleanupNodes.push(cloud, local);
+
+    const laptopFolder = path.join(local.root, 'LaptopApp');
+    mkdirSync(laptopFolder, { recursive: true });
+    writeFileSync(path.join(laptopFolder, 'index.ts'), 'export const value = 1;\n');
+    const peerId = await pairNodes(cloud, local, 'My Laptop');
+    await apiJson(cloud.origin, '/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ path: laptopFolder, peerId }),
+    });
+
+    const runRes = await apiJson<{ runId?: string }>(cloud.origin, '/api/runs', {
+      method: 'POST',
+      body: JSON.stringify({ goal: 'Look at my laptop project', projectPath: laptopFolder, mode: 'agent' }),
+    });
+    expect(runRes.status).toBe(202);
+    const runId = runRes.data.runId!;
+    expect((await waitForRun(cloud.origin, runId)).status).toBe('completed');
+
+    // A follow-up carrying only a file attachment must not be rejected with "text is required".
+    const followRes = await apiJson<{ ok?: boolean; resumed?: boolean; error?: string }>(
+      cloud.origin,
+      `/api/runs/${runId}/message`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          text: '',
+          files: [
+            {
+              name: 'notes.txt',
+              type: 'text/plain',
+              dataUrl: `data:text/plain;base64,${Buffer.from('hello from attachment').toString('base64')}`,
+            },
+          ],
+        }),
+      },
+    );
+    expect(followRes.status).toBe(200);
+    expect(followRes.data.resumed).toBe(true);
+
+    const finished = await waitForRun(cloud.origin, runId);
+    expect(finished.status).toBe('completed');
+    const eventTexts = finished.events.map((event) => event.text);
+    expect(eventTexts.some((text) => text.startsWith('file '))).toBe(true);
+    expect(eventTexts.some((text) => text === 'say I received the attached notes.txt.')).toBe(true);
+
+    const followUpMessages = seenMessages[1]!;
+    const lastMessage = followUpMessages[followUpMessages.length - 1]!;
+    const lastText = typeof lastMessage.content === 'string' ? lastMessage.content : JSON.stringify(lastMessage.content);
+    expect(lastText).toContain('Please review the attached file or document.');
+    expect(lastText).toContain('USER ATTACHED FILES');
+    expect(lastText).toContain('notes.txt');
+    expect(lastText).toContain('hello from attachment');
   });
 });

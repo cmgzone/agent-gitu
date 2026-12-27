@@ -569,7 +569,7 @@ export class LocalLinkExecutor {
           const requestedTimeout = Number(params['timeoutMs']);
           const timeoutMs =
             Number.isFinite(requestedTimeout) && requestedTimeout > 0
-              ? Math.max(1000, Math.min(30_000, Math.floor(requestedTimeout)))
+              ? Math.max(1000, Math.min(110_000, Math.floor(requestedTimeout)))
               : 15_000;
 
           return await new Promise<LocalLinkRpcResult>((resolve) => {

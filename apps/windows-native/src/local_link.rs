@@ -1494,7 +1494,7 @@ async fn execute_action(
             let timeout_ms = params
                 .get("timeoutMs")
                 .and_then(Value::as_u64)
-                .map(|v| v.clamp(1_000, 30_000))
+                .map(|v| v.clamp(1_000, 110_000))
                 .unwrap_or(15_000);
             let mut cmd = if cfg!(windows) {
                 let mut c = tokio::process::Command::new("cmd");

@@ -170,6 +170,8 @@ pub struct CodingState {
     pub new_project_name: String,
     pub confirm_remove_project: Option<Project>,
     auto_selected_git: bool,
+    /// Edge detector for the Win32 Ctrl+V poll that catches Explorer file copies.
+    paste_key_down: bool,
 }
 
 impl std::fmt::Debug for CodingState {
@@ -234,6 +236,7 @@ impl Default for CodingState {
             new_project_name: String::new(),
             confirm_remove_project: None,
             auto_selected_git: false,
+            paste_key_down: false,
         }
     }
 }
@@ -272,12 +275,261 @@ pub struct CodingAction {
     pub fetch_images: Vec<(String, String)>, // (cache_key, src_or_url)
 }
 
+const MAX_CODING_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
+const MAX_CODING_ATTACHMENTS: usize = 20;
+
+fn attachment_key(path: &std::path::Path) -> String {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_start_matches("\\\\?\\")
+        .to_ascii_lowercase()
+}
+
+/// Adds usable files to the composer, deduplicating against already staged attachments.
+/// Returns how many new attachments were staged.
+pub fn add_coding_attachments(
+    state: &mut CodingState,
+    paths: impl IntoIterator<Item = PathBuf>,
+) -> usize {
+    let mut added = 0usize;
+    for raw in paths {
+        if state.attachments.len() >= MAX_CODING_ATTACHMENTS {
+            break;
+        }
+        let Ok(meta) = std::fs::metadata(&raw) else { continue };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CODING_ATTACHMENT_BYTES {
+            continue;
+        }
+        let key = attachment_key(&raw);
+        if state.attachments.iter().any(|existing| attachment_key(existing) == key) {
+            continue;
+        }
+        state.attachments.push(raw);
+        added += 1;
+    }
+    added
+}
+
+fn save_clipboard_png(png: &[u8]) -> Option<PathBuf> {
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    let dir = std::env::temp_dir().join("pikpam-clipboard");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("pasted-image-{}.png", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&path, png).ok()?;
+    Some(path)
+}
+
+/// Decodes an uncompressed 24/32-bit clipboard DIB (`CF_DIB`/`CF_DIBV5`) to RGBA pixels.
+fn dib_to_rgba(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    fn u16_at(data: &[u8], off: usize) -> Option<u16> {
+        Some(u16::from_le_bytes(data.get(off..off + 2)?.try_into().ok()?))
+    }
+    fn u32_at(data: &[u8], off: usize) -> Option<u32> {
+        Some(u32::from_le_bytes(data.get(off..off + 4)?.try_into().ok()?))
+    }
+    fn i32_at(data: &[u8], off: usize) -> Option<i32> {
+        Some(i32::from_le_bytes(data.get(off..off + 4)?.try_into().ok()?))
+    }
+    if dib.len() < 40 {
+        return None;
+    }
+    let header_size = u32_at(dib, 0)? as usize;
+    if header_size < 40 || header_size > dib.len() {
+        return None;
+    }
+    let width_i = i32_at(dib, 4)?;
+    let height_i = i32_at(dib, 8)?;
+    let bpp = u16_at(dib, 14)?;
+    let compression = u32_at(dib, 16)?;
+    if width_i <= 0 || height_i == 0 || compression != 0 || !matches!(bpp, 24 | 32) {
+        return None;
+    }
+    let width = width_i as usize;
+    let height = height_i.unsigned_abs() as usize;
+    if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
+        return None;
+    }
+    let top_down = height_i < 0;
+    let bytes_per_px = (bpp / 8) as usize;
+    let stride = (width * bytes_per_px + 3) & !3;
+    let pixel_offset = header_size;
+    let needed = pixel_offset.checked_add(stride.checked_mul(height)?)?;
+    if dib.len() < needed {
+        return None;
+    }
+    let mut rgba = vec![0u8; width * height * 4];
+    let mut any_alpha = false;
+    for y in 0..height {
+        let src_y = if top_down { y } else { height - 1 - y };
+        let row = &dib[pixel_offset + src_y * stride..pixel_offset + src_y * stride + width * bytes_per_px];
+        for x in 0..width {
+            let px = &row[x * bytes_per_px..x * bytes_per_px + bytes_per_px];
+            let dst = (y * width + x) * 4;
+            rgba[dst] = px[2]; // R
+            rgba[dst + 1] = px[1]; // G
+            rgba[dst + 2] = px[0]; // B
+            let alpha = if bpp == 32 { px[3] } else { 255 };
+            if alpha != 0 {
+                any_alpha = true;
+            }
+            rgba[dst + 3] = alpha;
+        }
+    }
+    if bpp == 32 && !any_alpha {
+        // Many CF_DIB producers leave the reserved byte at zero; treat it as opaque.
+        for px in rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    }
+    Some((width as u32, height as u32, rgba))
+}
+
+fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
+    use image::ImageEncoder as _;
+    let (width, height, rgba) = dib_to_rgba(dib)?;
+    let mut out = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut out)
+        .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+        .ok()?;
+    Some(out)
+}
+
+#[cfg(windows)]
+fn clipboard_paste_pressed(was_down: &mut bool) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_V};
+    let is_down = |vk: u16| unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 };
+    // Require a real Ctrl+V edge so holding the keys only attaches once.
+    let down = is_down(VK_CONTROL) && is_down(VK_V);
+    let pressed = down && !*was_down;
+    *was_down = down;
+    pressed
+}
+
+#[cfg(not(windows))]
+fn clipboard_paste_pressed(_was_down: &mut bool) -> bool {
+    false
+}
+
+/// Reads files (CF_HDROP) or a copied image (PNG / DIB) from the Windows clipboard.
+#[cfg(windows)]
+fn clipboard_attachment_paths() -> Vec<PathBuf> {
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows_sys::Win32::UI::Shell::{DragQueryFileW, HDROP};
+
+    fn wide_null(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    unsafe fn handle_bytes(handle: HANDLE) -> Vec<u8> {
+        if handle.is_null() {
+            return Vec::new();
+        }
+        unsafe {
+            let size = GlobalSize(handle);
+            if size == 0 {
+                return Vec::new();
+            }
+            let ptr = GlobalLock(handle) as *const u8;
+            if ptr.is_null() {
+                return Vec::new();
+            }
+            let bytes = std::slice::from_raw_parts(ptr, size).to_vec();
+            let _ = GlobalUnlock(handle);
+            bytes
+        }
+    }
+
+    unsafe {
+        let mut opened = false;
+        for _ in 0..6 {
+            if OpenClipboard(std::ptr::null_mut()) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        if !opened {
+            return Vec::new();
+        }
+
+        let mut paths: Vec<PathBuf> = Vec::new();
+        // 15 = CF_HDROP (files copied in Explorer / Files).
+        let hdrop = GetClipboardData(15);
+        if !hdrop.is_null() {
+            let hdrop = hdrop as HDROP;
+            let count = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
+            for index in 0..count {
+                let len = DragQueryFileW(hdrop, index, std::ptr::null_mut(), 0);
+                if len == 0 {
+                    continue;
+                }
+                let mut buf = vec![0u16; len as usize + 1];
+                let copied = DragQueryFileW(hdrop, index, buf.as_mut_ptr(), len + 1);
+                if copied == 0 {
+                    continue;
+                }
+                buf.truncate(copied as usize);
+                let path = String::from_utf16_lossy(&buf);
+                if !path.trim().is_empty() {
+                    paths.push(PathBuf::from(path));
+                }
+            }
+        }
+
+        // Copied images: registered "PNG" first, then raw CF_DIBV5 / CF_DIB.
+        let mut image_png: Option<Vec<u8>> = None;
+        let png_format = RegisterClipboardFormatW(wide_null("PNG").as_ptr());
+        if png_format != 0 {
+            let handle = GetClipboardData(png_format);
+            if !handle.is_null() {
+                let bytes = handle_bytes(handle);
+                if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                    image_png = Some(bytes);
+                }
+            }
+        }
+        if image_png.is_none() {
+            for format in [17u32, 8u32] {
+                // CF_DIBV5, CF_DIB
+                let handle = GetClipboardData(format);
+                if handle.is_null() {
+                    continue;
+                }
+                let bytes = handle_bytes(handle);
+                if let Some(png) = dib_to_png(&bytes) {
+                    image_png = Some(png);
+                    break;
+                }
+            }
+        }
+        let _ = CloseClipboard();
+
+        if let Some(png) = image_png {
+            if let Some(saved) = save_clipboard_png(&png) {
+                paths.push(saved);
+            }
+        }
+        paths
+    }
+}
+
+#[cfg(not(windows))]
+fn clipboard_attachment_paths() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 pub fn encode_coding_attachments(paths: &[PathBuf]) -> Vec<(String, String, String)> {
-    const MAX_BYTES: u64 = 25 * 1024 * 1024;
     let mut out = Vec::new();
     for p in paths {
         let Ok(meta) = std::fs::metadata(p) else { continue };
-        if meta.len() == 0 || meta.len() > MAX_BYTES {
+        if meta.len() == 0 || meta.len() > MAX_CODING_ATTACHMENT_BYTES {
             continue;
         }
         let Ok(bytes) = std::fs::read(p) else { continue };
@@ -1425,6 +1677,33 @@ pub fn show_coding_view(
 ) -> CodingAction {
     let mut action = CodingAction::default();
 
+    // Attach files dropped onto the window while the Coding view is open.
+    let dropped_paths: Vec<PathBuf> = ctx.input(|i| {
+        i.raw
+            .dropped_files
+            .iter()
+            .filter_map(|file| file.path.clone())
+            .collect()
+    });
+    if !dropped_paths.is_empty() {
+        add_coding_attachments(state, dropped_paths);
+    }
+
+    // Files copied in Explorer land on the clipboard as CF_HDROP (or an image as
+    // PNG/DIB), which egui's text-only paste event ignores. Poll Ctrl+V here and
+    // stage those files in the composer instead of silently dropping the paste.
+    let window_focused = ctx.input(|i| i.focused);
+    if clipboard_paste_pressed(&mut state.paste_key_down) && window_focused {
+        let composer_focused = ctx.memory(|m| m.has_focus(Id::new("code_composer_input")));
+        let nothing_focused = ctx.memory(|m| m.focused().is_none());
+        if composer_focused || nothing_focused {
+            let clipboard_paths = clipboard_attachment_paths();
+            if !clipboard_paths.is_empty() && add_coding_attachments(state, clipboard_paths) > 0 {
+                state.plus_menu_open = false;
+            }
+        }
+    }
+
     // Clear stale selected provider/model if that provider is no longer connected.
     if let (Some(cat), Some(sel_p)) = (models, state.selected_provider.as_deref()) {
         if !cat.is_provider_connected(sel_p) {
@@ -1946,7 +2225,12 @@ pub fn show_coding_view(
             let composer_h = pill_h + 28.0 + attach_h;
             model_btn_anchor = pos2(chat_canvas_rect.center().x - composer_col_w * 0.5 + 42.0, chat_canvas_rect.max.y - composer_h);
             let composer_rect = Rect::from_min_max(pos2(chat_canvas_rect.min.x, chat_canvas_rect.max.y - composer_h), chat_canvas_rect.max);
-            let laptop_project = projects.iter().find(|p| p.path == proj_path && p.local_pc);
+            // Cloud coding runs execute directly on an online linked-PC folder
+            // via Local Link now, so the amber notice only remains when that
+            // linked PC is offline and nothing can reach the folder.
+            let laptop_project = projects
+                .iter()
+                .find(|p| p.path == proj_path && p.local_pc && p.online == Some(false));
             let laptop_notice_h = if laptop_project.is_some() { 34.0 } else { 0.0 };
             let laptop_notice_rect = Rect::from_min_max(
                 pos2(chat_canvas_rect.min.x + 12.0, chat_canvas_rect.min.y + 4.0),
@@ -1962,8 +2246,8 @@ pub fn show_coding_view(
                 pos2(chat_canvas_rect.max.x - 2.0, composer_rect.min.y),
             );
 
-            // Laptop project notice: coding runs execute on the server, so a folder on the
-            // linked laptop is handled by the Cloud Agent through Local Link instead.
+            // Offline linked-PC warning. Online laptop projects are coded directly
+            // over Local Link, so no banner is shown for them.
             if let Some(lp) = laptop_project {
                 ui.painter().rect_filled(laptop_notice_rect, CornerRadius::ZERO, with_alpha(ACCENT_AMBER(), 24));
                 ui.painter().line_segment(
@@ -1971,26 +2255,12 @@ pub fn show_coding_view(
                     Stroke::new(1.0, BORDER_HAIRLINE()),
                 );
                 let device = lp.device_name.as_deref().unwrap_or("your laptop");
-                let online = lp.online.unwrap_or(true);
                 let notice = format!(
-                    "Laptop project on {device} ({}). Cloud coding runs execute on the server — ask your Cloud Agent in Chat to work on this folder on your PC through Local Link.",
-                    if online { "online" } else { "offline" }
+                    "Laptop project on {device} is offline. Open Pikpam on that PC to reconnect Local Link, then try again."
                 );
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(laptop_notice_rect.shrink2(vec2(14.0, 4.0))), |ui| {
                     ui.horizontal_centered(|ui| {
                         ui.add(egui::Label::new(egui::RichText::new(notice).font(regular_font(11.0)).color(TEXT_SECONDARY())).truncate());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(egui::RichText::new("Open Cloud Agent Chat").font(regular_font(10.5)).color(ACCENT_WHITE_BTN_TEXT()))
-                                        .fill(ACCENT_WHITE_BTN())
-                                        .corner_radius(CornerRadius::same(6)),
-                                )
-                                .clicked()
-                            {
-                                action.open_cloud_chat = true;
-                            }
-                        });
                     });
                 });
             }
@@ -3006,8 +3276,8 @@ pub fn show_coding_view(
                     paint_send_arrow(ui.painter(), btn_r.center(), 13.0, ACCENT_WHITE_BTN_TEXT());
                     if bresp.on_hover_text("Send").clicked() {
                         let txt = state.composer_text.trim_end_matches('\n').trim().to_string();
-                        if !txt.is_empty() || !state.attachments.is_empty() {
-                            let files = encode_coding_attachments(&state.attachments);
+                        let files = encode_coding_attachments(&state.attachments);
+                        if !txt.is_empty() || !files.is_empty() {
                             if let Some(rid) = state.active_run_id.clone() {
                                 action.send_run_msg = Some((
                                     rid,
@@ -3077,9 +3347,9 @@ pub fn show_coding_view(
                     pos2(pill_rect.max.x - 14.0, toolbar_y - 18.0),
                 );
                 let hint = if is_running {
-                    "Press Enter to steer or queue a follow-up…"
+                    "Press Enter to steer or queue a follow-up… (paste or drop files to attach)"
                 } else {
-                    "Ask anything, @ to mention, + for mode, folders & files"
+                    "Ask anything, @ to mention, or paste/drop files ( + for mode & folders )"
                 };
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
                     ui.visuals_mut().extreme_bg_color = Color32::TRANSPARENT;
@@ -3107,8 +3377,8 @@ pub fn show_coding_view(
                             );
                             if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift) {
                                 let txt = state.composer_text.trim_end_matches('\n').trim().to_string();
-                                if !txt.is_empty() || !state.attachments.is_empty() {
-                                    let files = encode_coding_attachments(&state.attachments);
+                                let files = encode_coding_attachments(&state.attachments);
+                                if !txt.is_empty() || !files.is_empty() {
                                     if let Some(rid) = state.active_run_id.clone() {
                                         action.send_run_msg = Some((
                                             rid,
@@ -3141,6 +3411,25 @@ pub fn show_coding_view(
                         });
                 });
             });
+
+            // Drag-and-drop affordance: highlight the composer while files hover the window.
+            if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+                let drop_rect = composer_rect.expand2(vec2(6.0, 6.0));
+                ui.painter().rect_filled(drop_rect, CornerRadius::same(20), with_alpha(ACCENT_COBALT(), 26));
+                ui.painter().rect_stroke(
+                    drop_rect,
+                    CornerRadius::same(20),
+                    Stroke::new(1.5, ACCENT_COBALT()),
+                    StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    drop_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "Drop files to attach to your message",
+                    bold_font(13.0),
+                    TEXT_PRIMARY(),
+                );
+            }
 
             // -----------------------------------------------------------------
             // RIGHT DRAWER: Git & Checkpoints (curved secondary container)
@@ -3670,12 +3959,11 @@ pub fn show_coding_view(
                 ui.painter().text(pos2(fr.min.x + 28.0, fr.min.y + 12.0), Align2::LEFT_CENTER, "Add files & images", medium_font(12.0), TEXT_PRIMARY());
                 ui.painter().text(pos2(fr.min.x + 28.0, fr.min.y + 25.0), Align2::LEFT_CENTER, "PNG, JPG, PDF, code or docs", regular_font(10.0), TEXT_MUTED());
                 if fresp.clicked() {
-                    if let Some(files) = rfd::FileDialog::new().pick_files() {
-                        for f in &files {
-                            let mention = crate::ui::tag_picker::format_tag_mention(&f.to_string_lossy(), &[]);
-                            crate::ui::tag_picker::insert_tag_mention(&mut state.composer_text, &mention);
-                        }
-                        state.attachments.extend(files);
+                    if let Some(files) = rfd::FileDialog::new()
+                        .set_title("Add files & images")
+                        .pick_files()
+                    {
+                        add_coding_attachments(state, files);
                     }
                     close_now = true;
                 }
@@ -4487,5 +4775,65 @@ mod tests {
         assert!(action.new_run_mode);
         assert!(state.active_run_id.is_none());
         assert!(state.chat_load_error.is_none());
+    }
+
+    #[test]
+    fn add_coding_attachments_dedupes_and_skips_unusable_files() {
+        let dir = std::env::temp_dir().join(format!("pikpam-attach-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("notes.txt");
+        let empty = dir.join("empty.txt");
+        let missing = dir.join("missing.txt");
+        std::fs::write(&good, "hello composer").unwrap();
+        std::fs::write(&empty, b"").unwrap();
+
+        let mut state = CodingState::default();
+        let added = add_coding_attachments(
+            &mut state,
+            vec![good.clone(), empty.clone(), missing.clone(), dir.clone()],
+        );
+        assert_eq!(added, 1);
+        assert_eq!(state.attachments, vec![good.clone()]);
+
+        // Adding the same file again (e.g. paste then drop) must not duplicate it.
+        let added_again = add_coding_attachments(&mut state, vec![good.clone()]);
+        assert_eq!(added_again, 0);
+        assert_eq!(state.attachments.len(), 1);
+
+        let encoded = encode_coding_attachments(&state.attachments);
+        assert_eq!(encoded.len(), 1);
+        assert_eq!(encoded[0].0, "notes.txt");
+        assert_eq!(encoded[0].1, "text/plain");
+        assert!(encoded[0].2.starts_with("data:text/plain;base64,"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dib_to_rgba_decodes_top_down_24bit_pixels_and_encodes_png() {
+        let mut dib = vec![0u8; 40 + 16];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes()); // biSize
+        dib[4..8].copy_from_slice(&2i32.to_le_bytes()); // biWidth
+        dib[8..12].copy_from_slice(&(-2i32).to_le_bytes()); // biHeight (top-down)
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
+        dib[14..16].copy_from_slice(&24u16.to_le_bytes()); // biBitCount
+        // Row 0: red, green (+2 bytes row padding). Row 1: blue, white (+2 padding).
+        let rows: [[u8; 8]; 2] = [
+            [0, 0, 255, 0, 255, 0, 0, 0],
+            [255, 0, 0, 255, 255, 255, 0, 0],
+        ];
+        dib[40..48].copy_from_slice(&rows[0]);
+        dib[48..56].copy_from_slice(&rows[1]);
+
+        let (w, h, rgba) = dib_to_rgba(&dib).expect("valid DIB");
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
+        assert_eq!(&rgba[4..8], &[0, 255, 0, 255]);
+        assert_eq!(&rgba[8..12], &[0, 0, 255, 255]);
+        assert_eq!(&rgba[12..16], &[255, 255, 255, 255]);
+
+        let png = dib_to_png(&dib).expect("PNG encode");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(dib_to_rgba(&dib[..32]).is_none());
     }
 }

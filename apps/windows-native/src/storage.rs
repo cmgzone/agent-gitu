@@ -165,7 +165,11 @@ pub fn save_prefs(prefs: &AppPrefs) -> Result<(), String> {
 pub fn load_prefs() -> AppPrefs {
     let path = prefs_path();
     if let Ok(bytes) = fs::read(path) {
-        if let Ok(prefs) = serde_json::from_slice::<AppPrefs>(&bytes) {
+        if let Ok(mut prefs) = serde_json::from_slice::<AppPrefs>(&bytes) {
+            // Sidebar cards are dismissed for the current run only; show them
+            // again after the app restarts while the condition still holds.
+            prefs.dismissed_storage_card = false;
+            prefs.dismissed_mobile_card = false;
             return prefs;
         }
     }

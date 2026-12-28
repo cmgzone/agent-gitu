@@ -5104,11 +5104,9 @@ impl eframe::App for PikpamApp {
                     }
                     if sb_act.dismiss_storage_card {
                         self.prefs.dismissed_storage_card = true;
-                        let _ = save_prefs(&self.prefs);
                     }
                     if sb_act.dismiss_mobile_card {
                         self.prefs.dismissed_mobile_card = true;
-                        let _ = save_prefs(&self.prefs);
                     }
                     if let Some(plat) = sb_act.open_mobile_connect {
                         self.open_mobile_connect_modal(plat);

@@ -7524,7 +7524,7 @@ export class GituServer {
     for (const mission of store.missions(conversationId)) {
       if (mission.status !== 'blocked') continue;
       store.updateMission(mission.id, { status: 'running', guidance: [...mission.guidance, trigger.text], nextWakeAt: new Date(Date.now() + 5_000).toISOString() });
-      store.appendMessage(conversationId, { role: 'system', via: 'web', text: `Mission unblocked — your reply was added as guidance.` });
+      store.appendMessage(conversationId, { role: 'system', via: 'web', text: `Mission unblocked — your reply was added as guidance. The agent continues from where it stopped.` });
     }
     const abort = new AbortController();
     this.coworkRuns.set(conversationId, { busy: true, abort, queue: [trigger] });
@@ -7987,14 +7987,17 @@ export class GituServer {
         });
         await appendNotice(`Mission complete — ${result.result ?? result.progress}`, result.artifactIds);
       } else if (result.status === 'blocked') {
+        const blocker = (result.blockers ?? '').trim();
+        const progress = (result.progress ?? '').trim();
+        const reason = blocker || `the agent did not say what it needs. Last progress: ${progress || 'none'}`;
         store.updateMission(missionId, {
           status: 'blocked',
           progress: result.progress,
-          blockers: result.blockers,
+          blockers: reason,
           turns,
           nextWakeAt: undefined,
         });
-        await appendNotice(`Mission paused — ${result.blockers ?? 'needs your input'}. Reply here to unblock it.`, result.artifactIds);
+        await appendNotice(`Mission paused — ${reason}\nReply in this chat with the answer or approval the agent needs to continue.`, result.artifactIds);
       } else if (turns >= fresh.maxTurns) {
         store.updateMission(missionId, {
           status: 'failed',

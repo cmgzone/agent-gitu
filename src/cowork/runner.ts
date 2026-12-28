@@ -1820,7 +1820,13 @@ export async function runMissionSession(input: {
       progress: `${rawProgress.trim() || '(no report)'}${parsed?.status === 'done' && !allCriteriaMet ? ' Acceptance criteria remain incomplete.' : ''}`,
     };
     if (status === 'done' && parsed && typeof parsed.result === 'string') session.result = parsed.result;
-    if (status === 'blocked' && parsed && typeof (parsed.blockers ?? parsed.blocker) === 'string') session.blockers = String(parsed.blockers ?? parsed.blocker);
+    if (status === 'blocked' && parsed) {
+      const rawBlocker = parsed.blockers ?? parsed.blocker;
+      const blockerText = Array.isArray(rawBlocker)
+        ? rawBlocker.filter((value): value is string => typeof value === 'string' && value.trim().length > 0).map((value) => value.trim()).join('; ')
+        : typeof rawBlocker === 'string' ? rawBlocker.trim() : '';
+      if (blockerText) session.blockers = blockerText;
+    }
     if (waiting) session.blockers = 'Waiting for the user to respond to the posted request card.';
     if (waitingForAppReview) session.progress = 'The requested app action is waiting for approval. It has not been submitted.';
     if (exhausted) session.progress = 'Tool budget reached; the last requested actions were not executed. Resume from saved tool checkpoints and the checklist.';

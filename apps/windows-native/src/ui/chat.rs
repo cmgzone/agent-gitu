@@ -4,7 +4,7 @@ use crate::models::{
     TeamWorkItem, Teammate,
 };
 use crate::theme::{
-    bold_font, highlight_text_bg, is_light_mode, medium_font, mono_font, paint_curved_canvas,
+    auto_contrast_ink, bold_font, highlight_text_bg, is_light_mode, medium_font, mono_font, paint_curved_canvas,
     paint_status_pill, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_COBALT,
     ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED,
     BG_HOVER, BG_INPUT, BG_RAIL, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE,
@@ -475,6 +475,21 @@ pub fn show_chat(
 ) -> ChatAction {
     let mut action = ChatAction::default();
 
+    // Files copied in Explorer land on the clipboard as CF_HDROP (or an image as
+    // PNG/DIB), which egui's text-only paste event ignores. Catch the paste
+    // gesture here and stage those files in the composer.
+    let window_focused = ctx.input(|i| i.focused);
+    if window_focused && crate::ui::coding::clipboard_paste_gesture(ctx) {
+        let composer_focused = ctx.memory(|m| m.has_focus(Id::new("chat_composer_input")));
+        let nothing_focused = ctx.memory(|m| m.focused().is_none());
+        if composer_focused || nothing_focused {
+            let clipboard_paths = crate::ui::coding::clipboard_attachment_paths();
+            if crate::ui::coding::stage_attachments(&mut state.attachments, clipboard_paths) > 0 {
+                state.plus_menu_open = false;
+            }
+        }
+    }
+
     let active_conv = active_conv_id.and_then(|id| conversations.iter().find(|c| c.id == id));
     let active_agent = active_conv
         .and_then(|c| c.member_ids.first())
@@ -664,11 +679,17 @@ pub fn show_chat(
                     .show(ui, |ui| {
                         ui.add_space(18.0);
 
+                        let last_visible_id = messages
+                            .iter()
+                            .rev()
+                            .find(|m| !m.is_voice_only())
+                            .map(|m| m.id.clone());
                         for msg in messages.iter().filter(|m| !m.is_voice_only()) {
                             if msg.role == "system" {
+                                let is_latest = last_visible_id.as_deref() == Some(msg.id.as_str());
                                 ui.horizontal(|ui| {
                                     ui.add_space(row_pad);
-                                    show_system_event_row(ui, state, msg, row_w, &mut action);
+                                    show_system_event_row(ui, state, msg, artifacts, is_latest, row_w, &mut action);
                                 });
                                 ui.add_space(10.0);
                                 continue;
@@ -2418,12 +2439,9 @@ fn show_message_bubble(
         } else {
             Color32::from_rgba_unmultiplied(255, 255, 255, 20)
         };
-        let bubble_code_bg = with_alpha(Color32::WHITE, if is_light_mode() { 36 } else { 32 });
-        let toggle_label_col = if is_light_mode() {
-            blend_color(TEXT_PRIMARY(), agent_accent, 0.55)
-        } else {
-            Color32::WHITE
-        };
+        let ink = auto_contrast_ink(bubble_fill);
+        let bubble_code_bg = with_alpha(ink, if is_light_mode() { 18 } else { 32 });
+        let toggle_label_col = blend_color(ink, agent_accent, 0.45);
 
         let collapsed_preview = collapse_long_prompt(&msg.text);
         let is_collapsible = collapsed_preview.is_some();
@@ -2436,15 +2454,15 @@ fn show_message_bubble(
 
         let md_style = MarkdownStyle {
             body_size: 14.0,
-            text_color: Color32::WHITE,
-            muted_color: with_alpha(Color32::WHITE, 195),
-            accent_color: Color32::WHITE,
+            text_color: ink,
+            muted_color: with_alpha(ink, 195),
+            accent_color: ink,
             code_bg: bubble_code_bg,
-            code_fg: Color32::WHITE,
-            quote_bg: with_alpha(Color32::WHITE, 24),
-            link_color: Color32::WHITE,
-            highlight_bg: with_alpha(Color32::WHITE, 30),
-            highlight_fg: Color32::WHITE,
+            code_fg: ink,
+            quote_bg: with_alpha(ink, 24),
+            link_color: ink,
+            highlight_bg: with_alpha(ink, 30),
+            highlight_fg: ink,
             thick_body: false,
         };
         let max_text_w = (row_w * 0.62).clamp(160.0, 540.0);
@@ -2967,6 +2985,8 @@ fn show_system_event_row(
     ui: &mut egui::Ui,
     state: &mut ChatState,
     msg: &TeamMessage,
+    artifacts: &[TeamArtifact],
+    is_latest: bool,
     row_w: f32,
     action: &mut ChatAction,
 ) {
@@ -2997,6 +3017,11 @@ fn show_system_event_row(
                         }
                     });
                 });
+            return;
+        }
+
+        if let Some((title, accent)) = mission_notice_kind(trimmed) {
+            show_mission_notice_card(ui, state, msg, trimmed, title, accent, artifacts, is_latest, max_pill_w, action);
             return;
         }
 
@@ -3044,9 +3069,221 @@ fn show_system_event_row(
                                 ui.label(egui::RichText::new(trimmed).font(mono_font(10.8)).color(TEXT_SECONDARY()));
                             });
                     }
+                    if msg.artifact_ids.as_ref().is_some_and(|a| !a.is_empty()) {
+                        ui.add_space(6.0);
+                        let mut p_actions: Vec<PreviewAction> = Vec::new();
+                        show_system_attachments(
+                            ui,
+                            msg,
+                            artifacts,
+                            (max_pill_w - 24.0).max(180.0),
+                            &state.image_textures,
+                            &state.image_failed,
+                            &mut p_actions,
+                            action,
+                        );
+                        if !p_actions.is_empty() {
+                            dispatch_preview_actions(state, action, p_actions);
+                        }
+                    }
                 });
             });
     });
+}
+
+fn mission_notice_kind(text: &str) -> Option<(&'static str, Color32)> {
+    let t = text.trim_start();
+    if t.starts_with("Mission paused") {
+        Some(("Mission paused", ACCENT_AMBER()))
+    } else if t.starts_with("Mission complete") {
+        Some(("Mission complete", ACCENT_GREEN()))
+    } else if t.starts_with("Mission stopped") {
+        Some(("Mission stopped", ACCENT_RED()))
+    } else if t.starts_with("Mission unblocked") || t.starts_with("Mission resumed") {
+        Some(("Mission unblocked", ACCENT_BLUE()))
+    } else {
+        None
+    }
+}
+
+fn mission_notice_body<'a>(text: &'a str, title: &str) -> &'a str {
+    let rest = text.trim_start().strip_prefix(title).unwrap_or(text).trim_start();
+    rest.trim_start_matches(|c: char| matches!(c, '—' | '–' | '-' | ':') || c.is_whitespace())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_mission_notice_card(
+    ui: &mut egui::Ui,
+    state: &mut ChatState,
+    msg: &TeamMessage,
+    text: &str,
+    title: &str,
+    accent: Color32,
+    artifacts: &[TeamArtifact],
+    is_latest: bool,
+    max_w: f32,
+    action: &mut ChatAction,
+) {
+    let card_w = max_w.min(640.0);
+    let raw_body = mission_notice_body(text, title);
+    let body = if title == "Mission paused" && raw_body.trim_start().starts_with("needs your input") {
+        "The agent did not say what it needs. Reply in this chat with the answer or approval it should use, and the mission continues."
+    } else {
+        raw_body
+    };
+    let short_ts = format_short_ts(&msg.ts);
+    let mut p_actions: Vec<PreviewAction> = Vec::new();
+
+    egui::Frame::NONE
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, with_alpha(accent, 120)))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(egui::Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_max_width(card_w);
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (dr, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                    ui.painter().circle_filled(dr.center(), 3.4, accent);
+                    ui.label(egui::RichText::new(title).font(bold_font(12.5)).color(accent));
+                    if !short_ts.is_empty() {
+                        ui.label(egui::RichText::new(&short_ts).font(mono_font(10.5)).color(COWORK_MUTED()));
+                    }
+                });
+                if !body.trim().is_empty() {
+                    ui.add_space(5.0);
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(body.trim()).font(regular_font(12.5)).color(COWORK_TEXT()))
+                            .selectable(true)
+                            .wrap(),
+                    );
+                }
+                if msg.artifact_ids.as_ref().is_some_and(|a| !a.is_empty()) {
+                    ui.add_space(8.0);
+                    show_system_attachments(
+                        ui,
+                        msg,
+                        artifacts,
+                        (card_w - 28.0).max(180.0),
+                        &state.image_textures,
+                        &state.image_failed,
+                        &mut p_actions,
+                        action,
+                    );
+                }
+                if title == "Mission paused" && is_latest {
+                    ui.add_space(10.0);
+                    let approve = ui.add(
+                        egui::Button::new(
+                            egui::RichText::new("Approve and continue")
+                                .font(medium_font(12.0))
+                                .color(ACCENT_WHITE_BTN_TEXT()),
+                        )
+                        .fill(ACCENT_WHITE_BTN())
+                        .corner_radius(CornerRadius::same(8)),
+                    );
+                    if approve.clicked() {
+                        action.send_message = Some(("Approved. Continue with the mission.".to_string(), Vec::new(), Vec::new()));
+                    }
+                }
+            });
+        });
+    if !p_actions.is_empty() {
+        dispatch_preview_actions(state, action, p_actions);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_system_attachments(
+    ui: &mut egui::Ui,
+    msg: &TeamMessage,
+    artifacts: &[TeamArtifact],
+    width: f32,
+    image_textures: &HashMap<String, (TextureHandle, [usize; 2])>,
+    image_failed: &HashSet<String>,
+    p_actions: &mut Vec<PreviewAction>,
+    action: &mut ChatAction,
+) {
+    let Some(arts) = msg.artifact_ids.as_ref() else { return };
+    for aid in arts {
+        let meta = artifacts.iter().find(|a| &a.id == aid);
+        let art_name = meta.map(|m| m.name.as_str()).unwrap_or(aid.as_str());
+        let art_mime = meta.map(|m| m.mime.as_str()).unwrap_or("");
+        let art_size = meta
+            .filter(|m| m.size > 0)
+            .map(|m| format_bytes_short(m.size))
+            .unwrap_or_default();
+        let is_pending = aid.starts_with("pending-");
+        let is_image = !is_pending
+            && (art_mime.starts_with("image/")
+                || [".png", ".jpg", ".jpeg", ".webp", ".gif"]
+                    .iter()
+                    .any(|ext| art_name.to_ascii_lowercase().ends_with(ext)));
+        if is_image {
+            let img_url = format!("/api/cowork/artifacts/{aid}?inline=1");
+            show_image_preview_card(
+                ui,
+                Some(art_name),
+                &img_url,
+                art_name,
+                None,
+                width.min(360.0),
+                260.0,
+                image_textures,
+                image_failed,
+                p_actions,
+            );
+            ui.add_space(4.0);
+        } else {
+            let (badge, bcol) = doc_badge_for_name(art_mime, art_name);
+            egui::Frame::NONE
+                .fill(BG_CARD())
+                .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width((width - 20.0).max(160.0));
+                    ui.horizontal(|ui| {
+                        let (br, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                        ui.painter().rect_filled(br, CornerRadius::same(7), with_alpha(bcol, 28));
+                        ui.painter().rect_stroke(br, CornerRadius::same(7), Stroke::new(1.0, with_alpha(bcol, 70)), StrokeKind::Inside);
+                        ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, bold_font(9.0), bcol);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(art_name).font(medium_font(12.0)).color(TEXT_PRIMARY()))
+                                    .truncate(),
+                            );
+                            let sub = if is_pending {
+                                if art_size.is_empty() { "Uploading…".to_string() } else { format!("{art_size} · Uploading…") }
+                            } else {
+                                art_size.clone()
+                            };
+                            if !sub.is_empty() {
+                                ui.label(egui::RichText::new(sub).font(regular_font(10.5)).color(TEXT_MUTED()));
+                            }
+                        });
+                        if !is_pending {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(egui::RichText::new("Preview").font(medium_font(11.0)).color(TEXT_PRIMARY()))
+                                            .fill(BG_ELEVATED())
+                                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                            .corner_radius(CornerRadius::same(7)),
+                                    )
+                                    .clicked()
+                                {
+                                    action.open_artifact = Some(aid.clone());
+                                }
+                            });
+                        }
+                    });
+                });
+            ui.add_space(4.0);
+        }
+    }
 }
 
 /// Blends `tint` over `base` by `amount` (`0.0..=1.0`) for cohesive agent-colored bubbles.

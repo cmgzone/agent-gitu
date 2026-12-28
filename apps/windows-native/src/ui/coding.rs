@@ -4,7 +4,7 @@ use crate::models::{
 };
 use crate::system::open_url;
 use crate::theme::{
-    bold_font, highlight_text_bg, is_light_mode, medium_font, mono_font, paint_curved_canvas,
+    auto_contrast_ink, bold_font, highlight_text_bg, is_light_mode, medium_font, mono_font, paint_curved_canvas,
     paint_curved_surface, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_COBALT,
     ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP, BG_CARD,
     BG_ELEVATED, BG_HOVER, BG_INPUT, BG_RAIL, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG,
@@ -199,8 +199,6 @@ pub struct CodingState {
     pub new_project_name: String,
     pub confirm_remove_project: Option<Project>,
     auto_selected_git: bool,
-    /// Edge detector for the Win32 Ctrl+V poll that catches Explorer file copies.
-    paste_key_down: bool,
 }
 
 impl std::fmt::Debug for CodingState {
@@ -277,7 +275,6 @@ impl Default for CodingState {
             new_project_name: String::new(),
             confirm_remove_project: None,
             auto_selected_git: false,
-            paste_key_down: false,
         }
     }
 }
@@ -423,15 +420,15 @@ fn attachment_key(path: &std::path::Path) -> String {
         .to_ascii_lowercase()
 }
 
-/// Adds usable files to the composer, deduplicating against already staged attachments.
-/// Returns how many new attachments were staged.
-pub fn add_coding_attachments(
-    state: &mut CodingState,
+/// Adds usable files to a composer attachment list, deduplicating against already
+/// staged files. Returns how many new attachments were staged.
+pub fn stage_attachments(
+    attachments: &mut Vec<PathBuf>,
     paths: impl IntoIterator<Item = PathBuf>,
 ) -> usize {
     let mut added = 0usize;
     for raw in paths {
-        if state.attachments.len() >= MAX_CODING_ATTACHMENTS {
+        if attachments.len() >= MAX_CODING_ATTACHMENTS {
             break;
         }
         let Ok(meta) = std::fs::metadata(&raw) else { continue };
@@ -439,13 +436,22 @@ pub fn add_coding_attachments(
             continue;
         }
         let key = attachment_key(&raw);
-        if state.attachments.iter().any(|existing| attachment_key(existing) == key) {
+        if attachments.iter().any(|existing| attachment_key(existing) == key) {
             continue;
         }
-        state.attachments.push(raw);
+        attachments.push(raw);
         added += 1;
     }
     added
+}
+
+/// Adds usable files to the Coding composer, deduplicating against already staged attachments.
+/// Returns how many new attachments were staged.
+pub fn add_coding_attachments(
+    state: &mut CodingState,
+    paths: impl IntoIterator<Item = PathBuf>,
+) -> usize {
+    stage_attachments(&mut state.attachments, paths)
 }
 
 fn save_clipboard_png(png: &[u8]) -> Option<PathBuf> {
@@ -534,25 +540,27 @@ fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-#[cfg(windows)]
-fn clipboard_paste_pressed(was_down: &mut bool) -> bool {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_V};
-    let is_down = |vk: u16| unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 };
-    // Require a real Ctrl+V edge so holding the keys only attaches once.
-    let down = is_down(VK_CONTROL) && is_down(VK_V);
-    let pressed = down && !*was_down;
-    *was_down = down;
-    pressed
-}
-
-#[cfg(not(windows))]
-fn clipboard_paste_pressed(_was_down: &mut bool) -> bool {
-    false
+/// True when the user just triggered a paste gesture in the focused window
+/// (Ctrl+V key press or a paste event). Uses egui's buffered input events so a
+/// fast key tap is not missed before the frame is drawn.
+pub fn clipboard_paste_gesture(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        i.events.iter().any(|event| match event {
+            egui::Event::Paste(_) => true,
+            egui::Event::Key {
+                key: Key::V,
+                pressed: true,
+                modifiers,
+                ..
+            } => modifiers.command || modifiers.ctrl,
+            _ => false,
+        })
+    })
 }
 
 /// Reads files (CF_HDROP) or a copied image (PNG / DIB) from the Windows clipboard.
 #[cfg(windows)]
-fn clipboard_attachment_paths() -> Vec<PathBuf> {
+pub fn clipboard_attachment_paths() -> Vec<PathBuf> {
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
@@ -657,7 +665,7 @@ fn clipboard_attachment_paths() -> Vec<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn clipboard_attachment_paths() -> Vec<PathBuf> {
+pub fn clipboard_attachment_paths() -> Vec<PathBuf> {
     Vec::new()
 }
 
@@ -2478,11 +2486,8 @@ fn paint_coding_feed_item(
                     blend_color(BG_CARD(), agent_accent, 0.25)
                 };
                 let bubble_border = with_alpha(agent_accent, if is_light_mode() { 175 } else { 155 });
-                let toggle_col = if is_light_mode() {
-                    blend_color(TEXT_PRIMARY(), agent_accent, 0.55)
-                } else {
-                    blend_color(Color32::WHITE, agent_accent, 0.55)
-                };
+                let ink = auto_contrast_ink(bubble_fill);
+                let toggle_col = blend_color(ink, agent_accent, 0.45);
                 let collapsed_preview = collapse_long_prompt(txt);
                 let is_collapsible = collapsed_preview.is_some();
                 let is_expanded = state.expanded_user_prompts.contains(&item_idx);
@@ -2492,8 +2497,15 @@ fn paint_coding_feed_item(
                     txt
                 };
                 let user_md_style = MarkdownStyle {
-                    accent_color: agent_accent,
-                    code_bg: with_alpha(agent_accent, if is_light_mode() { 26 } else { 38 }),
+                    text_color: ink,
+                    muted_color: with_alpha(ink, 195),
+                    accent_color: ink,
+                    code_bg: with_alpha(ink, if is_light_mode() { 18 } else { 38 }),
+                    code_fg: ink,
+                    quote_bg: with_alpha(ink, 24),
+                    link_color: ink,
+                    highlight_bg: with_alpha(ink, 30),
+                    highlight_fg: ink,
                     ..md_style.clone()
                 };
                 let max_bubble_w = (content_w * 0.78).clamp(180.0, 560.0);
@@ -3268,10 +3280,10 @@ pub fn show_coding_view(
     }
 
     // Files copied in Explorer land on the clipboard as CF_HDROP (or an image as
-    // PNG/DIB), which egui's text-only paste event ignores. Poll Ctrl+V here and
-    // stage those files in the composer instead of silently dropping the paste.
+    // PNG/DIB), which egui's text-only paste event ignores. Catch the paste
+    // gesture here and stage those files in the composer instead of dropping it.
     let window_focused = ctx.input(|i| i.focused);
-    if clipboard_paste_pressed(&mut state.paste_key_down) && window_focused {
+    if window_focused && clipboard_paste_gesture(ctx) {
         let composer_focused = ctx.memory(|m| m.has_focus(Id::new("code_composer_input")));
         let nothing_focused = ctx.memory(|m| m.focused().is_none());
         if composer_focused || nothing_focused {

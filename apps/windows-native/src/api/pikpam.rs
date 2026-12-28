@@ -1,7 +1,8 @@
 use crate::models::{
-    PikpamAccountState, PikpamCloudPlan, PikpamCredits, PikpamCreditsResponse,
+    PikpamAccountState, PikpamClaimResponse, PikpamCloudPlan, PikpamCredits, PikpamCreditsResponse,
     PikpamFreeClaimResponse, PikpamInstanceAccessResponse, PikpamInstancesResponse,
-    PikpamLoginResponse, PikpamOrderResponse, PikpamPlansResponse, PikpamUser,
+    PikpamLoginResponse, PikpamMobileLinks, PikpamOffersResponse, PikpamOrderResponse,
+    PikpamPlansResponse, PikpamUser,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -205,6 +206,70 @@ impl PikpamClient {
             Some(token),
         )
         .await
+    }
+
+    /// Loads active claim cards. Signed-out callers still receive public offers
+    /// (with `can_claim = false` / `requires_sign_in = true`); pass the token to
+    /// include per-user claim state.
+    pub async fn fetch_offers(&self, token: Option<&str>) -> Result<PikpamOffersResponse, String> {
+        self.get_json("/api/offers", token).await
+    }
+
+    /// Claims an active offer for the signed-in user.
+    pub async fn claim_offer(
+        &self,
+        token: &str,
+        offer_id: &str,
+    ) -> Result<PikpamClaimResponse, String> {
+        let encoded = urlencoding_component(offer_id.trim());
+        self.post_json(&format!("/api/offers/{encoded}/claim"), Some(token), &json!({}))
+            .await
+    }
+
+    /// Links are not token scoped; `server_url` is embedded in QR targets.
+    pub async fn fetch_mobile_links(
+        &self,
+        server_url: Option<&str>,
+    ) -> Result<PikpamMobileLinks, String> {
+        let path = match server_url.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(url) => format!("/api/mobile/links?server={}", urlencoding_component(url)),
+            None => "/api/mobile/links".to_string(),
+        };
+        self.get_json(&path, None).await
+    }
+
+    /// Fetches a PNG QR code for the given mobile platform ("android", "ios",
+    /// "auto", or "app" for the `agentgitu://connect` deep link).
+    pub async fn fetch_mobile_qr_png(
+        &self,
+        platform: &str,
+        server_url: Option<&str>,
+        size: u32,
+    ) -> Result<Vec<u8>, String> {
+        let mut path = format!(
+            "/api/mobile/qr?platform={}&format=png&size={}",
+            urlencoding_component(platform.trim()),
+            size.clamp(96, 1024)
+        );
+        if let Some(url) = server_url.map(str::trim).filter(|s| !s.is_empty()) {
+            path.push_str(&format!("&server={}", urlencoding_component(url)));
+        }
+        let res = self
+            .http
+            .get(format!("{}{}", self.base_url, path))
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach Pikpam: {e}"))?;
+        let status = res.status();
+        if !status.is_success() {
+            let text = res.text().await.unwrap_or_default();
+            return Err(extract_error(status, &text));
+        }
+        let bytes = res
+            .bytes()
+            .await
+            .map_err(|e| format!("Could not read QR image: {e}"))?;
+        Ok(bytes.to_vec())
     }
 
     pub async fn claim_free_cloud(

@@ -255,6 +255,114 @@ pub struct SecondaryAction {
 // ---------------------------------------------------------------------------
 // Agents, Specialists, Skills & Connected Apps
 // ---------------------------------------------------------------------------
+/// Responsive Workspace Skills grid shared by the Agents & Skills page and
+/// Settings → Skills so both render identical cards and actions.
+fn render_skill_cards_grid(
+    ui: &mut egui::Ui,
+    skills: &[&SkillItem],
+    empty_text: &str,
+    action: &mut SecondaryAction,
+) {
+    if skills.is_empty() {
+        empty_card(ui, empty_text);
+        return;
+    }
+    let avail = ui.available_width();
+    let gap = 12.0;
+    let cols = if avail >= 980.0 { 3 } else if avail >= 600.0 { 2 } else { 1 };
+    let card_w = ((avail - gap * (cols - 1) as f32) / cols as f32).max(240.0);
+    let card_h = 132.0;
+    for row in skills.chunks(cols) {
+        let (row_rect, _) = ui.allocate_exact_size(vec2(avail, card_h), Sense::empty());
+        for (ri, s) in row.iter().enumerate() {
+            let cr = Rect::from_min_size(
+                pos2(row_rect.min.x + ri as f32 * (card_w + gap), row_rect.min.y),
+                vec2(card_w, card_h),
+            );
+            let hovered = ui.rect_contains_pointer(cr);
+            ui.painter().rect_filled(cr, CornerRadius::same(12), if hovered { BG_ELEVATED() } else { BG_CARD() });
+            ui.painter().rect_stroke(
+                cr,
+                CornerRadius::same(12),
+                Stroke::new(1.0, if hovered { BORDER_STRONG() } else { BORDER_HAIRLINE() }),
+                StrokeKind::Inside,
+            );
+            let inner = cr.shrink(14.0);
+            let lname = s.name.to_ascii_lowercase();
+            let (accent, kind_idx) = if lname.contains("browser") || lname.contains("web") || lname.contains("site") {
+                (ACCENT_BLUE(), 0)
+            } else if lname.contains("strategy") || lname.contains("code") || lname.contains("frontend") || lname.contains("test") || lname.contains("bug") || lname.contains("refactor") {
+                (ACCENT_GREEN(), 1)
+            } else {
+                (ACCENT_AMBER(), 2)
+            };
+            let mut card_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+            card_ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    let (ir, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                    ui.painter().rect_filled(ir, CornerRadius::same(8), with_alpha(accent, 28));
+                    ui.painter().rect_stroke(ir, CornerRadius::same(8), Stroke::new(1.0, with_alpha(accent, 75)), StrokeKind::Inside);
+                    match kind_idx {
+                        0 => paint_globe(ui.painter(), ir.center(), 13.0, accent),
+                        1 => paint_code_brackets(ui.painter(), ir.center(), 13.0, accent),
+                        _ => paint_sparkle(ui.painter(), ir.center(), 13.0, accent),
+                    }
+                    let scope_lbl = if s.scope.trim().is_empty() { "Skill" } else { s.scope.trim() };
+                    let max_name = ((inner.width() - 108.0) / 7.2).max(10.0) as usize;
+                    let clipped_name: String = if s.name.chars().count() > max_name {
+                        format!("{}…", s.name.chars().take(max_name.saturating_sub(1)).collect::<String>())
+                    } else {
+                        s.name.clone()
+                    };
+                    ui.label(egui::RichText::new(clipped_name).font(bold_font(13.0)).color(TEXT_PRIMARY()))
+                        .on_hover_text(&s.name);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        paint_status_pill(ui, scope_lbl, accent);
+                    });
+                });
+                ui.add_space(7.0);
+                let desc = if s.description.trim().is_empty() {
+                    "No description provided."
+                } else {
+                    s.description.trim()
+                };
+                let clip_desc: String = if desc.chars().count() > 142 {
+                    format!("{}…", desc.chars().take(140).collect::<String>())
+                } else {
+                    desc.to_string()
+                };
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(clip_desc)
+                            .font(regular_font(11.5))
+                            .color(TEXT_MUTED()),
+                    )
+                    .wrap(),
+                )
+                .on_hover_text(desc);
+                ui.add_space(2.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("Delete")
+                                    .font(regular_font(10.5))
+                                    .color(ACCENT_RED()),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text("Delete this skill")
+                        .clicked()
+                    {
+                        action.delete_skill = Some(s.name.clone());
+                    }
+                });
+            });
+        }
+        ui.add_space(gap);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_agents_view(
     ctx: &egui::Context,
@@ -926,87 +1034,16 @@ pub fn show_agents_view(
                             ui.label(egui::RichText::new(format!("{}", filtered_skills.len())).font(mono_font(11.0)).color(TEXT_FAINT()));
                         });
                         ui.add_space(10.0);
-                        if filtered_skills.is_empty() {
-                            empty_card(ui, if skills.is_empty() { "No skills configured on this workspace." } else { "No skills match your search." });
-                        } else {
-                            let avail = ui.available_width();
-                            let gap = 12.0;
-                            let cols = if avail >= 980.0 { 3 } else if avail >= 600.0 { 2 } else { 1 };
-                            let card_w = ((avail - gap * (cols - 1) as f32) / cols as f32).max(240.0);
-                            let card_h = 110.0;
-                            for row in filtered_skills.chunks(cols) {
-                                let (row_rect, _) = ui.allocate_exact_size(vec2(avail, card_h), Sense::empty());
-                                for (ri, s) in row.iter().enumerate() {
-                                    let cr = Rect::from_min_size(
-                                        pos2(row_rect.min.x + ri as f32 * (card_w + gap), row_rect.min.y),
-                                        vec2(card_w, card_h),
-                                    );
-                                    let hovered = ui.rect_contains_pointer(cr);
-                                    ui.painter().rect_filled(cr, CornerRadius::same(12), if hovered { BG_ELEVATED() } else { BG_CARD() });
-                                    ui.painter().rect_stroke(
-                                        cr,
-                                        CornerRadius::same(12),
-                                        Stroke::new(1.0, if hovered { BORDER_STRONG() } else { BORDER_HAIRLINE() }),
-                                        StrokeKind::Inside,
-                                    );
-                                    let inner = cr.shrink(14.0);
-                                    let lname = s.name.to_ascii_lowercase();
-                                    let (accent, kind_idx) = if lname.contains("browser") || lname.contains("web") || lname.contains("site") {
-                                        (ACCENT_BLUE(), 0)
-                                    } else if lname.contains("strategy") || lname.contains("code") || lname.contains("frontend") || lname.contains("test") || lname.contains("bug") || lname.contains("refactor") {
-                                        (ACCENT_GREEN(), 1)
-                                    } else {
-                                        (ACCENT_AMBER(), 2)
-                                    };
-                                    let mut card_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-                                    card_ui.vertical(|ui| {
-                                        ui.horizontal(|ui| {
-                                            let (ir, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-                                            ui.painter().rect_filled(ir, CornerRadius::same(8), with_alpha(accent, 28));
-                                            ui.painter().rect_stroke(ir, CornerRadius::same(8), Stroke::new(1.0, with_alpha(accent, 75)), StrokeKind::Inside);
-                                            match kind_idx {
-                                                0 => paint_globe(ui.painter(), ir.center(), 13.0, accent),
-                                                1 => paint_code_brackets(ui.painter(), ir.center(), 13.0, accent),
-                                                _ => paint_sparkle(ui.painter(), ir.center(), 13.0, accent),
-                                            }
-                                            let scope_lbl = if s.scope.trim().is_empty() { "Skill" } else { s.scope.trim() };
-                                            let max_name = ((inner.width() - 108.0) / 7.2).max(10.0) as usize;
-                                            let clipped_name: String = if s.name.chars().count() > max_name {
-                                                format!("{}…", s.name.chars().take(max_name.saturating_sub(1)).collect::<String>())
-                                            } else {
-                                                s.name.clone()
-                                            };
-                                            ui.label(egui::RichText::new(clipped_name).font(bold_font(13.0)).color(TEXT_PRIMARY()))
-                                                .on_hover_text(&s.name);
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                paint_status_pill(ui, scope_lbl, accent);
-                                            });
-                                        });
-                                        ui.add_space(7.0);
-                                        let desc = if s.description.trim().is_empty() {
-                                            "No description provided."
-                                        } else {
-                                            s.description.trim()
-                                        };
-                                        let clip_desc: String = if desc.chars().count() > 142 {
-                                            format!("{}…", desc.chars().take(140).collect::<String>())
-                                        } else {
-                                            desc.to_string()
-                                        };
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(clip_desc)
-                                                    .font(regular_font(11.5))
-                                                    .color(TEXT_MUTED()),
-                                            )
-                                            .wrap(),
-                                        )
-                                        .on_hover_text(desc);
-                                    });
-                                }
-                                ui.add_space(gap);
-                            }
-                        }
+                        render_skill_cards_grid(
+                            ui,
+                            &filtered_skills,
+                            if skills.is_empty() {
+                                "No skills configured on this workspace."
+                            } else {
+                                "No skills match your search."
+                            },
+                            &mut action,
+                        );
                     }
 
                     // Section 3: Connected Apps (Responsive full-width equal-height grid)
@@ -3850,32 +3887,35 @@ pub fn show_settings_view(
                                         });
                                         ui.add_space(12.0);
 
-                                        settings_section(ui, "Workspace Skills", |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.add(TextEdit::singleline(&mut state.skill_name).hint_text("Skill name").desired_width(160.0));
-                                                ui.add(TextEdit::singleline(&mut state.skill_desc).hint_text("Short description").desired_width(240.0));
-                                            });
-                                            ui.add_space(4.0);
-                                            ui.add(TextEdit::multiline(&mut state.skill_instructions).hint_text("Instructions...").desired_rows(2).desired_width(f32::INFINITY));
-                                            ui.add_space(4.0);
-                                            if ui.button("+ Save Skill").clicked() && !state.skill_name.trim().is_empty() {
-                                                action.save_skill = Some((state.skill_name.clone(), state.skill_desc.clone(), state.skill_instructions.clone()));
-                                                state.skill_name.clear();
-                                                state.skill_desc.clear();
-                                                state.skill_instructions.clear();
-                                            }
-                                            ui.add_space(6.0);
-                                            for s in skills {
-                                                ui.horizontal(|ui| {
-                                                    ui.label(egui::RichText::new(format!("{} — {}", s.name, s.description)).font(regular_font(11.5)).color(TEXT_SECONDARY()));
-                                                    if ui.button("Delete").clicked() {
-                                                        action.delete_skill = Some(s.name.clone());
-                                                    }
-                                                });
-                                            }
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("Workspace Skills").font(bold_font(14.5)).color(TEXT_PRIMARY()));
+                                            ui.label(egui::RichText::new(format!("{}", skills.len())).font(mono_font(11.0)).color(TEXT_FAINT()));
                                         });
+                                        ui.add_space(8.0);
+                                        egui::Frame::NONE
+                                            .fill(BG_CARD())
+                                            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                                            .corner_radius(CornerRadius::same(12))
+                                            .inner_margin(egui::Margin::same(12))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.add(TextEdit::singleline(&mut state.skill_name).hint_text("Skill name").desired_width(160.0));
+                                                    ui.add(TextEdit::singleline(&mut state.skill_desc).hint_text("Short description").desired_width(240.0));
+                                                });
+                                                ui.add_space(4.0);
+                                                ui.add(TextEdit::multiline(&mut state.skill_instructions).hint_text("Instructions...").desired_rows(2).desired_width(f32::INFINITY));
+                                                ui.add_space(4.0);
+                                                if ui.button("+ Save Skill").clicked() && !state.skill_name.trim().is_empty() {
+                                                    action.save_skill = Some((state.skill_name.clone(), state.skill_desc.clone(), state.skill_instructions.clone()));
+                                                    state.skill_name.clear();
+                                                    state.skill_desc.clear();
+                                                    state.skill_instructions.clear();
+                                                }
+                                            });
+                                        ui.add_space(10.0);
+                                        let skill_refs: Vec<&SkillItem> = skills.iter().collect();
+                                        render_skill_cards_grid(ui, &skill_refs, "No skills configured on this workspace.", &mut action);
                                         ui.add_space(12.0);
-
                                         settings_section(ui, "MCP Servers", |ui| {
                                             ui.horizontal(|ui| {
                                                 ui.add(TextEdit::singleline(&mut state.mcp_name).hint_text("Name").desired_width(120.0));

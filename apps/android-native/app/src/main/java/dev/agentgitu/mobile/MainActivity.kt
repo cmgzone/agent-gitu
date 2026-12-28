@@ -155,6 +155,14 @@ private fun AgentGituRoot(vm: GituAppViewModel) {
     }
 
     if (!state.connected) {
+        if (state.showOffersScreen) {
+            OffersScreen(
+                state = state,
+                vm = vm,
+                onBack = { vm.closeOffers() },
+            )
+            return
+        }
         if (state.showAdminAgentsScreen) {
             AdminAgentsScreen(
                 state = state,
@@ -170,6 +178,7 @@ private fun AgentGituRoot(vm: GituAppViewModel) {
             onRefreshPikpamAgents = { vm.refreshPikpamAgents() },
             onConnectPikpamAgent = { inst -> vm.connectToPikpamAgent(inst) },
             onOpenAdminAgents = { vm.openAdminAgents() },
+            onOpenOffers = { vm.openOffers() },
             onClaimFreeCloud = { name -> vm.claimFreePikpamCloud(name) },
             onBuyCloud = { planId, name, method, country ->
                 vm.buyPikpamCloud(planId, name, method, country)
@@ -228,6 +237,12 @@ private fun AgentGituRoot(vm: GituAppViewModel) {
                     vm = vm,
                     onBack = { vm.closeVault() },
                 )
+            } else if (state.showOffersScreen) {
+                OffersScreen(
+                    state = state,
+                    vm = vm,
+                    onBack = { vm.closeOffers() },
+                )
             } else if (state.showAdminAgentsScreen) {
                 AdminAgentsScreen(
                     state = state,
@@ -284,6 +299,7 @@ private fun AgentGituRoot(vm: GituAppViewModel) {
                 !state.showConnectionsScreen &&
                 !state.showSchedulesScreen &&
                 !state.showVaultScreen &&
+                !state.showOffersScreen &&
                 !state.showAdminAgentsScreen &&
                 (
                     (state.activeTab == MainTab.CODING && !state.showFilesExplorer) ||

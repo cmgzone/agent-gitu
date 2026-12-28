@@ -1,8 +1,8 @@
 use crate::theme::{
-    bold_font, medium_font, mono_font, regular_font, with_alpha, ACCENT_AMBER, ACCENT_COBALT,
-    ACCENT_GREEN, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED, BG_HOVER,
-    BG_RAIL, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, RAIL_WIDTH, TEXT_FAINT, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
+    bold_font, is_light_mode, medium_font, mono_font, regular_font, with_alpha, ACCENT_AMBER,
+    ACCENT_COBALT, ACCENT_GREEN, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED,
+    BG_HOVER, BG_RAIL, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, COWORK_ACTIVE,
+    COWORK_SIDEBAR, RAIL_WIDTH, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::RailTab;
 use eframe::egui::{
@@ -117,7 +117,7 @@ pub fn show_rail(
         .exact_width(RAIL_WIDTH)
         .resizable(false)
         .show_separator_line(false)
-        .frame(egui::Frame::NONE.fill(BG_RAIL()))
+        .frame(egui::Frame::NONE.fill(if is_light_mode() { BG_RAIL() } else { COWORK_SIDEBAR() }))
         .show(ctx, |ui| {
             let full = ui.max_rect();
             let cx = full.center().x;
@@ -150,7 +150,7 @@ pub fn show_rail(
             if pill_alpha > 0.02 {
                 let pill_r = Rect::from_center_size(pos2(cx, pill_y), vec2(36.0, 36.0));
                 let a = (pill_alpha * 255.0).round() as u8;
-                ui.painter().rect_filled(pill_r, CornerRadius::same(12), with_alpha(BG_ELEVATED(), a));
+                ui.painter().rect_filled(pill_r, CornerRadius::same(12), with_alpha(COWORK_ACTIVE(), a));
                 ui.painter().rect_stroke(
                     pill_r,
                     CornerRadius::same(12),
@@ -212,7 +212,11 @@ pub fn show_rail(
             // Functional More (...) popover trigger (Add Widget, Library, Usage, Cloud & Plans, Help, Switch).
             let more_r = Rect::from_center_size(pos2(cx, y), vec2(36.0, 36.0));
             more_anchor = pos2(full.max.x + 6.0, more_r.min.y - 4.0);
-            let more_active = *more_open || matches!(active_tab, RailTab::Files | RailTab::Activity | RailTab::Cloud);
+            let more_active = *more_open
+                || matches!(
+                    active_tab,
+                    RailTab::Files | RailTab::Activity | RailTab::Cloud | RailTab::Offers
+                );
             let more_id = Id::new("rail_more");
             let more_resp = ui
                 .interact(more_r, more_id, Sense::click())
@@ -488,6 +492,7 @@ pub fn show_rail(
                     (RailTab::Files, "Library", "Media, files & assets by agent"),
                     (RailTab::Activity, "Usage", "Credits & token spend"),
                     (RailTab::Cloud, "Cloud & Plans", "VPS instances & top up"),
+                    (RailTab::Offers, "Offers & Rewards", "Claim cards, credits & bonus codes"),
                 ] {
                     if menu_row(ui, label, sub, active_tab == tab) {
                         action.selected_tab = Some(tab);

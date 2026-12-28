@@ -294,7 +294,14 @@ fun SettingsScreen(
                         onClick = { vm.openVault() },
                         modifier = Modifier.weight(1f),
                     )
-                    Spacer(Modifier.weight(1f))
+                    GovernanceTile(
+                        icon = Icons.Default.Redeem,
+                        title = "Offers & Rewards",
+                        subtitle = if (state.offersLoaded && state.offers.isNotEmpty()) "${state.offers.size} live · claim credits" else "Claim cards & bonus codes",
+                        highlightSubtitle = state.offersLoaded && state.offers.isNotEmpty(),
+                        onClick = { vm.openOffers() },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
 

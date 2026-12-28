@@ -118,6 +118,66 @@ data class PikpamAdminAgentResponse(
 )
 
 @Serializable
+data class PikpamOfferClaim(
+    val id: String = "",
+    val offerId: String = "",
+    val claimCode: String = "",
+    val creditsAwarded: Double = 0.0,
+    val rewardCode: String? = null,
+    val claimedAt: String = "",
+)
+
+@Serializable
+data class PikpamOffer(
+    val id: String = "",
+    val title: String = "",
+    val subtitle: String? = null,
+    val description: String = "",
+    val badge: String? = null,
+    val ctaLabel: String? = null,
+    val ctaUrl: String? = null,
+    val rewardCredits: Double = 0.0,
+    val terms: String? = null,
+    val status: String = "ACTIVE",
+    val startsAt: String? = null,
+    val endsAt: String? = null,
+    val totalLimit: Int? = null,
+    val perUserLimit: Int = 1,
+    val claimCount: Int = 0,
+    val remaining: Int? = null,
+    val claimedByMe: Boolean = false,
+    val myClaims: Int = 0,
+    val myClaim: PikpamOfferClaim? = null,
+    val claimState: String = "available",
+    val canClaim: Boolean = false,
+    val requiresSignIn: Boolean = false,
+) {
+    val perUserLimitOrDefault: Int
+        get() = if (perUserLimit > 0) perUserLimit else 1
+}
+
+@Serializable
+data class PikpamOffersResponse(
+    val offers: List<PikpamOffer> = emptyList(),
+    val serverTime: String? = null,
+)
+
+@Serializable
+data class PikpamClaimWallet(
+    val balance: Double = 0.0,
+    val paidBalance: Double? = null,
+)
+
+@Serializable
+data class PikpamClaimResponse(
+    val success: Boolean = false,
+    val claim: PikpamOfferClaim? = null,
+    val offer: PikpamOffer? = null,
+    val wallet: PikpamClaimWallet? = null,
+    val remaining: Int? = null,
+)
+
+@Serializable
 data class PikpamFreeClaimResponse(
     val eligible: Boolean = false,
     val available: Boolean = false,
@@ -312,6 +372,19 @@ class PikpamClient(
     suspend fun deleteAdminAgent(token: String, id: String) {
         val encoded = GituApiClient.encodeQuery(id.trim())
         execute("/api/admin/agent-deployments/$encoded", method = "DELETE", token = token)
+    }
+
+    /** Lists active claim cards. Pass the Pikpam token to include per-user claim state. */
+    suspend fun fetchOffers(token: String? = null): PikpamOffersResponse {
+        val raw = execute("/api/offers", token = token?.takeIf { it.isNotBlank() })
+        return json.decodeFromString(raw)
+    }
+
+    /** Claims an offer for the signed-in Pikpam user and returns claim codes + wallet state. */
+    suspend fun claimOffer(token: String, offerId: String): PikpamClaimResponse {
+        val encoded = GituApiClient.encodeQuery(offerId.trim())
+        val raw = execute("/api/offers/$encoded/claim", method = "POST", token = token)
+        return json.decodeFromString(raw)
     }
 
     suspend fun claimFreeCloud(token: String, instanceName: String? = null) {

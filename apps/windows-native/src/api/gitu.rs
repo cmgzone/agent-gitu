@@ -1966,6 +1966,51 @@ impl GituApiClient {
         Ok(())
     }
 
+    pub async fn submit_run_connection(
+        &self,
+        run_id: &str,
+        existing_connection_id: Option<&str>,
+        label: &str,
+        provider: &str,
+        base_url: &str,
+        documentation_url: Option<&str>,
+        validation_path: &str,
+        capabilities: &[String],
+        token: &str,
+    ) -> Result<(), String> {
+        let rid = urlencoding_component(run_id);
+        let mut obj = serde_json::Map::new();
+        if let Some(id) = existing_connection_id.filter(|s| !s.trim().is_empty()) {
+            obj.insert("id".into(), json!(id.trim()));
+        }
+        if !label.trim().is_empty() {
+            obj.insert("label".into(), json!(label.trim()));
+        }
+        if !provider.trim().is_empty() {
+            obj.insert("provider".into(), json!(provider.trim().to_lowercase()));
+        }
+        if !base_url.trim().is_empty() {
+            obj.insert("baseUrl".into(), json!(base_url.trim()));
+        }
+        if let Some(docs) = documentation_url.filter(|s| !s.trim().is_empty()) {
+            obj.insert("documentationUrl".into(), json!(docs.trim()));
+        }
+        if !validation_path.trim().is_empty() {
+            obj.insert("validationPath".into(), json!(validation_path.trim()));
+        }
+        if !capabilities.is_empty() {
+            obj.insert("capabilities".into(), json!(capabilities));
+        }
+        obj.insert("token".into(), json!(token.trim()));
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/runs/{rid}/connection"),
+            Some(&Value::Object(obj)),
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn run_checkpoints(&self, run_id: &str) -> Result<Vec<RunCheckpoint>, String> {
         let rid = urlencoding_component(run_id);
         let res: CheckpointsResponse = self

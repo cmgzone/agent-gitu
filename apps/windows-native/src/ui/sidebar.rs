@@ -1,9 +1,10 @@
 use crate::models::{AgentActivity, CoworkSpace, TeamConversation, Teammate};
 use crate::system::{open_windows_storage_settings, DiskUsage};
 use crate::theme::{
-    bold_font, medium_font, regular_font, with_alpha, ACCENT_AMBER, ACCENT_RED, BG_CARD,
-    BG_ELEVATED, BG_SIDEBAR, BORDER_STRONG, BORDER_SUBTLE, SIDEBAR_WIDTH, TEXT_FAINT, TEXT_MUTED,
-    TEXT_PRIMARY,
+    bold_font, is_light_mode, medium_font, mono_font, regular_font, with_alpha, ACCENT_AMBER,
+    ACCENT_RED, BG_CARD, BG_ELEVATED, BG_SIDEBAR, COWORK_ACTIVE,
+    COWORK_CONTROL_BORDER, COWORK_DIVIDER, COWORK_MUTED, COWORK_SIDEBAR, SIDEBAR_WIDTH,
+    TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::ui::icons::{
     paint_close, paint_filter_funnel, paint_plus, paint_search, paint_sidebar_toggle, paint_sliders,
@@ -94,7 +95,7 @@ pub fn show_sidebar(
         .default_width(SIDEBAR_WIDTH)
         .width_range(200.0..=380.0)
         .show_separator_line(false)
-        .frame(egui::Frame::NONE.fill(BG_SIDEBAR()))
+        .frame(egui::Frame::NONE.fill(if is_light_mode() { BG_SIDEBAR() } else { COWORK_SIDEBAR() }))
         .show(ctx, |ui| {
             let full = ui.max_rect();
 
@@ -186,12 +187,12 @@ pub fn show_sidebar(
             ui.painter().rect_filled(
                 new_btn_rect,
                 CornerRadius::same(12),
-                if new_resp.hovered() { BG_ELEVATED() } else { BG_CARD() },
+                if new_resp.hovered() { COWORK_ACTIVE() } else { BG_CARD() },
             );
             ui.painter().rect_stroke(
                 new_btn_rect,
                 CornerRadius::same(12),
-                Stroke::new(1.0, if new_resp.hovered() { BORDER_STRONG() } else { BORDER_SUBTLE() }),
+                Stroke::new(1.0, COWORK_CONTROL_BORDER()),
                 egui::StrokeKind::Inside,
             );
             paint_plus(ui.painter(), pos2(new_btn_rect.min.x + 18.0, new_btn_rect.center().y), 12.0, TEXT_MUTED());
@@ -217,7 +218,7 @@ pub fn show_sidebar(
             let search_y = new_btn_rect.max.y + 8.0;
             let search_rect = Rect::from_min_size(pos2(full.min.x + 10.0, search_y), vec2(full.width() - 20.0, 32.0));
             ui.painter().rect_filled(search_rect, CornerRadius::same(10), BG_CARD());
-            ui.painter().rect_stroke(search_rect, CornerRadius::same(10), Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(search_rect, CornerRadius::same(10), Stroke::new(1.0, COWORK_CONTROL_BORDER()), egui::StrokeKind::Inside);
             paint_search(ui.painter(), pos2(search_rect.min.x + 15.0, search_rect.center().y), 12.0, TEXT_MUTED());
 
             let edit_rect = Rect::from_min_max(pos2(search_rect.min.x + 28.0, search_rect.min.y + 4.0), pos2(search_rect.max.x - 24.0, search_rect.max.y - 4.0));
@@ -266,7 +267,7 @@ pub fn show_sidebar(
                 let r = Rect::from_min_size(pos2(tx, tabs_rect.min.y), vec2(w, tabs_rect.height()));
                 let resp = ui.interact(r, Id::new(("sb_tab", id_key)), Sense::click());
                 if active {
-                    ui.painter().rect_filled(r, CornerRadius::same(8), BG_ELEVATED());
+                    ui.painter().rect_filled(r, CornerRadius::same(8), COWORK_ACTIVE());
                 } else if resp.hovered() {
                     ui.painter().rect_filled(r, CornerRadius::same(8), BG_CARD());
                 }
@@ -329,7 +330,7 @@ pub fn show_sidebar(
                                     let (rect, resp) = ui.allocate_exact_size(vec2(58.0, 64.0), Sense::click());
                                     let resp = resp.on_hover_text(format!("{} sessions", ag.name));
                                     if is_sel {
-                                        ui.painter().rect_filled(rect, CornerRadius::same(12), BG_ELEVATED());
+                                        ui.painter().rect_filled(rect, CornerRadius::same(12), COWORK_ACTIVE());
                                     } else if resp.hovered() {
                                         ui.painter().rect_filled(rect, CornerRadius::same(12), BG_CARD());
                                     }
@@ -582,7 +583,7 @@ pub fn show_sidebar(
                         pos2(full.max.x - card_margin, full.max.y - card_margin),
                     );
                     ui.painter().rect_filled(card_rect, CornerRadius::same(12), BG_CARD());
-                    ui.painter().rect_stroke(card_rect, CornerRadius::same(12), Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);
+                    ui.painter().rect_stroke(card_rect, CornerRadius::same(12), Stroke::new(1.0, COWORK_DIVIDER()), egui::StrokeKind::Inside);
 
                     let gc = pos2(card_rect.min.x + 34.0, card_rect.min.y + 42.0);
                     ui.painter().circle_stroke(gc, 20.0, Stroke::new(4.2, Color32::from_rgb(0x32, 0x32, 0x38)));
@@ -620,7 +621,7 @@ pub fn show_sidebar(
                     let btn_rect = Rect::from_min_max(pos2(card_rect.min.x + 12.0, card_rect.max.y - 38.0), pos2(card_rect.max.x - 12.0, card_rect.max.y - 10.0));
                     let bresp = ui.interact(btn_rect, Id::new("storage_free_btn"), Sense::click());
                     ui.painter().rect_filled(btn_rect, CornerRadius::same(8), if bresp.hovered() { Color32::from_rgb(0x2E, 0x2E, 0x34) } else { BG_ELEVATED() });
-                    ui.painter().rect_stroke(btn_rect, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);
+                    ui.painter().rect_stroke(btn_rect, CornerRadius::same(8), Stroke::new(1.0, COWORK_DIVIDER()), egui::StrokeKind::Inside);
                     ui.painter().text(btn_rect.center(), Align2::CENTER_CENTER, "Free up space", bold_font(11.5), TEXT_PRIMARY());
                     if bresp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -635,7 +636,7 @@ pub fn show_sidebar(
                     pos2(full.max.x - card_margin, full.max.y - card_margin),
                 );
                 ui.painter().rect_filled(card_rect, CornerRadius::same(12), BG_CARD());
-                ui.painter().rect_stroke(card_rect, CornerRadius::same(12), Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(card_rect, CornerRadius::same(12), Stroke::new(1.0, COWORK_DIVIDER()), egui::StrokeKind::Inside);
 
                 let x_rect = Rect::from_center_size(pos2(card_rect.max.x - 16.0, card_rect.min.y + 16.0), vec2(18.0, 18.0));
                 let x_resp = ui.interact(x_rect, Id::new("mobile_card_close"), Sense::click());
@@ -664,7 +665,7 @@ pub fn show_sidebar(
                     );
                     let resp = ui.interact(br, Id::new(("mob_btn", platform)), Sense::click());
                     ui.painter().rect_filled(br, CornerRadius::same(8), if resp.hovered() { crate::theme::BG_HOVER() } else { BG_ELEVATED() });
-                    ui.painter().rect_stroke(br, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);
+                    ui.painter().rect_stroke(br, CornerRadius::same(8), Stroke::new(1.0, COWORK_DIVIDER()), egui::StrokeKind::Inside);
                     ui.painter().text(br.center(), Align2::CENTER_CENTER, platform, bold_font(11.5), TEXT_PRIMARY());
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -708,9 +709,9 @@ fn group_conv_row(
             .on_hover_text("Delete session");
         let row_hot = resp.hovered() || xresp.hovered() || selected;
         let bg = if selected {
-            crate::theme::BG_ELEVATED()
+            COWORK_ACTIVE()
         } else if row_hot {
-            crate::theme::BG_CARD()
+            BG_CARD()
         } else {
             Color32::TRANSPARENT
         };
@@ -749,6 +750,7 @@ fn group_conv_row(
         } else {
             "Group chat"
         };
+        let _ = resp.clone().on_hover_text(title);
         let member_count = conv.member_ids.len().max(members.len());
         let (preview, ts) = last_message_preview
             .get(&conv.id)
@@ -773,7 +775,7 @@ fn group_conv_row(
             24.0
         } else if !ts.is_empty() {
             ui.painter()
-                .layout_no_wrap(ts.clone(), regular_font(10.5), TEXT_FAINT())
+                .layout_no_wrap(ts.clone(), mono_font(10.5), COWORK_MUTED())
                 .size()
                 .x
                 + 16.0
@@ -809,8 +811,8 @@ fn group_conv_row(
                 pos2(rect.max.x - 10.0, rect.min.y + 19.0),
                 Align2::RIGHT_CENTER,
                 &ts,
-                regular_font(10.5),
-                TEXT_FAINT(),
+                mono_font(10.5),
+                COWORK_MUTED(),
             );
         }
 
@@ -881,9 +883,9 @@ fn conv_row(
             .on_hover_text("Delete session");
         let row_hot = resp.hovered() || xresp.hovered() || selected;
         let bg = if selected {
-            crate::theme::BG_ELEVATED()
+            COWORK_ACTIVE()
         } else if row_hot {
-            crate::theme::BG_CARD()
+            BG_CARD()
         } else {
             Color32::TRANSPARENT
         };
@@ -919,6 +921,7 @@ fn conv_row(
         } else {
             agent.map(|a| a.name.as_str()).unwrap_or("Conversation")
         };
+        let _ = resp.clone().on_hover_text(title);
         let (preview, ts) = last_message_preview
             .get(&conv.id)
             .cloned()
@@ -942,7 +945,7 @@ fn conv_row(
             24.0
         } else if !ts.is_empty() {
             ui.painter()
-                .layout_no_wrap(ts.clone(), regular_font(10.5), TEXT_FAINT())
+                .layout_no_wrap(ts.clone(), mono_font(10.5), COWORK_MUTED())
                 .size()
                 .x
                 + 16.0
@@ -978,8 +981,8 @@ fn conv_row(
                 pos2(rect.max.x - 10.0, rect.min.y + 19.0),
                 Align2::RIGHT_CENTER,
                 &ts,
-                regular_font(10.5),
-                TEXT_FAINT(),
+                mono_font(10.5),
+                COWORK_MUTED(),
             );
         }
 
@@ -1032,7 +1035,8 @@ fn strip_preview_markdown(raw: &str) -> String {
         .replace(['\r', '\n'], " ")
         .replace("**", "")
         .replace("__", "")
-        .replace('`', "");
+        .replace('`', "")
+        .replace("...", "…");
     let trimmed = cleaned.trim().trim_start_matches(['#', '-', '•', '*']).trim();
     let mut out = String::with_capacity(trimmed.len());
     let mut prev_space = false;
@@ -1067,6 +1071,7 @@ fn fit_single_line_text(
     {
         return text.to_string();
     }
+    let budget = (max_width - 2.0).max(1.0);
     let chars: Vec<char> = text.chars().collect();
     let mut lo = 0usize;
     let mut hi = chars.len();
@@ -1077,7 +1082,7 @@ fn fit_single_line_text(
             .layout_no_wrap(candidate, font.clone(), Color32::WHITE)
             .size()
             .x;
-        if w <= max_width {
+        if w <= budget {
             lo = mid;
         } else {
             hi = mid - 1;

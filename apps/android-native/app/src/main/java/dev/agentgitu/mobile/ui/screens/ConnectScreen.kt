@@ -168,6 +168,7 @@ fun ConnectScreen(
     onRefreshPikpamAgents: () -> Unit,
     onConnectPikpamAgent: (PikpamCloudInstance) -> Unit,
     onOpenAdminAgents: () -> Unit,
+    onOpenOffers: () -> Unit,
     onClaimFreeCloud: (name: String) -> Unit,
     onBuyCloud: (planId: String, instanceName: String, paymentMethod: String, countryCode: String) -> Unit,
     onVerifyCloudOrder: (reference: String) -> Unit,
@@ -586,6 +587,35 @@ fun ConnectScreen(
                                     contentDescription = "Sign out",
                                     onClick = onPikpamSignOut,
                                     size = 36.dp,
+                                )
+                            }
+
+                            HorizontalDivider(color = s.outlineVariant)
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "Offers & Rewards",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = s.onSurface,
+                                    )
+                                    Text(
+                                        text = "Claim bonus credits, promo codes, and rewards.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = s.onSurfaceVariant,
+                                    )
+                                }
+                                StitchSecondaryButton(
+                                    text = "View",
+                                    onClick = onOpenOffers,
+                                    outlined = true,
                                 )
                             }
 

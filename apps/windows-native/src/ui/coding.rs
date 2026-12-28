@@ -16,8 +16,8 @@ use crate::ui::a2ui::{
 };
 use crate::ui::icons::{
     paint_arrow_left, paint_arrow_right, paint_check, paint_chevron_down, paint_close,
-    paint_code_brackets, paint_copy, paint_plus, paint_refresh, paint_send_arrow,
-    paint_sidebar_toggle, paint_sparkle, paint_stop_square, paint_wand,
+    paint_code_brackets, paint_copy, paint_file_text, paint_pencil, paint_plus, paint_refresh,
+    paint_send_arrow, paint_sidebar_toggle, paint_sparkle, paint_stop_square, paint_wand,
 };
 use crate::ui::markdown::{measure_markdown_width, render_rich_markdown, MarkdownStyle};
 use crate::ui::chat::{blend_color, collapse_long_prompt, paint_prompt_chevron};
@@ -32,12 +32,25 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+// Coding Agent prose-first feed palette.
+const CODING_CANVAS: Color32 = Color32::from_rgb(0x0E, 0x0F, 0x12);
+const CODING_DIVIDER: Color32 = Color32::from_rgb(0x23, 0x26, 0x2E);
+const CODING_PROSE: Color32 = Color32::from_rgb(0xE6, 0xE8, 0xEC);
+const CODING_MUTED: Color32 = Color32::from_rgb(0x8B, 0x92, 0xA0);
+const CODING_DIM: Color32 = Color32::from_rgb(0x6E, 0x74, 0x80);
+const SHIMMER_BASE: Color32 = Color32::from_rgb(0x6E, 0x74, 0x80);
+const SHIMMER_MID: Color32 = Color32::from_rgb(0xBF, 0xC6, 0xD2);
+const SHIMMER_PEAK: Color32 = Color32::from_rgb(0xF5, 0xF8, 0xFD);
+const SHIMMER_LINE_MID: Color32 = Color32::from_rgb(0x52, 0x58, 0x66);
+const SHIMMER_LINE_PEAK: Color32 = Color32::from_rgb(0xAE, 0xB6, 0xC4);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RightDrawerTab {
     #[default]
     Git,
     Checkpoints,
     Browser,
+    Specialists,
 }
 
 pub struct CodingBrowserState {
@@ -147,6 +160,15 @@ pub struct CodingState {
     pub plan_note: String,
     pub active_questions_id: Option<String>,
     pub question_answers: HashMap<String, String>,
+    pub connection_request_id: String,
+    pub connection_token: String,
+    pub connection_label: String,
+    pub connection_provider: String,
+    pub connection_base_url: String,
+    pub connection_docs_url: String,
+    pub connection_validation_path: String,
+    pub connection_show_key: bool,
+    pub connection_submitting: bool,
     pub model_picker_open: bool,
     pub plus_menu_open: bool,
     pub specialist_picker_open: bool,
@@ -157,6 +179,8 @@ pub struct CodingState {
     pub expanded_groups: HashSet<usize>,
     pub expanded_thinking: HashSet<usize>,
     pub expanded_user_prompts: HashSet<usize>,
+    /// Turn disclosures the user opened (during streaming or after completion).
+    pub expanded_turns: HashSet<usize>,
     pub pin_to_bottom: bool,
     pub jump_to_bottom_now: bool,
     pub last_max_scroll_y: f32,
@@ -218,6 +242,15 @@ impl Default for CodingState {
             plan_note: String::new(),
             active_questions_id: None,
             question_answers: HashMap::new(),
+            connection_request_id: String::new(),
+            connection_token: String::new(),
+            connection_label: String::new(),
+            connection_provider: String::new(),
+            connection_base_url: String::new(),
+            connection_docs_url: String::new(),
+            connection_validation_path: String::new(),
+            connection_show_key: false,
+            connection_submitting: false,
             model_picker_open: false,
             plus_menu_open: false,
             specialist_picker_open: false,
@@ -228,6 +261,7 @@ impl Default for CodingState {
             expanded_groups: HashSet::new(),
             expanded_thinking: HashSet::new(),
             expanded_user_prompts: HashSet::new(),
+            expanded_turns: HashSet::new(),
             pin_to_bottom: true,
             jump_to_bottom_now: false,
             last_max_scroll_y: 0.0,
@@ -251,7 +285,7 @@ impl Default for CodingState {
 fn pending_gate_signature(run: Option<&Run>) -> String {
     run.map(|run| {
         format!(
-            "{}|{}|{}",
+            "{}|{}|{}|{}",
             run.pending_approvals
                 .iter()
                 .map(|a| a.id.as_str())
@@ -264,6 +298,10 @@ fn pending_gate_signature(run: Option<&Run>) -> String {
             run.pending_questions
                 .as_ref()
                 .map(|q| q.id.as_str())
+                .unwrap_or(""),
+            run.pending_connection
+                .as_ref()
+                .map(|c| c.id.as_str())
                 .unwrap_or(""),
         )
     })
@@ -285,6 +323,58 @@ fn sync_pending_gate_focus(state: &mut CodingState, run: Option<&Run>) {
     }
 }
 
+fn sync_connection_form(state: &mut CodingState, run: Option<&Run>) {
+    let pending = run.and_then(|run| run.pending_connection.as_ref());
+    match pending {
+        Some(conn) => {
+            if state.connection_request_id != conn.id {
+                state.connection_request_id = conn.id.clone();
+                let req = conn.requirement.as_ref();
+                let setup = req.and_then(|r| r.setup.as_ref());
+                state.connection_token.clear();
+                state.connection_label = setup
+                    .and_then(|s| s.label.clone())
+                    .or_else(|| req.and_then(|r| r.provider_hint.clone()))
+                    .unwrap_or_default();
+                state.connection_provider = req
+                    .and_then(|r| r.provider_hint.clone())
+                    .unwrap_or_default();
+                state.connection_base_url = setup
+                    .and_then(|s| s.base_url.clone())
+                    .unwrap_or_default();
+                state.connection_docs_url = setup
+                    .and_then(|s| s.documentation_url.clone())
+                    .unwrap_or_default();
+                state.connection_validation_path = setup
+                    .and_then(|s| s.validation_path.clone())
+                    .unwrap_or_else(|| "/".to_string());
+                state.connection_show_key = false;
+                state.connection_submitting = false;
+            }
+        }
+        None => {
+            if !state.connection_request_id.is_empty() || !state.connection_token.is_empty() {
+                state.connection_request_id.clear();
+                state.connection_token.clear();
+                state.connection_submitting = false;
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RunConnectionSubmission {
+    pub run_id: String,
+    pub existing_connection_id: Option<String>,
+    pub label: String,
+    pub provider: String,
+    pub base_url: String,
+    pub documentation_url: Option<String>,
+    pub validation_path: String,
+    pub capabilities: Vec<String>,
+    pub token: String,
+}
+
 #[derive(Debug, Default)]
 pub struct CodingAction {
     pub add_project_path: Option<String>,
@@ -299,6 +389,7 @@ pub struct CodingAction {
     pub set_folder_writable: Option<(String, bool)>,
     pub open_cloud_chat: bool,
     pub open_providers_settings: bool,
+    pub refresh_models: bool,
     pub open_specialists_config: bool,
     pub start_run: Option<(String, String, String, Option<String>, Option<String>, String, Option<String>, Vec<(String, String, String)>)>, // goal, proj, mode, prov, model, effort, specialist, files
     pub send_run_msg: Option<(String, String, String, Option<String>, Option<String>, String, Vec<(String, String, String)>)>, // run_id, text, mode, prov, model, effort, files
@@ -307,6 +398,7 @@ pub struct CodingAction {
     pub resolve_approval: Option<(String, bool)>,
     pub resolve_plan_review: Option<(String, bool, Option<String>)>,
     pub submit_answers: Option<(String, Vec<String>)>,
+    pub submit_connection: Option<RunConnectionSubmission>,
     pub refresh_git: Option<String>,
     pub request_diff: Option<(String, Option<String>)>,
     pub git_commit: Option<(String, String)>,
@@ -675,6 +767,174 @@ pub fn format_duration_short(secs: f64) -> String {
     }
 }
 
+fn system_now_secs() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn format_clock(epoch_secs: f64) -> String {
+    chrono::DateTime::from_timestamp(epoch_secs as i64, 0)
+        .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
+        .unwrap_or_default()
+}
+
+fn step_end_secs(step: &ToolStepData) -> Option<f64> {
+    match (step.started_at, step.duration_secs) {
+        (Some(start), Some(duration)) => Some(start + duration),
+        (Some(start), None) if step.status != ToolStepStatus::Running => Some(start),
+        _ => None,
+    }
+}
+
+fn clip_chars(raw: &str, max_chars: usize) -> String {
+    let clean = raw.replace(['\r', '\n'], " ");
+    let clean = clean.trim();
+    if clean.chars().count() > max_chars {
+        format!("{}…", clean.chars().take(max_chars.saturating_sub(1)).collect::<String>())
+    } else {
+        clean.to_string()
+    }
+}
+
+fn short_step_target(raw: &str) -> String {
+    let cleaned = raw.trim().trim_matches('"');
+    let leaf = cleaned.rsplit(['/', '\\']).next().unwrap_or(cleaned);
+    clip_chars(if leaf.is_empty() { cleaned } else { leaf }, 36)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodingActivityKind {
+    Thinking,
+    Editing,
+    Running,
+    Reading,
+}
+
+fn coding_activity_for(
+    steps: &[&ToolStepData],
+    live_status: &str,
+    stream_text: &str,
+) -> (CodingActivityKind, String) {
+    if let Some(step) = steps.iter().rev().find(|s| s.status == ToolStepStatus::Running) {
+        return match step.kind {
+            ToolStepKind::FileEdit => (
+                CodingActivityKind::Editing,
+                format!("Editing {}", short_step_target(&step.path_or_cmd)),
+            ),
+            ToolStepKind::Shell | ToolStepKind::Test => (
+                CodingActivityKind::Running,
+                format!("Running {}", clip_chars(&step.path_or_cmd, 52)),
+            ),
+            ToolStepKind::FileRead | ToolStepKind::Search => (
+                CodingActivityKind::Reading,
+                format!("Reading {}", short_step_target(&step.path_or_cmd)),
+            ),
+            ToolStepKind::Browser | ToolStepKind::Computer => (
+                CodingActivityKind::Reading,
+                format!("Checking {}", clip_chars(&step.path_or_cmd, 52)),
+            ),
+        };
+    }
+    let status = live_status.trim();
+    let lower = status.to_ascii_lowercase();
+    if !status.is_empty() && (lower.starts_with("waiting") || lower.starts_with("thinking")) {
+        return (CodingActivityKind::Thinking, status.to_string());
+    }
+    if lower.starts_with("edit") {
+        return (CodingActivityKind::Editing, status.to_string());
+    }
+    if lower.starts_with("run") || lower.starts_with("shell") || lower.starts_with("test") {
+        return (CodingActivityKind::Running, status.to_string());
+    }
+    if lower.starts_with("read") || lower.starts_with("search") || lower.starts_with("list") {
+        return (CodingActivityKind::Reading, status.to_string());
+    }
+    if !status.is_empty() && lower != "working" && lower != "working…" {
+        return (CodingActivityKind::Thinking, status.to_string());
+    }
+    if !stream_text.trim().is_empty() {
+        return (CodingActivityKind::Thinking, "Writing response".to_string());
+    }
+    (CodingActivityKind::Thinking, "Thinking".to_string())
+}
+
+fn shimmer_wave_color(base: Color32, mid: Color32, peak: Color32, distance: f32, band: f32) -> Color32 {
+    let t = 1.0 - (distance.abs() / band.max(1.0)).clamp(0.0, 1.0);
+    if t > 0.65 {
+        blend_color(mid, peak, (t - 0.65) / 0.35)
+    } else {
+        blend_color(base, mid, t / 0.65)
+    }
+}
+
+fn paint_shimmer_line(painter: &egui::Painter, start: Pos2, end: Pos2, now: f64) {
+    let len = (end.x - start.x).max(1.0);
+    painter.line_segment([start, end], Stroke::new(1.0, CODING_DIVIDER));
+    let cycle = 2.0_f64;
+    let phase = ((now % cycle) / cycle) as f32;
+    let band_w = (len * 0.32).clamp(72.0, 170.0);
+    let center = start.x - band_w * 0.5 + phase * (len + band_w);
+    let segs = 36usize;
+    let seg_w = len / segs as f32;
+    for i in 0..segs {
+        let x0 = start.x + i as f32 * seg_w;
+        let x1 = x0 + seg_w;
+        if x1 < center - band_w || x0 > center + band_w {
+            continue;
+        }
+        let mid = (x0 + x1) * 0.5;
+        let col = shimmer_wave_color(CODING_DIVIDER, SHIMMER_LINE_MID, SHIMMER_LINE_PEAK, mid - center, band_w * 0.5);
+        painter.rect_filled(
+            Rect::from_min_max(pos2(x0, start.y - 0.6), pos2(x1 + 0.5, start.y + 0.6)),
+            CornerRadius::ZERO,
+            col,
+        );
+    }
+}
+
+fn paint_phase_icon(painter: &egui::Painter, kind: CodingActivityKind, center: Pos2, size: f32, col: Color32) {
+    match kind {
+        CodingActivityKind::Thinking => {
+            let st = Stroke::new(1.25, col);
+            painter.circle_stroke(pos2(center.x - size * 0.17, center.y - size * 0.08), size * 0.25, st);
+            painter.circle_stroke(pos2(center.x + size * 0.17, center.y - size * 0.08), size * 0.25, st);
+            painter.circle_stroke(pos2(center.x, center.y + size * 0.17), size * 0.27, st);
+        }
+        CodingActivityKind::Editing => paint_pencil(painter, center, size * 0.58, col),
+        CodingActivityKind::Running => {
+            let st = Stroke::new(1.3, col);
+            let rect = Rect::from_center_size(center, vec2(size * 0.8, size * 0.64));
+            painter.rect_stroke(rect, CornerRadius::same(2), st, StrokeKind::Inside);
+            let x0 = center.x - size * 0.14;
+            painter.line_segment([pos2(x0 - 3.0, center.y - 3.0), pos2(x0, center.y)], st);
+            painter.line_segment([pos2(x0, center.y), pos2(x0 - 3.0, center.y + 3.0)], st);
+            painter.line_segment([pos2(x0 + 2.5, center.y + 3.5), pos2(x0 + 8.0, center.y + 3.5)], st);
+        }
+        CodingActivityKind::Reading => paint_file_text(painter, center, size * 0.62, col),
+    }
+}
+
+fn paint_bottom_fade(painter: &egui::Painter, rect: Rect, base: Color32) {
+    if rect.height() <= 0.0 || rect.width() <= 0.0 {
+        return;
+    }
+    let bands = 18;
+    for i in 0..bands {
+        let t0 = i as f32 / bands as f32;
+        let t1 = (i + 1) as f32 / bands as f32;
+        let y0 = rect.min.y + rect.height() * t0;
+        let y1 = rect.min.y + rect.height() * t1;
+        let alpha = ((t1 * t1) * 205.0).round() as u8;
+        painter.rect_filled(
+            Rect::from_min_max(pos2(rect.min.x, y0), pos2(rect.max.x, y1)),
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha),
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Cursor / Claude Code / Codex Structured Turn-Aware Feed Model
 // ---------------------------------------------------------------------------
@@ -752,7 +1012,10 @@ pub struct CodingFeed {
 }
 
 fn classify_tool_step(body: &str) -> (ToolStepKind, &'static str, String) {
+    // Events look like `run edit index.html — The model requested ...`; the
+    // reason after the em dash is not part of the filename or command.
     let trimmed = body.trim();
+    let trimmed = trimmed.split(" — ").next().unwrap_or(trimmed).trim();
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("read ") || lower.starts_with("view ") || lower.starts_with("open ") || lower.starts_with("inspect ") {
         let p = trimmed.split_once(' ').map(|(_, r)| r.trim()).unwrap_or(trimmed).to_string();
@@ -1139,7 +1402,7 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
                         id: step_counter,
                         kind,
                         label: label.to_string(),
-                        summary: body.to_string(),
+                        summary: path_or_cmd.clone(),
                         path_or_cmd,
                         status: ToolStepStatus::Running,
                         added: 0,
@@ -1580,117 +1843,136 @@ fn specialist_elapsed_secs(job: &SpecialistJob) -> Option<f64> {
     Some((end - start).max(0.0))
 }
 
-fn render_specialist_bar(
+fn render_specialist_list(
     ui: &mut egui::Ui,
     state: &mut CodingState,
     jobs: &[SpecialistJob],
-    content_w: f32,
-    left_pad: f32,
     time: f64,
 ) {
     let active_count = jobs.iter().filter(|job| job.is_active()).count();
     let mut choice: Option<Option<String>> = None;
-    ui.horizontal(|ui| {
-        ui.add_space(left_pad);
-        ui.vertical(|ui| {
-            ui.set_width(content_w);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("SPECIALISTS").font(bold_font(9.0)).color(TEXT_FAINT()));
-                let summary = if active_count > 0 {
-                    format!("{active_count} active · {} total", jobs.len())
-                } else {
-                    format!("{} finished", jobs.len())
-                };
-                ui.label(egui::RichText::new(summary).font(regular_font(10.0)).color(TEXT_FAINT()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let main_selected = state.selected_specialist_job.is_none();
-                    let back = if main_selected { "Main agent" } else { "← Back to main agent" };
-                    let btn = egui::Button::new(
-                        egui::RichText::new(back)
-                            .font(if main_selected { regular_font(10.5) } else { medium_font(10.5) })
-                            .color(if main_selected { TEXT_MUTED() } else { TEXT_PRIMARY() }),
-                    )
-                    .fill(if main_selected { Color32::TRANSPARENT } else { BG_ELEVATED() })
-                    .corner_radius(CornerRadius::same(7));
-                    if ui.add(btn).on_hover_text("Show the coding agent stream").clicked() {
-                        choice = Some(None);
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                for job in jobs {
-                    let selected = state.selected_specialist_job.as_deref() == Some(job.id.as_str());
-                    let accent = specialist_accent(&job.id);
-                    let active = job.is_active();
-                    let subtitle = if active && !job.current.trim().is_empty() {
-                        job.current.trim().to_string()
-                    } else {
-                        job.phase_label().to_string()
-                    };
-                    let name_txt = clip_label(&job.name, 18);
-                    let sub_txt = clip_label(&subtitle, 26);
-                    let max_chars = name_txt.chars().count().max(sub_txt.chars().count()) as f32;
-                    let chip_w = (max_chars * 6.2 + 58.0).clamp(124.0, 260.0);
-                    let (rect, _) = ui.allocate_exact_size(vec2(chip_w, 42.0), Sense::hover());
-                    let resp = ui.interact(rect, Id::new(("specialist_chip", &job.id)), Sense::click());
-                    if resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    let fill = if selected {
-                        BG_ELEVATED()
-                    } else if resp.hovered() {
-                        BG_CARD()
-                    } else {
-                        with_alpha(BG_CARD(), 150)
-                    };
-                    ui.painter().rect_filled(rect, CornerRadius::same(11), fill);
-                    let border = if selected {
-                        accent
-                    } else if resp.hovered() {
-                        BORDER_STRONG()
-                    } else {
-                        BORDER_SUBTLE()
-                    };
-                    ui.painter()
-                        .rect_stroke(rect, CornerRadius::same(11), Stroke::new(1.0, border), StrokeKind::Inside);
-                    let center = pos2(rect.min.x + 21.0, rect.center().y);
-                    ui.painter().circle_filled(center, 12.0, with_alpha(accent, 46));
-                    if active {
-                        paint_spinner(ui.painter(), center, 15.0, accent, time);
-                        ui.ctx().request_repaint();
-                    } else {
-                        ui.painter().circle_stroke(center, 12.0, Stroke::new(1.0, with_alpha(accent, 150)));
-                    }
-                    let initial = job
-                        .name
-                        .chars()
-                        .next()
-                        .map(|c| c.to_uppercase().to_string())
-                        .unwrap_or_else(|| "?".to_string());
-                    ui.painter().text(center, Align2::CENTER_CENTER, initial, bold_font(10.5), accent);
-                    ui.painter().text(
-                        pos2(rect.min.x + 40.0, rect.center().y - 7.5),
-                        Align2::LEFT_CENTER,
-                        name_txt,
-                        bold_font(11.5),
-                        if selected || active { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
-                    );
-                    ui.painter().text(
-                        pos2(rect.min.x + 40.0, rect.center().y + 8.0),
-                        Align2::LEFT_CENTER,
-                        sub_txt,
-                        regular_font(9.8),
-                        if active { TEXT_SECONDARY() } else { TEXT_MUTED() },
-                    );
-                    if resp.clicked() {
-                        choice = Some(Some(job.id.clone()));
-                    }
-                    ui.add_space(2.0);
-                }
-            });
-        });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("SPECIALISTS").font(bold_font(9.0)).color(TEXT_FAINT()));
+        let summary = if active_count > 0 {
+            format!("{active_count} active · {} total", jobs.len())
+        } else {
+            format!("{} finished", jobs.len())
+        };
+        ui.label(egui::RichText::new(summary).font(regular_font(10.0)).color(TEXT_FAINT()));
+        let main_selected = state.selected_specialist_job.is_none();
+        let label = if main_selected { "Main agent" } else { "Back to main" };
+        let btn = egui::Button::new(
+            egui::RichText::new(label)
+                .font(if main_selected { regular_font(10.5) } else { medium_font(10.5) })
+                .color(if main_selected { TEXT_MUTED() } else { TEXT_PRIMARY() }),
+        )
+        .fill(if main_selected { Color32::TRANSPARENT } else { BG_ELEVATED() })
+        .corner_radius(CornerRadius::same(7));
+        if ui.add(btn).on_hover_text("Show the main coding agent stream").clicked() {
+            choice = Some(None);
+        }
     });
+    ui.add_space(8.0);
+    if jobs.is_empty() {
+        ui.label(
+            egui::RichText::new("No delegated specialists yet. They will appear here when the coding agent starts one.")
+                .font(regular_font(11.5))
+                .color(TEXT_MUTED()),
+        );
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("specialist_drawer_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for job in jobs {
+                let selected = state.selected_specialist_job.as_deref() == Some(job.id.as_str());
+                let accent = specialist_accent(&job.id);
+                let active = job.is_active();
+                let subtitle = if active && !job.current.trim().is_empty() {
+                    job.current.trim().to_string()
+                } else {
+                    job.phase_label().to_string()
+                };
+                let card_inner_w = (ui.available_width() - 20.0).max(120.0);
+                let text_w = (card_inner_w - 38.0).max(70.0);
+                let frame = egui::Frame::NONE
+                    .fill(if selected { BG_ELEVATED() } else { BG_CARD() })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if selected { accent } else if active { with_alpha(accent, 150) } else { BORDER_SUBTLE() },
+                    ))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(card_inner_w);
+                        ui.horizontal(|ui| {
+                            let (ir, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+                            let center = ir.center();
+                            ui.painter().circle_filled(center, 13.0, with_alpha(accent, 46));
+                            if active {
+                                paint_spinner(ui.painter(), center, 16.0, accent, time);
+                                ui.ctx().request_repaint();
+                            } else {
+                                ui.painter().circle_stroke(center, 13.0, Stroke::new(1.0, with_alpha(accent, 150)));
+                            }
+                            let initial = job
+                                .name
+                                .chars()
+                                .next()
+                                .map(|c| c.to_uppercase().to_string())
+                                .unwrap_or_else(|| "?".to_string());
+                            ui.painter().text(center, Align2::CENTER_CENTER, initial, bold_font(11.0), accent);
+                            ui.vertical(|ui| {
+                                ui.set_width(text_w);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&job.name)
+                                            .font(bold_font(11.8))
+                                            .color(if selected || active { TEXT_PRIMARY() } else { TEXT_SECONDARY() }),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(clip_label(&subtitle, 38))
+                                            .font(regular_font(10.2))
+                                            .color(if active { TEXT_SECONDARY() } else { TEXT_MUTED() }),
+                                    )
+                                    .truncate(),
+                                );
+                                let mut meta = vec![job.phase_label().to_string()];
+                                if let Some(elapsed) = specialist_elapsed_secs(job) {
+                                    meta.push(format_duration_short(elapsed));
+                                }
+                                if !job.feed.items.is_empty() {
+                                    meta.push(format!("{} feed items", job.feed.items.len()));
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(meta.join(" · "))
+                                            .font(mono_font(9.5))
+                                            .color(TEXT_FAINT()),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                        });
+                    });
+                let resp = ui.interact(
+                    frame.response.rect,
+                    Id::new(("specialist_drawer_card", &job.id)),
+                    Sense::click(),
+                );
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if resp.clicked() {
+                    choice = Some(Some(job.id.clone()));
+                }
+                ui.add_space(6.0);
+            }
+        });
     if let Some(next) = choice {
         let changed = state.selected_specialist_job != next;
         state.selected_specialist_job = next;
@@ -2174,22 +2456,20 @@ fn render_step_row(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_coding_feed_items(
+fn paint_coding_feed_item(
     ui: &mut egui::Ui,
     state: &mut CodingState,
     action: &mut CodingAction,
-    feed: &CodingFeed,
+    item: &CodingFeedItem,
+    item_idx: usize,
     run_id: &str,
     md_style: &MarkdownStyle,
     content_w: f32,
     left_pad: f32,
     server_url: &str,
     time: f64,
-    item_base: usize,
 ) {
-    for (item_idx, item) in feed.items.iter().enumerate() {
-        let item_idx = item_base + item_idx;
-        match item {
+    match item {
             CodingFeedItem::UserMessage(txt) => {
                 let agent_accent = ACCENT_COBALT();
                 let bubble_fill = if is_light_mode() {
@@ -2419,7 +2699,9 @@ fn paint_coding_feed_items(
                             let mut p_actions = Vec::new();
                             for (bi, blk) in blocks.iter().enumerate() {
                                 match blk {
-                                    RichBlock::Text(t) => render_rich_markdown(ui, t, &md_style, content_w),
+                                    RichBlock::Text(t) => {
+                                        render_rich_markdown(ui, t, &md_style, content_w);
+                                    }
                                     RichBlock::Code { lang, content } => {
                                         render_flat_code_block(ui, state, format!("msg_{item_idx}_{bi}"), lang, content, content_w, time);
                                     }
@@ -2613,6 +2895,343 @@ fn paint_coding_feed_items(
                 ui.add_space(6.0);
             }
         }
+}
+enum CodingTurnBlock<'a> {
+    User {
+        item_idx: usize,
+        item: &'a CodingFeedItem,
+    },
+    Assistant {
+        items: Vec<(usize, &'a CodingFeedItem)>,
+        steps: Vec<&'a ToolStepData>,
+    },
+}
+
+fn build_coding_turn_blocks<'a>(
+    feed: &'a CodingFeed,
+    item_base: usize,
+    is_working: bool,
+) -> Vec<CodingTurnBlock<'a>> {
+    let mut blocks: Vec<CodingTurnBlock<'a>> = Vec::new();
+    for (idx, item) in feed.items.iter().enumerate() {
+        let item_idx = item_base + idx;
+        match item {
+            CodingFeedItem::UserMessage(_) => {
+                blocks.push(CodingTurnBlock::User { item_idx, item });
+            }
+            CodingFeedItem::ThinkingBlock { active: true, .. } => {}
+            CodingFeedItem::StepGroup { steps, .. } => {
+                if !matches!(blocks.last(), Some(CodingTurnBlock::Assistant { .. })) {
+                    blocks.push(CodingTurnBlock::Assistant { items: Vec::new(), steps: Vec::new() });
+                }
+                if let Some(CodingTurnBlock::Assistant { steps: all, .. }) = blocks.last_mut() {
+                    all.extend(steps.iter());
+                }
+            }
+            _ => {
+                if !matches!(blocks.last(), Some(CodingTurnBlock::Assistant { .. })) {
+                    blocks.push(CodingTurnBlock::Assistant { items: Vec::new(), steps: Vec::new() });
+                }
+                if let Some(CodingTurnBlock::Assistant { items, .. }) = blocks.last_mut() {
+                    items.push((item_idx, item));
+                }
+            }
+        }
+    }
+    if is_working && !matches!(blocks.last(), Some(CodingTurnBlock::Assistant { .. })) {
+        blocks.push(CodingTurnBlock::Assistant { items: Vec::new(), steps: Vec::new() });
+    }
+    blocks
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_coding_work_header(
+    ui: &mut egui::Ui,
+    state: &mut CodingState,
+    block_key: usize,
+    steps: &[&ToolStepData],
+    live: bool,
+    live_status: &str,
+    stream_text: &str,
+    turn_started_at: Option<f64>,
+    turn_finished_at: Option<f64>,
+    content_w: f32,
+    left_pad: f32,
+    time: f64,
+) -> bool {
+    let now = system_now_secs();
+    let step_start = steps
+        .iter()
+        .filter_map(|s| s.started_at)
+        .fold(None, |acc: Option<f64>, v| Some(acc.map_or(v, |a| a.min(v))));
+    let step_end = steps
+        .iter()
+        .filter_map(|s| step_end_secs(s))
+        .fold(None, |acc: Option<f64>, v| Some(acc.map_or(v, |a| a.max(v))));
+    let elapsed = if live {
+        let start = turn_started_at.or(step_start).unwrap_or(now);
+        (now - start).max(0.0)
+    } else {
+        let start = turn_started_at.or(step_start);
+        let end = turn_finished_at.or(step_end);
+        match (start, end) {
+            (Some(a), Some(b)) if b >= a => b - a,
+            (Some(a), None) => (now - a).max(0.0),
+            _ => steps.iter().filter_map(|s| s.duration_secs).sum::<f64>().max(0.2),
+        }
+    };
+    let duration = format_duration_short(elapsed);
+    let has_steps = !steps.is_empty();
+    let mut expanded = state.expanded_turns.contains(&block_key);
+    let chevron = if !has_steps { "" } else if expanded { " ?" } else { " ?" };
+    let title = if live {
+        format!("Working for {duration}{chevron}")
+    } else {
+        format!("Worked for {duration}{chevron}")
+    };
+    let stamp_epoch = if live { now } else { turn_finished_at.or(step_end).unwrap_or(now) };
+    let stamp = format_clock(stamp_epoch);
+
+    let mut toggled = false;
+    ui.horizontal(|ui| {
+        ui.add_space(left_pad);
+        ui.vertical(|ui| {
+            ui.set_width(content_w);
+            let (row_rect, response) = ui.allocate_exact_size(
+                vec2(content_w, 26.0),
+                if has_steps { Sense::click() } else { Sense::hover() },
+            );
+            if response.hovered() && has_steps {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let hovered = response.hovered() && has_steps;
+            let title_col = if hovered && !live { CODING_PROSE } else { CODING_MUTED };
+            let title_galley = ui.painter().layout_no_wrap(title, regular_font(13.0), title_col);
+            ui.painter().galley(
+                pos2(row_rect.min.x, row_rect.center().y - title_galley.rect.height() * 0.5),
+                title_galley.clone(),
+                title_col,
+            );
+            let stamp_galley = ui.painter().layout_no_wrap(stamp, mono_font(11.0), CODING_DIM);
+            let stamp_x = row_rect.max.x - stamp_galley.rect.width();
+            ui.painter().galley(
+                pos2(stamp_x, row_rect.center().y - stamp_galley.rect.height() * 0.5),
+                stamp_galley.clone(),
+                CODING_DIM,
+            );
+            let line_start = row_rect.min.x + title_galley.rect.width() + 12.0;
+            let line_end = stamp_x - 12.0;
+            if line_end > line_start + 8.0 {
+                if live {
+                    paint_shimmer_line(
+                        ui.painter(),
+                        pos2(line_start, row_rect.center().y),
+                        pos2(line_end, row_rect.center().y),
+                        time,
+                    );
+                } else {
+                    ui.painter().line_segment(
+                        [pos2(line_start, row_rect.center().y), pos2(line_end, row_rect.center().y)],
+                        Stroke::new(1.0, CODING_DIVIDER),
+                    );
+                }
+            }
+            if response.clicked() && has_steps {
+                toggled = true;
+            }
+        });
+    });
+    if toggled {
+        if expanded {
+            state.expanded_turns.remove(&block_key);
+        } else {
+            state.expanded_turns.insert(block_key);
+        }
+        expanded = !expanded;
+    }
+
+    if live {
+        let (kind, status_text) = coding_activity_for(steps, live_status, stream_text);
+        ui.horizontal(|ui| {
+            ui.add_space(left_pad);
+            ui.vertical(|ui| {
+                ui.set_width(content_w);
+                let (row_rect, _) = ui.allocate_exact_size(vec2(content_w, 24.0), Sense::hover());
+                let phase = ((time % 2.0) / 2.0) as f32;
+                let text_pos = pos2(row_rect.min.x + 21.0, row_rect.center().y);
+                let base_galley = ui
+                    .painter()
+                    .layout_no_wrap(status_text.clone(), regular_font(13.0), SHIMMER_BASE);
+                let text_w = base_galley.rect.width();
+                let band_w = (text_w * 0.5).clamp(72.0, 170.0);
+                let wave_center = row_rect.min.x - band_w * 0.5 + phase * (text_w + band_w);
+                let icon_center = pos2(row_rect.min.x + 7.0, row_rect.center().y);
+                let icon_col = shimmer_wave_color(
+                    SHIMMER_BASE,
+                    SHIMMER_MID,
+                    SHIMMER_PEAK,
+                    icon_center.x - wave_center,
+                    band_w * 0.55,
+                );
+                paint_phase_icon(ui.painter(), kind, icon_center, 14.0, icon_col);
+                ui.painter().galley(text_pos, base_galley.clone(), SHIMMER_BASE);
+                let mid_galley = ui
+                    .painter()
+                    .layout_no_wrap(status_text.clone(), regular_font(13.0), SHIMMER_MID);
+                let peak_galley = ui
+                    .painter()
+                    .layout_no_wrap(status_text.clone(), regular_font(13.0), SHIMMER_PEAK);
+                let mid_clip = Rect::from_min_max(
+                    pos2((wave_center - band_w * 0.5).max(text_pos.x), row_rect.min.y),
+                    pos2((wave_center + band_w * 0.5).min(text_pos.x + text_w), row_rect.max.y),
+                );
+                if mid_clip.width() > 1.0 {
+                    ui.painter()
+                        .with_clip_rect(mid_clip)
+                        .galley(text_pos, mid_galley, SHIMMER_MID);
+                }
+                let peak_w = band_w * 0.32;
+                let peak_clip = Rect::from_min_max(
+                    pos2((wave_center - peak_w).max(text_pos.x), row_rect.min.y),
+                    pos2((wave_center + peak_w).min(text_pos.x + text_w), row_rect.max.y),
+                );
+                if peak_clip.width() > 1.0 {
+                    ui.painter()
+                        .with_clip_rect(peak_clip)
+                        .galley(text_pos, peak_galley, SHIMMER_PEAK);
+                }
+                ui.ctx().request_repaint();
+            });
+        });
+        ui.add_space(6.0);
+    } else if has_steps {
+        // Keep the same second-row height after completion so the prose below
+        // does not jump when the live shimmer switches to the completed state.
+        let mut edits = 0usize;
+        let mut cmds = 0usize;
+        for step in steps {
+            match step.kind {
+                ToolStepKind::FileEdit => edits += 1,
+                ToolStepKind::Shell | ToolStepKind::Test => cmds += 1,
+                _ => {}
+            }
+        }
+        let mut summary = format!("{} step{}", steps.len(), if steps.len() == 1 { "" } else { "s" });
+        if edits > 0 {
+            summary.push_str(&format!(" · Edited {edits} file{}", if edits == 1 { "" } else { "s" }));
+        }
+        if cmds > 0 {
+            summary.push_str(&format!(" · Ran {cmds} command{}", if cmds == 1 { "" } else { "s" }));
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(left_pad);
+            ui.vertical(|ui| {
+                ui.set_width(content_w);
+                let (row_rect, _) = ui.allocate_exact_size(vec2(content_w, 24.0), Sense::hover());
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(summary, regular_font(11.5), CODING_DIM);
+                ui.painter().galley(
+                    pos2(row_rect.min.x, row_rect.center().y - galley.rect.height() * 0.5),
+                    galley,
+                    CODING_DIM,
+                );
+            });
+        });
+        ui.add_space(6.0);
+    }
+    expanded
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_coding_feed_items(
+    ui: &mut egui::Ui,
+    state: &mut CodingState,
+    action: &mut CodingAction,
+    feed: &CodingFeed,
+    run_id: &str,
+    md_style: &MarkdownStyle,
+    content_w: f32,
+    left_pad: f32,
+    server_url: &str,
+    time: f64,
+    item_base: usize,
+    is_working: bool,
+    stream_text: &str,
+    live_status: &str,
+    turn_started_at: Option<f64>,
+    turn_finished_at: Option<f64>,
+) {
+    let blocks = build_coding_turn_blocks(feed, item_base, is_working);
+    let last_idx = blocks.len().saturating_sub(1);
+    for (block_idx, block) in blocks.iter().enumerate() {
+        match block {
+            CodingTurnBlock::User { item_idx, item } => {
+                paint_coding_feed_item(
+                    ui, state, action, item, *item_idx, run_id, md_style, content_w, left_pad, server_url, time,
+                );
+            }
+            CodingTurnBlock::Assistant { items, steps } => {
+                let live = is_working && block_idx == last_idx;
+                let block_key = item_base + block_idx;
+                let block_start = if block_idx == last_idx { turn_started_at } else { None };
+                let block_end = if block_idx == last_idx { turn_finished_at } else { None };
+                let expanded = if live || !steps.is_empty() {
+                    render_coding_work_header(
+                        ui,
+                        state,
+                        block_key,
+                        steps,
+                        live,
+                        live_status,
+                        stream_text,
+                        block_start,
+                        block_end,
+                        content_w,
+                        left_pad,
+                        time,
+                    )
+                } else {
+                    false
+                };
+                if expanded && !steps.is_empty() {
+                    for step in steps {
+                        ui.horizontal(|ui| {
+                            ui.add_space(left_pad);
+                            ui.vertical(|ui| {
+                                ui.set_width(content_w);
+                                render_step_row(ui, state, step, content_w, time);
+                            });
+                        });
+                    }
+                    ui.add_space(4.0);
+                }
+                for (item_idx, item) in items {
+                    paint_coding_feed_item(
+                        ui, state, action, item, *item_idx, run_id, md_style, content_w, left_pad, server_url, time,
+                    );
+                }
+                if live && !stream_text.trim().is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(left_pad);
+                        ui.vertical(|ui| {
+                            ui.set_width(content_w);
+                            render_coding_prose_and_code(
+                                ui,
+                                state,
+                                "live_stream",
+                                stream_text,
+                                md_style,
+                                content_w,
+                                true,
+                                time,
+                            );
+                        });
+                    });
+                    ui.add_space(6.0);
+                }
+            }
+        }
     }
 }
 
@@ -2725,6 +3344,7 @@ pub fn show_coding_view(
         state.active_run_id.as_deref() == Some(run.run_id.as_str())
     });
     sync_pending_gate_focus(state, active_run);
+    sync_connection_form(state, active_run);
     let waiting_status = active_run.and_then(|run| {
         if !run.pending_approvals.is_empty() {
             Some("Waiting for your approval")
@@ -2732,6 +3352,8 @@ pub fn show_coding_view(
             Some("Waiting for plan approval")
         } else if run.pending_questions.is_some() {
             Some("Waiting for your answers")
+        } else if run.pending_connection.is_some() {
+            Some("Waiting for connection details")
         } else {
             None
         }
@@ -2741,8 +3363,13 @@ pub fn show_coding_view(
         .filter(|run| run_in_selected_project(run))
         .collect();
     let is_running = active_run.is_some_and(Run::is_running);
-    if active_run.is_none() {
-        state.selected_specialist_job = None;
+    let specialist_jobs: Vec<SpecialistJob> = active_run
+        .map(|run| build_specialist_jobs(run, events))
+        .unwrap_or_default();
+    if let Some(selected) = state.selected_specialist_job.as_deref() {
+        if !specialist_jobs.iter().any(|job| job.id == selected) {
+            state.selected_specialist_job = None;
+        }
     }
     let mut model_btn_anchor = pos2(300.0, 620.0);
     let mut model_btn_rect = Rect::NOTHING;
@@ -3134,6 +3761,20 @@ pub fn show_coding_view(
                             }
 
                             let (badge_col, badge_txt) = run_status_badge(run);
+                            let live_badge = if run.status == "running" && !run.needs_input() {
+                                let started = run
+                                    .working_since
+                                    .as_deref()
+                                    .filter(|value| !value.is_empty())
+                                    .and_then(parse_iso_secs)
+                                    .or_else(|| parse_iso_secs(&run.started_at));
+                                started.map(|start| {
+                                    format!("Working {}", format_duration_short((system_now_secs() - start).max(0.0)))
+                                })
+                            } else {
+                                None
+                            };
+                            let badge_txt = live_badge.as_deref().unwrap_or(badge_txt);
                             ui.painter().circle_filled(pos2(r.min.x + 12.0, r.min.y + 15.0), 3.0, badge_col);
                             let max_chars = ((r.width() - 68.0) / 6.5).max(10.0) as usize;
                             let title: String = if run.goal.chars().count() > max_chars {
@@ -3190,6 +3831,19 @@ pub fn show_coding_view(
             // -----------------------------------------------------------------
             let chat_canvas_rect = center_rect;
             paint_curved_canvas(ui.painter(), chat_canvas_rect);
+            if !is_light_mode() {
+                ui.painter().rect_filled(
+                    chat_canvas_rect,
+                    CornerRadius::same(crate::theme::CANVAS_RADIUS),
+                    CODING_CANVAS,
+                );
+                ui.painter().rect_stroke(
+                    chat_canvas_rect,
+                    CornerRadius::same(crate::theme::CANVAS_RADIUS),
+                    Stroke::new(1.0, BORDER_SUBTLE()),
+                    StrokeKind::Inside,
+                );
+            }
 
             let composer_col_w = (chat_canvas_rect.width() - 48.0).clamp(260.0, 768.0);
             let code_text_width = (composer_col_w - 28.0).max(160.0);
@@ -3280,10 +3934,10 @@ pub fn show_coding_view(
 
                     if let Some(run) = active_run {
                         let md_style = MarkdownStyle {
-                            body_size: 14.5,
-                            text_color: TEXT_PRIMARY(),
-                            muted_color: TEXT_MUTED(),
-                            accent_color: TEXT_SECONDARY(),
+                            body_size: 14.0,
+                            text_color: CODING_PROSE,
+                            muted_color: CODING_MUTED,
+                            accent_color: CODING_PROSE,
                             code_bg: BG_CARD(),
                             code_fg: ACCENT_COBALT(),
                             quote_bg: BG_CARD(),
@@ -3292,13 +3946,6 @@ pub fn show_coding_view(
                             highlight_fg: TEXT_PRIMARY(),
                             thick_body: false,
                         };
-
-                        let specialist_jobs = build_specialist_jobs(run, events);
-                        if let Some(selected) = state.selected_specialist_job.as_deref() {
-                            if !specialist_jobs.iter().any(|job| job.id == selected) {
-                                state.selected_specialist_job = None;
-                            }
-                        }
 
                         // Clean frameless left-bar Task header (no bubble).
                         ui.horizontal(|ui| {
@@ -3326,11 +3973,6 @@ pub fn show_coding_view(
                         });
                         ui.add_space(12.0);
 
-                        if !specialist_jobs.is_empty() {
-                            render_specialist_bar(ui, state, &specialist_jobs, content_w, left_pad, time);
-                            ui.add_space(6.0);
-                        }
-
                         // Structured Cursor / Claude Code / Codex streaming feed.
                         let feed = build_coding_feed(run, events, frames);
                         let selected_specialist_id = state.selected_specialist_job.clone();
@@ -3339,25 +3981,16 @@ pub fn show_coding_view(
                             .and_then(|id| specialist_jobs.iter().find(|job| job.id == id));
                         if let Some(job) = selected_specialist {
                             render_specialist_header(ui, job, content_w, left_pad, time);
-                            if !job.feed.stream_text.trim().is_empty() {
-                                ui.horizontal(|ui| {
-                                    ui.add_space(left_pad);
-                                    ui.vertical(|ui| {
-                                        ui.set_width(content_w);
-                                        render_coding_prose_and_code(
-                                            ui,
-                                            state,
-                                            "specialist_live_stream",
-                                            &job.feed.stream_text,
-                                            &md_style,
-                                            content_w,
-                                            true,
-                                            time,
-                                        );
-                                    });
-                                });
-                                ui.add_space(6.0);
-                            }
+                            let started = job.started_at.as_deref().and_then(parse_iso_secs);
+                            let finished = job.finished_at.as_deref().and_then(parse_iso_secs);
+                            let live = job.is_active();
+                            let status = if !job.feed.live_status.is_empty() {
+                                job.feed.live_status.as_str()
+                            } else if !job.current.trim().is_empty() {
+                                job.current.as_str()
+                            } else {
+                                job.phase_label()
+                            };
                             paint_coding_feed_items(
                                 ui,
                                 state,
@@ -3370,29 +4003,32 @@ pub fn show_coding_view(
                                 server_url,
                                 time,
                                 100_000,
+                                live,
+                                &job.feed.stream_text,
+                                status,
+                                started,
+                                finished,
                             );
-                            if job.is_active() {
-                                ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                    ui.add_space(left_pad);
-                                    let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                                    paint_active_agent_dot(ctx, ui.painter(), ir.center(), 13.0, time);
-                                    let status_txt = if !job.feed.live_status.is_empty() {
-                                        job.feed.live_status.as_str()
-                                    } else if !job.current.trim().is_empty() {
-                                        job.current.as_str()
-                                    } else {
-                                        job.phase_label()
-                                    };
-                                    ui.label(egui::RichText::new(status_txt).font(regular_font(11.5)).color(TEXT_MUTED()));
-                                    let dots = ".".repeat(((time * 2.5) as usize) % 4);
-                                    if !dots.is_empty() {
-                                        ui.label(egui::RichText::new(dots).font(regular_font(11.5)).color(TEXT_FAINT()));
-                                    }
-                                });
+                            if live {
+                                ctx.request_repaint();
                             }
-                            ctx.request_repaint();
                         } else {
+                            let started = run
+                                .working_since
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(run.started_at.as_str());
+                            let started_at = parse_iso_secs(started);
+                            let finished_at = run.finished_at.as_deref().and_then(parse_iso_secs);
+                            let status = if let Some(waiting) = waiting_status {
+                                waiting.to_string()
+                            } else if !feed.live_status.is_empty() {
+                                feed.live_status.clone()
+                            } else if !feed.stream_text.trim().is_empty() {
+                                "Writing response".to_string()
+                            } else {
+                                "Thinking".to_string()
+                            };
                             paint_coding_feed_items(
                                 ui,
                                 state,
@@ -3405,54 +4041,15 @@ pub fn show_coding_view(
                                 server_url,
                                 time,
                                 0,
+                                is_running,
+                                &feed.stream_text,
+                                &status,
+                                started_at,
+                                finished_at,
                             );
-                        }
-
-                        // Live streaming turn — pulsing agent icon shown ONLY while actively streaming/working.
-                        if state.selected_specialist_job.is_none()
-                            && (is_running || !feed.stream_text.trim().is_empty())
-                        {
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.add_space(left_pad);
-                                ui.vertical(|ui| {
-                                    ui.set_width(content_w);
-                                    if !feed.stream_text.trim().is_empty() {
-                                        render_coding_prose_and_code(
-                                            ui,
-                                            state,
-                                            "live_stream",
-                                            &feed.stream_text,
-                                            &md_style,
-                                            content_w,
-                                            true,
-                                            time,
-                                        );
-                                        ui.add_space(6.0);
-                                    }
-                                    if is_running {
-                                        ui.horizontal(|ui| {
-                                            let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                                            paint_active_agent_dot(ctx, ui.painter(), ir.center(), 13.0, time);
-                                            let status_txt = if let Some(waiting) = waiting_status {
-                                                waiting
-                                            } else if !feed.live_status.is_empty() {
-                                                feed.live_status.as_str()
-                                            } else if !feed.stream_text.trim().is_empty() {
-                                                "Streaming response"
-                                            } else {
-                                                "Thinking"
-                                            };
-                                            ui.label(egui::RichText::new(status_txt).font(regular_font(11.5)).color(TEXT_MUTED()));
-                                            let dots = ".".repeat(((time * 2.5) as usize) % 4);
-                                            if !dots.is_empty() {
-                                                ui.label(egui::RichText::new(dots).font(regular_font(11.5)).color(TEXT_FAINT()));
-                                            }
-                                        });
-                                    }
-                                });
-                            });
-                            ctx.request_repaint();
+                            if is_running {
+                                ctx.request_repaint();
+                            }
                         }
 
                         if let Some(err) = run.error.as_deref().filter(|s| !s.is_empty()) {
@@ -3614,6 +4211,144 @@ pub fn show_coding_view(
                             ui.add_space(8.0);
                         }
 
+                        // Pending secure connection request (API key / provider credentials).
+                        if let Some(conn) = &run.pending_connection {
+                            let req = conn.requirement.as_ref();
+                            let is_model_provider = req
+                                .and_then(|r| r.credential_target.as_ref())
+                                .is_some_and(|t| t.kind == "model-provider");
+                            let is_reauth = req.is_some_and(|r| {
+                                r.request_type == "reauth"
+                                    || r.existing_connection_id
+                                        .as_deref()
+                                        .is_some_and(|id| !id.is_empty())
+                            });
+                            let label = state.connection_label.trim();
+                            let label_display = if label.is_empty() { "your provider" } else { label };
+                            let heading = if is_reauth {
+                                format!("Update access to {label_display}")
+                            } else {
+                                format!("Connect {label_display} to continue")
+                            };
+                            let description = req
+                                .map(|r| r.description.trim())
+                                .filter(|d| !d.is_empty())
+                                .unwrap_or("Access is needed to continue this task.");
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(left_pad);
+                                egui::Frame::NONE
+                                    .fill(with_alpha(ACCENT_BLUE(), 14))
+                                    .stroke(Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 120)))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(egui::Margin::same(12))
+                                    .show(ui, |ui| {
+                                        ui.set_width((content_w - 24.0).max(200.0));
+                                        ui.vertical(|ui| {
+                                            ui.label(egui::RichText::new("SECURE CONNECTION").font(bold_font(9.5)).color(ACCENT_BLUE()));
+                                            ui.label(egui::RichText::new(heading).font(bold_font(13.0)).color(TEXT_PRIMARY()));
+                                            ui.label(egui::RichText::new(description).font(regular_font(11.5)).color(TEXT_SECONDARY()));
+                                            if let Some(required_for) = req.map(|r| r.required_for.trim()).filter(|s| !s.is_empty()) {
+                                                ui.label(egui::RichText::new(format!("Needed for: {required_for}")).font(regular_font(11.0)).color(TEXT_MUTED()));
+                                            }
+                                            ui.add_space(8.0);
+                                            ui.label(egui::RichText::new("API key or access token").font(medium_font(11.0)).color(TEXT_SECONDARY()));
+                                            ui.horizontal(|ui| {
+                                                let key_w = (ui.available_width() - 72.0).max(120.0);
+                                                ui.add(
+                                                    TextEdit::singleline(&mut state.connection_token)
+                                                        .password(!state.connection_show_key)
+                                                        .hint_text("Paste your key here")
+                                                        .desired_width(key_w),
+                                                );
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(if state.connection_show_key { "Hide" } else { "Show" })
+                                                            .fill(BG_ELEVATED())
+                                                            .corner_radius(CornerRadius::same(7)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    state.connection_show_key = !state.connection_show_key;
+                                                }
+                                            });
+                                            ui.label(egui::RichText::new("Saved securely on this device. Never sent to the model or task history.").font(regular_font(10.5)).color(TEXT_MUTED()));
+                                            if !is_model_provider && !is_reauth {
+                                                ui.add_space(8.0);
+                                                ui.label(egui::RichText::new("Connection settings").font(bold_font(9.5)).color(TEXT_FAINT()));
+                                                ui.horizontal(|ui| {
+                                                    ui.label(egui::RichText::new("Name").font(regular_font(10.5)).color(TEXT_MUTED()));
+                                                    ui.add(TextEdit::singleline(&mut state.connection_label).desired_width(180.0));
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label(egui::RichText::new("Provider").font(regular_font(10.5)).color(TEXT_MUTED()));
+                                                    ui.add(TextEdit::singleline(&mut state.connection_provider).desired_width(180.0));
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label(egui::RichText::new("API address").font(regular_font(10.5)).color(TEXT_MUTED()));
+                                                    ui.add(TextEdit::singleline(&mut state.connection_base_url).hint_text("https://api.example.com").desired_width(240.0));
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label(egui::RichText::new("API docs").font(regular_font(10.5)).color(TEXT_MUTED()));
+                                                    ui.add(TextEdit::singleline(&mut state.connection_docs_url).desired_width(240.0));
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label(egui::RichText::new("Test path").font(regular_font(10.5)).color(TEXT_MUTED()));
+                                                    ui.add(TextEdit::singleline(&mut state.connection_validation_path).desired_width(180.0));
+                                                });
+                                            }
+                                            ui.add_space(10.0);
+                                            let can_submit = !state.connection_token.trim().is_empty()
+                                                && !state.connection_submitting
+                                                && (is_model_provider
+                                                    || is_reauth
+                                                    || state.connection_base_url.trim().starts_with("http"));
+                                            if ui
+                                                .add_enabled(
+                                                    can_submit,
+                                                    egui::Button::new(
+                                                        egui::RichText::new(if state.connection_submitting {
+                                                            "Checking connection…"
+                                                        } else if is_reauth || is_model_provider {
+                                                            "Save key and continue"
+                                                        } else {
+                                                            "Connect and continue"
+                                                        })
+                                                        .font(medium_font(11.5))
+                                                        .color(if can_submit { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() }),
+                                                    )
+                                                    .fill(if can_submit { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                                    .corner_radius(CornerRadius::same(7)),
+                                                )
+                                                .clicked()
+                                            {
+                                                state.connection_submitting = true;
+                                                action.submit_connection = Some(RunConnectionSubmission {
+                                                    run_id: state.active_run_id.clone().unwrap_or_default(),
+                                                    existing_connection_id: req.and_then(|r| r.existing_connection_id.clone()),
+                                                    label: state.connection_label.trim().to_string(),
+                                                    provider: if state.connection_provider.trim().is_empty() {
+                                                        req.and_then(|r| r.provider_hint.clone()).unwrap_or_else(|| "provider".to_string())
+                                                    } else {
+                                                        state.connection_provider.trim().to_lowercase()
+                                                    },
+                                                    base_url: state.connection_base_url.trim().to_string(),
+                                                    documentation_url: Some(state.connection_docs_url.trim().to_string())
+                                                        .filter(|s| !s.is_empty()),
+                                                    validation_path: if state.connection_validation_path.trim().is_empty() {
+                                                        "/".to_string()
+                                                    } else {
+                                                        state.connection_validation_path.trim().to_string()
+                                                    },
+                                                    capabilities: req.map(|r| r.capabilities.clone()).unwrap_or_default(),
+                                                    token: state.connection_token.trim().to_string(),
+                                                });
+                                            }
+                                        });
+                                    });
+                            });
+                        }
+
                     } else {
                         // Empty / New Coding Run hero.
                         ui.add_space((timeline_rect.height() * 0.24).max(32.0));
@@ -3649,6 +4384,16 @@ pub fn show_coding_view(
 
             // Floating "↓ Jump to bottom" button when paused above bottom.
             if !state.pin_to_bottom && scroll_max_y > 40.0 && scroll_off_y < scroll_max_y - 24.0 {
+                let fade_h = 64.0_f32.min(timeline_rect.height() * 0.3);
+                let fade_rect = Rect::from_min_max(
+                    pos2(timeline_rect.min.x, timeline_rect.max.y - fade_h),
+                    timeline_rect.max,
+                );
+                paint_bottom_fade(
+                    ui.painter(),
+                    fade_rect,
+                    if is_light_mode() { BG_APP() } else { CODING_CANVAS },
+                );
                 let jb_rect = Rect::from_center_size(
                     pos2(timeline_rect.center().x, timeline_rect.max.y - 20.0),
                     vec2(126.0, 26.0),
@@ -3810,32 +4555,6 @@ pub fn show_coding_view(
                 }
                 tx = mr.max.x + 8.0;
 
-                // Compact active mode pill (opens the + menu to switch Agent / Plan / Ask).
-                let mode_label = match state.mode.as_str() {
-                    "plan" => "Plan",
-                    "ask" => "Ask",
-                    _ => "Agent",
-                };
-                let mode_r = Rect::from_min_size(pos2(tx, toolbar_y - 11.5), vec2(58.0, 23.0));
-                let mode_resp = ui
-                    .interact(mode_r, Id::new("code_mode_summary_btn"), Sense::click())
-                    .on_hover_text("Switch mode (Agent / Plan / Ask)");
-                ui.painter().rect_filled(mode_r, CornerRadius::same(7), if mode_resp.hovered() || state.plus_menu_open { BG_ELEVATED() } else { BG_INPUT() });
-                ui.painter().rect_stroke(mode_r, CornerRadius::same(7), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
-                ui.painter().text(pos2(mode_r.min.x + 10.0, mode_r.center().y), Align2::LEFT_CENTER, mode_label, medium_font(11.0), TEXT_PRIMARY());
-                paint_chevron_down(ui.painter(), pos2(mode_r.max.x - 10.0, mode_r.center().y), 7.0, TEXT_MUTED());
-                if mode_resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                if mode_resp.clicked() {
-                    state.plus_menu_open = !state.plus_menu_open;
-                    if state.plus_menu_open {
-                        state.model_picker_open = false;
-                        state.specialist_picker_open = false;
-                    }
-                }
-                tx = mode_r.max.x + 6.0;
-
                 // Specialists selector pill (Auto delegation across all specialists, or target a specific specialist).
                 let spec_lbl = match state.selected_specialist.as_deref().filter(|s| !s.is_empty()) {
                     Some(name) => format!("@{name}"),
@@ -3902,9 +4621,13 @@ pub fn show_coding_view(
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if is_running {
-                    ui.painter().circle_filled(btn_r.center(), 15.0, BG_ELEVATED());
-                    ui.painter().circle_stroke(btn_r.center(), 15.0, Stroke::new(1.0, BORDER_STRONG()));
-                    paint_stop_square(ui.painter(), btn_r.center(), 11.0, TEXT_PRIMARY());
+                    ui.painter().circle_filled(btn_r.center(), 15.0, ACCENT_RED());
+                    ui.painter().circle_stroke(
+                        btn_r.center(),
+                        15.0,
+                        Stroke::new(1.0, with_alpha(Color32::WHITE, 55)),
+                    );
+                    paint_stop_square(ui.painter(), btn_r.center(), 10.5, Color32::WHITE);
                     if bresp.on_hover_text("Stop run").clicked() {
                         if let Some(rid) = state.active_run_id.clone() {
                             action.stop_run = Some(rid);
@@ -4076,16 +4799,19 @@ pub fn show_coding_view(
             if state.drawer_open {
                 paint_curved_surface(ui.painter(), right_rect, 20);
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(right_rect.shrink(14.0)), |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.spacing_mut().button_padding = vec2(5.0, 3.0);
                         for (tab, label) in [
                             (RightDrawerTab::Git, "Git"),
                             (RightDrawerTab::Checkpoints, "Checkpoints"),
                             (RightDrawerTab::Browser, "Browser"),
+                            (RightDrawerTab::Specialists, "Specialists"),
                         ] {
                             let sel = state.drawer_tab == tab;
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new(label).font(if sel { medium_font(12.0) } else { regular_font(12.0) }).color(if sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
+                                    egui::Button::new(egui::RichText::new(label).font(if sel { medium_font(11.5) } else { regular_font(11.5) }).color(if sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
                                         .fill(if sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
                                         .corner_radius(CornerRadius::same(7)),
                                 )
@@ -4225,6 +4951,9 @@ pub fn show_coding_view(
                                     }
                                 });
                             }
+                        }
+                        RightDrawerTab::Specialists => {
+                            render_specialist_list(ui, state, &specialist_jobs, time);
                         }
                         RightDrawerTab::Browser => {
                             // Auto-poll live server browser frame while Browser tab is visible.
@@ -4779,11 +5508,28 @@ pub fn show_coding_view(
                 ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE());
                 ui.add_space(10.0);
 
-                ui.label(egui::RichText::new("MODELS").font(bold_font(9.5)).color(TEXT_FAINT()));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("MODELS").font(bold_font(9.5)).color(TEXT_FAINT()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("Refresh")
+                                        .font(regular_font(10.0))
+                                        .color(TEXT_MUTED()),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            action.refresh_models = true;
+                        }
+                    });
+                });
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical().id_salt("coding_models_list_scroll").max_height(260.0).show(ui, |ui| {
                     if let Some(cat) = models {
-                        let connected = cat.connected_providers();
+                        let connected: Vec<_> = cat.providers.iter().filter(|p| p.is_connected()).collect();
                         if connected.is_empty() {
                             ui.add_space(4.0);
                             ui.label(
@@ -4811,6 +5557,14 @@ pub fn show_coding_view(
                                 }
                                 ui.label(egui::RichText::new(prov.label.to_uppercase()).font(bold_font(9.5)).color(TEXT_MUTED()));
                                 ui.add_space(3.0);
+                                if prov.models.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new("No models loaded for this provider yet. Use Refresh or edit it in Settings.")
+                                            .font(regular_font(10.8))
+                                            .color(TEXT_MUTED()),
+                                    );
+                                    ui.add_space(4.0);
+                                }
                                 for m in &prov.models {
                                     let sel = state.selected_model.as_deref() == Some(m.id.as_str());
                                     let row_w = ui.available_width();
@@ -5093,6 +5847,87 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn groups_tool_steps_into_one_turn_and_strips_event_reason() {
+        let run = Run {
+            run_id: "r-turn".into(),
+            goal: "Edit page".into(),
+            status: "completed".into(),
+            ..Default::default()
+        };
+        let events = vec![
+            RunEvent {
+                i: 0,
+                t: "2026-12-27T10:00:00Z".into(),
+                text: "run edit index.html — The model requested a supervised Gitu service.".into(),
+                typed: None,
+            },
+            RunEvent {
+                i: 1,
+                t: "2026-12-27T10:00:01Z".into(),
+                text: "ok index.html".into(),
+                typed: None,
+            },
+            RunEvent {
+                i: 2,
+                t: "2026-12-27T10:00:01Z".into(),
+                text: "run node --version".into(),
+                typed: None,
+            },
+            RunEvent {
+                i: 3,
+                t: "2026-12-27T10:00:02Z".into(),
+                text: "ok node --version".into(),
+                typed: None,
+            },
+            RunEvent {
+                i: 4,
+                t: "2026-12-27T10:00:03Z".into(),
+                text: "say Updated the page.".into(),
+                typed: None,
+            },
+        ];
+        let feed = build_coding_feed(&run, &events, &[]);
+        let blocks = build_coding_turn_blocks(&feed, 0, false);
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            CodingTurnBlock::Assistant { steps, items } => {
+                assert_eq!(steps.len(), 2);
+                assert_eq!(steps[0].path_or_cmd, "index.html");
+                assert_eq!(steps[0].summary, "index.html");
+                assert!(steps.iter().all(|step| !step.summary.contains("supervised Gitu")));
+                assert_eq!(items.len(), 1);
+            }
+            CodingTurnBlock::User { .. } => panic!("expected an assistant turn"),
+        }
+    }
+
+    #[test]
+    fn maps_live_activity_to_the_right_shimmer_icon() {
+        let cases = [
+            ("Thinking…", CodingActivityKind::Thinking, "Thinking…"),
+            ("Edit…", CodingActivityKind::Editing, "Edit…"),
+            ("Running npm test", CodingActivityKind::Running, "Running npm test"),
+            ("Read README.md", CodingActivityKind::Reading, "Read README.md"),
+        ];
+        for (status, expected_kind, expected_text) in cases {
+            let (kind, text) = coding_activity_for(&[], status, "");
+            assert_eq!(kind, expected_kind);
+            assert_eq!(text, expected_text);
+        }
+        let (kind, text) = coding_activity_for(&[], "", "streaming");
+        assert_eq!(kind, CodingActivityKind::Thinking);
+        assert_eq!(text, "Writing response");
+        assert_eq!(
+            shimmer_wave_color(SHIMMER_BASE, SHIMMER_MID, SHIMMER_PEAK, 0.0, 80.0),
+            SHIMMER_PEAK
+        );
+        assert_eq!(
+            shimmer_wave_color(SHIMMER_BASE, SHIMMER_MID, SHIMMER_PEAK, 200.0, 80.0),
+            SHIMMER_BASE
+        );
+    }
+
+    #[test]
     fn builds_specialist_jobs_from_structured_events() {
         let run = Run {
             run_id: "r-spec".into(),
@@ -5196,7 +6031,7 @@ mod tests {
         sync_pending_gate_focus(&mut state, Some(&run));
         assert!(state.pin_to_bottom);
         assert!(state.jump_to_bottom_now);
-        assert_eq!(state.pending_gate_sig, "ap-1||");
+        assert_eq!(state.pending_gate_sig, "ap-1|||");
         // The same pending gate must not keep yanking the user back to the bottom.
         state.jump_to_bottom_now = false;
         state.pin_to_bottom = false;
@@ -5210,7 +6045,7 @@ mod tests {
         run.pending_plan_review = Some(PendingPlanReview { id: "plan-1".into(), ..Default::default() });
         sync_pending_gate_focus(&mut state, Some(&run));
         assert!(state.jump_to_bottom_now);
-        assert_eq!(state.pending_gate_sig, "|plan-1|");
+        assert_eq!(state.pending_gate_sig, "|plan-1||");
     }
 
     #[test]

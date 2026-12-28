@@ -597,6 +597,56 @@ pub fn TEXT_FAINT() -> Color32 {
     palette().text_faint
 }
 
+// Cowork workspace polish tokens. Light mode keeps the existing palette.
+#[allow(non_snake_case)]
+pub fn COWORK_CANVAS() -> Color32 {
+    if is_light_mode() { BG_APP() } else { Color32::from_rgb(0x11, 0x12, 0x14) }
+}
+#[allow(non_snake_case)]
+pub fn COWORK_SIDEBAR() -> Color32 {
+    if is_light_mode() { BG_SIDEBAR() } else { Color32::from_rgb(0x14, 0x15, 0x19) }
+}
+#[allow(non_snake_case)]
+pub fn COWORK_BUBBLE() -> Color32 {
+    if is_light_mode() { BG_AGENT_BUBBLE() } else { Color32::from_rgb(0x1F, 0x20, 0x24) }
+}
+#[allow(non_snake_case)]
+pub fn COWORK_BUBBLE_EDGE() -> Color32 {
+    if is_light_mode() { BORDER_AGENT_BUBBLE() } else { Color32::from_rgba_unmultiplied(255, 255, 255, 13) }
+}
+#[allow(non_snake_case)]
+pub fn COWORK_DIVIDER() -> Color32 {
+    if is_light_mode() { BORDER_HAIRLINE() } else { Color32::from_rgb(0x22, 0x25, 0x2D) }
+}
+#[allow(non_snake_case)]
+pub fn COWORK_CONTROL_BORDER() -> Color32 {
+    if is_light_mode() { BORDER_SUBTLE() } else { Color32::from_rgb(0x26, 0x29, 0x32) }
+}
+#[allow(non_snake_case)]
+pub fn COWORK_COMPOSER_BORDER() -> Color32 {
+    if is_light_mode() { BORDER_SUBTLE() } else { Color32::from_rgb(0x2A, 0x2D, 0x36) }
+}
+#[allow(non_snake_case)]
+pub fn COWORK_ACTIVE() -> Color32 {
+    if is_light_mode() { BG_ELEVATED() } else { Color32::from_rgb(0x1E, 0x20, 0x28) }
+}
+#[allow(non_snake_case)]
+pub fn COWORK_TEXT() -> Color32 {
+    if is_light_mode() { TEXT_PRIMARY() } else { Color32::from_rgb(0xF2, 0xF3, 0xF5) }
+}
+#[allow(non_snake_case)]
+pub fn COWORK_MUTED() -> Color32 {
+    if is_light_mode() { TEXT_MUTED() } else { Color32::from_rgb(0x8B, 0x90, 0x9A) }
+}
+#[allow(non_snake_case)]
+pub fn COWORK_SOFT() -> Color32 {
+    if is_light_mode() { TEXT_SECONDARY() } else { Color32::from_rgb(0xB8, 0xBD, 0xC7) }
+}
+#[allow(non_snake_case)]
+pub fn COWORK_LINK() -> Color32 {
+    if is_light_mode() { ACCENT_BLUE() } else { Color32::from_rgb(0x7A, 0xA2, 0xF7) }
+}
+
 #[allow(non_snake_case)]
 pub fn BRAND_LAVENDER() -> Color32 {
     palette().brand_lavender

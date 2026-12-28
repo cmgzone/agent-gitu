@@ -98,10 +98,13 @@ export class CheckpointManager {
         return { ok: false, message: 'Could not detach legacy .hermes metadata from the Git index; checkpoint skipped.' };
       }
     }
-    const staged = await this.gitSafe(['add', '-A', '--', ':(exclude).hermes']);
+    // `git add ... ':(exclude).hermes'` exits 1 when an ignored `.hermes`
+    // directory exists, so stage normally and unstage private state.
+    const staged = await this.gitSafe(['add', '-A', '--', '.']);
     if (staged === undefined) {
       return { ok: false, message: 'git add failed during checkpoint; skipping snapshot.' };
     }
+    await this.gitSafe(['reset', '-q', '--', '.hermes']);
     // Inspect the index, not generic status. Untracked/private agent state is
     // intentionally ignored and must never create a checkpoint by itself.
     const dirty = await this.gitSafe(['diff', '--cached', '--name-only']);

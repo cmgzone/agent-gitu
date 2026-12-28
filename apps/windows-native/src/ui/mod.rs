@@ -13,6 +13,7 @@ pub mod inbox;
 pub mod mail;
 pub mod markdown;
 pub mod mascots;
+pub mod offers;
 pub mod onboarding;
 pub mod rail;
 pub mod sidebar;
@@ -56,6 +57,7 @@ pub enum RailTab {
     Files,
     Mail,
     Cloud,
+    Offers,
     Settings,
 }
 

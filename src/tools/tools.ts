@@ -1705,10 +1705,17 @@ export class BackgroundCommandRegistry {
     const isWindows = process.platform === 'win32';
     const shell = isWindows ? 'powershell.exe' : '/bin/sh';
     const args = isWindows ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-c', command];
+    // Connected GitHub credentials are exposed to shell commands as
+    // GITHUB_TOKEN / GH_TOKEN (same place the Personal Vault secrets enter).
+    let githubEnv: Record<string, string> = {};
+    try {
+      githubEnv = new ConnectionRegistry().githubShellEnv();
+    } catch {
+      /* a damaged connection store must not break shell commands */
+    }
     const child = spawn(shell, args, {
       cwd,
-
-      env: { ...process.env, ...getVault().getAllValues() },
+      env: { ...process.env, ...getVault().getAllValues(), ...githubEnv },
       windowsHide: true,
       // POSIX: own process group, so the whole tree can be signalled on timeout.
       detached: !isWindows,

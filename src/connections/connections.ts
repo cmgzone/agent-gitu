@@ -884,6 +884,28 @@ export class ConnectionRegistry {
       })))];
   }
 
+  /**
+   * Environment variables exposing the saved GitHub connection to local shell
+   * commands (for example `gh`, `git`, and project scripts). The token stays
+   * in the process environment and is never written into the workspace.
+   */
+  githubShellEnv(): Record<string, string> {
+    const keys = loadStoredKeys();
+    const candidates = this.list().filter((profile) => {
+      if (!profile.hasCredential || isStructuredAuth(profile.auth)) return false;
+      const provider = String(profile.provider || '').trim().toLowerCase();
+      const baseUrl = String(profile.baseUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+      return provider === 'github' || baseUrl === 'https://api.github.com';
+    });
+    const profile =
+      candidates.find((p) => String(p.baseUrl || '').trim().replace(/\/+$/, '').toLowerCase() === 'https://api.github.com') ??
+      candidates[0];
+    if (!profile) return {};
+    const token = keys[keyRef(profile.id)]?.trim();
+    if (!token) return {};
+    return { GITHUB_TOKEN: token, GH_TOKEN: token };
+  }
+
   /** Host-only smart HTTP request; the saved GitHub token never enters the computer. */
   async githubGitRequest(repository: string, suffix: string, init: RequestInit): Promise<Response> {
     const profile = this.list().find(p => p.hasCredential && p.baseUrl === 'https://api.github.com'

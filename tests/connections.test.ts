@@ -42,6 +42,26 @@ const prerequisite: MissingPrerequisite = {
 };
 
 describe('ConnectionRegistry', () => {
+  it('exposes a saved GitHub token to shell env without storing it in profiles', () => {
+    home();
+    const registry = new ConnectionRegistry();
+    expect(registry.githubShellEnv()).toEqual({});
+    registry.save({
+      label: 'GitHub',
+      provider: 'github',
+      baseUrl: 'https://api.github.com',
+      capabilities: ['repositories.read'],
+      operations: [{ id: 'validate', label: 'Validate', capability: 'repositories.read', method: 'GET', path: '/user', risk: 'read' }],
+      token: 'ghp_test_1234567890',
+    });
+    expect(registry.githubShellEnv()).toEqual({
+      GITHUB_TOKEN: 'ghp_test_1234567890',
+      GH_TOKEN: 'ghp_test_1234567890',
+    });
+    expect(JSON.stringify(registry.list())).not.toContain('ghp_test_1234567890');
+    expect(registry.renderForAgent()).not.toContain('ghp_test_1234567890');
+  });
+
   it('never treats empty connector requirements as a match for every saved credential', async () => {
     const root = home();
     const registry = new ConnectionRegistry();

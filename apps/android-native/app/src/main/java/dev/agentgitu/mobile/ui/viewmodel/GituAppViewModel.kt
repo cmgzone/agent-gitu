@@ -21,6 +21,7 @@ import dev.agentgitu.mobile.data.network.PikpamClient
 import dev.agentgitu.mobile.data.network.PikpamAdminAgentDeployment
 import dev.agentgitu.mobile.data.network.PikpamCloudInstance
 import dev.agentgitu.mobile.data.network.PikpamCloudPlan
+import dev.agentgitu.mobile.data.network.PikpamOffer
 import dev.agentgitu.mobile.data.network.ServerUrlValidator
 import dev.agentgitu.mobile.push.GituLiveActivityNotifier
 import dev.agentgitu.mobile.push.GituMessagingService
@@ -48,6 +49,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.util.Locale
 import java.util.UUID
 
 enum class MainTab {
@@ -97,6 +99,13 @@ data class AppUiState(
     val adminAgentsError: String? = null,
     val adminAgentActionBusy: Boolean = false,
     val showAdminAgentsScreen: Boolean = false,
+    // Offers & Claim Cards posted by admins through Pikpam
+    val offers: List<PikpamOffer> = emptyList(),
+    val offersLoaded: Boolean = false,
+    val offersLoading: Boolean = false,
+    val offersError: String? = null,
+    val claimingOfferIds: Set<String> = emptySet(),
+    val showOffersScreen: Boolean = false,
     val themePreference: ThemePreference = ThemePreference.DARK,
     val deviceId: String = "",
     val activeTab: MainTab = MainTab.COWORK,
@@ -400,6 +409,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 showSchedulesScreen = false,
                 showVaultScreen = false,
                 showAdminAgentsScreen = false,
+                showOffersScreen = false,
                 selectedProfileAgentId = null,
                 selectedInboxRoomId = null,
                 liveSurface = null,
@@ -569,6 +579,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         fallbackEmail: String,
         fallbackName: String?,
         reloadAdmin: Boolean = true,
+        announceSignedIn: Boolean = true,
     ) {
         val account = pikpam.fetchAccount(pikpamToken)
         val userEmail = account.user?.email?.ifBlank { fallbackEmail } ?: fallbackEmail
@@ -594,7 +605,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 pikpamFreeClaimEligible = eligible,
                 pikpamPlans = account.plans.ifEmpty { it.pikpamPlans },
                 pikpamPaidWalletUsd = paidWalletUsd,
-                bannerMessage = if (discoveredCount > 0) {
+                bannerMessage = if (!announceSignedIn) {
+                    it.bannerMessage
+                } else if (discoveredCount > 0) {
                     "Found $discoveredCount Agent ${if (discoveredCount == 1) "instance" else "instances"} on your Pikpam account. Tap one to connect."
                 } else {
                     "Signed in to Pikpam. No Cloud Agents found yet."
@@ -602,6 +615,9 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         if (reloadAdmin) loadAdminAgentsInternal(showErrors = false)
+        if (_uiState.value.showOffersScreen || _uiState.value.offersLoaded) {
+            loadOffersInternal(showErrors = false)
+        }
     }
 
     private suspend fun loadAdminAgentsInternal(showErrors: Boolean) {
@@ -652,6 +668,12 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 adminAgentsError = null,
                 adminAgentActionBusy = false,
                 showAdminAgentsScreen = false,
+                offers = emptyList(),
+                offersLoaded = false,
+                offersLoading = false,
+                offersError = null,
+                claimingOfferIds = emptySet(),
+                showOffersScreen = false,
                 bannerMessage = "Signed out of Pikpam.",
                 errorMessage = null,
             )
@@ -811,6 +833,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                         serverVersion = status.version.orEmpty(),
                         bannerMessage = "Connected to ${instance.name}",
                         showAdminAgentsScreen = false,
+                        showOffersScreen = false,
                     )
                 }
                 refreshAll()
@@ -978,6 +1001,138 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    // --- Offers & Claim Cards ---
+
+    fun openOffers() {
+        _uiState.update {
+            it.copy(
+                showOffersScreen = true,
+                showConnectionsScreen = false,
+                showSchedulesScreen = false,
+                showVaultScreen = false,
+                showAdminAgentsScreen = false,
+                offersError = null,
+                errorMessage = null,
+                bannerMessage = null,
+            )
+        }
+        viewModelScope.launch { loadOffersInternal(showErrors = true) }
+    }
+
+    fun closeOffers() {
+        _uiState.update { it.copy(showOffersScreen = false) }
+    }
+
+    fun refreshOffers() {
+        viewModelScope.launch { loadOffersInternal(showErrors = true) }
+    }
+
+    private suspend fun loadOffersInternal(showErrors: Boolean) {
+        if (showErrors) _uiState.update { it.copy(offersLoading = true, offersError = null) }
+        try {
+            val token = pikpamToken.takeIf { it.isNotBlank() }
+            val response = pikpam.fetchOffers(token)
+            _uiState.update {
+                it.copy(
+                    offers = response.offers,
+                    offersLoaded = true,
+                    offersLoading = false,
+                    offersError = null,
+                )
+            }
+        } catch (err: Exception) {
+            _uiState.update {
+                it.copy(
+                    offersLoading = false,
+                    offersLoaded = true,
+                    offersError = if (showErrors) err.message ?: "Could not load offers." else it.offersError,
+                )
+            }
+        }
+    }
+
+    fun claimOffer(offerId: String) {
+        val id = offerId.trim()
+        if (id.isBlank()) return
+        if (pikpamToken.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Sign in with Pikpam to claim this offer.") }
+            return
+        }
+        if (id in _uiState.value.claimingOfferIds) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    claimingOfferIds = it.claimingOfferIds + id,
+                    errorMessage = null,
+                    bannerMessage = null,
+                )
+            }
+            try {
+                val response = pikpam.claimOffer(pikpamToken, id)
+                val claim = response.claim
+                val updated = response.offer
+                val title = updated?.title?.takeIf { it.isNotBlank() }
+                    ?: _uiState.value.offers.firstOrNull { it.id == id }?.title?.takeIf { it.isNotBlank() }
+                    ?: "Offer"
+                val details = buildList {
+                    if (claim != null && claim.creditsAwarded > 0.0) {
+                        add("+${formatOfferCredits(claim.creditsAwarded)} credits added")
+                    }
+                    claim?.claimCode?.trim()?.takeIf { it.isNotBlank() }?.let { add("Claim code $it") }
+                    claim?.rewardCode?.trim()?.takeIf { it.isNotBlank() }?.let { add("Reward code $it") }
+                }
+                val message = if (details.isEmpty()) {
+                    "Claimed: $title"
+                } else {
+                    "Claimed $title · ${details.joinToString(" · ")}"
+                }
+                _uiState.update { state ->
+                    val nextOffers = if (updated != null) {
+                        if (state.offers.any { it.id == updated.id }) {
+                            state.offers.map { if (it.id == updated.id) updated else it }
+                        } else {
+                            state.offers + updated
+                        }
+                    } else {
+                        state.offers
+                    }
+                    state.copy(
+                        claimingOfferIds = state.claimingOfferIds - id,
+                        offers = nextOffers,
+                        bannerMessage = message,
+                    )
+                }
+                runCatching {
+                    loadPikpamAccountInternal(
+                        fallbackEmail = _uiState.value.pikpamEmail,
+                        fallbackName = _uiState.value.pikpamUserName,
+                        reloadAdmin = false,
+                        announceSignedIn = false,
+                    )
+                }.onFailure {
+                    loadOffersInternal(showErrors = false)
+                }
+            } catch (err: Exception) {
+                _uiState.update {
+                    it.copy(
+                        claimingOfferIds = it.claimingOfferIds - id,
+                        errorMessage = err.message ?: "Could not claim this offer.",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun formatOfferCredits(value: Double): String {
+        if (value <= 0.0) return "0"
+        val rounded = Math.round(value * 100.0) / 100.0
+        return if (rounded == Math.floor(rounded)) {
+            String.format(Locale.US, "%,d", rounded.toLong())
+        } else {
+            String.format(Locale.US, "%.2f", rounded).trimEnd('0').trimEnd('.')
+        }
+    }
+
     private fun persistSession(client: GituApiClient, serverUrl: String, mode: ConnectionMode) {
         secureStore.save(
             SecureSession(
@@ -1058,6 +1213,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                     selectedConversationId = null,
                     selectedInboxRoomId = null,
                     showVaultScreen = false,
+                    showOffersScreen = false,
                     vaultRevealedItem = null,
                     liveSurface = null,
                     pushStatus = PushStatus(),
@@ -5157,6 +5313,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 showConnectionsScreen = false,
                 showSchedulesScreen = false,
                 showVaultScreen = false,
+                showOffersScreen = false,
                 settingsFocusSection = "local_link",
             )
         }

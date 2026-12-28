@@ -1986,8 +1986,12 @@ export class SubAgentRunner {
         .then(() => true)
         .catch(() => false);
       // Never merge the specialist's private .hermes state (ledgers, locks)
-      // back into the main working tree — only its product changes.
-      await gitExec(wt.root, ['add', '-A', '--', ':(exclude).hermes']);
+      // back into the main working tree — only its product changes. Passing
+      // `:(exclude).hermes` makes Git exit 1 when `.hermes` is ignored, which
+      // falsely marked completed read-only specialists as failed; stage the
+      // worktree normally, then unstage `.hermes`.
+      await gitExec(wt.root, ['add', '-A', '--', '.']);
+      await gitExec(wt.root, ['reset', '-q', '--', '.hermes']).catch(() => {});
       const staged = await gitExec(wt.root, ['diff', '--cached', '--name-only']).catch(() => '');
       if (!staged.trim() && isAncestor) {
         emit(`subagent ${name} produced no product changes — only private agent state changed`);

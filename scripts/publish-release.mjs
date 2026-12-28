@@ -29,6 +29,8 @@ const assetCatalog = [
   // Standalone local server archives (for CLI & in-app server updates)
   { name: `agent-gitu-${version}-win32-x64.tar.gz`, contentType: 'application/gzip', group: 'server' },
   { name: `agent-gitu-${version}-linux-x64.tar.gz`, contentType: 'application/gzip', group: 'server' },
+  // Android companion app (used by Pikpam mobile links and QR download)
+  { name: 'Pikpam-Android.apk', contentType: 'application/vnd.android.package-archive', group: 'android-app' },
 ];
 
 async function getOrCreateRelease(headers, body) {
@@ -192,6 +194,7 @@ async function main() {
   const winLines = linesFor('windows-app');
   const linLines = linesFor('linux-app');
   const srvLines = linesFor('server');
+  const androidLines = linesFor('android-app');
 
   const body = `## What's Changed in Pikpam v${version}
 
@@ -200,7 +203,7 @@ async function main() {
 - **Fast Local Server Startup:** Bundled single-file CLI with \`NODE_COMPILE_CACHE\` and parallel fast port probing.
 - **Web UI Parity:** Obsidian curved-canvas workspace matching the native desktop UI across Cowork, Coding, Library, Usage Analytics, Tag Picker, and Settings.
 
-${winLines ? `### Windows Desktop Installers\n${winLines}\n\n` : ''}${linLines ? `### Linux Desktop Installers\n${linLines}\n\n` : ''}${srvLines ? `### Standalone Local Server Archives\n${srvLines}\n\n` : ''}### Verification Checksums (SHA-256)
+${winLines ? `### Windows Desktop Installers\n${winLines}\n\n` : ''}${linLines ? `### Linux Desktop Installers\n${linLines}\n\n` : ''}${srvLines ? `### Standalone Local Server Archives\n${srvLines}\n\n` : ''}${androidLines ? `### Android Companion App\n${androidLines}\n\n` : ''}### Verification Checksums (SHA-256)
 \`\`\`
 ${checksumLines.join('\n')}
 \`\`\`

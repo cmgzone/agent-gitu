@@ -370,6 +370,21 @@ describe('checkpoint resilience (M3)', () => {
       rmSync(path.join(dir, '.git', 'index.lock'), { force: true });
     }
   });
+
+  it('snapshots product changes when an ignored .hermes directory is present', async () => {
+    const dir = makeGitRepo();
+    writeFileSync(path.join(dir, '.gitignore'), '.hermes/\n');
+    git(dir, ['add', '.gitignore']);
+    git(dir, ['-c', 'user.name=t', '-c', 'user.email=t@t.local', 'commit', '-m', 'ignore hermes']);
+    mkdirSync(path.join(dir, '.hermes'), { recursive: true });
+    writeFileSync(path.join(dir, '.hermes', 'state.json'), '{}');
+    writeFileSync(path.join(dir, 'b.txt'), 'b\n');
+    const guard = ProjectGuard.detect(dir);
+    const ledger = TaskLedger.create({ repoRoot: path.resolve(dir), goal: 'g', project: guard.lock, mode: 'fast' });
+    const result = await new CheckpointManager(guard).snapshot(ledger, 'step-1', 'test');
+    expect(result.ok).toBe(true);
+    expect(result.message).toMatch(/Checkpoint/);
+  });
 });
 
 // ---- M5/M6/M7/L5: git layer --------------------------------------------------

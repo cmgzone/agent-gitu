@@ -255,4 +255,74 @@ class PikpamClientTest {
         assertEquals("/api/auth/status", cloudAgentServer.takeRequest().path)
         assertEquals("/api/project", cloudAgentServer.takeRequest().path)
     }
+
+    @Test
+    fun fetchesOffersAndClaimsWithClaimCodesAndUpdatedWallet() = runTest {
+        val pikpam = PikpamClient(pikpamServer.url("/").toString().trimEnd('/'))
+
+        pikpamServer.enqueue(
+            MockResponse().setBody(
+                """{"offers":[{"id":"offer-1","title":"Welcome bonus","subtitle":"For new users","description":"Get 500 credits","badge":"NEW","ctaLabel":"Claim 500 credits","ctaUrl":"https://pikpam.com/offers","rewardCredits":500,"terms":"One per account","status":"ACTIVE","startsAt":null,"endsAt":"2027-01-31T23:59:59.000Z","totalLimit":50,"perUserLimit":1,"claimCount":12,"remaining":38,"claimedByMe":false,"myClaims":0,"myClaim":null,"claimState":"available","canClaim":true,"requiresSignIn":true}],"serverTime":"2026-12-28T10:00:00.000Z"}""",
+            ),
+        )
+        val publicOffers = pikpam.fetchOffers()
+        assertEquals(1, publicOffers.offers.size)
+        val offer = publicOffers.offers[0]
+        assertEquals("offer-1", offer.id)
+        assertEquals("Welcome bonus", offer.title)
+        assertEquals("For new users", offer.subtitle)
+        assertEquals("NEW", offer.badge)
+        assertEquals("Claim 500 credits", offer.ctaLabel)
+        assertEquals(500.0, offer.rewardCredits, 0.001)
+        assertEquals(38, offer.remaining)
+        assertEquals(50, offer.totalLimit)
+        assertEquals(1, offer.perUserLimitOrDefault)
+        assertEquals("available", offer.claimState)
+        assertTrue(offer.canClaim)
+        assertTrue(offer.requiresSignIn)
+        assertFalse(offer.claimedByMe)
+        assertEquals(null, offer.myClaim)
+        val publicReq = pikpamServer.takeRequest()
+        assertEquals("GET", publicReq.method)
+        assertEquals("/api/offers", publicReq.path)
+        assertTrue(publicReq.getHeader("Authorization").isNullOrBlank())
+
+        pikpamServer.enqueue(
+            MockResponse().setBody(
+                """{"offers":[{"id":"offer-1","title":"Welcome bonus","description":"Get 500 credits","rewardCredits":500,"totalLimit":50,"perUserLimit":1,"claimCount":12,"remaining":38,"claimedByMe":false,"myClaims":0,"claimState":"available","canClaim":true,"requiresSignIn":false}]}""",
+            ),
+        )
+        pikpam.fetchOffers("pik_jwt_token_123")
+        val authedReq = pikpamServer.takeRequest()
+        assertEquals("Bearer pik_jwt_token_123", authedReq.getHeader("Authorization"))
+
+        pikpamServer.enqueue(
+            MockResponse().setBody(
+                """{"success":true,"claim":{"id":"claim-1","offerId":"offer-1","claimCode":"PKM-ABCD-2345","creditsAwarded":500,"rewardCode":"WELCOME-50","claimedAt":"2026-12-28T10:05:00.000Z"},"offer":{"id":"offer-1","title":"Welcome bonus","description":"Get 500 credits","rewardCredits":500,"totalLimit":50,"perUserLimit":1,"claimCount":13,"remaining":37,"claimedByMe":true,"myClaims":1,"myClaim":{"id":"claim-1","offerId":"offer-1","claimCode":"PKM-ABCD-2345","creditsAwarded":500,"rewardCode":"WELCOME-50","claimedAt":"2026-12-28T10:05:00.000Z"},"claimState":"claimed","canClaim":false,"requiresSignIn":false},"wallet":{"balance":1250,"paidBalance":100},"remaining":37}""",
+            ),
+        )
+        val claimed = pikpam.claimOffer("pik_jwt_token_123", "offer-1")
+        assertTrue(claimed.success)
+        assertEquals("PKM-ABCD-2345", claimed.claim?.claimCode)
+        assertEquals(500.0, claimed.claim?.creditsAwarded ?: 0.0, 0.001)
+        assertEquals("WELCOME-50", claimed.claim?.rewardCode)
+        assertTrue(claimed.offer?.claimedByMe == true)
+        assertEquals("PKM-ABCD-2345", claimed.offer?.myClaim?.claimCode)
+        assertEquals("claimed", claimed.offer?.claimState)
+        assertFalse(claimed.offer?.canClaim == true)
+        assertEquals(1250.0, claimed.wallet?.balance ?: 0.0, 0.001)
+        assertEquals(37, claimed.remaining)
+        val claimReq = pikpamServer.takeRequest()
+        assertEquals("POST", claimReq.method)
+        assertEquals("/api/offers/offer-1/claim", claimReq.path)
+        assertEquals("Bearer pik_jwt_token_123", claimReq.getHeader("Authorization"))
+
+        pikpamServer.enqueue(
+            MockResponse().setResponseCode(409).setBody("""{"error":"You have already claimed this offer.","code":"OFFER_ALREADY_CLAIMED"}"""),
+        )
+        val failure = runCatching { pikpam.claimOffer("pik_jwt_token_123", "offer-1") }.exceptionOrNull()
+        assertEquals("You have already claimed this offer.", failure?.message)
+        assertEquals(409, (failure as? GituApiException)?.statusCode)
+        assertEquals("OFFER_ALREADY_CLAIMED", (failure as? GituApiException)?.code)
+    }
 }

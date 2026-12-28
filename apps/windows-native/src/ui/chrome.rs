@@ -3,8 +3,8 @@ use crate::theme::{
     bold_font, medium_font, paint_status_pill, parse_hex_color, regular_font, with_alpha,
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_HOVER,
     ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_CHROME, BG_ELEVATED, BG_HOVER, BORDER_HAIRLINE,
-    BORDER_STRONG, BORDER_SUBTLE, CHROME_HEIGHT, RAIL_WIDTH, RESIZE_BORDER, TEXT_FAINT, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
+    CHROME_HEIGHT, COWORK_ACTIVE, COWORK_CONTROL_BORDER, RAIL_WIDTH, RESIZE_BORDER, TEXT_FAINT,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::coding::RightDrawerTab;
 use crate::ui::icons::{
@@ -168,7 +168,7 @@ pub fn show_title_bar(
             let pikfly_w = 72.0;
             let pikfly_rect = Rect::from_center_size(
                 pos2(min_rect.min.x - pikfly_w * 0.5 - 8.0, full.center().y),
-                vec2(pikfly_w, 24.0),
+                vec2(pikfly_w, 28.0),
             );
             let right_edge_x = pikfly_rect.min.x - 6.0;
 
@@ -292,17 +292,17 @@ pub fn show_title_bar(
                                             ui.horizontal_centered(|ui| {
                                                 ui.spacing_mut().item_spacing.x = 4.0;
                                                 let main_sel = active_thread_id.is_empty() || active_thread_id == "main";
-                                                let (mr, mresp) = ui.allocate_exact_size(vec2(46.0, 23.0), Sense::click());
+                                                let (mr, mresp) = ui.allocate_exact_size(vec2(46.0, 28.0), Sense::click());
                                                 if main_sel {
-                                                    ui.painter().rect_filled(mr, CornerRadius::same(7), BG_ELEVATED());
-                                                    ui.painter().rect_stroke(mr, CornerRadius::same(7), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+                                                    ui.painter().rect_filled(mr, CornerRadius::same(8), COWORK_ACTIVE());
+                                                    ui.painter().rect_stroke(mr, CornerRadius::same(8), Stroke::new(1.0, COWORK_CONTROL_BORDER()), StrokeKind::Inside);
                                                     ui.painter().rect_filled(
                                                         Rect::from_min_max(pos2(mr.min.x + 8.0, mr.max.y - 2.0), pos2(mr.max.x - 8.0, mr.max.y)),
                                                         CornerRadius::same(1),
                                                         accent,
                                                     );
                                                 } else if mresp.hovered() {
-                                                    ui.painter().rect_filled(mr, CornerRadius::same(7), BG_CARD());
+                                                    ui.painter().rect_filled(mr, CornerRadius::same(8), BG_CARD());
                                                 }
                                                 if mresp.hovered() {
                                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -327,17 +327,17 @@ pub fn show_title_bar(
                                                         raw.to_string()
                                                     };
                                                     let tw = (lbl.chars().count() as f32 * 6.2 + 20.0).clamp(50.0, 138.0);
-                                                    let (tr, tresp) = ui.allocate_exact_size(vec2(tw, 23.0), Sense::click());
+                                                    let (tr, tresp) = ui.allocate_exact_size(vec2(tw, 28.0), Sense::click());
                                                     if sel {
-                                                        ui.painter().rect_filled(tr, CornerRadius::same(7), BG_ELEVATED());
-                                                        ui.painter().rect_stroke(tr, CornerRadius::same(7), Stroke::new(1.0, BORDER_SUBTLE()), StrokeKind::Inside);
+                                                        ui.painter().rect_filled(tr, CornerRadius::same(8), COWORK_ACTIVE());
+                                                        ui.painter().rect_stroke(tr, CornerRadius::same(8), Stroke::new(1.0, COWORK_CONTROL_BORDER()), StrokeKind::Inside);
                                                         ui.painter().rect_filled(
                                                             Rect::from_min_max(pos2(tr.min.x + 8.0, tr.max.y - 2.0), pos2(tr.max.x - 8.0, tr.max.y)),
                                                             CornerRadius::same(1),
                                                             accent,
                                                         );
                                                     } else if tresp.hovered() {
-                                                        ui.painter().rect_filled(tr, CornerRadius::same(7), BG_CARD());
+                                                        ui.painter().rect_filled(tr, CornerRadius::same(8), BG_CARD());
                                                     }
                                                     if tresp.hovered() {
                                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -354,9 +354,10 @@ pub fn show_title_bar(
                                                     }
                                                 }
 
-                                                let (nt_r, nt_resp) = ui.allocate_exact_size(vec2(64.0, 22.0), Sense::click());
+                                                let (nt_r, nt_resp) = ui.allocate_exact_size(vec2(64.0, 28.0), Sense::click());
+                                                ui.painter().rect_stroke(nt_r, CornerRadius::same(8), Stroke::new(1.0, COWORK_CONTROL_BORDER()), StrokeKind::Inside);
                                                 if nt_resp.hovered() {
-                                                    ui.painter().rect_filled(nt_r, CornerRadius::same(7), BG_CARD());
+                                                    ui.painter().rect_filled(nt_r, CornerRadius::same(8), BG_CARD());
                                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                                 }
                                                 ui.painter().text(
@@ -388,9 +389,10 @@ pub fn show_title_bar(
                                     Stroke::new(1.0, BORDER_HAIRLINE()),
                                 );
 
-                                let (ir, iresp) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::click());
+                                let (ir, iresp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
                                 if iresp.hovered() || *inspector_open {
-                                    ui.painter().rect_filled(ir, CornerRadius::same(6), if *inspector_open { BG_ELEVATED() } else { BG_CARD() });
+                                    ui.painter().rect_filled(ir, CornerRadius::same(8), if *inspector_open { COWORK_ACTIVE() } else { BG_CARD() });
+                                    ui.painter().rect_stroke(ir, CornerRadius::same(8), Stroke::new(1.0, COWORK_CONTROL_BORDER()), StrokeKind::Inside);
                                 }
                                 if iresp.hovered() {
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -401,21 +403,16 @@ pub fn show_title_bar(
                                 }
 
                                 // Widgets button (with live count badge) so created widgets are always one click away.
-                                let (wr, wresp) = ui.allocate_exact_size(vec2(w_btn_w, 24.0), Sense::click());
+                                let (wr, wresp) = ui.allocate_exact_size(vec2(w_btn_w, 28.0), Sense::click());
                                 let w_bg = if *widgets_open {
-                                    BG_ELEVATED()
+                                    COWORK_ACTIVE()
                                 } else if wresp.hovered() {
                                     BG_HOVER()
                                 } else {
                                     BG_CARD()
                                 };
-                                let w_border = if *widgets_open || wresp.hovered() {
-                                    BORDER_STRONG()
-                                } else {
-                                    BORDER_SUBTLE()
-                                };
                                 ui.painter().rect_filled(wr, CornerRadius::same(8), w_bg);
-                                ui.painter().rect_stroke(wr, CornerRadius::same(8), Stroke::new(1.0, w_border), StrokeKind::Inside);
+                                ui.painter().rect_stroke(wr, CornerRadius::same(8), Stroke::new(1.0, COWORK_CONTROL_BORDER()), StrokeKind::Inside);
                                 ui.painter().text(
                                     wr.center(),
                                     Align2::CENTER_CENTER,
@@ -431,22 +428,20 @@ pub fn show_title_bar(
                                 }
 
                                 // Computer / Live Screen toggle button
-                                let (cr, cresp) = ui.allocate_exact_size(vec2(98.0, 24.0), Sense::click());
+                                let (cr, cresp) = ui.allocate_exact_size(vec2(98.0, 28.0), Sense::click());
                                 let comp_bg = if *computer_open {
-                                    BG_ELEVATED()
+                                    COWORK_ACTIVE()
                                 } else if cresp.hovered() {
                                     BG_HOVER()
                                 } else {
                                     BG_CARD()
                                 };
-                                let comp_border = if *computer_open {
-                                    BORDER_STRONG()
+                                let comp_border = if *computer_open || cresp.hovered() {
+                                    COWORK_CONTROL_BORDER()
                                 } else if *comp_handoff {
                                     with_alpha(ACCENT_AMBER(), 130)
-                                } else if cresp.hovered() {
-                                    BORDER_STRONG()
                                 } else {
-                                    BORDER_SUBTLE()
+                                    COWORK_CONTROL_BORDER()
                                 };
                                 ui.painter().rect_filled(cr, CornerRadius::same(8), comp_bg);
                                 ui.painter().rect_stroke(cr, CornerRadius::same(8), Stroke::new(1.0, comp_border), StrokeKind::Inside);
@@ -469,9 +464,10 @@ pub fn show_title_bar(
                                     action.toggle_computer = true;
                                 }
 
-                                let (pr, presp) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::click());
+                                let (pr, presp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
                                 if presp.hovered() {
-                                    ui.painter().rect_filled(pr, CornerRadius::same(6), BG_CARD());
+                                    ui.painter().rect_filled(pr, CornerRadius::same(8), BG_CARD());
+                                    ui.painter().rect_stroke(pr, CornerRadius::same(8), Stroke::new(1.0, COWORK_CONTROL_BORDER()), StrokeKind::Inside);
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                 }
                                 paint_plus(ui.painter(), pr.center(), 11.5, if presp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
@@ -616,9 +612,9 @@ pub fn show_title_bar(
             let pf_border = if pikfly_enabled {
                 with_alpha(ACCENT_GREEN(), 120)
             } else if pf_resp.hovered() {
-                BORDER_STRONG()
+                COWORK_CONTROL_BORDER()
             } else {
-                BORDER_SUBTLE()
+                COWORK_CONTROL_BORDER()
             };
             ui.painter().rect_filled(pikfly_rect, CornerRadius::same(8), pf_bg);
             ui.painter().rect_stroke(pikfly_rect, CornerRadius::same(8), Stroke::new(1.0, pf_border), StrokeKind::Inside);

@@ -11,7 +11,8 @@ use crate::models::{
     MailAccountsResponse, MailFoldersResponse, MailMessageDetail, MailMessagesResponse,
     MailSendResult, McpResponse,
     ModelsCatalogResponse, PendingSkillItem, PersonalVaultItemFull, PersonalVaultListResponse, PikpamAccountState,
-    PikpamCredits, PikpamUser, Project, ProviderOAuthStartResponse, Run, RunCheckpoint, RunFoldersResponse, SchedulesResponse,
+    PikpamClaimResponse, PikpamCredits, PikpamMobileLinks, PikpamOffersResponse, PikpamUser, Project,
+    ProviderOAuthStartResponse, Run, RunCheckpoint, RunFoldersResponse, SchedulesResponse,
     ServerBrowserState, SkillItem,
     SpacesResponse, SpecialistDef, TeamConversation, TeamProfileData, TeamStreamFrame, TeamThread, TeamView,
     TeamWidget, Teammate, UsageSummaryResponse,
@@ -25,6 +26,16 @@ pub enum AppEvent {
     PikpamAccountLoaded(Result<PikpamAccountState, String>),
     PikpamFreeClaimResult(Result<String, String>),
     PikpamOrderResult(Result<(Option<String>, Option<String>), String>),
+    PikpamOffersLoaded(Result<PikpamOffersResponse, String>),
+    PikpamOfferClaimed {
+        offer_id: String,
+        result: Result<PikpamClaimResponse, String>,
+    },
+    PikpamMobileLinksLoaded(Result<PikpamMobileLinks, String>),
+    PikpamMobileQrLoaded {
+        key: String,
+        result: Result<Vec<u8>, String>,
+    },
 
     // Server connection
     ServerHealthResult {

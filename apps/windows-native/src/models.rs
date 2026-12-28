@@ -160,6 +160,107 @@ pub struct PikpamAccountState {
 }
 
 // ---------------------------------------------------------------------------
+// Pikpam Offers / Claim Cards
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PikpamOfferClaim {
+    pub id: String,
+    pub offer_id: String,
+    pub claim_code: String,
+    pub credits_awarded: f64,
+    pub reward_code: Option<String>,
+    pub claimed_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PikpamOffer {
+    pub id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub description: String,
+    pub badge: Option<String>,
+    pub cta_label: Option<String>,
+    pub cta_url: Option<String>,
+    pub reward_credits: f64,
+    pub terms: Option<String>,
+    pub status: String,
+    pub starts_at: Option<String>,
+    pub ends_at: Option<String>,
+    pub total_limit: Option<i64>,
+    pub per_user_limit: i64,
+    pub claim_count: i64,
+    pub remaining: Option<i64>,
+    pub claimed_by_me: bool,
+    pub my_claims: i64,
+    pub my_claim: Option<PikpamOfferClaim>,
+    pub claim_state: String,
+    pub can_claim: bool,
+    pub requires_sign_in: bool,
+}
+
+impl PikpamOffer {
+    pub fn per_user_limit_or_default(&self) -> i64 {
+        if self.per_user_limit > 0 { self.per_user_limit } else { 1 }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PikpamOffersResponse {
+    pub offers: Vec<PikpamOffer>,
+    pub server_time: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PikpamClaimWallet {
+    pub balance: f64,
+    pub paid_balance: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PikpamClaimResponse {
+    pub success: bool,
+    pub claim: Option<PikpamOfferClaim>,
+    pub offer: Option<PikpamOffer>,
+    pub wallet: Option<PikpamClaimWallet>,
+    pub remaining: Option<i64>,
+}
+
+// ---------------------------------------------------------------------------
+// Pikpam Mobile App Links & QR
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PikpamMobilePlatformLinks {
+    pub id: String,
+    pub label: String,
+    pub page_url: String,
+    pub qr_url: String,
+    pub open_url: String,
+    pub download_url: Option<String>,
+    pub store_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PikpamMobileLinks {
+    pub base_url: String,
+    pub server_url: String,
+    pub connect_url: String,
+    pub connect_qr_url: String,
+    pub page_url: String,
+    pub qr_url: String,
+    pub platforms: HashMap<String, PikpamMobilePlatformLinks>,
+    pub android_apk_file_name: String,
+}
+
+// ---------------------------------------------------------------------------
 // Agent Gitu Core & Auth Models
 // ---------------------------------------------------------------------------
 
@@ -1436,6 +1537,47 @@ pub struct PendingQuestions {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct ConnectionSetupHint {
+    pub label: Option<String>,
+    pub base_url: Option<String>,
+    pub documentation_url: Option<String>,
+    pub validation_path: Option<String>,
+    pub validation_capability: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ConnectionCredentialTarget {
+    pub kind: String,
+    pub provider: String,
+    pub env_var: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ConnectionRequirement {
+    pub prerequisite_id: String,
+    pub description: String,
+    pub required_for: String,
+    pub provider_hint: Option<String>,
+    pub capabilities: Vec<String>,
+    pub setup: Option<ConnectionSetupHint>,
+    pub request_type: String,
+    pub existing_connection_id: Option<String>,
+    pub required_fields: Vec<String>,
+    pub credential_target: Option<ConnectionCredentialTarget>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PendingConnection {
+    pub id: String,
+    pub requirement: Option<ConnectionRequirement>,
+    pub requested_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct RunReport {
     pub summary: String,
     pub verification: Vec<String>,
@@ -1466,6 +1608,8 @@ pub struct Run {
     pub goal: String,
     pub status: String,
     pub started_at: String,
+    pub working_since: Option<String>,
+    pub finished_at: Option<String>,
     pub task_id: Option<String>,
     pub project: Option<String>,
     pub project_path: Option<String>,
@@ -1480,6 +1624,7 @@ pub struct Run {
     pub pending_approvals: Vec<PendingApproval>,
     pub pending_plan_review: Option<PendingPlanReview>,
     pub pending_questions: Option<PendingQuestions>,
+    pub pending_connection: Option<PendingConnection>,
     pub usage: Option<RunUsage>,
     pub report: Option<RunReport>,
     pub files: Vec<RunFile>,
@@ -1494,6 +1639,7 @@ impl Run {
         !self.pending_approvals.is_empty()
             || self.pending_plan_review.is_some()
             || self.pending_questions.is_some()
+            || self.pending_connection.is_some()
     }
 }
 
@@ -3262,6 +3408,64 @@ mod tests {
         // Saved selection points to disconnected "openai", so effective provider must fall back to a connected one.
         assert_eq!(cat.effective_provider().as_deref(), Some("pikrouter"));
         assert_eq!(cat.effective_model().as_deref(), Some("subq-savant-1.4"));
+    }
+
+    #[test]
+    fn deserializes_pending_connection_request() {
+        let raw = r#"{
+            "runId": "r1",
+            "goal": "Use GitHub",
+            "status": "running",
+            "startedAt": "2026-12-27T10:00:00Z",
+            "pendingConnection": {
+                "id": "conn-1",
+                "requestedAt": "2026-12-27T10:00:01Z",
+                "requirement": {
+                    "prerequisiteId": "credential-1",
+                    "description": "Connect GitHub to continue",
+                    "requiredFor": "read repositories",
+                    "providerHint": "github",
+                    "capabilities": ["repositories.read"],
+                    "setup": {
+                        "label": "GitHub",
+                        "baseUrl": "https://api.github.com",
+                        "documentationUrl": "https://docs.github.com/en/rest",
+                        "validationPath": "/user"
+                    },
+                    "requestType": "setup",
+                    "requiredFields": ["token"]
+                }
+            }
+        }"#;
+        let run: Run = serde_json::from_str(raw).unwrap();
+        assert!(run.needs_input());
+        let pending = run.pending_connection.unwrap();
+        assert_eq!(pending.id, "conn-1");
+        let req = pending.requirement.unwrap();
+        assert_eq!(req.provider_hint.as_deref(), Some("github"));
+        assert_eq!(req.setup.unwrap().base_url.as_deref(), Some("https://api.github.com"));
+
+        let model_raw = r#"{
+            "runId": "r2",
+            "goal": "Use OpenAI",
+            "status": "running",
+            "startedAt": "2026-12-27T10:00:00Z",
+            "pendingConnection": {
+                "id": "conn-2",
+                "requirement": {
+                    "description": "Add your OpenAI API key.",
+                    "requiredFor": "Use OpenAI",
+                    "providerHint": "openai",
+                    "requestType": "setup",
+                    "requiredFields": ["token"],
+                    "credentialTarget": { "kind": "model-provider", "provider": "openai", "envVar": "OPENAI_API_KEY" }
+                }
+            }
+        }"#;
+        let model_run: Run = serde_json::from_str(model_raw).unwrap();
+        let target = model_run.pending_connection.unwrap().requirement.unwrap().credential_target.unwrap();
+        assert_eq!(target.kind, "model-provider");
+        assert_eq!(target.env_var, "OPENAI_API_KEY");
     }
 
     #[test]

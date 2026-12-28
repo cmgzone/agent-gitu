@@ -1,7 +1,8 @@
 use crate::system::open_url;
 use crate::theme::{bold_font, medium_font, mono_font, regular_font, with_alpha};
 use eframe::egui::{
-    self, pos2, text::LayoutJob, vec2, Color32, CornerRadius, FontId, Sense, Stroke, TextFormat,
+    self, pos2, text::{CCursor, LayoutJob}, vec2, Color32, CornerRadius, CursorIcon, FontId, Rect,
+    Sense, Stroke, TextFormat,
 };
 
 #[derive(Debug, Clone)]
@@ -29,6 +30,13 @@ pub enum InlineSpan {
     Highlight(String),
     Strike(String),
     Link { label: String, url: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct InlineLink {
+    pub url: String,
+    pub start_char: usize,
+    pub end_char: usize,
 }
 
 fn is_word_char(ch: char) -> bool {
@@ -81,7 +89,8 @@ pub fn parse_inline_spans(input: &str) -> Vec<InlineSpan> {
                             && !url_trim.is_empty()
                             && (url_trim.starts_with("http://")
                                 || url_trim.starts_with("https://")
-                                || url_trim.starts_with('/'))
+                                || url_trim.starts_with('/')
+                                || url_trim.starts_with('#'))
                         {
                             flush_plain(&mut plain, &mut out);
                             out.push(InlineSpan::Link {
@@ -239,53 +248,60 @@ pub fn build_inline_layout_job(
     size_override: Option<f32>,
     force_bold: bool,
     wrap_width: f32,
-) -> (LayoutJob, Vec<(String, String)>) {
+) -> (LayoutJob, Vec<InlineLink>) {
     let size = size_override.unwrap_or(style.body_size);
+    let line_height = size * 1.5;
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap_width.max(40.0);
     let mut links = Vec::new();
+    let mut char_count = 0usize;
 
     for span in parse_inline_spans(input) {
         match span {
             InlineSpan::Plain(t) => {
+                char_count += t.chars().count();
                 job.append(
                     &t,
                     0.0,
                     TextFormat {
                         font_id: if force_bold { bold_font(size) } else { body_font(style, size) },
                         color: style.text_color,
-                        line_height: Some(size * 1.48),
+                        line_height: Some(line_height),
                         ..Default::default()
                     },
                 );
             }
             InlineSpan::Bold(t) => {
                 if let Some(inner_code) = t.strip_prefix('`').and_then(|s| s.strip_suffix('`')).filter(|s| !s.is_empty() && !s.contains('`')) {
+                    let text = format!(" {inner_code} ");
+                    char_count += text.chars().count();
                     job.append(
-                        &format!(" {inner_code} "),
+                        &text,
                         0.0,
                         TextFormat {
                             font_id: mono_font((size - 1.5).max(10.5)),
                             color: style.code_fg,
                             background: style.code_bg,
-                            line_height: Some(size * 1.48),
+                            line_height: Some(line_height),
                             ..Default::default()
                         },
                     );
                 } else {
+                    char_count += t.chars().count();
                     job.append(
                         &t,
                         0.0,
                         TextFormat {
                             font_id: bold_font(size),
                             color: style.text_color,
-                            line_height: Some(size * 1.48),
+                            line_height: Some(line_height),
                             ..Default::default()
                         },
                     );
                 }
             }
             InlineSpan::Italic(t) => {
+                char_count += t.chars().count();
                 job.append(
                     &t,
                     0.0,
@@ -293,12 +309,13 @@ pub fn build_inline_layout_job(
                         font_id: if force_bold { bold_font(size) } else { body_font(style, size) },
                         color: style.text_color,
                         italics: true,
-                        line_height: Some(size * 1.48),
+                        line_height: Some(line_height),
                         ..Default::default()
                     },
                 );
             }
             InlineSpan::BoldItalic(t) => {
+                char_count += t.chars().count();
                 job.append(
                     &t,
                     0.0,
@@ -306,38 +323,43 @@ pub fn build_inline_layout_job(
                         font_id: bold_font(size),
                         color: style.text_color,
                         italics: true,
-                        line_height: Some(size * 1.48),
+                        line_height: Some(line_height),
                         ..Default::default()
                     },
                 );
             }
             InlineSpan::Code(t) => {
+                let text = format!(" {t} ");
+                char_count += text.chars().count();
                 job.append(
-                    &format!(" {t} "),
+                    &text,
                     0.0,
                     TextFormat {
                         font_id: mono_font((size - 1.5).max(10.5)),
                         color: style.code_fg,
                         background: style.code_bg,
-                        line_height: Some(size * 1.48),
+                        line_height: Some(line_height),
                         ..Default::default()
                     },
                 );
             }
             InlineSpan::Highlight(t) => {
+                let text = format!(" {t} ");
+                char_count += text.chars().count();
                 job.append(
-                    &format!(" {t} "),
+                    &text,
                     0.0,
                     TextFormat {
                         font_id: medium_font(size),
                         color: style.highlight_fg,
                         background: style.highlight_bg,
-                        line_height: Some(size * 1.48),
+                        line_height: Some(line_height),
                         ..Default::default()
                     },
                 );
             }
             InlineSpan::Strike(t) => {
+                char_count += t.chars().count();
                 job.append(
                     &t,
                     0.0,
@@ -345,24 +367,30 @@ pub fn build_inline_layout_job(
                         font_id: if force_bold { bold_font(size) } else { body_font(style, size) },
                         color: style.muted_color,
                         strikethrough: Stroke::new(1.1, style.muted_color),
-                        line_height: Some(size * 1.48),
+                        line_height: Some(line_height),
                         ..Default::default()
                     },
                 );
             }
             InlineSpan::Link { label, url } => {
+                let start_char = char_count;
+                char_count += label.chars().count();
                 job.append(
                     &label,
                     0.0,
                     TextFormat {
                         font_id: medium_font(size),
                         color: style.link_color,
-                        underline: Stroke::new(1.0, with_alpha(style.link_color, 180)),
-                        line_height: Some(size * 1.48),
+                        underline: Stroke::new(1.0, with_alpha(style.link_color, 190)),
+                        line_height: Some(line_height),
                         ..Default::default()
                     },
                 );
-                links.push((label, url));
+                links.push(InlineLink {
+                    url,
+                    start_char,
+                    end_char: char_count,
+                });
             }
         }
     }
@@ -479,12 +507,86 @@ pub fn parse_pipe_table_lines(lines: &[&str]) -> Option<(Vec<String>, Vec<Vec<St
     Some((headers, rows))
 }
 
+fn render_inline_line(
+    ui: &mut egui::Ui,
+    input: &str,
+    style: &MarkdownStyle,
+    size_override: Option<f32>,
+    force_bold: bool,
+    wrap_w: f32,
+) -> Option<String> {
+    let (job, links) = build_inline_layout_job(input, style, size_override, force_bold, wrap_w);
+    let has_links = !links.is_empty();
+    let hit_galley = if has_links {
+        Some(ui.fonts(|f| f.layout_job(job.clone())))
+    } else {
+        None
+    };
+    let response = ui.add(egui::Label::new(job).selectable(!has_links).wrap());
+    let Some(galley) = hit_galley else {
+        return None;
+    };
+    let mut clicked: Option<String> = None;
+    for link in links {
+        let start = galley.pos_from_ccursor(CCursor::new(link.start_char));
+        let end = galley.pos_from_ccursor(CCursor::new(link.end_char));
+        let same_row = (end.min.y - start.min.y).abs() < 1.0;
+        let hit = Rect::from_min_max(
+            pos2(
+                response.rect.min.x + start.min.x - 2.0,
+                response.rect.min.y + start.min.y - 2.0,
+            ),
+            pos2(
+                response.rect.min.x
+                    + if same_row {
+                        end.min.x.max(start.min.x + 1.0)
+                    } else {
+                        galley.size().x
+                    }
+                    + 2.0,
+                response.rect.min.y
+                    + if same_row {
+                        start.max.y
+                    } else {
+                        end.max.y
+                    }
+                    + 2.0,
+            ),
+        );
+        let link_resp = ui.interact(
+            hit,
+            response.id.with(("md_link", link.start_char, link.url.as_str())),
+            Sense::click(),
+        );
+        if link_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if link_resp.clicked() {
+            clicked = Some(link.url.clone());
+        }
+    }
+    if let Some(url) = clicked {
+        if url.starts_with('#') {
+            return Some(url);
+        }
+        open_url(&url);
+    }
+    None
+}
+
 /// Renders rich Markdown blocks cleanly (headings, tables, blockquotes, lists, dividers,
 /// bold/italic/code/highlight/strikethrough/links) with selectable text.
-pub fn render_rich_markdown(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, avail_w: f32) {
+/// Returns a clicked in-app link such as `#run=...` for the host screen to navigate.
+pub fn render_rich_markdown(
+    ui: &mut egui::Ui,
+    text: &str,
+    style: &MarkdownStyle,
+    avail_w: f32,
+) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
     let mut i = 0usize;
     let wrap_w = avail_w.max(60.0);
+    let mut clicked: Option<String> = None;
 
     while i < lines.len() {
         let trimmed = lines[i].trim_start();
@@ -541,10 +643,11 @@ pub fn render_rich_markdown(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle
                 .inner_margin(egui::Margin { left: 14, right: 12, top: 8, bottom: 8 })
                 .show(ui, |ui| {
                     ui.set_max_width((wrap_w - 26.0).max(60.0));
-                    let (job, links) = build_inline_layout_job(&joined, style, None, false, (wrap_w - 26.0).max(60.0));
-                    ui.add(egui::Label::new(job).selectable(true).wrap());
-                    render_link_pills(ui, &links, style);
+                    render_inline_line(ui, &joined, style, None, false, (wrap_w - 26.0).max(60.0))
                 });
+            if clicked.is_none() {
+                clicked = inner.inner;
+            }
             let qr = inner.response.rect;
             ui.painter().rect_filled(
                 egui::Rect::from_min_max(qr.min, pos2(qr.min.x + 3.0, qr.max.y)),
@@ -569,9 +672,10 @@ pub fn render_rich_markdown(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle
         };
         if let Some((h_text, h_size)) = heading {
             ui.add_space(3.0);
-            let (job, links) = build_inline_layout_job(h_text, style, Some(h_size), true, wrap_w);
-            ui.add(egui::Label::new(job).selectable(true).wrap());
-            render_link_pills(ui, &links, style);
+            let link = render_inline_line(ui, h_text, style, Some(h_size), true, wrap_w);
+            if clicked.is_none() {
+                clicked = link;
+            }
             ui.add_space(2.0);
             i += 1;
             continue;
@@ -581,19 +685,21 @@ pub fn render_rich_markdown(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle
         if let Some(item) = trimmed
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("* "))
-            .or_else(|| trimmed.strip_prefix("• "))
+            .or_else(|| trimmed.strip_prefix("? "))
         {
             ui.horizontal_top(|ui| {
-                let (dr, _) = ui.allocate_exact_size(vec2(12.0, style.body_size * 1.48), Sense::hover());
+                let (dr, _) = ui.allocate_exact_size(vec2(12.0, style.body_size * 1.5), Sense::hover());
                 ui.painter().circle_filled(pos2(dr.center().x - 1.0, dr.min.y + style.body_size * 0.72), 2.3, style.accent_color);
                 ui.add_space(2.0);
                 let item_w = (wrap_w - 18.0).max(50.0);
                 ui.vertical(|ui| {
-                    let (job, links) = build_inline_layout_job(item, style, None, false, item_w);
-                    ui.add(egui::Label::new(job).selectable(true).wrap());
-                    render_link_pills(ui, &links, style);
+                    let link = render_inline_line(ui, item, style, None, false, item_w);
+                    if clicked.is_none() {
+                        clicked = link;
+                    }
                 });
             });
+            ui.add_space(10.0);
             i += 1;
             continue;
         }
@@ -603,51 +709,37 @@ pub fn render_rich_markdown(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle
             ui.horizontal_top(|ui| {
                 let prefix = format!("{num}.");
                 let num_w = (prefix.len() as f32 * 8.0 + 6.0).max(18.0);
-                ui.allocate_ui_with_layout(vec2(num_w, style.body_size * 1.48), egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                ui.allocate_ui_with_layout(vec2(num_w, style.body_size * 1.5), egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                     ui.label(egui::RichText::new(prefix).font(medium_font(style.body_size - 0.5)).color(style.muted_color));
                 });
                 ui.add_space(4.0);
                 let item_w = (wrap_w - num_w - 8.0).max(50.0);
                 ui.vertical(|ui| {
-                    let (job, links) = build_inline_layout_job(item, style, None, false, item_w);
-                    ui.add(egui::Label::new(job).selectable(true).wrap());
-                    render_link_pills(ui, &links, style);
+                    let link = render_inline_line(ui, item, style, None, false, item_w);
+                    if clicked.is_none() {
+                        clicked = link;
+                    }
                 });
             });
+            ui.add_space(10.0);
             i += 1;
             continue;
         }
 
         // Regular paragraph line
-        let (job, links) = build_inline_layout_job(lines[i], style, None, false, wrap_w);
-        ui.add(egui::Label::new(job).selectable(true).wrap());
-        render_link_pills(ui, &links, style);
+        let is_next = trimmed.to_ascii_lowercase().starts_with("next:");
+        let next_style = is_next.then(|| MarkdownStyle {
+            text_color: style.muted_color,
+            ..style.clone()
+        });
+        let line_style = next_style.as_ref().unwrap_or(style);
+        let link = render_inline_line(ui, lines[i], line_style, None, false, wrap_w);
+        if clicked.is_none() {
+            clicked = link;
+        }
         i += 1;
     }
-}
-
-fn render_link_pills(ui: &mut egui::Ui, links: &[(String, String)], style: &MarkdownStyle) {
-    if links.is_empty() {
-        return;
-    }
-    ui.add_space(2.0);
-    ui.horizontal_wrapped(|ui| {
-        for (label, url) in links {
-            let text = format!("↗ {label}");
-            if ui
-                .add(
-                    egui::Button::new(egui::RichText::new(text).font(medium_font(11.0)).color(style.link_color))
-                        .fill(with_alpha(style.link_color, 22))
-                        .stroke(Stroke::new(1.0, with_alpha(style.link_color, 75)))
-                        .corner_radius(CornerRadius::same(10)),
-                )
-                .on_hover_text(url)
-                .clicked()
-            {
-                open_url(url);
-            }
-        }
-    });
+    clicked
 }
 
 /// Ports `cwVisibleReply` from `src/server/ui-cowork.ts`: strips leaked
@@ -769,6 +861,45 @@ fn clean_prose_protocol(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn records_inline_link_ranges_for_click_targets() {
+        let style = MarkdownStyle {
+            body_size: 14.0,
+            text_color: Color32::WHITE,
+            muted_color: Color32::GRAY,
+            accent_color: Color32::GRAY,
+            code_bg: Color32::BLACK,
+            code_fg: Color32::WHITE,
+            quote_bg: Color32::BLACK,
+            link_color: Color32::from_rgb(0x7A, 0xA2, 0xF7),
+            highlight_bg: Color32::BLACK,
+            highlight_fg: Color32::WHITE,
+            thick_body: false,
+        };
+        let (job, links) = build_inline_layout_job(
+            "See [View task](#run=r1) now",
+            &style,
+            None,
+            false,
+            300.0,
+        );
+        assert_eq!(job.text, "See View task now");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].start_char, 4);
+        assert_eq!(links[0].end_char, 13);
+        assert_eq!(links[0].url, "#run=r1");
+    }
+
+    #[test]
+    fn parses_inline_run_links_as_links() {
+        let spans = parse_inline_spans("Main Agent Gitu: [View task](#run=run-20261227-173129).");
+        assert!(spans.contains(&InlineSpan::Link {
+            label: "View task".into(),
+            url: "#run=run-20261227-173129".into(),
+        }));
+        assert!(!spans.iter().any(|span| matches!(span, InlineSpan::Plain(text) if text.contains("[View task]"))));
+    }
 
     #[test]
     fn parses_bold_italic_code_strike_and_links_without_raw_delimiters() {

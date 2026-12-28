@@ -33,6 +33,7 @@ use crate::ui::mail::{show_mail_view, MailViewState};
 use crate::ui::onboarding::{show_onboarding, OnboardingState, LANGUAGES};
 use crate::ui::rail::show_rail;
 use crate::ui::sidebar::{conv_agent_id, is_group_conv, show_sidebar, SidebarState};
+use crate::ui::offers::{show_mobile_connect_modal, show_offers_view, MobileLinksState, OffersState};
 use crate::ui::tag_picker::{is_path_already_tagged, show_tag_picker_modal, TagContextKind, TagPickerState};
 use crate::ui::views::{
     show_activity_view, show_agents_view, show_cloud_view, show_library_view,
@@ -196,6 +197,9 @@ pub struct PikpamApp {
     add_widget_modal: AddWidgetModalState,
     embedded_widget_webview: crate::ui::widget_webview::EmbeddedWidgetWebView,
     mobile_modal_platform: Option<&'static str>,
+    mobile_modal_qr_app: bool,
+    mobile_links_state: MobileLinksState,
+    offers_state: OffersState,
     help_modal_open: bool,
     splash_started_at: Option<f64>,
     smooth_key_scroll_y: f32,
@@ -286,6 +290,7 @@ impl PikpamApp {
             }
             Some("settings") => (AppScreen::Workspace, RailTab::Settings),
             Some("cloud") => (AppScreen::Workspace, RailTab::Cloud),
+            Some("offers") => (AppScreen::Workspace, RailTab::Offers),
             Some("chat") | Some("chat_rich") | Some("chat_computer") | Some("chat_working") | Some("chat_model") => {
                 (AppScreen::Workspace, RailTab::Chat)
             }
@@ -448,6 +453,9 @@ impl PikpamApp {
             add_widget_modal: AddWidgetModalState::default(),
             embedded_widget_webview: crate::ui::widget_webview::EmbeddedWidgetWebView::default(),
             mobile_modal_platform: None,
+            mobile_modal_qr_app: false,
+            mobile_links_state: MobileLinksState::default(),
+            offers_state: OffersState::default(),
             help_modal_open: false,
             splash_started_at: None,
             smooth_key_scroll_y: 0.0,
@@ -1217,6 +1225,119 @@ impl PikpamApp {
         self.rt.spawn(async move {
             let res = client.fetch_account(&token, fallback_user).await;
             let _ = tx.send(AppEvent::PikpamAccountLoaded(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn refresh_offers(&mut self) {
+        self.offers_state.loading = true;
+        let token = self.session.pikpam_token.trim().to_string();
+        let token = if token.is_empty() { None } else { Some(token) };
+        let client = self.pikpam_client.clone();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client.fetch_offers(token.as_deref()).await;
+            let _ = tx.send(AppEvent::PikpamOffersLoaded(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn claim_offer(&mut self, offer_id: String) {
+        let token = self.session.pikpam_token.trim().to_string();
+        if token.is_empty() {
+            self.show_toast(
+                "Sign in required",
+                "Sign in with Pikpam to claim this offer.",
+                true,
+            );
+            return;
+        }
+        if self.offers_state.claiming.contains_key(&offer_id) {
+            return;
+        }
+        self.offers_state.claiming.insert(offer_id.clone(), true);
+        let client = self.pikpam_client.clone();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client.claim_offer(&token, &offer_id).await;
+            let _ = tx.send(AppEvent::PikpamOfferClaimed {
+                offer_id,
+                result: res,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn current_mobile_server_url(&self) -> Option<String> {
+        let trimmed = self.session.server_url.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
+
+    fn open_mobile_connect_modal(&mut self, platform: &'static str) {
+        self.mobile_modal_platform = Some(platform);
+        self.mobile_modal_qr_app = false;
+        self.mobile_links_state.reset_qr();
+        self.ensure_mobile_links();
+        self.ensure_mobile_qr();
+    }
+
+    fn close_mobile_connect_modal(&mut self) {
+        self.mobile_modal_platform = None;
+        self.mobile_modal_qr_app = false;
+        self.mobile_links_state.reset_qr();
+    }
+
+    fn ensure_mobile_links(&mut self) {
+        if self.mobile_modal_platform.is_none() {
+            return;
+        }
+        if self.mobile_links_state.links.is_none() && !self.mobile_links_state.loading {
+            self.mobile_links_state.loading = true;
+            self.mobile_links_state.error = None;
+            let server = self.current_mobile_server_url();
+            let client = self.pikpam_client.clone();
+            let tx = self.tx.clone();
+            let ctx = self.egui_ctx.clone();
+            self.rt.spawn(async move {
+                let res = client.fetch_mobile_links(server.as_deref()).await;
+                let _ = tx.send(AppEvent::PikpamMobileLinksLoaded(res));
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    fn ensure_mobile_qr(&mut self) {
+        let Some(platform) = self.mobile_modal_platform else {
+            return;
+        };
+        if self.mobile_links_state.links.is_none() {
+            return;
+        }
+        let key = crate::ui::offers::mobile_qr_key(platform, self.mobile_modal_qr_app);
+        if self.mobile_links_state.qr_for.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        if self.mobile_links_state.qr_loading
+            && self.mobile_links_state.qr_request_key.as_deref() == Some(key.as_str())
+        {
+            return;
+        }
+        let server = self.current_mobile_server_url();
+        self.mobile_links_state.qr_loading = true;
+        self.mobile_links_state.qr_request_key = Some(key.clone());
+        self.mobile_links_state.qr_error = None;
+        let client = self.pikpam_client.clone();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client.fetch_mobile_qr_png(&key, server.as_deref(), 420).await;
+            let _ = tx.send(AppEvent::PikpamMobileQrLoaded { key, result: res });
             ctx.request_repaint();
         });
     }
@@ -2220,6 +2341,9 @@ impl PikpamApp {
                         let _ = save_session(&self.session);
                     }
                     self.account = Some(acc);
+                    if self.active_tab == RailTab::Offers || self.offers_state.loaded {
+                        self.refresh_offers();
+                    }
                 }
                 AppEvent::PikpamFreeClaimResult(res) => match res {
                     Ok(msg) => {
@@ -2240,6 +2364,109 @@ impl PikpamApp {
                     }
                     Err(e) => self.show_toast("Order failed", e, true),
                 },
+                AppEvent::PikpamOffersLoaded(result) => {
+                    self.offers_state.apply_loaded(result);
+                }
+                AppEvent::PikpamOfferClaimed { offer_id, result } => match &result {
+                    Ok(resp) => {
+                        let claim = resp.claim.as_ref();
+                        let credits = claim.map(|c| c.credits_awarded).unwrap_or(0.0);
+                        let code = claim.map(|c| c.claim_code.clone()).unwrap_or_default();
+                        let reward = claim.and_then(|c| c.reward_code.clone());
+                        let title = resp
+                            .offer
+                            .as_ref()
+                            .map(|o| o.title.clone())
+                            .filter(|t| !t.trim().is_empty())
+                            .unwrap_or_else(|| "Offer".to_string());
+                        let mut parts: Vec<String> = Vec::new();
+                        if credits > 0.0 {
+                            parts.push(format!(
+                                "+{} credits added",
+                                crate::ui::offers::format_offer_credits(credits)
+                            ));
+                        }
+                        if !code.trim().is_empty() {
+                            parts.push(format!("Claim code {}", code.trim()));
+                        }
+                        if let Some(r) = reward
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            parts.push(format!("Reward code {r}"));
+                        }
+                        let msg = if parts.is_empty() {
+                            "Your offer has been claimed.".to_string()
+                        } else {
+                            parts.join(" · ")
+                        };
+                        self.show_toast(format!("Claimed: {title}"), msg, false);
+                        self.offers_state.apply_claimed(&offer_id, &result);
+                        if !self.session.pikpam_token.is_empty() {
+                            self.fetch_pikpam_account(
+                                self.session.pikpam_token.clone(),
+                                self.session.pikpam_user.clone(),
+                            );
+                        }
+                        self.refresh_offers();
+                    }
+                    Err(err) => {
+                        self.offers_state.apply_claimed(&offer_id, &result);
+                        self.show_toast("Could not claim offer", err.clone(), true);
+                        self.refresh_offers();
+                    }
+                },
+                AppEvent::PikpamMobileLinksLoaded(result) => {
+                    self.mobile_links_state.loading = false;
+                    match result {
+                        Ok(links) => {
+                            self.mobile_links_state.links = Some(links);
+                            self.mobile_links_state.error = None;
+                            self.ensure_mobile_qr();
+                        }
+                        Err(err) => {
+                            self.mobile_links_state.error = Some(err);
+                        }
+                    }
+                }
+                AppEvent::PikpamMobileQrLoaded { key, result } => {
+                    if self.mobile_links_state.qr_request_key.as_deref() == Some(key.as_str()) {
+                        self.mobile_links_state.qr_loading = false;
+                        self.mobile_links_state.qr_request_key = None;
+                    }
+                    if let Some(platform) = self.mobile_modal_platform {
+                        let current =
+                            crate::ui::offers::mobile_qr_key(platform, self.mobile_modal_qr_app);
+                        if current == key {
+                            match result {
+                                Ok(bytes) => match decode_image_or_svg(&bytes) {
+                                    Ok(color_img) => {
+                                        let tex = self.egui_ctx.load_texture(
+                                            format!("mobile_qr_{key}"),
+                                            color_img,
+                                            egui::TextureOptions::LINEAR,
+                                        );
+                                        self.mobile_links_state.qr_texture = Some(tex);
+                                        self.mobile_links_state.qr_for = Some(key);
+                                        self.mobile_links_state.qr_error = None;
+                                    }
+                                    Err(err) => {
+                                        self.mobile_links_state.qr_texture = None;
+                                        self.mobile_links_state.qr_for = None;
+                                        self.mobile_links_state.qr_error =
+                                            Some(format!("Could not decode QR image: {err}"));
+                                    }
+                                },
+                                Err(err) => {
+                                    self.mobile_links_state.qr_texture = None;
+                                    self.mobile_links_state.qr_for = None;
+                                    self.mobile_links_state.qr_error = Some(err);
+                                }
+                            }
+                        }
+                    }
+                }
                 AppEvent::ServerConnected { url, mode, vps_id, cookie_header, access_key, pikpam_token } => {
                     self.connecting = false;
                     self.connected = true;
@@ -2272,6 +2499,9 @@ impl PikpamApp {
                     }
                     self.start_workspace_sync(client);
                     self.screen = AppScreen::Workspace;
+                    if self.active_tab == RailTab::Offers {
+                        self.refresh_offers();
+                    }
                     if enter_wizard {
                         self.open_setup_wizard(true);
                         self.setup_wizard.from_onboarding = true;
@@ -2863,6 +3093,9 @@ impl PikpamApp {
                     }
                 }
                 AppEvent::RunActionResult { message, ok } => {
+                    if !ok {
+                        self.coding_state.connection_submitting = false;
+                    }
                     self.show_toast(if ok { "Coding Agent" } else { "Run error" }, message, !ok);
                 }
                 AppEvent::RunCheckpointsLoaded { run_id, result: Ok(cps) } => {
@@ -4620,6 +4853,10 @@ impl eframe::App for PikpamApp {
                             self.refresh_git_status(p);
                         }
                     }
+                    RightDrawerTab::Specialists => {
+                        // Specialist jobs are built from the live run event stream;
+                        // there is no extra endpoint to fetch.
+                    }
                 }
             }
         }
@@ -4771,6 +5008,8 @@ impl eframe::App for PikpamApp {
                         self.fetch_usage(true);
                     } else if t == RailTab::Files {
                         self.refresh_library_assets();
+                    } else if t == RailTab::Offers {
+                        self.refresh_offers();
                     } else if t == RailTab::Settings {
                         self.load_settings_console_data();
                     }
@@ -4872,7 +5111,7 @@ impl eframe::App for PikpamApp {
                         let _ = save_prefs(&self.prefs);
                     }
                     if let Some(plat) = sb_act.open_mobile_connect {
-                        self.mobile_modal_platform = Some(plat);
+                        self.open_mobile_connect_modal(plat);
                     }
                     if let Some(sid) = sb_act.switch_space {
                         if let Some(c) = self.gitu_client.clone() {
@@ -6000,6 +6239,16 @@ impl eframe::App for PikpamApp {
                                 self.secondary_state.settings_tab = crate::ui::views::SettingsSection::ProvidersModels;
                                 self.load_settings_console_data();
                             }
+                            if ca.refresh_models {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let _ = tx.send(AppEvent::ModelsLoaded(c.models_catalog(true).await));
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
                             if ca.open_specialists_config {
                                 self.active_tab = RailTab::Agents;
                                 self.secondary_state.agents_section = "specialists".to_string();
@@ -6176,6 +6425,31 @@ impl eframe::App for PikpamApp {
                                     let ctx_c = ctx.clone();
                                     self.rt.spawn(async move {
                                         if let Err(e) = c.submit_answer(&aid, ans).await {
+                                            let _ = tx.send(AppEvent::RunActionResult { message: e, ok: false });
+                                            ctx_c.request_repaint();
+                                        }
+                                    });
+                                }
+                            }
+                            if let Some(conn) = ca.submit_connection {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = c
+                                            .submit_run_connection(
+                                                &conn.run_id,
+                                                conn.existing_connection_id.as_deref(),
+                                                &conn.label,
+                                                &conn.provider,
+                                                &conn.base_url,
+                                                conn.documentation_url.as_deref(),
+                                                &conn.validation_path,
+                                                &conn.capabilities,
+                                                &conn.token,
+                                            )
+                                            .await;
+                                        if let Err(e) = res {
                                             let _ = tx.send(AppEvent::RunActionResult { message: e, ok: false });
                                             ctx_c.request_repaint();
                                         }
@@ -6779,6 +7053,38 @@ impl eframe::App for PikpamApp {
                             let sa = show_cloud_view(ctx, self.account.as_ref(), self.session.active_vps_id.as_deref());
                             self.handle_secondary_action(sa);
                         }
+                        RailTab::Offers => {
+                            let signed_in = !self.session.pikpam_token.trim().is_empty();
+                            let credits_label = self
+                                .account
+                                .as_ref()
+                                .and_then(|a| a.credits.as_ref())
+                                .and_then(|c| c.currency_formatted.clone())
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or_else(|| "—".to_string());
+                            let oa = show_offers_view(
+                                ctx,
+                                &self.offers_state,
+                                signed_in,
+                                &credits_label,
+                            );
+                            if oa.refresh {
+                                self.refresh_offers();
+                            }
+                            if let Some(id) = oa.claim {
+                                self.claim_offer(id);
+                            }
+                            if oa.sign_in {
+                                self.onboarding_flow_active = true;
+                                self.screen = AppScreen::Onboarding(OnboardingStep::SignIn);
+                            }
+                            if let Some(url) = oa.open_url.as_deref() {
+                                open_url(url);
+                            }
+                            if oa.open_mobile {
+                                self.open_mobile_connect_modal("Android");
+                            }
+                        }
                         RailTab::Settings => {
                             // On a Cloud Agent the PC side of Local Link is this Windows app's
                             // native bridge; the hub peers still come from the connected server.
@@ -7210,26 +7516,41 @@ impl eframe::App for PikpamApp {
         }
 
         if let Some(platform) = self.mobile_modal_platform {
-            egui::Window::new(format!("Connect {platform} Companion"))
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                .show(ctx, |ui| {
-                    ui.set_width(340.0);
-                    ui.label(format!("Open the Pikpam / Agent Gitu app on your {platform} and connect to:"));
-                    ui.add_space(6.0);
-                    let url = if !self.session.server_url.is_empty() { self.session.server_url.as_str() } else { "https://pikpam.com" };
-                    ui.monospace(url);
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Open Pikpam").clicked() {
-                            open_url("https://pikpam.com/mobile");
-                        }
-                        if ui.button("Close").clicked() {
-                            self.mobile_modal_platform = None;
-                        }
-                    });
-                });
+            let action = show_mobile_connect_modal(
+                ctx,
+                platform,
+                &self.mobile_links_state,
+                &self.session.server_url,
+                self.mobile_modal_qr_app,
+            );
+            if action.close {
+                self.close_mobile_connect_modal();
+            }
+            if let Some(next) = action.switch_platform {
+                self.open_mobile_connect_modal(next);
+            }
+            if action.toggle_qr_mode {
+                self.mobile_modal_qr_app = !self.mobile_modal_qr_app;
+                self.mobile_links_state.reset_qr();
+                self.ensure_mobile_qr();
+            }
+            if let Some(url) = action.open_url.as_deref() {
+                open_url(url);
+            }
+            if let Some(text) = action.copy {
+                ctx.copy_text(text);
+                self.show_toast("Copied", "Copied to clipboard.", false);
+            }
+            if action.retry {
+                if self.mobile_links_state.links.is_none() {
+                    self.mobile_links_state.loading = false;
+                    self.mobile_links_state.error = None;
+                    self.ensure_mobile_links();
+                } else {
+                    self.mobile_links_state.reset_qr();
+                    self.ensure_mobile_qr();
+                }
+            }
         }
 
         if self.help_modal_open {

@@ -67,6 +67,41 @@ describe('SubAgentRunner', () => {
     expect(readFileSync(path.join(dir, 'node_modules', 'dep', 'index.js'), 'utf8')).toBe('module.exports = 1;');
   });
 
+  it('completes a read-only specialist when its worktree contains ignored .hermes state', async () => {
+    const dir = makeProject();
+    writeFileSync(path.join(dir, '.gitignore'), '.hermes/\n');
+    await initGitRepo(dir);
+    const events: string[] = [];
+    const llm: LlmClient = {
+      name: 'test-worker',
+      async complete(): Promise<string> {
+        const line = events.find((event) => event.includes('isolated in git worktree'));
+        const root = line?.match(/isolated in git worktree (.+) \(branch /)?.[1];
+        if (root) {
+          mkdirSync(path.join(root, '.hermes'), { recursive: true });
+          writeFileSync(path.join(root, '.hermes', 'private.json'), '{"private":true}');
+        }
+        return JSON.stringify({ action: { type: 'answer', summary: 'review complete' } });
+      },
+      async completeStream(messages: LlmMessage[], opts: LlmOptions, onDelta: (delta: string) => void): Promise<string> {
+        const reply = await this.complete(messages, opts);
+        onDelta(reply);
+        return reply;
+      },
+    };
+    const runner = new SubAgentRunner({
+      cwd: dir,
+      resolveLlm: () => llm,
+      agentRole: () => 'reviewer',
+      onEvent: (event) => events.push(event),
+    });
+    const [result] = await runner.runMany([{ agent: 'reviewer', task: 'review only' }]);
+    expect(result.ok).toBe(true);
+    expect(result.summary).toContain('review complete');
+    expect(events.some((event) => event.includes('[completed]'))).toBe(true);
+    expect(events.some((event) => event.includes('[failed]'))).toBe(false);
+  }, 90000);
+
   it('queues background agents, limits concurrent workers, and retains their results', async () => {
     const dir = makeProject();
     const events: string[] = [];

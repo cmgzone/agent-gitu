@@ -2828,6 +2828,8 @@ pub struct AppPrefs {
     pub telemetry_opt_in: bool,
     pub dismissed_storage_card: bool,
     pub dismissed_mobile_card: bool,
+    #[serde(default)]
+    pub dismissed_offers_card: bool,
     pub sidebar_open: bool,
     pub onboarding_completed: bool,
     pub last_local_url: String,
@@ -2890,6 +2892,7 @@ impl Default for AppPrefs {
             telemetry_opt_in: false,
             dismissed_storage_card: false,
             dismissed_mobile_card: false,
+            dismissed_offers_card: false,
             sidebar_open: true,
             onboarding_completed: false,
             last_local_url: "http://127.0.0.1:8321".to_string(),

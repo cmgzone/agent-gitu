@@ -535,6 +535,10 @@ impl PikpamApp {
             app.computer_state.last_fetch_at = 1_000_000.0;
         }
 
+        // Preload public offer cards so the sidebar claim card can show active
+        // offers as soon as the workspace opens.
+        app.refresh_offers();
+
         app
     }
 
@@ -2341,9 +2345,7 @@ impl PikpamApp {
                         let _ = save_session(&self.session);
                     }
                     self.account = Some(acc);
-                    if self.active_tab == RailTab::Offers || self.offers_state.loaded {
-                        self.refresh_offers();
-                    }
+                    self.refresh_offers();
                 }
                 AppEvent::PikpamFreeClaimResult(res) => match res {
                     Ok(msg) => {
@@ -2499,9 +2501,7 @@ impl PikpamApp {
                     }
                     self.start_workspace_sync(client);
                     self.screen = AppScreen::Workspace;
-                    if self.active_tab == RailTab::Offers {
-                        self.refresh_offers();
-                    }
+                    self.refresh_offers();
                     if enter_wizard {
                         self.open_setup_wizard(true);
                         self.setup_wizard.from_onboarding = true;
@@ -5068,6 +5068,10 @@ impl eframe::App for PikpamApp {
                         self.disk_usage,
                         self.prefs.dismissed_storage_card,
                         self.prefs.dismissed_mobile_card,
+                        self.prefs.dismissed_offers_card,
+                        &self.offers_state.offers,
+                        &self.offers_state.claiming,
+                        !self.session.pikpam_token.trim().is_empty(),
                         time,
                     );
                     if sb_act.toggle_sidebar {
@@ -5107,6 +5111,20 @@ impl eframe::App for PikpamApp {
                     }
                     if sb_act.dismiss_mobile_card {
                         self.prefs.dismissed_mobile_card = true;
+                    }
+                    if sb_act.dismiss_offers_card {
+                        self.prefs.dismissed_offers_card = true;
+                    }
+                    if sb_act.open_offers {
+                        self.active_tab = RailTab::Offers;
+                        self.refresh_offers();
+                    }
+                    if let Some(offer_id) = sb_act.claim_offer {
+                        self.claim_offer(offer_id);
+                    }
+                    if sb_act.sign_in_for_offers {
+                        self.onboarding_flow_active = true;
+                        self.screen = AppScreen::Onboarding(OnboardingStep::SignIn);
                     }
                     if let Some(plat) = sb_act.open_mobile_connect {
                         self.open_mobile_connect_modal(plat);

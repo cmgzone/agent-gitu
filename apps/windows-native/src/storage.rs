@@ -170,6 +170,7 @@ pub fn load_prefs() -> AppPrefs {
             // again after the app restarts while the condition still holds.
             prefs.dismissed_storage_card = false;
             prefs.dismissed_mobile_card = false;
+            prefs.dismissed_offers_card = false;
             return prefs;
         }
     }

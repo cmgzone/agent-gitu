@@ -1,10 +1,11 @@
-use crate::models::{AgentActivity, CoworkSpace, TeamConversation, Teammate};
+use crate::models::{AgentActivity, CoworkSpace, PikpamOffer, TeamConversation, Teammate};
 use crate::system::{open_windows_storage_settings, DiskUsage};
 use crate::theme::{
     bold_font, is_light_mode, medium_font, mono_font, regular_font, with_alpha, ACCENT_AMBER,
-    ACCENT_RED, BG_CARD, BG_ELEVATED, BG_SIDEBAR, COWORK_ACTIVE,
-    COWORK_CONTROL_BORDER, COWORK_DIVIDER, COWORK_MUTED, COWORK_SIDEBAR, SIDEBAR_WIDTH,
-    TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY,
+    ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD,
+    BG_ELEVATED, BG_HOVER, BG_SIDEBAR, COWORK_ACTIVE, COWORK_CONTROL_BORDER, COWORK_DIVIDER,
+    COWORK_MUTED, COWORK_SIDEBAR, SIDEBAR_WIDTH, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY,
 };
 use crate::ui::icons::{
     paint_close, paint_filter_funnel, paint_plus, paint_search, paint_sidebar_toggle, paint_sliders,
@@ -28,7 +29,14 @@ pub struct SidebarAction {
     pub open_new_group_modal: bool,
     pub dismiss_storage_card: bool,
     pub dismiss_mobile_card: bool,
+    pub dismiss_offers_card: bool,
     pub open_mobile_connect: Option<&'static str>, // "iPhone" | "Android"
+    /// Open the full Offers & Rewards page.
+    pub open_offers: bool,
+    /// Claim an offer directly from the sidebar claim card.
+    pub claim_offer: Option<String>,
+    /// Signed-out visitor pressed "Sign in to claim" on the sidebar card.
+    pub sign_in_for_offers: bool,
     pub switch_space: Option<String>,
     pub create_space: Option<String>,
     /// User picked an agent in the Agents strip: show only its sessions.
@@ -74,6 +82,10 @@ pub fn show_sidebar(
     disk: Option<DiskUsage>,
     dismissed_storage: bool,
     dismissed_mobile: bool,
+    dismissed_offers: bool,
+    offers: &[PikpamOffer],
+    claiming_offers: &HashMap<String, bool>,
+    pikpam_signed_in: bool,
     time: f64,
 ) -> SidebarAction {
     let mut action = SidebarAction::default();
@@ -430,8 +442,26 @@ pub fn show_sidebar(
 
             // Bottom card reservation (exact geometry so cards NEVER clip).
             let show_storage = !dismissed_storage && disk.is_some_and(|d| d.percent >= 80.0);
+            let show_offers = !show_storage && !dismissed_offers && !offers.is_empty();
             let show_mobile = !show_storage && !dismissed_mobile;
-            let bottom_card_h = if show_storage { 122.0 } else if show_mobile { 164.0 } else { 0.0 };
+            let offers_card_h = 126.0;
+            let mobile_card_h = 164.0;
+            let card_gap = 8.0;
+            let bottom_card_h = if show_storage {
+                122.0
+            } else {
+                let mut h = 0.0;
+                if show_offers {
+                    h += offers_card_h;
+                }
+                if show_offers && show_mobile {
+                    h += card_gap;
+                }
+                if show_mobile {
+                    h += mobile_card_h;
+                }
+                h
+            };
             let card_margin = 12.0;
             let list_top = tabs_rect.max.y + strip_h + 6.0;
             let list_bottom = if bottom_card_h > 0.0 {
@@ -630,11 +660,31 @@ pub fn show_sidebar(
                         open_windows_storage_settings();
                     }
                 }
-            } else if show_mobile {
-                let card_rect = Rect::from_min_max(
-                    pos2(full.min.x + card_margin, full.max.y - bottom_card_h - card_margin),
-                    pos2(full.max.x - card_margin, full.max.y - card_margin),
-                );
+            } else {
+                let mut stack_top = full.max.y - bottom_card_h - card_margin;
+                if show_offers {
+                    let offer = &offers[0];
+                    let card_rect = Rect::from_min_max(
+                        pos2(full.min.x + card_margin, stack_top),
+                        pos2(full.max.x - card_margin, stack_top + offers_card_h),
+                    );
+                    let claiming = claiming_offers.get(&offer.id).copied().unwrap_or(false);
+                    render_sidebar_offer_card(
+                        ui,
+                        &mut action,
+                        card_rect,
+                        offer,
+                        offers.len(),
+                        claiming,
+                        pikpam_signed_in,
+                    );
+                    stack_top += offers_card_h + card_gap;
+                }
+                if show_mobile {
+                    let card_rect = Rect::from_min_max(
+                        pos2(full.min.x + card_margin, stack_top),
+                        pos2(full.max.x - card_margin, full.max.y - card_margin),
+                    );
                 ui.painter().rect_filled(card_rect, CornerRadius::same(12), BG_CARD());
                 ui.painter().rect_stroke(card_rect, CornerRadius::same(12), Stroke::new(1.0, COWORK_DIVIDER()), egui::StrokeKind::Inside);
 
@@ -674,10 +724,257 @@ pub fn show_sidebar(
                         action.open_mobile_connect = Some(platform);
                     }
                 }
+                }
             }
         });
 
     action
+}
+
+/// Shortens `text` with a trailing ellipsis so it fits `max_width` pixels at `font`.
+fn truncate_sidebar_text(ui: &egui::Ui, text: &str, font: egui::FontId, max_width: f32) -> String {
+    if max_width <= 0.0 {
+        return String::new();
+    }
+    let measure = |s: &str| {
+        ui.fonts(|fonts| {
+            fonts
+                .layout_no_wrap(s.to_string(), font.clone(), TEXT_PRIMARY())
+                .size()
+                .x
+        })
+    };
+    if measure(text) <= max_width {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        let mut candidate = out.clone();
+        candidate.push(ch);
+        candidate.push('…');
+        if measure(&candidate) > max_width {
+            break;
+        }
+        out.push(ch);
+    }
+    if out.is_empty() {
+        "…".to_string()
+    } else {
+        format!("{out}…")
+    }
+}
+
+fn sidebar_offer_pill_button(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: Id,
+    label: &str,
+    primary: bool,
+    enabled: bool,
+) -> bool {
+    let resp = ui.interact(rect, id, Sense::click());
+    let hovered = enabled && resp.hovered();
+    let (fill, text_col) = if !enabled {
+        (BG_ELEVATED(), TEXT_MUTED())
+    } else if primary {
+        (
+            if hovered { with_alpha(ACCENT_WHITE_BTN(), 232) } else { ACCENT_WHITE_BTN() },
+            ACCENT_WHITE_BTN_TEXT(),
+        )
+    } else {
+        (if hovered { BG_HOVER() } else { BG_ELEVATED() }, TEXT_PRIMARY())
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0, if primary && enabled { ACCENT_WHITE_BTN() } else { COWORK_DIVIDER() }),
+        egui::StrokeKind::Inside,
+    );
+    let fitted = truncate_sidebar_text(ui, label, medium_font(10.5), (rect.width() - 10.0).max(8.0));
+    ui.painter()
+        .text(rect.center(), Align2::CENTER_CENTER, fitted, medium_font(10.5), text_col);
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    enabled && resp.clicked()
+}
+
+/// Bottom sidebar claim card for the first active offer posted from the
+/// Pikpam admin console. Mirrors the mobile promo card: dismissible, shows the
+/// offer summary, and can claim or open the full Offers & Rewards page.
+#[allow(clippy::too_many_arguments)]
+fn render_sidebar_offer_card(
+    ui: &mut egui::Ui,
+    action: &mut SidebarAction,
+    card_rect: Rect,
+    offer: &PikpamOffer,
+    offer_count: usize,
+    claiming: bool,
+    signed_in: bool,
+) {
+    ui.painter()
+        .rect_filled(card_rect, CornerRadius::same(12), BG_CARD());
+    ui.painter().rect_stroke(
+        card_rect,
+        CornerRadius::same(12),
+        Stroke::new(1.0, COWORK_DIVIDER()),
+        egui::StrokeKind::Inside,
+    );
+
+    // Dismiss button.
+    let x_rect = Rect::from_center_size(
+        pos2(card_rect.max.x - 16.0, card_rect.min.y + 16.0),
+        vec2(18.0, 18.0),
+    );
+    let x_resp = ui.interact(x_rect, Id::new("offers_card_close"), Sense::click());
+    paint_close(
+        ui.painter(),
+        x_rect.center(),
+        9.0,
+        if x_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() },
+    );
+    if x_resp.clicked() {
+        action.dismiss_offers_card = true;
+    }
+    if x_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let inner_left = card_rect.min.x + 12.0;
+    let inner_right = card_rect.max.x - 12.0;
+    let inner_w = (inner_right - inner_left).max(60.0);
+
+    // Badge pill.
+    let badge = offer
+        .badge
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Offer");
+    let badge_label = truncate_sidebar_text(ui, badge, medium_font(9.5), (inner_w - 20.0).max(20.0));
+    let badge_w = ui
+        .fonts(|fonts| {
+            fonts
+                .layout_no_wrap(badge_label.clone(), medium_font(9.5), TEXT_PRIMARY())
+                .size()
+                .x
+        })
+        + 14.0;
+    let pill_rect = Rect::from_min_size(
+        pos2(inner_left, card_rect.min.y + 11.0),
+        vec2(badge_w.min((inner_w - 20.0).max(24.0)), 17.0),
+    );
+    ui.painter()
+        .rect_filled(pill_rect, CornerRadius::same(8), with_alpha(ACCENT_AMBER(), 30));
+    ui.painter().text(
+        pill_rect.center(),
+        Align2::CENTER_CENTER,
+        badge_label,
+        medium_font(9.5),
+        ACCENT_AMBER(),
+    );
+
+    // Offer title.
+    let title = truncate_sidebar_text(ui, offer.title.trim(), bold_font(13.0), inner_w);
+    let title_text = if title.is_empty() { "Offer" } else { title.as_str() };
+    ui.painter().text(
+        pos2(inner_left, card_rect.min.y + 42.0),
+        Align2::LEFT_CENTER,
+        title_text,
+        bold_font(13.0),
+        TEXT_PRIMARY(),
+    );
+
+    // Reward + description line.
+    let meta_y = card_rect.min.y + 61.0;
+    let mut meta_x = inner_left;
+    if offer.reward_credits > 0.0 {
+        let reward = format!("+{} credits", crate::ui::offers::format_offer_credits(offer.reward_credits));
+        let reward_w = ui
+            .fonts(|fonts| {
+                fonts
+                    .layout_no_wrap(reward.clone(), medium_font(10.5), TEXT_PRIMARY())
+                    .size()
+                    .x
+            });
+        ui.painter()
+            .text(pos2(meta_x, meta_y), Align2::LEFT_CENTER, &reward, medium_font(10.5), ACCENT_GREEN());
+        meta_x += reward_w + 8.0;
+    }
+    let description = offer.description.trim();
+    let desc_avail = inner_right - meta_x;
+    if !description.is_empty() && desc_avail > 16.0 {
+        let desc = truncate_sidebar_text(ui, description, regular_font(10.5), desc_avail);
+        ui.painter().text(
+            pos2(meta_x, meta_y),
+            Align2::LEFT_CENTER,
+            desc,
+            regular_font(10.5),
+            TEXT_SECONDARY(),
+        );
+    }
+
+    // Action row.
+    let btn_y = card_rect.max.y - 37.0;
+    let btn_h = 26.0;
+    let gap = 8.0;
+    let view_w = if offer_count > 1 { 68.0 } else { 54.0 };
+    let primary_w = (inner_w - view_w - gap).clamp(72.0, 168.0);
+    let primary_rect = Rect::from_min_size(pos2(inner_left, btn_y), vec2(primary_w, btn_h));
+    let view_rect = Rect::from_min_size(pos2(inner_right - view_w, btn_y), vec2(view_w, btn_h));
+
+    if claiming {
+        sidebar_offer_pill_button(ui, primary_rect, Id::new("offers_card_claim"), "Claiming…", true, false);
+    } else if offer.can_claim && signed_in && !offer.requires_sign_in {
+        let cta = offer
+            .cta_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Claim offer");
+        if sidebar_offer_pill_button(ui, primary_rect, Id::new("offers_card_claim"), cta, true, true) {
+            action.claim_offer = Some(offer.id.clone());
+        }
+    } else if offer.can_claim || offer.requires_sign_in {
+        if sidebar_offer_pill_button(
+            ui,
+            primary_rect,
+            Id::new("offers_card_signin"),
+            "Sign in to claim",
+            true,
+            true,
+        ) {
+            action.sign_in_for_offers = true;
+        }
+    } else {
+        let (label, color) = match offer.claim_state.as_str() {
+            "claimed" => ("Claimed", ACCENT_GREEN()),
+            "sold_out" => ("Sold out", ACCENT_AMBER()),
+            "upcoming" => ("Coming soon", ACCENT_BLUE()),
+            "ended" => ("Ended", TEXT_MUTED()),
+            _ => ("Unavailable", TEXT_MUTED()),
+        };
+        ui.painter().text(
+            pos2(primary_rect.min.x + 2.0, primary_rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            medium_font(10.5),
+            color,
+        );
+    }
+
+    let view_label = if offer_count > 1 { format!("View ({offer_count})") } else { "View".to_string() };
+    if sidebar_offer_pill_button(
+        ui,
+        view_rect,
+        Id::new("offers_card_view"),
+        &view_label,
+        false,
+        true,
+    ) {
+        action.open_offers = true;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1163,7 +1460,8 @@ mod tests {
         let _ = ctx.run(raw.clone(), |ctx| {
             show_sidebar(
                 ctx, &mut state, &agents, &conversations, None, &waiting, &busy,
-                &activities, &open_reqs, &previews, &spaces, None, None, true, true, 0.0,
+                &activities, &open_reqs, &previews, &spaces, None, None, true, true, true,
+                &[], &HashMap::new(), false, 0.0,
             );
         });
 
@@ -1180,7 +1478,8 @@ mod tests {
         let _ = ctx.run(raw.clone(), |ctx| {
             show_sidebar(
                 ctx, &mut state, &agents, &conversations, None, &waiting, &busy,
-                &activities, &open_reqs, &previews, &spaces, None, None, true, true, 0.016,
+                &activities, &open_reqs, &previews, &spaces, None, None, true, true, true,
+                &[], &HashMap::new(), false, 0.016,
             );
         });
 
@@ -1194,7 +1493,8 @@ mod tests {
         let _ = ctx.run(raw, |ctx| {
             captured = show_sidebar(
                 ctx, &mut state, &agents, &conversations, None, &waiting, &busy,
-                &activities, &open_reqs, &previews, &spaces, None, None, true, true, 0.032,
+                &activities, &open_reqs, &previews, &spaces, None, None, true, true, true,
+                &[], &HashMap::new(), false, 0.032,
             );
         });
         assert!(captured.open_new_chat_modal);

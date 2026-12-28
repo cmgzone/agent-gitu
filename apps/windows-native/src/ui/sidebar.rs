@@ -442,26 +442,30 @@ pub fn show_sidebar(
 
             // Bottom card reservation (exact geometry so cards NEVER clip).
             let show_storage = !dismissed_storage && disk.is_some_and(|d| d.percent >= 80.0);
-            let show_offers = !show_storage && !dismissed_offers && !offers.is_empty();
+            let show_offers = !dismissed_offers && !offers.is_empty();
+            // The mobile promo shares the secondary slot with the storage
+            // warning; active offer claim cards always stay visible.
             let show_mobile = !show_storage && !dismissed_mobile;
             let offers_card_h = 126.0;
+            let storage_card_h = 122.0;
             let mobile_card_h = 164.0;
             let card_gap = 8.0;
-            let bottom_card_h = if show_storage {
-                122.0
-            } else {
-                let mut h = 0.0;
-                if show_offers {
-                    h += offers_card_h;
+            let mut bottom_card_h = 0.0;
+            let mut card_count = 0;
+            for card_h in [
+                show_offers.then_some(offers_card_h),
+                show_storage.then_some(storage_card_h),
+                show_mobile.then_some(mobile_card_h),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if card_count > 0 {
+                    bottom_card_h += card_gap;
                 }
-                if show_offers && show_mobile {
-                    h += card_gap;
-                }
-                if show_mobile {
-                    h += mobile_card_h;
-                }
-                h
-            };
+                bottom_card_h += card_h;
+                card_count += 1;
+            }
             let card_margin = 12.0;
             let list_top = tabs_rect.max.y + strip_h + 6.0;
             let list_bottom = if bottom_card_h > 0.0 {
@@ -605,12 +609,31 @@ pub fn show_sidebar(
                     });
             });
 
-            // Bottom smart card anchored cleanly to bottom edge with full padding.
+            // Bottom smart cards stacked cleanly above the bottom edge with full padding.
+            let mut stack_top = full.max.y - bottom_card_h - card_margin;
+            if show_offers {
+                let offer = &offers[0];
+                let card_rect = Rect::from_min_max(
+                    pos2(full.min.x + card_margin, stack_top),
+                    pos2(full.max.x - card_margin, stack_top + offers_card_h),
+                );
+                let claiming = claiming_offers.get(&offer.id).copied().unwrap_or(false);
+                render_sidebar_offer_card(
+                    ui,
+                    &mut action,
+                    card_rect,
+                    offer,
+                    offers.len(),
+                    claiming,
+                    pikpam_signed_in,
+                );
+                stack_top += offers_card_h + card_gap;
+            }
             if show_storage {
                 if let Some(d) = disk {
                     let card_rect = Rect::from_min_max(
-                        pos2(full.min.x + card_margin, full.max.y - bottom_card_h - card_margin),
-                        pos2(full.max.x - card_margin, full.max.y - card_margin),
+                        pos2(full.min.x + card_margin, stack_top),
+                        pos2(full.max.x - card_margin, stack_top + storage_card_h),
                     );
                     ui.painter().rect_filled(card_rect, CornerRadius::same(12), BG_CARD());
                     ui.painter().rect_stroke(card_rect, CornerRadius::same(12), Stroke::new(1.0, COWORK_DIVIDER()), egui::StrokeKind::Inside);
@@ -659,32 +682,14 @@ pub fn show_sidebar(
                     if bresp.clicked() {
                         open_windows_storage_settings();
                     }
+                    stack_top += storage_card_h + card_gap;
                 }
-            } else {
-                let mut stack_top = full.max.y - bottom_card_h - card_margin;
-                if show_offers {
-                    let offer = &offers[0];
-                    let card_rect = Rect::from_min_max(
-                        pos2(full.min.x + card_margin, stack_top),
-                        pos2(full.max.x - card_margin, stack_top + offers_card_h),
-                    );
-                    let claiming = claiming_offers.get(&offer.id).copied().unwrap_or(false);
-                    render_sidebar_offer_card(
-                        ui,
-                        &mut action,
-                        card_rect,
-                        offer,
-                        offers.len(),
-                        claiming,
-                        pikpam_signed_in,
-                    );
-                    stack_top += offers_card_h + card_gap;
-                }
-                if show_mobile {
-                    let card_rect = Rect::from_min_max(
-                        pos2(full.min.x + card_margin, stack_top),
-                        pos2(full.max.x - card_margin, full.max.y - card_margin),
-                    );
+            }
+            if show_mobile {
+                let card_rect = Rect::from_min_max(
+                    pos2(full.min.x + card_margin, stack_top),
+                    pos2(full.max.x - card_margin, full.max.y - card_margin),
+                );
                 ui.painter().rect_filled(card_rect, CornerRadius::same(12), BG_CARD());
                 ui.painter().rect_stroke(card_rect, CornerRadius::same(12), Stroke::new(1.0, COWORK_DIVIDER()), egui::StrokeKind::Inside);
 
@@ -723,7 +728,6 @@ pub fn show_sidebar(
                     if resp.clicked() {
                         action.open_mobile_connect = Some(platform);
                     }
-                }
                 }
             }
         });

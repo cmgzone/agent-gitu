@@ -43,6 +43,8 @@ export interface ChatgptLoginStart {
   authUrl?: string;
   loginId?: string;
   userCode?: string;
+  needsCode?: boolean;
+  instructions?: string;
 }
 
 /** Injectable for tests; production loads the real SDK and Gitu home. */
@@ -77,6 +79,10 @@ let activeLogin:
       loginId: string;
       authUrl: string;
       userCode?: string;
+      needsCode?: boolean;
+      instructions?: string;
+      submitCode?: (code: string) => void;
+      getError?: () => Error | undefined;
       completion: Promise<boolean>;
       abort: AbortController;
       timeout: NodeJS.Timeout;
@@ -197,7 +203,14 @@ export async function startChatgptLogin(): Promise<ChatgptLoginStart> {
 }
 
 function describe(login: NonNullable<typeof activeLogin>): ChatgptLoginStart {
-  return { alreadySignedIn: false, authUrl: login.authUrl, loginId: login.loginId, ...(login.userCode ? { userCode: login.userCode } : {}) };
+  return {
+    alreadySignedIn: false,
+    authUrl: login.authUrl,
+    loginId: login.loginId,
+    ...(login.userCode ? { userCode: login.userCode } : {}),
+    ...(login.needsCode !== undefined ? { needsCode: login.needsCode } : {}),
+    ...(login.instructions ? { instructions: login.instructions } : {}),
+  };
 }
 
 async function beginLogin(): Promise<ChatgptLoginStart> {
@@ -209,12 +222,15 @@ async function beginLogin(): Promise<ChatgptLoginStart> {
   const abort = new AbortController();
   const loginId = randomUUID();
 
-  let announce: (instructions: { authUrl: string; userCode?: string }) => void = () => {};
+  let announce: (instructions: { authUrl: string; userCode?: string; needsCode?: boolean; instructions?: string }) => void = () => {};
   let failBeforeAnnounce: (error: Error) => void = () => {};
-  const announced = new Promise<{ authUrl: string; userCode?: string }>((resolve, reject) => {
+  const announced = new Promise<{ authUrl: string; userCode?: string; needsCode?: boolean; instructions?: string }>((resolve, reject) => {
     announce = resolve;
     failBeforeAnnounce = reject;
   });
+
+  let pendingCodeResolver: ((code: string) => void) | undefined;
+  let queuedCode: string | undefined;
 
   const interaction: PiAuthInteraction = {
     signal: abort.signal,
@@ -224,28 +240,52 @@ async function beginLogin(): Promise<ChatgptLoginStart> {
         const offered = request.options?.map((option) => option.id) ?? [];
         return Promise.resolve(offered.includes(wanted) ? wanted : (offered[0] ?? wanted));
       }
-      // The pasted-code fallback has no surface in the app: the pending sign-in
-      // simply waits for the browser callback or the device code, until it ends.
-      return new Promise<string>((_resolve, reject) => {
-        const cancel = (): void => reject(new Error('Login cancelled'));
+      if (queuedCode !== undefined) {
+        const value = queuedCode;
+        queuedCode = undefined;
+        return Promise.resolve(value);
+      }
+      return new Promise<string>((resolve, reject) => {
+        const cancel = (): void => {
+          pendingCodeResolver = undefined;
+          reject(new Error('Login cancelled'));
+        };
         if (abort.signal.aborted || request.signal?.aborted) return cancel();
+        pendingCodeResolver = (code: string) => {
+          pendingCodeResolver = undefined;
+          resolve(code);
+        };
         abort.signal.addEventListener('abort', cancel, { once: true });
         request.signal?.addEventListener('abort', cancel, { once: true });
       });
     },
     notify: (event) => {
-      if (event.type === 'auth_url' && typeof event['url'] === 'string') announce({ authUrl: event['url'] });
+      if (event.type === 'auth_url' && typeof event['url'] === 'string') {
+        announce({
+          authUrl: event['url'],
+          needsCode: true,
+          instructions: 'Sign in with ChatGPT in your browser. If the callback page cannot connect, paste the redirect URL or code below.',
+        });
+      }
       if (event.type === 'device_code' && typeof event['userCode'] === 'string' && typeof event['verificationUri'] === 'string') {
-        announce({ authUrl: event['verificationUri'], userCode: event['userCode'] });
+        announce({
+          authUrl: event['verificationUri'],
+          userCode: event['userCode'],
+          needsCode: false,
+          instructions: 'Open the ChatGPT verification page and enter the code shown below.',
+        });
       }
     },
   };
 
+  let completionError: Error | undefined;
   const completion = runtime
     .login(CHATGPT_PI_PROVIDER, 'oauth', interaction, { agentName: 'agent_gitu' })
     .then(() => true)
     .catch((error: unknown) => {
-      failBeforeAnnounce(error instanceof Error ? error : new Error(String(error)));
+      const err = error instanceof Error ? error : new Error(String(error));
+      completionError = err;
+      failBeforeAnnounce(err);
       return false;
     })
     .finally(() => {
@@ -258,7 +298,7 @@ async function beginLogin(): Promise<ChatgptLoginStart> {
 
   const timeout = setTimeout(() => abort.abort(), LOGIN_TIMEOUT_MS);
   timeout.unref?.();
-  let instructions: { authUrl: string; userCode?: string };
+  let instructions: { authUrl: string; userCode?: string; needsCode?: boolean; instructions?: string };
   try {
     instructions = await announced;
   } catch (error) {
@@ -266,8 +306,38 @@ async function beginLogin(): Promise<ChatgptLoginStart> {
     abort.abort();
     throw new Error(`ChatGPT sign-in could not start: ${(error as Error).message}`);
   }
-  activeLogin = { loginId, ...instructions, completion, abort, timeout };
+  activeLogin = {
+    loginId,
+    ...instructions,
+    submitCode: (code: string) => {
+      if (pendingCodeResolver) pendingCodeResolver(code);
+      else queuedCode = code;
+    },
+    getError: () => completionError,
+    completion,
+    abort,
+    timeout,
+  };
   return describe(activeLogin);
+}
+
+/** Submit a pasted authorization code or redirect URL for a pending ChatGPT browser login. */
+export async function submitChatgptLoginCode(loginId: string, code: string): Promise<boolean> {
+  const trimmed = code.trim();
+  if (!trimmed) throw new Error('Authorization code or redirect URL is required.');
+  const pending = activeLogin;
+  if (!pending || (loginId && pending.loginId !== loginId)) {
+    const info = await chatgptSubscriptionInfo(true);
+    if (info.signedIn) return true;
+    throw new Error('ChatGPT sign-in session has expired. Start sign-in again.');
+  }
+  pending.submitCode?.(trimmed);
+  const ok = await pending.completion;
+  if (!ok) {
+    const err = pending.getError?.();
+    if (err) throw err;
+  }
+  return ok;
 }
 
 /** Wait for a sign-in started by this process to finish. */

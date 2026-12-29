@@ -12,7 +12,7 @@ use crate::models::{
     MailSendResult, McpResponse,
     ModelsCatalogResponse, PendingSkillItem, PersonalVaultItemFull, PersonalVaultListResponse, PikpamAccountState,
     PikpamClaimResponse, PikpamCredits, PikpamMobileLinks, PikpamOffersResponse, PikpamUser, Project,
-    ProviderOAuthStartResponse, Run, RunCheckpoint, RunFoldersResponse, SchedulesResponse,
+    ProviderOAuthStartResponse, CliInstallResult, Run, RunCheckpoint, RunFoldersResponse, SchedulesResponse,
     ServerBrowserState, SkillItem,
     SpacesResponse, SpecialistDef, TeamConversation, TeamProfileData, TeamStreamFrame, TeamThread, TeamView,
     TeamWidget, Teammate, UsageSummaryResponse,
@@ -220,6 +220,10 @@ pub enum AppEvent {
     ProviderDisconnected {
         provider_id: String,
         result: Result<(), String>,
+    },
+    ProviderCliInstalled {
+        provider_id: String,
+        result: Result<CliInstallResult, String>,
     },
     CustomProviderSaved(Result<CustomProviderProfile, String>),
     CustomProviderDeleted(Result<String, String>),

@@ -157,6 +157,8 @@ export interface CoworkRunnerDeps {
   onThreadActivated?: (thread: CoworkThread) => void;
   /** Start a Cowork turn in a newly created or target group chat. */
   dispatchGroupTurn?: (conversationId: string, trigger: CoworkMessage) => { ok: boolean; queued?: boolean; error?: string };
+  /** Immediately dispatch a tracked 1-on-1 teammate delegation and report its outcome back to Chief. */
+  dispatchTeammateDelegation?: (delegationId: string) => void;
   /** Require an explicit completion state for text-only chat replies. The
    * server enables this; standalone legacy callers may omit it. */
   requireCompletionState?: boolean;
@@ -425,6 +427,27 @@ function systemPrompt(agent: CoworkAgent, conversation: CoworkConversation, memb
     if (ownRequests.length) parts.push('YOUR USER REQUEST CARDS (respect answers; do not ask again):\n' + ownRequests.map((request) => `${request.id} [${request.kind}; ${request.status}] ${request.title}: ${request.response ?? request.detail}`).join('\n'));
     if (teammateRequests.length) {
       parts.push('OPEN TEAM REQUEST CARDS (already shown to the user; summarize them when useful, but do not create duplicates or approve/grant a capability. Leave capability requests for the user unless the server records an authorized decision):\n' + teammateRequests.map((request) => `${request.id} [${request.kind}; open; from @${deps.store!.getAgent(request.agentId)?.name ?? 'teammate'}] ${request.title}: ${request.detail}`).join('\n'));
+    }
+    if (agent.chiefOfStaff) {
+      const tracked = deps.store.delegations({ fromAgentId: agent.id }).slice(-8);
+      if (tracked.length) {
+        parts.push(
+          'TRACKED TEAMMATE DELEGATIONS (results report back here automatically; call team_manage {"action":"status"} or {"action":"inspect","name":"..."} anytime to inspect full DM transcripts, artifacts, or blockers):\n' +
+            tracked
+              .map((d) => {
+                const who = deps.store!.getAgent(d.toAgentId)?.name ?? d.toAgentId;
+                const extra = d.error
+                  ? ` — error: ${d.error.slice(0, 140)}`
+                  : d.openRequestId
+                    ? ` — waiting on user card ${d.openRequestId}`
+                    : d.resultSummary
+                      ? ` — result: ${d.resultSummary.slice(0, 180)}`
+                      : '';
+                return `- ${d.id} [${d.status}] @${who}: ${d.brief.slice(0, 120)}${extra}`;
+              })
+              .join('\n'),
+        );
+      }
     }
   }
   if (deps?.userContext)
@@ -820,6 +843,7 @@ async function agentTurn(input: {
           ...(input.createdAgentIds ? { createdAgentIds: input.createdAgentIds } : {}),
           ...(input.handedOffToGroupAgentIds ? { handedOffToGroupAgentIds: input.handedOffToGroupAgentIds } : {}),
           ...(deps.dispatchGroupTurn ? { dispatchGroupTurn: deps.dispatchGroupTurn } : {}),
+          ...(deps.dispatchTeammateDelegation ? { dispatchTeammateDelegation: deps.dispatchTeammateDelegation } : {}),
           ...(deps.localLink ? { localLink: deps.localLink } : {}),
           ...(deps.computerSwitch ? { computerSwitch: typeof deps.computerSwitch === 'function' ? deps.computerSwitch(agent) : deps.computerSwitch } : {}),
           ...(deps.onMissionChanged ? { onMissionChanged: deps.onMissionChanged } : {}),
@@ -958,6 +982,7 @@ async function agentTurn(input: {
       },
     });
     reply = native.text;
+    endedByWaiting = native.waiting || Boolean(native.incomplete);
     const saved = append({
       role: 'agent',
       agentId: agent.id,

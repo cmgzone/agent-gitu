@@ -75,6 +75,8 @@ export interface PiModelTarget {
   /** Optional dynamic resolver called at turn start to reflect warm live /models metadata. */
   resolveVision?: () => boolean;
   reasoning?: boolean;
+  /** Live /models flag indicating whether the model accepts `reasoning_effort`. */
+  supportsReasoningEffort?: boolean;
   contextWindow?: number;
   maxTokens?: number;
   compat?: PiChatModelConfig['compat'];
@@ -113,9 +115,53 @@ export function piProviderConfig(target: PiModelTarget): PiProviderConfig {
   const isOpenRouter = lowerProvider.includes('openrouter') || lowerUrl.includes('openrouter.ai');
   const isAnthropicGateway = lowerProvider.includes('anthropic') || lowerUrl.includes('anthropic.com');
   const isClaudeModel = lowerModel.startsWith('anthropic/') || lowerModel.includes('claude');
+  const isDashScope = lowerProvider.includes('alibaba') || lowerProvider.includes('dashscope') || /aliyuncs|dashscope/.test(lowerUrl);
   const isPikRouter = lowerProvider.includes('pikrouter') || lowerProvider.includes('pikprovider') || lowerUrl.includes('pikrouter') || lowerUrl.includes('pikprovider') || /(?:^|\/\/)(?:www\.)?pikpam\.com(?:\/|$)/.test(lowerUrl);
-  const isDeepSeekStyle = lowerProvider.includes('deepseek') || lowerUrl.includes('deepseek.com') || isPikRouter;
-  const supportsDeveloperRole = target.compat?.supportsDeveloperRole ?? (isDirectOpenAi && !isOpenRouter && !isDeepSeekStyle);
+  const isDirectDeepSeek = lowerProvider === 'deepseek' || lowerProvider === 'gitu-deepseek' || /api\.deepseek\.com(?:\/|$)/.test(lowerUrl);
+  const isDeepSeekWire = isDirectDeepSeek || isPikRouter;
+  const supportsDeveloperRole = target.compat?.supportsDeveloperRole ?? (isDirectOpenAi && !isOpenRouter && !isDeepSeekWire);
+
+  // Only direct DeepSeek and Alibaba DashScope accept a distinct "max" wire effort.
+  // Routers (PikRouter, OpenRouter, OpenCode, generic OpenAI-compatible proxies)
+  // front arbitrary upstream models that reject "max" with HTTP 400 or exhaust
+  // smaller output token budgets inside thinking — map max/xhigh cleanly to "high"
+  // so selecting Max never breaks the agent.
+  const thinkingLevelMap: Record<string, string | null> = isDirectDeepSeek
+    ? {
+        off: null,
+        minimal: 'low',
+        low: 'low',
+        medium: 'high',
+        high: 'high',
+        xhigh: 'max',
+        max: 'max',
+      }
+    : isDashScope
+      ? {
+          off: null,
+          minimal: 'low',
+          low: 'low',
+          medium: 'medium',
+          high: 'high',
+          xhigh: 'max',
+          max: 'max',
+        }
+      : {
+          off: null,
+          minimal: 'low',
+          low: 'low',
+          medium: 'medium',
+          high: 'high',
+          xhigh: 'high',
+          max: 'high',
+        };
+
+  // Respect live /models capability flags (e.g. PikRouter models with
+  // supports_reasoning_effort: false and capabilities.reasoning: false).
+  const reasoningEnabled = target.reasoning ?? true;
+  const explicitReasoningEffortCompat =
+    target.supportsReasoningEffort === false ? { supportsReasoningEffort: false } : {};
+
   return {
     name: target.label ?? target.providerId,
     baseUrl: target.baseUrl,
@@ -126,23 +172,12 @@ export function piProviderConfig(target: PiModelTarget): PiProviderConfig {
         type: 'chat',
         id: target.modelId,
         name: target.modelId,
-        reasoning: target.reasoning ?? true,
+        reasoning: reasoningEnabled,
         input: target.vision ? ['text', 'image'] : ['text'],
-        ...(isDeepSeekStyle
-          ? {
-              thinkingLevelMap: {
-                off: null,
-                minimal: 'low',
-                low: 'low',
-                medium: 'high',
-                high: 'high',
-                xhigh: 'max',
-                max: 'max',
-              },
-            }
-          : {}),
+        thinkingLevelMap,
         compat: {
           supportsDeveloperRole,
+          ...explicitReasoningEffortCompat,
           ...(isOpenRouter ? {
             thinkingFormat: 'openrouter' as const,
             sendSessionAffinityHeaders: true,
@@ -150,7 +185,12 @@ export function piProviderConfig(target: PiModelTarget): PiProviderConfig {
             ...(isClaudeModel ? { cacheControlFormat: 'anthropic' as const } : {}),
           } : {}),
           ...(!isOpenRouter && isAnthropicGateway ? { cacheControlFormat: 'anthropic' as const } : {}),
-          ...(isDeepSeekStyle ? {
+          ...(isDashScope ? {
+            thinkingFormat: 'qwen' as const,
+            supportsDeveloperRole: false,
+            supportsStore: false,
+          } : {}),
+          ...(isDeepSeekWire ? {
             thinkingFormat: 'deepseek' as const,
             requiresReasoningContentOnAssistantMessages: true,
             maxTokensField: 'max_tokens' as const,

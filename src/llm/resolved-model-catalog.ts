@@ -1,6 +1,8 @@
 import { chatgptSubscriptionInfo } from './pi-chatgpt.js';
 import { claudeSubscriptionInfo } from './pi-claude.js';
+import { githubCopilotSubscriptionInfo } from './pi-copilot.js';
 import { antigravitySubscriptionInfo } from './antigravity-subscription.js';
+import { cliHarnessInfo, isCliHarnessId } from './cli-harnesses.js';
 import { modelBrandFor } from './model-brand.js';
 import {
   allProviderSpecs,
@@ -24,7 +26,9 @@ export interface ModelCatalogDependencies {
   fetchModelCatalog: typeof fetchModelCatalog;
   chatgptSubscriptionInfo: typeof chatgptSubscriptionInfo;
   claudeSubscriptionInfo: typeof claudeSubscriptionInfo;
+  githubCopilotSubscriptionInfo: typeof githubCopilotSubscriptionInfo;
   antigravitySubscriptionInfo: typeof antigravitySubscriptionInfo;
+  cliHarnessInfo: typeof cliHarnessInfo;
 }
 
 export interface ResolveModelCatalogOptions extends Partial<ModelCatalogDependencies> {
@@ -60,17 +64,47 @@ function normalizeModels(models: readonly ModelInfo[]): ModelInfo[] {
 export async function resolveModelCatalog(deps: ResolveModelCatalogOptions = {}) {
   const forceRefresh = Boolean(deps.forceRefresh);
   const catalogPromise = (deps.fetchModelCatalog ?? fetchModelCatalog)();
-  const chatgptSubPromise = (deps.chatgptSubscriptionInfo ?? chatgptSubscriptionInfo)();
-  const claudeSubPromise = (deps.claudeSubscriptionInfo ?? claudeSubscriptionInfo)();
-  const antigravitySubPromise = (deps.antigravitySubscriptionInfo ?? antigravitySubscriptionInfo)();
+  const chatgptSubPromise = (deps.chatgptSubscriptionInfo ?? chatgptSubscriptionInfo)(forceRefresh);
+  const claudeSubPromise = (deps.claudeSubscriptionInfo ?? claudeSubscriptionInfo)(forceRefresh);
+  const copilotSubPromise = (deps.githubCopilotSubscriptionInfo ?? githubCopilotSubscriptionInfo)(forceRefresh);
+  const antigravitySubPromise = (deps.antigravitySubscriptionInfo ?? antigravitySubscriptionInfo)(forceRefresh);
+  const resolveCliInfo = deps.cliHarnessInfo ?? cliHarnessInfo;
   const providerRowsPromise = Promise.all(
     Object.values((deps.allProviderSpecs ?? allProviderSpecs)()).map(async (spec) => {
-      const isSub = spec.auth === 'chatgpt-subscription' || spec.auth === 'claude-subscription' || spec.auth === 'antigravity-subscription';
-      const subscription: { available: boolean; signedIn: boolean; planType?: string; error?: string; models: { id: string; displayName?: string; vision: boolean; isDefault: boolean; contextTokens?: number }[] } | undefined =
-        spec.auth === 'chatgpt-subscription' ? await chatgptSubPromise
-        : spec.auth === 'claude-subscription' ? await claudeSubPromise
-        : spec.auth === 'antigravity-subscription' ? await antigravitySubPromise
-        : undefined;
+      const isPiNativeSub =
+        spec.auth === 'chatgpt-subscription' ||
+        spec.auth === 'claude-subscription' ||
+        spec.auth === 'github-copilot-subscription';
+      const isCliProvider = spec.auth === 'antigravity-subscription' || spec.auth === 'cli-harness';
+      const isSub = isPiNativeSub || isCliProvider;
+      const subscription:
+        | {
+            available: boolean;
+            signedIn: boolean;
+            planType?: string;
+            error?: string;
+            cliCommand?: string;
+            cliInstallable?: boolean;
+            cliInstallLabel?: string;
+            models: { id: string; displayName?: string; vision: boolean; isDefault: boolean; contextTokens?: number }[];
+          }
+        | undefined =
+        spec.auth === 'chatgpt-subscription'
+          ? await chatgptSubPromise
+          : spec.auth === 'claude-subscription'
+            ? await claudeSubPromise
+            : spec.auth === 'github-copilot-subscription'
+              ? await copilotSubPromise
+              : spec.auth === 'antigravity-subscription'
+                ? {
+                    ...(await antigravitySubPromise),
+                    cliCommand: 'agy',
+                    cliInstallable: true,
+                    cliInstallLabel: 'Download & Attach agy CLI',
+                  }
+                : spec.auth === 'cli-harness' && isCliHarnessId(spec.id)
+                  ? await resolveCliInfo(spec.id, forceRefresh)
+                  : undefined;
       // Subscription auth must never consult or expose API keys.
       const keyInfo = isSub ? undefined : (deps.providerKey ?? providerKey)(spec);
       let discovered: ModelInfo[] | undefined;
@@ -101,11 +135,11 @@ export async function resolveModelCatalog(deps: ResolveModelCatalogOptions = {})
             ...(live ? liveModels : spec.models.map((id) => ({ id }))),
             { id: defaultModel },
           ]);
-      return { spec, keyInfo, subscription, models, live, defaultModel };
+      return { spec, keyInfo, subscription, models, live, defaultModel, isPiNativeSub };
     }),
   );
   const [catalog, providerRows] = await Promise.all([catalogPromise, providerRowsPromise]);
-  const providers = providerRows.map(({ spec, keyInfo, subscription, models, live, defaultModel }) => ({
+  const providers = providerRows.map(({ spec, keyInfo, subscription, models, live, defaultModel, isPiNativeSub }) => ({
     id: spec.id,
     label: spec.label,
     defaultModel,
@@ -114,8 +148,12 @@ export async function resolveModelCatalog(deps: ResolveModelCatalogOptions = {})
     signedIn: subscription?.signedIn ?? false,
     planType: subscription?.planType,
     available: subscription?.available ?? true,
+    ...(isPiNativeSub ? { piNativeSubscription: true } : {}),
+    ...(subscription?.cliCommand ? { cliCommand: subscription.cliCommand } : {}),
+    ...(subscription?.cliInstallable ? { cliInstallable: true, cliInstalled: subscription.available } : {}),
+    ...(subscription?.cliInstallLabel ? { cliInstallLabel: subscription.cliInstallLabel } : {}),
     ...(subscription?.error ? { error: subscription.error } : {}),
-    usable: Boolean(keyInfo) || Boolean(subscription?.signedIn),
+    usable: Boolean(keyInfo) || (Boolean(subscription?.signedIn) && Boolean(subscription?.available ?? true)),
     publicModels: Boolean(spec.publicModels),
     live,
     models: models.map((mi) => {

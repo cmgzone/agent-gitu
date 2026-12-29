@@ -4,10 +4,41 @@ import { LlmError, type LlmClient, type LlmMessage, type LlmToolDefinition, type
 import type { NativeRecord, NativeTaskInput } from '../llm/native-task.js';
 import type { ToolContext } from '../tools/tools.js';
 import type { ToolResult } from '../types.js';
-import { canonicalJson, sha256, summarizeParams } from '../util.js';
+import { canonicalJson, excerpt, sha256, summarizeParams } from '../util.js';
 import { executeCoworkTool, type CoworkToolPerms, type CoworkToolScope } from './tools.js';
 import type { CoworkAgent, CoworkNativeSession, CoworkStore } from './store.js';
 import { visibleCoworkText } from './visible-text.js';
+
+/** Hard ceiling on tool output returned to a native Cowork session so a single
+ *  unbounded web_fetch or directory dump (e.g. 430 KB GitHub JSON) cannot
+ *  flood the provider context window and trigger emergency compaction / length truncation. */
+const NATIVE_COWORK_TOOL_OUTPUT_MAX_CHARS = 24_000;
+const NATIVE_COWORK_APP_TOOL_MAX_CHARS = 48_000;
+/** Automatic low-effort continuations when a turn hits stopReason="length" or
+ *  ends with no final answer after executing tools. */
+const MAX_NATIVE_CONTINUATIONS = 2;
+
+function boundNativeToolResult(tool: string, result: ToolResult): Omit<ToolResult, 'image'> {
+  const maxChars = tool === 'connected_apps' ? NATIVE_COWORK_APP_TOOL_MAX_CHARS : NATIVE_COWORK_TOOL_OUTPUT_MAX_CHARS;
+  const rawOutput = typeof result.output === 'string' ? result.output : String(result.output ?? '');
+  const boundedOutput =
+    rawOutput.length > maxChars
+      ? `${excerpt(rawOutput, maxChars)}\n\n[Output truncated from ${rawOutput.length.toLocaleString()} to ${maxChars.toLocaleString()} characters to keep context within limits. Narrow the request or fetch a specific file/section if you need more.]`
+      : rawOutput;
+  const stripped: Omit<ToolResult, 'image'> = { ...result, output: boundedOutput };
+  delete (stripped as Partial<ToolResult>).image;
+  if (stripped.payload !== undefined) {
+    try {
+      const payloadJson = JSON.stringify(stripped.payload);
+      if (payloadJson.length > maxChars) {
+        delete stripped.payload;
+      }
+    } catch {
+      delete stripped.payload;
+    }
+  }
+  return stripped;
+}
 
 function record(value: unknown): NativeRecord {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as NativeRecord) : {};
@@ -45,7 +76,7 @@ export async function runNativeCoworkTurn(input: {
   /** Recovery for a turn that failed before it executed anything. Injected by
    *  tests so they never wait out real backoff (see `runNativeTurnWithRecovery`). */
   recovery?: { maxAttempts?: number; baseDelayMs?: number; sleep?: (ms: number, signal?: AbortSignal) => Promise<void> };
-}): Promise<{ text: string; waiting: boolean }> {
+}): Promise<{ text: string; waiting: boolean; incomplete?: boolean }> {
   const runtime = input.client.nativeTask!;
   // A host that declares agent_memory must be able to serve it. Missing memory
   // is a wiring fault, not a task condition: handing the model "memory is
@@ -106,12 +137,14 @@ export async function runNativeCoworkTurn(input: {
     waiting = false,
     narration = '',
     lastCommentary = '',
+    lastStopReason = '',
     reasoning = '';
   // Latched when a function is admitted for execution. A turn that failed
   // before this point is safe to re-enter; one that failed after it is not,
   // because the retry starts a fresh provider session whose call ids no longer
   // match the durable admission records (see `runNativeTurnWithRecovery`).
   let acted = false;
+  let actedSinceLastFinal = false;
   let messageId: string | undefined;
   const persist = (): void => {
     if (session) {
@@ -224,8 +257,12 @@ export async function runNativeCoworkTurn(input: {
           if (item['type'] === 'agentMessage') {
             // A late completion for commentary must not replace a newer item.
             if (messageId && typeof item['id'] === 'string' && item['id'] !== messageId) return;
+            if (typeof item['stopReason'] === 'string') lastStopReason = item['stopReason'];
             const completeText = visibleCoworkText(String(item['text'] ?? ''));
-            if (item['phase'] !== 'commentary') text = completeText;
+            if (item['phase'] !== 'commentary') {
+              text = completeText;
+              if (completeText) actedSinceLastFinal = false;
+            }
             if (completeText) {
               lastCommentary = completeText;
               input.onProgress?.(completeText);
@@ -257,6 +294,7 @@ export async function runNativeCoworkTurn(input: {
         admitted.add(callKey);
         persist();
         acted = true;
+        actedSinceLastFinal = true;
         const args = params['tool'] === 'gitu_cowork' ? record(passedArgs['params']) : passedArgs;
         const work = (async () => {
           const detail = summarizeParams(tool, args);
@@ -285,7 +323,7 @@ export async function runNativeCoworkTurn(input: {
           return {
             success: result.ok,
             contentItems: [
-              { type: 'inputText', text: JSON.stringify(result.image ? { ...result, image: undefined } : result) },
+              { type: 'inputText', text: JSON.stringify(boundNativeToolResult(tool, result)) },
               ...(result.image ? [{ type: 'inputImage', imageUrl: result.image }] : []),
             ],
           };
@@ -303,20 +341,75 @@ export async function runNativeCoworkTurn(input: {
         input.onProgress?.(`Retrying the model — attempt ${attempt}/${maxAttempts} in ${(delayMs / 1000).toFixed(1)}s. Saved work is preserved.`),
     });
     if (result.status !== 'completed') throw new LlmError('Native Cowork turn was interrupted; its session is preserved.', { kind: 'aborted' });
-    if (!text.trim() && lastCommentary.trim() && !/^(?:working|thinking)[\s.…]*$/i.test(lastCommentary.trim())) {
+
+    // If the model hit its output token limit while thinking/writing
+    // (stopReason === 'length') or finished executing tools without emitting a
+    // real final answer, automatically continue on the same session at low
+    // reasoning effort instead of silently stopping or publishing pre-tool
+    // commentary as the final reply.
+    let continuations = 0;
+    while (
+      continuations < MAX_NATIVE_CONTINUATIONS &&
+      !waiting &&
+      !signal.aborted &&
+      (lastStopReason === 'length' || (!text.trim() && actedSinceLastFinal))
+    ) {
+      continuations += 1;
+      const wasLength = lastStopReason === 'length';
+      const priorPartialText = text.trim();
+      input.onProgress?.(
+        wasLength
+          ? 'Response hit the output limit — continuing automatically to finish…'
+          : 'Continuing automatically to finish the response…',
+      );
+      lastStopReason = '';
+      narration = '';
+      reasoning = '';
+      text = '';
+      messageId = undefined;
+      const continuationPrompt = priorPartialText
+        ? 'Your previous reply was cut off at the output token limit. Keep reasoning very brief (1–2 sentences) and finish the remaining part of your answer cleanly from where it stopped.'
+        : wasLength
+          ? 'Your previous response hit the output token limit while thinking before producing a reply or tool call. Keep reasoning very brief (1–2 sentences) so your output is not cut off. Continue from the tool results already in this session — do not repeat completed fetches — and either run the next needed tool call or deliver your concise final answer now.'
+          : 'Your previous turn ended without a final answer after running tools. Keep reasoning very brief. Continue from the completed tool results in this session — do not repeat completed calls — and either complete any remaining step or deliver a clear, concise final answer now.';
+      const continuationResult = await runtime.runTurn({
+        ...turnInput,
+        effort: 'low',
+        threadId: session?.threadId ?? result.threadId,
+        text: continuationPrompt,
+        images: [],
+      });
+      if (continuationResult.status !== 'completed') {
+        throw new LlmError('Native Cowork turn was interrupted; its session is preserved.', { kind: 'aborted' });
+      }
+      if (priorPartialText) {
+        text = text.trim() ? `${priorPartialText}\n\n${text.trim()}` : priorPartialText;
+      }
+    }
+
+    let incomplete = false;
+    if (!text.trim() && !acted && lastStopReason !== 'length' && lastCommentary.trim() && !/^(?:working|thinking)[\s.…]*$/i.test(lastCommentary.trim())) {
       text = lastCommentary.trim();
     }
     if (!text.trim()) {
       if (acted) {
-        text = lastCommentary.trim() || 'Completed the requested actions.';
+        if (waiting) {
+          text = lastCommentary.trim() || 'Waiting for your response above.';
+        } else {
+          incomplete = true;
+          text =
+            'I ran the requested lookups, but the model hit its output token limit before writing the final summary. Reply "continue" or switch reasoning effort to Low and I will summarize from the saved findings.';
+        }
       } else {
         input.store?.clearNativeCodexSession(key);
         throw new LlmError('Native Cowork returned no final response. Progress is saved; it was not automatically restarted.', { kind: 'protocol_error' });
       }
+    } else if (lastStopReason === 'length') {
+      incomplete = true;
     }
     session!.historyKeys = keys;
     persist();
-    return { text, waiting };
+    return { text, waiting, ...(incomplete ? { incomplete: true } : {}) };
   } catch (err) {
     if (
       err instanceof Error &&

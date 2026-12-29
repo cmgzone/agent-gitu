@@ -2310,7 +2310,7 @@ export async function toolWebFetch(ctx: ToolContext, params: Record<string, unkn
     return fail('web_fetch: url must start with http(s)://');
   }
   const requestedChars = Number(params['maxChars']);
-  const maxChars = Number.isFinite(requestedChars) && requestedChars > 0 ? requestedChars : Infinity;
+  const maxChars = Number.isFinite(requestedChars) && requestedChars > 0 ? Math.min(requestedChars, 120_000) : 40_000;
   // render:true loads the URL in the in-app browser and returns the RENDERED
   // DOM text — the only way to see JS-built pages (SPAs) that static fetch
   // cannot. The session's previous page is restored afterwards.
@@ -2334,7 +2334,7 @@ export async function toolWebFetch(ctx: ToolContext, params: Record<string, unkn
     }
   }
   const timeoutMs = 20_000;
-  const maxBodyBytes = Infinity;
+  const maxBodyBytes = 4 * 1024 * 1024;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error(`timed out after ${timeoutMs}ms`)), timeoutMs);
   return fetchWithApiTransport(url, { headers: { 'user-agent': 'hermes-agent/0.1' }, redirect: 'follow', signal: controller.signal })

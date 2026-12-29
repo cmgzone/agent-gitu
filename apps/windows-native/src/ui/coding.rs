@@ -7587,8 +7587,8 @@ pub fn show_coding_view(
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
-                            let seg_w = (ui.available_width() - 6.0) / 3.0;
-                            for eff in ["Low", "Medium", "High"] {
+                            let seg_w = (ui.available_width() - 9.0) / 4.0;
+                            for eff in ["Low", "Medium", "High", "Max"] {
                                 let sel = state.effort == eff;
                                 let (sr, sresp) = ui.allocate_exact_size(vec2(seg_w, 26.0), Sense::click());
                                 if sel {

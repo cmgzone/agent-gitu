@@ -361,4 +361,93 @@ describe('native Cowork execution', () => {
     // Session is self-healed and cleared rather than permanently dangling
     expect(f.store.nativeCodexSession(key)).toBeUndefined();
   });
+
+  it('caps huge tool outputs and automatically continues at low effort when stopReason is length instead of posting pre-tool commentary', async () => {
+    // Write a huge file (> 40 KB) to verify native tool results are safely bounded.
+    const hugeBody = 'A'.repeat(60_000);
+    let callCount = 0;
+    let capturedToolResultText = '';
+    const f = fixture(async (input) => {
+      callCount += 1;
+      if (callCount === 1) {
+        await input.onEvent('item/completed', {
+          item: {
+            id: 'pre-tool',
+            type: 'agentMessage',
+            phase: 'commentary',
+            text: 'Continuing the deep research with fresh fetches of both codebases.',
+          },
+        });
+        const toolResp = await input.onRequest('item/tool/call', {
+          turnId: 'native-turn',
+          callId: 'huge-read',
+          tool: 'read_file',
+          arguments: { path: 'huge.txt' },
+        });
+        const items = (toolResp['contentItems'] as Array<{ text?: string }>) ?? [];
+        capturedToolResultText = items[0]?.text ?? '';
+        // Simulate running out of output tokens inside thinking (empty final text, stopReason: length)
+        await input.onEvent('item/completed', {
+          item: {
+            id: 'cut-off',
+            type: 'agentMessage',
+            phase: 'final_answer',
+            text: '',
+            stopReason: 'length',
+          },
+        });
+        return;
+      }
+      // Automatic continuation must run on the same thread with effort: 'low'
+      expect(input.effort).toBe('low');
+      expect(input.threadId).toBe('native-thread');
+      await finish(input, 'Final verified comparison: Gitu vs Hermes.');
+    });
+    writeFileSync(path.join(f.root, 'huge.txt'), hugeBody);
+
+    const result = await f.run();
+    expect(callCount).toBe(2);
+    expect(result.text).toBe('Final verified comparison: Gitu vs Hermes.');
+    expect(result.incomplete).toBeUndefined();
+    expect(capturedToolResultText.length).toBeLessThan(30_000);
+    expect(capturedToolResultText).toContain('Output truncated from');
+  });
+
+  it('marks turn incomplete and never publishes pre-tool commentary when continuations remain truncated', async () => {
+    let callCount = 0;
+    const f = fixture(async (input) => {
+      callCount += 1;
+      if (callCount === 1) {
+        await input.onEvent('item/completed', {
+          item: {
+            id: 'pre-tool',
+            type: 'agentMessage',
+            phase: 'commentary',
+            text: 'Pulling file inventories for the deeper comparison.',
+          },
+        });
+        await input.onRequest('item/tool/call', {
+          turnId: 'native-turn',
+          callId: 'read-1',
+          tool: 'read_file',
+          arguments: { path: 'a.txt' },
+        });
+      }
+      await input.onEvent('item/completed', {
+        item: {
+          id: `cut-${callCount}`,
+          type: 'agentMessage',
+          phase: 'final_answer',
+          text: '',
+          stopReason: 'length',
+        },
+      });
+    });
+
+    const result = await f.run();
+    expect(callCount).toBe(3); // initial turn + 2 automatic low-effort continuations
+    expect(result.incomplete).toBe(true);
+    expect(result.text).not.toContain('Pulling file inventories');
+    expect(result.text).toContain('output token limit');
+  });
 });

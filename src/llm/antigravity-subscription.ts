@@ -33,7 +33,9 @@ export interface AntigravityLoginStart {
   alreadySignedIn: boolean;
   authUrl?: string;
   loginId?: string;
+  userCode?: string;
   needsCode?: boolean;
+  instructions?: string;
 }
 
 export const DEFAULT_ANTIGRAVITY_MODELS: AntigravitySubscriptionModel[] = [
@@ -214,7 +216,9 @@ let activeLogin:
   | {
       loginId: string;
       authUrl?: string;
+      userCode?: string;
       needsCode: boolean;
+      instructions?: string;
       child: ChildProcess;
       completion: Promise<boolean>;
       abort: AbortController;
@@ -283,7 +287,9 @@ function describe(login: NonNullable<typeof activeLogin>): AntigravityLoginStart
     alreadySignedIn: false,
     ...(login.authUrl ? { authUrl: login.authUrl } : {}),
     loginId: login.loginId,
+    ...(login.userCode ? { userCode: login.userCode } : {}),
     needsCode: login.needsCode,
+    ...(login.instructions ? { instructions: login.instructions } : {}),
   };
 }
 
@@ -316,9 +322,9 @@ async function beginLogin(): Promise<AntigravityLoginStart> {
   const loginId = randomUUID();
 
   let settledAnnounce = false;
-  let announce: (info: { authUrl?: string; alreadyDone?: boolean }) => void = () => {};
+  let announce: (info: { authUrl?: string; userCode?: string; alreadyDone?: boolean }) => void = () => {};
   let failAnnounce: (error: Error) => void = () => {};
-  const announced = new Promise<{ authUrl?: string; alreadyDone?: boolean }>((resolve, reject) => {
+  const announced = new Promise<{ authUrl?: string; userCode?: string; alreadyDone?: boolean }>((resolve, reject) => {
     announce = (info) => {
       if (settledAnnounce) return;
       settledAnnounce = true;
@@ -335,8 +341,15 @@ async function beginLogin(): Promise<AntigravityLoginStart> {
   const onOutput = (chunk: Buffer | string) => {
     const text = String(chunk);
     logs.push(text);
-    const urlMatch = /https:\/\/[^\s"'<>]+/i.exec(text);
-    if (urlMatch) announce({ authUrl: urlMatch[0] });
+    const joined = logs.join('');
+    const urlMatch = /https:\/\/[^\s"'<>]+/i.exec(joined);
+    const codeMatch = /(?:code|enter(?:\s+code)?|user.?code)\s*[:=]\s*([A-Z0-9]{4,5}-[A-Z0-9]{4,5}|[A-Z0-9]{6,9})/i.exec(joined);
+    if (urlMatch || codeMatch) {
+      announce({
+        ...(urlMatch ? { authUrl: urlMatch[0] } : {}),
+        ...(codeMatch?.[1] ? { userCode: codeMatch[1].toUpperCase() } : {}),
+      });
+    }
   };
   child.stdout?.on('data', onOutput);
   child.stderr?.on('data', onOutput);
@@ -381,7 +394,7 @@ async function beginLogin(): Promise<AntigravityLoginStart> {
   const grace = setTimeout(() => announce({}), 1200);
   grace.unref?.();
 
-  let initial: { authUrl?: string; alreadyDone?: boolean };
+  let initial: { authUrl?: string; userCode?: string; alreadyDone?: boolean };
   try {
     initial = await announced;
   } catch (error) {
@@ -400,7 +413,11 @@ async function beginLogin(): Promise<AntigravityLoginStart> {
   activeLogin = {
     loginId,
     ...(initial.authUrl ? { authUrl: initial.authUrl } : {}),
-    needsCode: hosted,
+    ...(initial.userCode ? { userCode: initial.userCode } : {}),
+    needsCode: hosted || !initial.userCode,
+    instructions: initial.userCode
+      ? `Open the sign-in link and enter verification code ${initial.userCode}.`
+      : 'Finish signing in with Google in your browser, or paste the authorization code below if requested.',
     child,
     completion,
     abort,

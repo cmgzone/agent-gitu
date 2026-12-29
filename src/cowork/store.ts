@@ -677,6 +677,30 @@ export interface CoworkData {
   appReviewState?: Record<string, AppReviewState>;
   /** Recent workspace learning & skill-creation events surfaced in Learning settings. */
   learningLog?: LearnedItem[];
+  /** Durable Chief-to-teammate delegations tracked until settled & reported back. */
+  delegations?: CoworkDelegationRecord[];
+}
+
+export type CoworkDelegationStatus = 'queued' | 'running' | 'waiting_user' | 'completed' | 'failed';
+
+export interface CoworkDelegationRecord {
+  id: string;
+  fromAgentId: string;
+  originConversationId: string;
+  toAgentId: string;
+  targetConversationId: string;
+  brief: string;
+  status: CoworkDelegationStatus;
+  createdAt: string;
+  updatedAt: string;
+  settledAt?: string;
+  resultSummary?: string;
+  artifactIds?: string[];
+  openRequestId?: string;
+  error?: string;
+  inboxId?: string;
+  reportedToChiefAt?: string;
+  retryCount?: number;
 }
 
 export interface CoworkWorkEntry {
@@ -1996,6 +2020,76 @@ export class CoworkStore {
   /** Inbox mail old enough to deliver proactively by the ticker. */
   dueInbox(now = Date.now(), graceMs = 20_000): CoworkInboxMessage[] {
     return this.load().inbox.filter((m) => !m.deliveredAt && now - Date.parse(m.createdAt) >= graceMs);
+  }
+
+  // Chief-to-teammate delegation tracking: durable oversight + automatic report-back.
+
+  addDelegation(input: {
+    fromAgentId: string;
+    originConversationId: string;
+    toAgentId: string;
+    targetConversationId: string;
+    brief: string;
+    inboxId?: string;
+  }): CoworkDelegationRecord {
+    const data = this.load();
+    const list = (data.delegations ??= []);
+    const now = new Date().toISOString();
+    const record: CoworkDelegationRecord = {
+      id: `cd-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
+      fromAgentId: input.fromAgentId,
+      originConversationId: input.originConversationId,
+      toAgentId: input.toAgentId,
+      targetConversationId: input.targetConversationId,
+      brief: input.brief.trim().slice(0, 2000),
+      status: 'queued',
+      createdAt: now,
+      updatedAt: now,
+      ...(input.inboxId ? { inboxId: input.inboxId } : {}),
+    };
+    list.push(record);
+    if (list.length > 200) list.splice(0, list.length - 200);
+    this.save();
+    return record;
+  }
+
+  getDelegation(id: string): CoworkDelegationRecord | undefined {
+    return (this.load().delegations ?? []).find((d) => d.id === id);
+  }
+
+  updateDelegation(
+    id: string,
+    patch: Partial<
+      Pick<
+        CoworkDelegationRecord,
+        'status' | 'settledAt' | 'resultSummary' | 'artifactIds' | 'openRequestId' | 'error' | 'reportedToChiefAt' | 'retryCount'
+      >
+    >,
+  ): CoworkDelegationRecord | undefined {
+    const data = this.load();
+    const rec = (data.delegations ?? []).find((d) => d.id === id);
+    if (!rec) return undefined;
+    Object.assign(rec, patch, { updatedAt: new Date().toISOString() });
+    this.save();
+    return rec;
+  }
+
+  delegations(filter?: {
+    fromAgentId?: string;
+    toAgentId?: string;
+    originConversationId?: string;
+    targetConversationId?: string;
+    activeOnly?: boolean;
+  }): CoworkDelegationRecord[] {
+    const list = this.load().delegations ?? [];
+    return list.filter((d) => {
+      if (filter?.fromAgentId && d.fromAgentId !== filter.fromAgentId) return false;
+      if (filter?.toAgentId && d.toAgentId !== filter.toAgentId) return false;
+      if (filter?.originConversationId && d.originConversationId !== filter.originConversationId) return false;
+      if (filter?.targetConversationId && d.targetConversationId !== filter.targetConversationId) return false;
+      if (filter?.activeOnly && !['queued', 'running', 'waiting_user'].includes(d.status)) return false;
+      return true;
+    });
   }
 
   // Files: durable, server-owned copies shown in Cowork and delivered to Telegram.

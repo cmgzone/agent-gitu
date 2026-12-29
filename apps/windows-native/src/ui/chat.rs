@@ -1,7 +1,7 @@
 use crate::models::{
-    AgentComputerStatus, ConnectedAppsResponse, ModelsCatalogResponse, SkillItem, TeamArtifact,
-    TeamConversation, TeamFolder, TeamMessage, TeamMission, TeamProgress, TeamRequest, TeamThread,
-    TeamWidget, TeamWorkItem, Teammate,
+    AgentComputerStatus, ConnectedAppsResponse, CoworkCodingTask, ModelsCatalogResponse, Run,
+    SkillItem, TeamArtifact, TeamConversation, TeamFolder, TeamMessage, TeamMission, TeamProgress,
+    TeamRequest, TeamThread, TeamWidget, TeamWorkItem, Teammate,
 };
 use crate::theme::{
     auto_contrast_ink, bold_font, highlight_text_bg, is_light_mode, medium_font, mono_font, paint_curved_canvas,
@@ -64,6 +64,7 @@ pub struct ChatState {
     /// Currently open `⋯` action popover on a chat bubble: `(msg_id, trigger_pos, is_user)`.
     pub open_msg_menu: Option<(String, egui::Pos2, bool)>,
     pub selected_effort: String,
+    pub last_effort_agent_id: Option<String>,
     pub show_reasoning: bool,
     pub new_thread_open: bool,
     pub new_thread_title: String,
@@ -130,6 +131,7 @@ pub struct ChatAction {
     pub fetch_image_urls: Vec<String>,
     pub fetch_logo_urls: Vec<String>,
     pub save_model: Option<(String, String)>,
+    pub set_effort: Option<String>,
     pub toggle_dictation: bool,
     pub toggle_voice_mode: bool,
     pub voice_action: Option<VoiceAction>,
@@ -485,6 +487,8 @@ pub fn show_chat(
     missions: &[TeamMission],
     progresses: &[TeamProgress],
     work_history: &[TeamWorkItem],
+    coding_tasks: &[CoworkCodingTask],
+    runs: &[Run],
     folders: &[TeamFolder],
     widgets: &[TeamWidget],
     all_conv_widgets: &HashMap<String, Vec<TeamWidget>>,
@@ -522,6 +526,19 @@ pub fn show_chat(
         .and_then(|aid| agents.iter().find(|a| &a.id == aid))
         .or_else(|| agents.first());
     let agent_name = active_agent.map(|a| a.name.as_str()).unwrap_or("Assistant");
+
+    // Keep composer effort pill synced with the active agent's saved effort when switching agents.
+    if let Some(a) = active_agent {
+        if state.last_effort_agent_id.as_deref() != Some(a.id.as_str()) {
+            state.last_effort_agent_id = Some(a.id.clone());
+            state.selected_effort = match a.effort.as_deref().unwrap_or("medium").to_ascii_lowercase().as_str() {
+                "low" => "Low".to_string(),
+                "high" => "High".to_string(),
+                "max" => "Max".to_string(),
+                _ => "Medium".to_string(),
+            };
+        }
+    }
 
     // Keep docked computer panel synced with active agent if it switches.
     if computer_state.open && !computer_state.expanded {
@@ -992,9 +1009,12 @@ pub fn show_chat(
                                         state,
                                         msg,
                                         artifacts,
+                                        coding_tasks,
+                                        runs,
                                         is_latest,
                                         if open_req_count == 0 { blocked_mission_id } else { None },
                                         row_w,
+                                        time,
                                         &mut action,
                                     );
                                 });
@@ -2201,8 +2221,8 @@ pub fn show_chat(
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
-                            let seg_w = (ui.available_width() - 6.0) / 3.0;
-                            for eff in ["Low", "Medium", "High"] {
+                            let seg_w = (ui.available_width() - 9.0) / 4.0;
+                            for eff in ["Low", "Medium", "High", "Max"] {
                                 let sel = state.selected_effort == eff;
                                 let (sr, sresp) = ui.allocate_exact_size(vec2(seg_w, 26.0), Sense::click());
                                 if sel {
@@ -2223,6 +2243,7 @@ pub fn show_chat(
                                 );
                                 if sresp.clicked() {
                                     state.selected_effort = eff.to_string();
+                                    action.set_effort = Some(eff.to_ascii_lowercase());
                                 }
                             }
                         });
@@ -3360,9 +3381,12 @@ fn show_system_event_row(
     state: &mut ChatState,
     msg: &TeamMessage,
     artifacts: &[TeamArtifact],
+    coding_tasks: &[CoworkCodingTask],
+    runs: &[Run],
     is_latest: bool,
     blocked_mission_id: Option<&str>,
     row_w: f32,
+    time: f64,
     action: &mut ChatAction,
 ) {
     let max_pill_w = row_w.min(640.0);
@@ -3370,15 +3394,195 @@ fn show_system_event_row(
 
     ui.allocate_ui_with_layout(vec2(row_w, 0.0), egui::Layout::top_down(egui::Align::Center), |ui| {
         if let Some((prefix, run_id)) = extract_coding_run_link(trimmed) {
+            let ct = coding_tasks.iter().find(|t| t.run_id == run_id);
+            let run_opt = runs.iter().find(|r| r.run_id == run_id);
+            let status = ct
+                .map(|t| t.status.as_str())
+                .or_else(|| run_opt.map(|r| r.status.as_str()))
+                .unwrap_or("completed");
+            let is_live = matches!(status, "running" | "waiting_for_model" | "queued");
+            let is_done = status == "completed";
+            let is_failed = matches!(status, "failed" | "blocked" | "stalled" | "aborted" | "cancelled");
+            let needs_attn = ct.is_some_and(|t| t.needs_attention);
+
+            if is_live {
+                let (shimmer_base, shimmer_mid, shimmer_peak) = silver_shimmer_palette();
+                let cycle = 2.0_f64;
+                let phase = ((time % cycle) / cycle) as f32;
+                let wave = ((time * 2.4).sin() as f32) * 0.5 + 0.5;
+                let border_col = if needs_attn {
+                    with_alpha(ACCENT_AMBER(), (135.0 + wave * 95.0) as u8)
+                } else {
+                    with_alpha(shimmer_peak, (72.0 + wave * 115.0) as u8)
+                };
+                let fill_col = if is_light_mode() {
+                    Color32::from_rgb(0xF5, 0xF7, 0xFA)
+                } else {
+                    Color32::from_rgb(0x16, 0x19, 0x20)
+                };
+
+                let frame_out = egui::Frame::NONE
+                    .fill(fill_col)
+                    .stroke(Stroke::new(1.15, border_col))
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        ui.set_max_width(max_pill_w);
+                        ui.horizontal(|ui| {
+                            // Shimmering language icon (when editing a specific file) or `< >` coding badge.
+                            let (icon_rect, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                            let icon_col = crate::ui::rail::lerp_color(shimmer_base, shimmer_peak, wave);
+                            ui.painter().rect_filled(
+                                icon_rect,
+                                CornerRadius::same(8),
+                                with_alpha(shimmer_mid, if is_light_mode() { 34 } else { 44 }),
+                            );
+                            ui.painter().rect_stroke(
+                                icon_rect,
+                                CornerRadius::same(8),
+                                Stroke::new(1.0, with_alpha(icon_col, 130)),
+                                StrokeKind::Inside,
+                            );
+                            if let Some(af) = ct.and_then(|t| t.active_file.as_deref()) {
+                                if let Some(lang) = detect_lang_from_path(af) {
+                                    paint_lang_icon_mono(ui.painter(), icon_rect.center(), 14.0, lang, icon_col);
+                                } else {
+                                    paint_code_brackets(ui.painter(), icon_rect.center(), 13.0, icon_col);
+                                }
+                            } else {
+                                paint_code_brackets(ui.painter(), icon_rect.center(), 13.0, icon_col);
+                            }
+
+                            ui.add_space(10.0);
+                            ui.vertical(|ui| {
+                                let detail_line = if needs_attn {
+                                    "Coding Agent · Waiting for your approval".to_string()
+                                } else if let Some(det) = ct.and_then(|t| t.active_detail.as_deref()).filter(|s| !s.trim().is_empty()) {
+                                    format!("Coding Agent · {det}")
+                                } else {
+                                    "Coding Agent · Working on task…".to_string()
+                                };
+                                // Shimmering per-character silver sweep across the live status line.
+                                let font = medium_font(12.2);
+                                let galley = ui.painter().layout_no_wrap(detail_line.clone(), font.clone(), shimmer_base);
+                                let text_w = galley.rect.width().min((max_pill_w - 175.0).max(120.0));
+                                let (tr, _) = ui.allocate_exact_size(vec2(text_w, 17.0), Sense::hover());
+                                let band_w = (text_w * 0.55).clamp(70.0, 170.0);
+                                let wave_cx = tr.min.x - band_w * 0.5 + phase * (text_w + band_w);
+                                let mut cx_draw = tr.min.x;
+                                let p_clip = ui.painter().with_clip_rect(tr);
+                                for ch in detail_line.chars() {
+                                    let s = ch.to_string();
+                                    let cw = ui.painter().layout_no_wrap(s.clone(), font.clone(), shimmer_base).rect.width();
+                                    let (ch_col, _) = silver_shimmer_wave(
+                                        shimmer_base,
+                                        shimmer_mid,
+                                        shimmer_peak,
+                                        (cx_draw + cw * 0.5) - wave_cx,
+                                        band_w * 0.5,
+                                    );
+                                    p_clip.text(pos2(cx_draw, tr.center().y), Align2::LEFT_CENTER, s, font.clone(), ch_col);
+                                    cx_draw += cw;
+                                    if cx_draw > tr.max.x + 2.0 {
+                                        break;
+                                    }
+                                }
+
+                                let mut sub_parts: Vec<String> = Vec::new();
+                                if let (Some(done), Some(tot)) = (ct.and_then(|t| t.steps_done), ct.and_then(|t| t.steps_total)) {
+                                    if tot > 0 {
+                                        sub_parts.push(format!("{done}/{tot} steps"));
+                                    }
+                                }
+                                if let Some(fc) = ct.and_then(|t| t.files_changed_count) {
+                                    if fc > 0 {
+                                        sub_parts.push(format!("{fc} file{}", if fc == 1 { "" } else { "s" }));
+                                    }
+                                }
+                                if let Some(g) = ct.map(|t| t.goal.as_str()).filter(|s| !s.is_empty()) {
+                                    let clip: String = g.chars().take(54).collect();
+                                    sub_parts.push(clip);
+                                } else if !prefix.is_empty() {
+                                    let clip: String = prefix.chars().take(54).collect();
+                                    sub_parts.push(clip);
+                                }
+                                if !sub_parts.is_empty() {
+                                    ui.label(egui::RichText::new(sub_parts.join(" · ")).font(regular_font(10.8)).color(TEXT_MUTED()));
+                                }
+                            });
+
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(if needs_attn { "Review" } else { "Watch live" })
+                                                .font(medium_font(11.0))
+                                                .color(if needs_attn { ACCENT_AMBER() } else { shimmer_peak }),
+                                        )
+                                        .fill(if needs_attn {
+                                            with_alpha(ACCENT_AMBER(), 26)
+                                        } else {
+                                            with_alpha(shimmer_mid, 38)
+                                        })
+                                        .stroke(Stroke::new(
+                                            1.0,
+                                            if needs_attn {
+                                                with_alpha(ACCENT_AMBER(), 110)
+                                            } else {
+                                                with_alpha(shimmer_peak, 95)
+                                            },
+                                        ))
+                                        .corner_radius(CornerRadius::same(10)),
+                                    )
+                                    .clicked()
+                                {
+                                    action.open_coding_run = Some(run_id.clone());
+                                }
+                            });
+                        });
+                    });
+
+                // Subtle sweeping top-edge metallic sheen across the live card.
+                let card_r = frame_out.response.rect;
+                let sheen_w = (card_r.width() * 0.32).clamp(60.0, 150.0);
+                let sx = card_r.min.x + phase * (card_r.width() - sheen_w).max(1.0);
+                ui.painter().line_segment(
+                    [pos2(sx, card_r.min.y + 0.8), pos2((sx + sheen_w).min(card_r.max.x - 10.0), card_r.min.y + 0.8)],
+                    Stroke::new(1.5, with_alpha(shimmer_peak, 145)),
+                );
+                ui.ctx().request_repaint();
+                return;
+            }
+
+            // Settled coding task pill (completed / failed / stopped).
             egui::Frame::NONE
                 .fill(with_alpha(BG_CARD(), 210))
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                .stroke(Stroke::new(
+                    1.0,
+                    if is_done {
+                        with_alpha(ACCENT_GREEN(), 70)
+                    } else if is_failed {
+                        with_alpha(ACCENT_RED(), 70)
+                    } else {
+                        BORDER_SUBTLE()
+                    },
+                ))
                 .corner_radius(CornerRadius::same(14))
                 .inner_margin(egui::Margin::symmetric(12, 6))
                 .show(ui, |ui| {
                     ui.set_max_width(max_pill_w);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(egui::RichText::new(prefix).font(regular_font(11.5)).color(TEXT_MUTED()));
+                        if is_done {
+                            let (cr, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                            paint_check(ui.painter(), cr.center(), 11.0, ACCENT_GREEN());
+                        }
+                        let mut label = prefix;
+                        if let Some(fc) = ct.and_then(|t| t.files_changed_count) {
+                            if fc > 0 {
+                                label = format!("{label} · {fc} file{}", if fc == 1 { "" } else { "s" });
+                            }
+                        }
+                        ui.label(egui::RichText::new(label).font(regular_font(11.5)).color(TEXT_MUTED()));
                         if ui
                             .add(
                                 egui::Button::new(egui::RichText::new("View coding task").font(medium_font(11.0)).color(COWORK_LINK()))

@@ -38,6 +38,15 @@ pub enum SettingsSection {
     LocalLinkHost,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct PendingOAuthFlow {
+    pub login_id: String,
+    pub auth_url: Option<String>,
+    pub user_code: Option<String>,
+    pub needs_code: bool,
+    pub instructions: Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub struct SecondaryViewState {
     pub selected_inbox_room_id: Option<String>,
@@ -125,8 +134,9 @@ pub struct SecondaryViewState {
     // Settings -> Providers & Models state
     pub provider_key_inputs: HashMap<String, String>,
     pub provider_key_reveal: HashSet<String>,
-    pub provider_oauth_pending: HashMap<String, (String, bool)>, // provider_id -> (login_id, needs_code)
+    pub provider_oauth_pending: HashMap<String, PendingOAuthFlow>,
     pub provider_oauth_code_inputs: HashMap<String, String>,
+    pub provider_cli_installing: HashSet<String>,
     pub custom_prov_open: bool,
     pub custom_prov_id: String,
     pub custom_prov_label: String,
@@ -233,6 +243,7 @@ pub struct SecondaryAction {
     pub start_provider_oauth: Option<String>,               // provider_id
     pub submit_provider_oauth_code: Option<(String, String, String)>, // (provider_id, login_id, code)
     pub disconnect_provider_auth: Option<String>,           // provider_id
+    pub install_provider_cli: Option<String>,               // provider_id
     pub save_custom_provider: Option<(String, String, String, String, String, String, String)>, // (id, label, base_url, model, env_var, api_key, tool_mode)
     pub delete_custom_provider: Option<String>,
     pub test_custom_provider: Option<String>,
@@ -3520,7 +3531,73 @@ pub fn show_settings_view(
 
                                                     if p.is_subscription() {
                                                         ui.horizontal_wrapped(|ui| {
-                                                            if p.signed_in {
+                                                            if p.pi_native_subscription {
+                                                                egui::Frame::NONE
+                                                                    .fill(with_alpha(ACCENT_GREEN(), 22))
+                                                                    .stroke(Stroke::new(1.0, with_alpha(ACCENT_GREEN(), 65)))
+                                                                    .corner_radius(CornerRadius::same(6))
+                                                                    .inner_margin(egui::Margin::symmetric(7, 3))
+                                                                    .show(ui, |ui| {
+                                                                        ui.label(
+                                                                            egui::RichText::new("Built-in · no CLI download needed")
+                                                                                .font(medium_font(10.0))
+                                                                                .color(ACCENT_GREEN()),
+                                                                        );
+                                                                    });
+                                                            }
+                                                            if p.cli_installable && !p.available {
+                                                                let installing = state.provider_cli_installing.contains(&p.id);
+                                                                let btn_label = if installing {
+                                                                    format!("Installing {}…", p.cli_command.as_deref().unwrap_or("CLI"))
+                                                                } else {
+                                                                    p.cli_install_label
+                                                                        .clone()
+                                                                        .unwrap_or_else(|| format!("Download & Attach {}", p.cli_command.as_deref().unwrap_or("CLI")))
+                                                                };
+                                                                if ui
+                                                                    .add_enabled(
+                                                                        !installing,
+                                                                        egui::Button::new(
+                                                                            egui::RichText::new(btn_label)
+                                                                                .font(medium_font(11.5))
+                                                                                .color(ACCENT_WHITE_BTN_TEXT()),
+                                                                        )
+                                                                        .fill(ACCENT_WHITE_BTN())
+                                                                        .corner_radius(CornerRadius::same(7)),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    state.provider_cli_installing.insert(p.id.clone());
+                                                                    action.install_provider_cli = Some(p.id.clone());
+                                                                }
+                                                            } else if p.auth == "cli-harness" {
+                                                                egui::Frame::NONE
+                                                                    .fill(with_alpha(ACCENT_GREEN(), 22))
+                                                                    .stroke(Stroke::new(1.0, with_alpha(ACCENT_GREEN(), 65)))
+                                                                    .corner_radius(CornerRadius::same(6))
+                                                                    .inner_margin(egui::Margin::symmetric(7, 3))
+                                                                    .show(ui, |ui| {
+                                                                        ui.label(
+                                                                            egui::RichText::new(format!("CLI attached ({})", p.cli_command.as_deref().unwrap_or("cli")))
+                                                                                .font(medium_font(10.0))
+                                                                                .color(ACCENT_GREEN()),
+                                                                        );
+                                                                    });
+                                                                if ui
+                                                                    .add(
+                                                                        egui::Button::new(
+                                                                            egui::RichText::new("Sign in / Auth CLI")
+                                                                                .font(medium_font(11.0))
+                                                                                .color(TEXT_PRIMARY()),
+                                                                        )
+                                                                        .fill(BG_ELEVATED())
+                                                                        .corner_radius(CornerRadius::same(7)),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    action.start_provider_oauth = Some(p.id.clone());
+                                                                }
+                                                            } else if p.signed_in {
                                                                 if ui
                                                                     .add(
                                                                         egui::Button::new(egui::RichText::new("Sign out").color(ACCENT_RED()))
@@ -3545,33 +3622,95 @@ pub fn show_settings_view(
                                                                 action.start_provider_oauth = Some(p.id.clone());
                                                             }
                                                         });
-                                                        if let Some((login_id, needs_code)) = state.provider_oauth_pending.get(&p.id).cloned() {
-                                                            if needs_code || p.id == "claude-code" || p.id == "antigravity" {
-                                                                ui.add_space(6.0);
-                                                                let code_buf = state.provider_oauth_code_inputs.entry(p.id.clone()).or_default();
-                                                                ui.horizontal(|ui| {
-                                                                    ui.add(
-                                                                        TextEdit::singleline(code_buf)
-                                                                            .hint_text("Paste authorization code from browser…")
-                                                                            .desired_width(280.0),
-                                                                    );
-                                                                    if ui
-                                                                        .add(
-                                                                            egui::Button::new(egui::RichText::new("Submit Code").color(ACCENT_WHITE_BTN_TEXT()))
-                                                                                .fill(ACCENT_WHITE_BTN()),
-                                                                        )
-                                                                        .clicked()
-                                                                        && !code_buf.trim().is_empty()
-                                                                    {
-                                                                        action.submit_provider_oauth_code = Some((
-                                                                            p.id.clone(),
-                                                                            login_id,
-                                                                            code_buf.trim().to_string(),
-                                                                        ));
-                                                                        code_buf.clear();
+                                                        if let Some(pending) = state.provider_oauth_pending.get(&p.id).cloned() {
+                                                            ui.add_space(8.0);
+                                                            egui::Frame::NONE
+                                                                .fill(BG_INPUT())
+                                                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                                                .corner_radius(CornerRadius::same(9))
+                                                                .inner_margin(egui::Margin::same(10))
+                                                                .show(ui, |ui| {
+                                                                    if let Some(inst) = pending.instructions.as_deref().filter(|s| !s.trim().is_empty()) {
+                                                                        ui.add(egui::Label::new(egui::RichText::new(inst).font(regular_font(11.5)).color(TEXT_SECONDARY())).wrap());
+                                                                        ui.add_space(6.0);
+                                                                    }
+                                                                    if let Some(uc) = pending.user_code.as_deref().filter(|s| !s.trim().is_empty()) {
+                                                                        ui.label(egui::RichText::new("VERIFICATION CODE").font(bold_font(9.5)).color(TEXT_FAINT()));
+                                                                        ui.add_space(4.0);
+                                                                        ui.horizontal_wrapped(|ui| {
+                                                                            egui::Frame::NONE
+                                                                                .fill(BG_ELEVATED())
+                                                                                .stroke(Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 130)))
+                                                                                .corner_radius(CornerRadius::same(7))
+                                                                                .inner_margin(egui::Margin::symmetric(12, 6))
+                                                                                .show(ui, |ui| {
+                                                                                    ui.label(egui::RichText::new(uc).font(mono_font(17.0)).color(TEXT_PRIMARY()));
+                                                                                });
+                                                                            if ui
+                                                                                .add(
+                                                                                    egui::Button::new(
+                                                                                        egui::RichText::new("Copy Code")
+                                                                                            .font(medium_font(11.5))
+                                                                                            .color(ACCENT_WHITE_BTN_TEXT()),
+                                                                                    )
+                                                                                    .fill(ACCENT_WHITE_BTN())
+                                                                                    .corner_radius(CornerRadius::same(7)),
+                                                                                )
+                                                                                .clicked()
+                                                                            {
+                                                                                ui.ctx().copy_text(uc.to_string());
+                                                                            }
+                                                                            if let Some(url) = pending.auth_url.as_deref() {
+                                                                                if ui
+                                                                                    .add(egui::Button::new(egui::RichText::new("Open Sign-in Page").font(medium_font(11.5)).color(TEXT_PRIMARY())).fill(BG_ELEVATED()).corner_radius(CornerRadius::same(7)))
+                                                                                    .clicked()
+                                                                                {
+                                                                                    open_url(url);
+                                                                                }
+                                                                            }
+                                                                        });
+                                                                        ui.add_space(4.0);
+                                                                        ui.label(egui::RichText::new("Waiting for browser confirmation… click Refresh once approved.").font(regular_font(10.5)).color(TEXT_MUTED()));
+                                                                    }
+                                                                    if pending.needs_code || pending.user_code.is_none() {
+                                                                        ui.add_space(4.0);
+                                                                        let code_buf = state.provider_oauth_code_inputs.entry(p.id.clone()).or_default();
+                                                                        ui.horizontal_wrapped(|ui| {
+                                                                            let te = ui.add(
+                                                                                TextEdit::singleline(code_buf)
+                                                                                    .hint_text("Paste authorization code or redirect URL…")
+                                                                                    .desired_width(290.0),
+                                                                            );
+                                                                            let submit_enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                                                            if (ui
+                                                                                .add(
+                                                                                    egui::Button::new(egui::RichText::new("Submit Code").color(ACCENT_WHITE_BTN_TEXT()))
+                                                                                        .fill(ACCENT_WHITE_BTN())
+                                                                                        .corner_radius(CornerRadius::same(7)),
+                                                                                )
+                                                                                .clicked()
+                                                                                || submit_enter)
+                                                                                && !code_buf.trim().is_empty()
+                                                                            {
+                                                                                action.submit_provider_oauth_code = Some((
+                                                                                    p.id.clone(),
+                                                                                    pending.login_id.clone(),
+                                                                                    code_buf.trim().to_string(),
+                                                                                ));
+                                                                                code_buf.clear();
+                                                                            }
+                                                                            if let Some(url) = pending.auth_url.as_deref() {
+                                                                                if pending.user_code.is_none()
+                                                                                    && ui
+                                                                                        .add(egui::Button::new("Reopen browser").fill(BG_ELEVATED()))
+                                                                                        .clicked()
+                                                                                {
+                                                                                    open_url(url);
+                                                                                }
+                                                                            }
+                                                                        });
                                                                     }
                                                                 });
-                                                            }
                                                         }
                                                     } else {
                                                         if let Some(env_var) = p.primary_env_var() {

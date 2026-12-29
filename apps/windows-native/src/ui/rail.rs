@@ -106,6 +106,8 @@ pub fn show_rail(
     server_url: &str,
     connected: bool,
     pikfly_enabled: bool,
+    coding_busy: bool,
+    time: f64,
     more_open: &mut bool,
     account_open: &mut bool,
 ) -> RailAction {
@@ -198,7 +200,36 @@ pub fn show_rail(
                 }
 
                 let base_col = lerp_color(TEXT_MUTED(), TEXT_PRIMARY(), hover_t);
-                let col = lerp_color(base_col, ACCENT_WHITE_BTN(), active_t);
+                let mut col = lerp_color(base_col, ACCENT_WHITE_BTN(), active_t);
+
+                // When Coding Agent is actively building in the background (e.g. spawned by Cowork),
+                // animate a brushed-silver shimmer halo & live silver pulse dot on the `< >` rail icon.
+                if *tab == RailTab::Code && coding_busy {
+                    let wave = ((time * 2.6).sin() as f32) * 0.5 + 0.5;
+                    let silver_base = if is_light_mode() {
+                        Color32::from_rgb(0x64, 0x74, 0x8B)
+                    } else {
+                        Color32::from_rgb(0xC2, 0xCB, 0xD8)
+                    };
+                    let silver_peak = if is_light_mode() {
+                        Color32::from_rgb(0x0F, 0x17, 0x2A)
+                    } else {
+                        Color32::from_rgb(0xFA, 0xFC, 0xFF)
+                    };
+                    let shimmer_col = lerp_color(silver_base, silver_peak, wave);
+                    ui.painter().rect_stroke(
+                        r,
+                        CornerRadius::same(12),
+                        Stroke::new(1.3, with_alpha(shimmer_col, (75.0 + wave * 135.0) as u8)),
+                        StrokeKind::Inside,
+                    );
+                    let dot_c = pos2(r.max.x - 5.5, r.min.y + 5.5);
+                    ui.painter().circle_filled(dot_c, 4.5, with_alpha(shimmer_col, (40.0 + wave * 70.0) as u8));
+                    ui.painter().circle_filled(dot_c, 2.5, shimmer_col);
+                    col = lerp_color(col, shimmer_col, 0.72);
+                    ui.ctx().request_repaint();
+                }
+
                 paint_rail_icon(ui.painter(), pos2(r.center().x, r.center().y + dy), icon, col, scale, 0.0);
 
                 if clicked {

@@ -782,6 +782,23 @@ pub struct TeamMission {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct CoworkCodingTask {
+    pub run_id: String,
+    pub goal: String,
+    pub project: Option<String>,
+    pub status: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub active_detail: Option<String>,
+    pub active_file: Option<String>,
+    pub steps_done: Option<u32>,
+    pub steps_total: Option<u32>,
+    pub files_changed_count: Option<u32>,
+    pub needs_attention: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct TeamView {
     pub messages: Vec<TeamMessage>,
     pub threads: Vec<TeamThread>,
@@ -794,6 +811,7 @@ pub struct TeamView {
     pub progress: Option<TeamProgress>,
     pub progresses: Vec<TeamProgress>,
     pub work_history: Vec<TeamWorkItem>,
+    pub coding_tasks: Vec<CoworkCodingTask>,
     pub missions: Vec<TeamMission>,
     pub requests: Vec<TeamRequest>,
     pub artifacts: Vec<TeamArtifact>,
@@ -818,6 +836,7 @@ pub struct TeamStreamFrame {
     pub progress: Option<TeamProgress>,
     pub progresses: Vec<TeamProgress>,
     pub work_history: Vec<TeamWorkItem>,
+    pub coding_tasks: Vec<CoworkCodingTask>,
     pub missions: Vec<TeamMission>,
     pub requests: Vec<TeamRequest>,
     pub artifacts: Vec<TeamArtifact>,
@@ -932,6 +951,11 @@ pub struct ModelProviderInfo {
     pub plan_type: Option<String>,
     pub error: Option<String>,
     pub available: bool,
+    pub pi_native_subscription: bool,
+    pub cli_command: Option<String>,
+    pub cli_installed: Option<bool>,
+    pub cli_installable: bool,
+    pub cli_install_label: Option<String>,
     pub usable: bool,
     pub live: bool,
     pub custom: bool,
@@ -945,13 +969,17 @@ impl ModelProviderInfo {
     /// True only when this provider has a configured API key or active OAuth sign-in.
     /// Providers without credentials MUST NOT appear in model pickers.
     pub fn is_connected(&self) -> bool {
-        self.usable || self.has_key || self.signed_in
+        self.usable || self.has_key || (self.signed_in && self.available)
     }
 
     pub fn is_subscription(&self) -> bool {
         matches!(
             self.auth.as_str(),
-            "chatgpt-subscription" | "claude-subscription" | "antigravity-subscription"
+            "chatgpt-subscription"
+                | "claude-subscription"
+                | "github-copilot-subscription"
+                | "antigravity-subscription"
+                | "cli-harness"
         )
     }
 
@@ -1087,7 +1115,19 @@ pub struct ProviderOAuthStartResponse {
     pub login_id: Option<String>,
     pub auth_url: Option<String>,
     pub url: Option<String>,
+    pub user_code: Option<String>,
     pub needs_code: bool,
+    pub instructions: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CliInstallResult {
+    pub ok: bool,
+    pub installed: bool,
+    pub binary_path: Option<String>,
+    pub output: String,
+    pub error: Option<String>,
 }
 
 impl ProviderOAuthStartResponse {

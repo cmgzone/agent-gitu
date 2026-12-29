@@ -2,7 +2,9 @@ import { OpenAiCompatClient, type LlmClient } from './llm.js';
 import { PiNativeRuntime } from './pi-native.js';
 import { CHATGPT_PI_PROVIDER, subscriptionModelContextWindow } from './pi-chatgpt.js';
 import { CLAUDE_PI_PROVIDER } from './pi-claude.js';
+import { GITHUB_COPILOT_PI_PROVIDER } from './pi-copilot.js';
 import { AntigravitySubscriptionClient } from './antigravity-client.js';
+import { CliHarnessClient, isCliHarnessId } from './cli-harnesses.js';
 import { PiSubscriptionClient } from './pi-subscription-client.js';
 import { selectedRuntime } from './runtime-mode.js';
 import type { NativeTaskRuntime } from './native-task.js';
@@ -83,7 +85,13 @@ export interface ProviderSpec {
   /** When true and live discovery succeeds, live models replace offline seeds and drive defaultModel. */
   authoritativeLiveModels?: boolean;
   /** This provider uses managed subscription sign-in (OAuth or CLI), never an API key. */
-  auth?: 'api-key' | 'chatgpt-subscription' | 'claude-subscription' | 'antigravity-subscription';
+  auth?:
+    | 'api-key'
+    | 'chatgpt-subscription'
+    | 'claude-subscription'
+    | 'github-copilot-subscription'
+    | 'antigravity-subscription'
+    | 'cli-harness';
   /** Saved user profile, not a built-in catalog entry. */
   custom?: boolean;
   /** Hint for the first action protocol attempt. `auto` starts native. */
@@ -269,6 +277,63 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
       'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
     },
   },
+  'github-copilot': {
+    id: 'github-copilot',
+    label: 'GitHub Copilot subscription (built-in)',
+    baseUrl: 'https://api.individual.githubcopilot.com',
+    keyEnvVars: [],
+    defaultModel: 'claude-sonnet-4.5',
+    models: ['claude-sonnet-4.5', 'gpt-5', 'gpt-4.1', 'gemini-2.5-pro'],
+    effortLevels: ['low', 'medium', 'high', 'max'],
+    maxEffort: 'distinct',
+    auth: 'github-copilot-subscription',
+  },
+  'opencode-cli': {
+    id: 'opencode-cli',
+    label: 'OpenCode CLI harness',
+    baseUrl: 'cli://opencode',
+    keyEnvVars: [],
+    defaultModel: 'opencode/claude-sonnet-4-5',
+    models: [
+      'opencode/claude-sonnet-4-5',
+      'opencode/claude-opus-4-6',
+      'opencode/gpt-5.4',
+      'opencode/gemini-3.6-flash',
+      'opencode/deepseek-v4-pro',
+    ],
+    effortLevels: ['low', 'medium', 'high', 'max'],
+    auth: 'cli-harness',
+  },
+  'gemini-cli': {
+    id: 'gemini-cli',
+    label: 'Google Gemini CLI harness',
+    baseUrl: 'cli://gemini',
+    keyEnvVars: [],
+    defaultModel: 'gemini-2.5-pro',
+    models: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3-pro'],
+    effortLevels: ['low', 'medium', 'high', 'max'],
+    auth: 'cli-harness',
+  },
+  'codex-cli': {
+    id: 'codex-cli',
+    label: 'OpenAI Codex CLI harness',
+    baseUrl: 'cli://codex',
+    keyEnvVars: [],
+    defaultModel: 'gpt-5.3-codex',
+    models: ['gpt-5.3-codex', 'gpt-5.2-codex', 'gpt-5.1-codex-max'],
+    effortLevels: ['low', 'medium', 'high', 'max'],
+    auth: 'cli-harness',
+  },
+  'claude-cli': {
+    id: 'claude-cli',
+    label: 'Claude Code CLI harness',
+    baseUrl: 'cli://claude',
+    keyEnvVars: [],
+    defaultModel: 'claude-sonnet-4-5',
+    models: ['claude-sonnet-4-5', 'claude-opus-4-6', 'claude-haiku-4-5'],
+    effortLevels: ['low', 'medium', 'high', 'max'],
+    auth: 'cli-harness',
+  },
   'opencode-zen': {
     id: 'opencode-zen',
     label: 'OpenCode Zen (pay-per-use, all flagship + open models)',
@@ -453,6 +518,8 @@ export interface ModelInfo {
   /** Image-input capability reported by the provider's own /models endpoint.
    *  `undefined` when the endpoint did not publish modality for this model. */
   vision?: boolean;
+  reasoning?: boolean;
+  supportsReasoningEffort?: boolean;
   contextWindow?: number;
   maxOutputTokens?: number;
   inputPricePerMillion?: number;
@@ -881,11 +948,17 @@ export async function fetchLiveModels(opts: {
         const completionPrice = typeof pricing?.['completionUsdPerM'] === 'number' ? pricing['completionUsdPerM'] : undefined;
         const contextWindow = typeof m['context_window'] === 'number' ? m['context_window'] : undefined;
         const maxOutputTokens = typeof m['max_output_tokens'] === 'number' ? m['max_output_tokens'] : undefined;
+        const caps = isRecord(m['capabilities']) ? (m['capabilities'] as Record<string, unknown>) : undefined;
+        const reasoning = typeof caps?.['reasoning'] === 'boolean' ? caps['reasoning'] : undefined;
+        const supportsReasoningEffort =
+          typeof m['supports_reasoning_effort'] === 'boolean' ? m['supports_reasoning_effort'] : undefined;
         return {
           id: m['id'] as string,
           ownedBy: typeof m['owned_by'] === 'string' ? (m['owned_by'] as string) : undefined,
           name: modelNameFromRaw(m),
           vision: modelVisionFromRaw(m),
+          ...(reasoning !== undefined ? { reasoning } : {}),
+          ...(supportsReasoningEffort !== undefined ? { supportsReasoningEffort } : {}),
           ...(contextWindow ? { contextWindow } : {}),
           ...(maxOutputTokens ? { maxOutputTokens } : {}),
           ...(promptPrice !== undefined ? { inputPricePerMillion: promptPrice } : {}),
@@ -929,6 +1002,16 @@ export function peekCachedLiveModels(
   const hit = liveModelsCache.get(liveModelsCacheKey(spec));
   if (!hit || hit.models.length === 0 || Date.now() >= hit.expiresAt) return undefined;
   return hit.models.map((model) => model.id);
+}
+
+/** Return the full cached live ModelInfo entry (if fetched and unexpired) for any provider. */
+export function peekCachedLiveModelInfo(
+  spec: Pick<ProviderSpec, 'baseUrl' | 'modelsUrl'>,
+  modelId: string,
+): ModelInfo | undefined {
+  const hit = liveModelsCache.get(liveModelsCacheKey(spec));
+  if (!hit || hit.models.length === 0 || Date.now() >= hit.expiresAt) return undefined;
+  return hit.models.find((m) => m.id === modelId);
 }
 
 /**
@@ -1116,6 +1199,7 @@ function piRuntimeFor(
 ): NativeTaskRuntime | undefined {
   if (selectedRuntime(env) !== 'pi') return undefined;
   const metadata = modelMetadataFor(peekModelCatalog(), providerId, model);
+  const liveEntry = peekCachedLiveModelInfo({ baseUrl, ...(modelsUrl ? { modelsUrl } : {}) }, model);
   const computeVision = () =>
     resolveCachedImageSupport({
       providerId,
@@ -1137,8 +1221,12 @@ function piRuntimeFor(
       modelId: model,
       vision: computeVision(),
       resolveVision: computeVision,
-      contextWindow: metadata?.contextTokens,
-      maxTokens: metadata?.outputTokens,
+      ...(liveEntry?.reasoning !== undefined ? { reasoning: liveEntry.reasoning } : {}),
+      ...(liveEntry?.supportsReasoningEffort !== undefined
+        ? { supportsReasoningEffort: liveEntry.supportsReasoningEffort }
+        : {}),
+      contextWindow: liveEntry?.contextWindow ?? metadata?.contextTokens,
+      maxTokens: liveEntry?.maxOutputTokens ?? metadata?.outputTokens,
     },
   });
 }
@@ -1285,6 +1373,43 @@ export function resolveLlm(opts: ResolveOptions = {}): ResolvedLlm {
         rateLimitKey: 'claude-code:subscription:chat',
       };
     }
+    if (spec.auth === 'github-copilot-subscription') {
+      const model = opts.model ?? env['HERMES_MODEL'] ?? spec.defaultModel;
+      const client = new PiSubscriptionClient(model, GITHUB_COPILOT_PI_PROVIDER, 'GitHub Copilot');
+      client.nativeTask = new PiNativeRuntime({
+        agentDir: ensureGituHome().root,
+        target: {
+          providerId: GITHUB_COPILOT_PI_PROVIDER,
+          builtin: true,
+          label: spec.label,
+          baseUrl: spec.baseUrl,
+          apiKey: '',
+          modelId: model,
+        },
+      });
+      return {
+        client,
+        providerId: spec.id,
+        baseUrl: spec.baseUrl,
+        model,
+        keyEnvVar: 'GITHUB_COPILOT_SUBSCRIPTION',
+        toolMode: 'native',
+        rateLimitKey: 'github-copilot:subscription:chat',
+      };
+    }
+    if (spec.auth === 'cli-harness' && isCliHarnessId(spec.id)) {
+      const model = opts.model ?? env['HERMES_MODEL'] ?? spec.defaultModel;
+      const client = new CliHarnessClient(spec.id, model);
+      return {
+        client,
+        providerId: spec.id,
+        baseUrl: spec.baseUrl,
+        model,
+        keyEnvVar: `${spec.id.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_HARNESS`,
+        toolMode: 'auto',
+        rateLimitKey: `${spec.id}:cli:chat`,
+      };
+    }
     if (spec.auth === 'antigravity-subscription') {
       const model = opts.model ?? env['HERMES_MODEL'] ?? spec.defaultModel;
       const client = new AntigravitySubscriptionClient(model);
@@ -1348,8 +1473,8 @@ export function resolveLlm(opts: ResolveOptions = {}): ResolvedLlm {
   }
 
   const providerHints = Object.values(allProviderSpecs())
-    .map((p) => (p.auth === 'chatgpt-subscription' || p.auth === 'claude-subscription' || p.auth === 'antigravity-subscription')
-      ? `  ${p.id}: sign in through Agent Gitu Settings → Providers`
+    .map((p) => (p.auth && p.auth !== 'api-key')
+      ? `  ${p.id}: sign in or attach through Agent Gitu Settings → Providers`
       : `  ${p.id}: set ${p.keyEnvVars.join(' or ')}`)
     .join('\n');
   throw new ProviderError(

@@ -163,9 +163,11 @@ import { fetchWidgetSource, widgetAppDocument, WIDGET_APP_CSP, widgetState } fro
 import { readOnboarding, saveOnboarding, saveOnboardingTheme } from './onboarding.js';
 import { evaluateChiefAuthority, type ChiefAuthorityPolicy, type ChiefResolverContext } from '../cowork/chief-resolver.js';
 import type { ToolContext } from '../tools/tools.js';
-import { chatgptSubscriptionInfo, chatgptLoginPending, chatgptLogout, startChatgptLogin, type ChatgptLoginStart, type ChatgptSubscriptionInfo } from '../llm/pi-chatgpt.js';
+import { chatgptSubscriptionInfo, chatgptLoginPending, chatgptLogout, startChatgptLogin, submitChatgptLoginCode, type ChatgptLoginStart, type ChatgptSubscriptionInfo } from '../llm/pi-chatgpt.js';
 import { claudeSubscriptionInfo, claudeLoginPending, claudeLogout, startClaudeLogin, submitClaudeLoginCode, type ClaudeLoginStart, type ClaudeSubscriptionInfo } from '../llm/pi-claude.js';
+import { githubCopilotSubscriptionInfo, githubCopilotLoginPending, githubCopilotLogout, startGithubCopilotLogin, submitGithubCopilotLoginCode, type CopilotLoginStart, type CopilotSubscriptionInfo } from '../llm/pi-copilot.js';
 import { antigravitySubscriptionInfo, antigravityLoginPending, antigravityLogout, startAntigravityLogin, submitAntigravityLoginCode, type AntigravityLoginStart, type AntigravitySubscriptionInfo } from '../llm/antigravity-subscription.js';
+import { cliHarnessInfo, cliHarnessLoginPending, installCliProvider, isCliHarnessId, startCliHarnessLogin, submitCliHarnessLoginCode } from '../llm/cli-harnesses.js';
 import { PROVIDERS, ProviderError, allProviderSpecs, fetchModelCatalog, freeModelFallback, isFreeModel, modelCapabilityTier, modelMetadataFor, peekCachedLiveModels, peekModelCatalog, pickLiveDefaultModel, providerKey, resolveCachedImageSupport, resolveImageSupport, resolveLlm, usageCostUsd } from '../llm/providers.js';
 import { resolveModelCatalog } from '../llm/resolved-model-catalog.js';
 import { resolveEmbedder } from '../llm/providers.js';
@@ -553,12 +555,17 @@ export interface GituServerConfig {
   /** Injectable for tests; production asks pi about the stored ChatGPT sign-in. */
   chatgptSubscriptionInfo?: () => Promise<ChatgptSubscriptionInfo>;
   startChatgptLogin?: () => Promise<ChatgptLoginStart>;
+  submitChatgptLoginCode?: (loginId: string, code: string) => Promise<boolean>;
   /** Injectable for tests; production removes the stored ChatGPT sign-in from pi. */
   chatgptLogout?: () => Promise<void>;
   claudeSubscriptionInfo?: () => Promise<ClaudeSubscriptionInfo>;
   startClaudeLogin?: () => Promise<ClaudeLoginStart>;
   submitClaudeLoginCode?: (loginId: string, code: string) => Promise<boolean>;
   claudeLogout?: () => Promise<void>;
+  githubCopilotSubscriptionInfo?: () => Promise<CopilotSubscriptionInfo>;
+  startGithubCopilotLogin?: () => Promise<CopilotLoginStart>;
+  submitGithubCopilotLoginCode?: (loginId: string, code: string) => Promise<boolean>;
+  githubCopilotLogout?: () => Promise<void>;
   antigravitySubscriptionInfo?: () => Promise<AntigravitySubscriptionInfo>;
   startAntigravityLogin?: () => Promise<AntigravityLoginStart>;
   submitAntigravityLoginCode?: (loginId: string, code: string) => Promise<boolean>;
@@ -2734,14 +2741,22 @@ export class GituServer {
       codingTasks: [...this.sessions.values()]
         .filter(task => task.coworkTask?.conversationId === conversationId)
         .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
-        .map(task => ({
-          runId: task.runId,
-          goal: task.goal.replace(/\s+/g, ' ').slice(0, 240),
-          ...(task.project ? { project: task.project } : {}),
-          status: task.status,
-          startedAt: task.startedAt,
-          needsAttention: (task.status === 'running' || task.status === 'waiting_for_model') && Boolean(task.approvals.size || task.planReview || task.questions),
-        })),
+        .map(task => {
+          const liveSummary = this.codingTaskLiveSummary(task);
+          return {
+            runId: task.runId,
+            goal: task.goal.replace(/\s+/g, ' ').slice(0, 240),
+            ...(task.project ? { project: task.project } : {}),
+            status: task.status,
+            startedAt: task.startedAt,
+            ...(task.finishedAt ? { finishedAt: task.finishedAt } : {}),
+            ...(liveSummary.activeDetail ? { activeDetail: liveSummary.activeDetail } : {}),
+            ...(liveSummary.activeFile ? { activeFile: liveSummary.activeFile } : {}),
+            ...(liveSummary.stepsTotal > 0 ? { stepsDone: liveSummary.stepsDone, stepsTotal: liveSummary.stepsTotal } : {}),
+            ...(liveSummary.filesChangedCount > 0 ? { filesChangedCount: liveSummary.filesChangedCount } : {}),
+            needsAttention: (task.status === 'running' || task.status === 'waiting_for_model') && Boolean(task.approvals.size || task.planReview || task.questions),
+          };
+        }),
       queued: run?.queue.length ?? 0,
       telegramError: run?.telegramError ?? null,
       missions: [...activeMissions, ...recentMissions].map((mission) => this.coworkMissionView(mission)),
@@ -7874,6 +7889,7 @@ export class GituServer {
             this.publishCowork(conversationId);
             return started;
           },
+          dispatchTeammateDelegation: (delegationId) => this.dispatchTeammateDelegation(delegationId),
           localLink: this.localLinkHub.asBridge(),
           localPcProjects: () => this.linkedLaptopProjects(),
           computerSwitch: (a) => this.createCoworkComputerSwitch(a.id),
@@ -8163,6 +8179,7 @@ export class GituServer {
             this.publishCowork(conversationId);
             return started;
           },
+          dispatchTeammateDelegation: (delegationId) => this.dispatchTeammateDelegation(delegationId),
           localLink: this.localLinkHub.asBridge(),
           localPcProjects: () => this.linkedLaptopProjects(),
           computerSwitch: this.createCoworkComputerSwitch(agent.id),
@@ -8410,9 +8427,243 @@ export class GituServer {
       }
       const target = store.listConversations().find((c) => c.kind === 'dm' && c.memberIds.length === 1 && c.memberIds[0] === mail.toAgentId)
         ?? store.saveConversation({ kind: 'dm', memberIds: [mail.toAgentId] });
+      const linkedDel = store.delegations({ toAgentId: mail.toAgentId, activeOnly: true }).find((d) => d.inboxId === mail.id);
+      if (linkedDel) {
+        if (linkedDel.status === 'queued') this.dispatchTeammateDelegation(linkedDel.id);
+        continue;
+      }
       this.proactivity().enqueue({kind:'inbox',sourceId:mail.id,conversationId:target.id,agentId:to.id,instruction:`Inbox — task from @${from.name}: ${mail.text}. Act within the existing permissions and report the result here.`},'inbox:'+mail.id);
     }
+    this.reconcileStaleDelegations();
     this.personalBackgroundTick();
+  }
+
+  private coworkCodingPublishAt = new Map<string, number>();
+
+  /** Extract live step/file summary for a Cowork-spawned Coding Agent card. */
+  private codingTaskLiveSummary(task: RunSession): {
+    activeDetail?: string;
+    activeFile?: string;
+    stepsDone: number;
+    stepsTotal: number;
+    filesChangedCount: number;
+  } {
+    let stepsDone = 0;
+    let stepsTotal = 0;
+    let activeDetail: string | undefined;
+    let activeFile: string | undefined;
+    const touchedFiles = new Set<string>();
+    for (const ev of task.events) {
+      const t = ev.text;
+      const planMatch = /^plan\s+(\d+)\s+steps?/.exec(t);
+      if (planMatch) stepsTotal = Math.max(stepsTotal, Number(planMatch[1]) || 0);
+      if (t.startsWith('step-done ') || t.startsWith('verify-pass ')) stepsDone += 1;
+      const runMatch = /^run\s+(\w+)\s+(.*)$/.exec(t);
+      if (runMatch) {
+        const tool = runMatch[1]!;
+        const rest = runMatch[2]!.trim();
+        if (['edit', 'write', 'apply_edit', 'write_file', 'read', 'read_file'].includes(tool)) {
+          const pathToken = rest.split(/\s+/)[0]?.replace(/^["']|["']$/g, '');
+          if (pathToken && /[./\\]/.test(pathToken)) {
+            activeFile = pathToken.split(/[\\/]/).pop() || pathToken;
+            if (['edit', 'write', 'apply_edit', 'write_file'].includes(tool)) touchedFiles.add(activeFile);
+          }
+          activeDetail = `${tool.startsWith('read') ? 'Inspecting' : 'Editing'} ${activeFile ?? rest.slice(0, 64)}`;
+        } else if (tool === 'cmd' || tool === 'run_command') {
+          activeDetail = `Running ${rest.slice(0, 64)}`;
+        } else if (tool === 'search' || tool === 'search_files') {
+          activeDetail = `Searching ${rest.slice(0, 60)}`;
+        } else {
+          activeDetail = `${tool} ${rest}`.trim().slice(0, 72);
+        }
+      } else if (t.startsWith('verify ')) {
+        activeDetail = `Verifying ${t.slice(7).trim().slice(0, 64)}`;
+      } else if (t.startsWith('thinking') || t.startsWith('activity ')) {
+        if (!activeDetail) activeDetail = 'Planning implementation…';
+      }
+    }
+    if (stepsTotal > 0 && stepsDone > stepsTotal) stepsDone = stepsTotal;
+    return {
+      ...(activeDetail ? { activeDetail } : {}),
+      ...(activeFile ? { activeFile } : {}),
+      stepsDone,
+      stepsTotal,
+      filesChangedCount: touchedFiles.size,
+    };
+  }
+
+  /** Immediately dispatch a Chief → teammate 1-on-1 delegation and automatically
+   *  report the teammate's result, artifacts, open cards, or failure back to Chief. */
+  private dispatchTeammateDelegation(delegationId: string): void {
+    if (this.stopping) return;
+    const store = this.cowork();
+    const del = store.getDelegation(delegationId);
+    if (!del || del.status === 'completed' || del.status === 'failed') return;
+    const from = store.getAgent(del.fromAgentId);
+    const to = store.getAgent(del.toAgentId);
+    if (!from || !to) {
+      store.updateDelegation(delegationId, { status: 'failed', settledAt: nowIso(), error: 'Delegated teammate no longer exists.' });
+      return;
+    }
+    if (this.coworkRuns.get(del.targetConversationId)?.busy) {
+      // Target DM is currently busy; leave queued so the lifecycle tick dispatches once idle.
+      return;
+    }
+    const baselineMsgSeq = store.messages(del.targetConversationId).at(-1)?.seq ?? 0;
+    const baselineArtifactIds = new Set(store.artifacts(del.targetConversationId).map((a) => a.id));
+    const baselineRequestIds = new Set(store.openRequests(del.targetConversationId).map((r) => r.id));
+    store.updateDelegation(delegationId, { status: 'running' });
+    const instruction =
+      `Delegated task from @${from.name} (tracking id: ${del.id}): ${del.brief}\n\n` +
+      `Complete this work within your permissions and post a clear, verified final result here. Your reply, any shared files/artifacts, and any blockers will automatically be reported back to @${from.name}.`;
+    const accepted = this.dispatchAgentWake(del.targetConversationId, to.id, instruction, 'agent', {
+      triggerId: `delegation-${del.id}-${del.retryCount ?? 0}`,
+      onSettled: (error) => this.handleDelegationSettled(del.id, baselineMsgSeq, baselineArtifactIds, baselineRequestIds, error),
+    });
+    if (!accepted) {
+      store.updateDelegation(delegationId, { status: 'queued' });
+    }
+    this.publishCowork(del.targetConversationId);
+    this.publishCowork(del.originConversationId);
+  }
+
+  private handleDelegationSettled(
+    delegationId: string,
+    baselineMsgSeq: number,
+    baselineArtifactIds: Set<string>,
+    baselineRequestIds: Set<string>,
+    error?: Error,
+  ): void {
+    const store = this.cowork();
+    const del = store.getDelegation(delegationId);
+    if (!del || del.reportedToChiefAt) return;
+    if (del.inboxId) store.markInboxDelivered([del.inboxId]);
+
+    const to = store.getAgent(del.toAgentId);
+    const toName = to?.name ?? 'Teammate';
+    const newReplies = store
+      .messages(del.targetConversationId)
+      .filter((m) => m.seq > baselineMsgSeq && m.role === 'agent' && m.agentId === del.toAgentId);
+    const latestReply = newReplies.at(-1)?.text.trim() ?? '';
+    const newArtifactIds = store
+      .artifacts(del.targetConversationId)
+      .filter((a) => !baselineArtifactIds.has(a.id))
+      .map((a) => a.id);
+    const newOpenCards = store
+      .openRequests(del.targetConversationId)
+      .filter((r) => !baselineRequestIds.has(r.id) && !r.appConnection);
+
+    if (error) {
+      const errMsg = error.message || 'Teammate turn failed.';
+      store.updateDelegation(delegationId, {
+        status: 'failed',
+        settledAt: nowIso(),
+        error: errMsg,
+        reportedToChiefAt: nowIso(),
+      });
+      this.reportDelegationToChief(
+        del,
+        `Delegation ${del.id} to @${toName} FAILED: ${errMsg}\nOriginal brief: ${del.brief.slice(0, 240)}\n\nDiagnose what went wrong, inspect with team_manage {"action":"inspect","name":"${toName}"} if needed, and either retry/reassign or inform the user concisely.`,
+      );
+      return;
+    }
+
+    if (newOpenCards.length > 0) {
+      const card = newOpenCards[0]!;
+      store.updateDelegation(delegationId, {
+        status: 'waiting_user',
+        openRequestId: card.id,
+        resultSummary: latestReply ? latestReply.slice(0, 1200) : `Waiting on user card: ${card.title}`,
+      });
+      this.reportDelegationToChief(
+        del,
+        `Delegation ${del.id} to @${toName} is WAITING FOR THE USER in @${toName}'s chat.\nOpen ${card.kind} card (${card.id}): "${card.title}" — ${card.detail.slice(0, 300)}\n\nLet the user know briefly what @${toName} needs approved or answered. Once the user responds, @${toName}'s final result will automatically report back here.`,
+      );
+      return;
+    }
+
+    const summary = latestReply || '(Teammate finished without a text reply.)';
+    const artifactNote = newArtifactIds.length
+      ? `\nArtifacts created in @${toName}'s chat (fetch with receive_file if needed): ${newArtifactIds.join(', ')}`
+      : '';
+    store.updateDelegation(delegationId, {
+      status: 'completed',
+      settledAt: nowIso(),
+      resultSummary: summary.slice(0, 2000),
+      ...(newArtifactIds.length ? { artifactIds: newArtifactIds } : {}),
+      reportedToChiefAt: nowIso(),
+    });
+    this.reportDelegationToChief(
+      del,
+      `Result from @${toName} for delegation ${del.id} ("${del.brief.slice(0, 160)}"):\n${summary.slice(0, 3000)}${artifactNote}\n\nVerify this result and report the concise outcome to the user. This is an automatic completion report; do not re-delegate completed work.`,
+    );
+  }
+
+  private reportDelegationToChief(del: { id: string; fromAgentId: string; originConversationId: string }, text: string): void {
+    const store = this.cowork();
+    if (!store.getConversation(del.originConversationId) || !store.getAgent(del.fromAgentId)) return;
+    const note = store.appendMessage(del.originConversationId, {
+      role: 'system',
+      via: 'agent',
+      text,
+      mentionedAgentIds: [del.fromAgentId],
+    });
+    const active = this.coworkRuns.get(del.originConversationId);
+    if (this.stopping) {
+      this.publishCowork(del.originConversationId);
+      return;
+    }
+    if (active?.busy) {
+      active.live ??= new CoworkLiveMailbox();
+      active.live.add(note);
+    } else if (!this.dispatchAgentWake(del.originConversationId, del.fromAgentId, text, 'agent')) {
+      store.addFollowUp({
+        conversationId: del.originConversationId,
+        agentId: del.fromAgentId,
+        note: text,
+        dueAt: nowIso(),
+      });
+    }
+    this.publishCowork(del.originConversationId);
+  }
+
+  /** Lifecycle watchdog: ensure queued delegations start once the teammate is idle,
+   *  and recover any running delegation whose turn crashed/exited silently. */
+  private reconcileStaleDelegations(): void {
+    if (this.stopping) return;
+    const store = this.cowork();
+    const now = Date.now();
+    for (const del of store.delegations({ activeOnly: true })) {
+      if (del.status === 'queued') {
+        if (!this.coworkRuns.get(del.targetConversationId)?.busy) {
+          this.dispatchTeammateDelegation(del.id);
+        }
+        continue;
+      }
+      if (del.status === 'running') {
+        const busy = Boolean(this.coworkRuns.get(del.targetConversationId)?.busy);
+        const ageMs = now - Date.parse(del.updatedAt);
+        if (!busy && ageMs >= 30_000) {
+          const replies = store
+            .messages(del.targetConversationId)
+            .filter((m) => Date.parse(m.ts) >= Date.parse(del.createdAt) && m.role === 'agent' && m.agentId === del.toAgentId);
+          if (replies.length > 0) {
+            this.handleDelegationSettled(del.id, 0, new Set(), new Set());
+          } else if ((del.retryCount ?? 0) < 1) {
+            store.updateDelegation(del.id, { status: 'queued', retryCount: (del.retryCount ?? 0) + 1 });
+            this.dispatchTeammateDelegation(del.id);
+          } else {
+            this.handleDelegationSettled(
+              del.id,
+              0,
+              new Set(),
+              new Set(),
+              new Error('Delegated teammate stopped without posting a reply.'),
+            );
+          }
+        }
+      }
+    }
   }
 
   /**
@@ -11174,8 +11425,28 @@ export class GituServer {
           : [];
         if (unblockedMissions.length > 0) {
           this.publishCowork(request.conversationId);
-        } else if ((!request.appConnection || request.appConnection.resumeWork) && !this.dispatchAgentWake(request.conversationId, request.agentId, instruction)) {
-          store.addFollowUp({ conversationId: request.conversationId, agentId: request.agentId, note: instruction, dueAt: new Date().toISOString() });
+        } else if (!request.appConnection || request.appConnection.resumeWork) {
+          const waitingDelegation = store
+            .delegations({ targetConversationId: request.conversationId, activeOnly: true })
+            .find((d) => d.status === 'waiting_user' && (!d.openRequestId || d.openRequestId === request.id));
+          const baselineMsgSeq = waitingDelegation ? (store.messages(request.conversationId).at(-1)?.seq ?? 0) : 0;
+          const baselineArts = waitingDelegation ? new Set(store.artifacts(request.conversationId).map((a) => a.id)) : new Set<string>();
+          const baselineReqs = waitingDelegation ? new Set(store.openRequests(request.conversationId).map((r) => r.id)) : new Set<string>();
+          if (waitingDelegation) {
+            store.updateDelegation(waitingDelegation.id, { status: 'running', openRequestId: undefined });
+          }
+          const woke = this.dispatchAgentWake(
+            request.conversationId,
+            request.agentId,
+            instruction,
+            'agent',
+            waitingDelegation
+              ? { onSettled: (err) => this.handleDelegationSettled(waitingDelegation.id, baselineMsgSeq, baselineArts, baselineReqs, err) }
+              : {},
+          );
+          if (!woke) {
+            store.addFollowUp({ conversationId: request.conversationId, agentId: request.agentId, note: instruction, dueAt: new Date().toISOString() });
+          }
         }
       }
       let rememberedRule: ReturnType<ChiefStore['addStandingAnswer']> | undefined;
@@ -11667,9 +11938,7 @@ export class GituServer {
       ?? (selectedModelProvider && allProviderSpecs()[selectedModelProvider] ? selectedModelProvider : undefined);
     const modelProvider = providerHint ? allProviderSpecs()[providerHint] : undefined;
     const isSubscriptionProvider =
-      modelProvider?.auth === 'chatgpt-subscription' ||
-      modelProvider?.auth === 'claude-subscription' ||
-      modelProvider?.auth === 'antigravity-subscription';
+      Boolean(modelProvider?.auth && modelProvider.auth !== 'api-key');
     const modelCredential = !previous && mentioned.length === 0 && !isSubscriptionProvider && modelProvider?.keyEnvVars[0]
       && (session.provider === modelProvider.id || session.requestedProvider === modelProvider.id);
     const requirement: ConnectionRequirement = previous ?? (modelCredential ? {
@@ -11845,6 +12114,20 @@ export class GituServer {
       if (immediate || (!text.startsWith('tdelta ') && !text.startsWith('rdelta ') && now - lastPub >= 500)) {
         this.inboxRoomRunPublishAt.set(s.inboxRoomId, now);
         this.publishInbox(s.inboxRoomId, { ownerOnly: !s.inboxBroadcast });
+      }
+    }
+    if (!this.stopping && s.coworkTask?.conversationId) {
+      const immediate =
+        text.startsWith('run finished:') ||
+        text.startsWith('error ') ||
+        text.startsWith('approval-required ') ||
+        text.startsWith('plan ') ||
+        text.startsWith('step-done ');
+      const now = Date.now();
+      const lastPub = this.coworkCodingPublishAt.get(s.coworkTask.conversationId) ?? 0;
+      if (immediate || (!text.startsWith('tdelta ') && !text.startsWith('rdelta ') && now - lastPub >= 600)) {
+        this.coworkCodingPublishAt.set(s.coworkTask.conversationId, now);
+        this.publishCowork(s.coworkTask.conversationId, !immediate);
       }
     }
     if (!this.stopping) this.notifyActiveVoiceCallsForRun(s, text);
@@ -14281,6 +14564,7 @@ export class GituServer {
       this.sendJson(res, 200, {...await resolveModelCatalog({
         chatgptSubscriptionInfo: this.config.chatgptSubscriptionInfo,
         claudeSubscriptionInfo: this.config.claudeSubscriptionInfo,
+        githubCopilotSubscriptionInfo: this.config.githubCopilotSubscriptionInfo,
         antigravitySubscriptionInfo: this.config.antigravitySubscriptionInfo,
         ...(forceRefresh ? { forceRefresh: true } : {}),
       }),selection:readRuntimeSelection()});
@@ -15319,6 +15603,144 @@ export class GituServer {
         this.sendJson(res, 400, { error: (err as Error).message });
       }
       return;
+    }
+
+    if (method === 'POST' && path === '/api/chatgpt/code') {
+      try {
+        const body = await this.readBody(req);
+        const loginId = typeof body['loginId'] === 'string' ? body['loginId'] : '';
+        const code = typeof body['code'] === 'string' ? body['code'] : '';
+        const loggedIn = await (this.config.submitChatgptLoginCode ?? submitChatgptLoginCode)(loginId, code);
+        this.sendJson(res, 200, { ok: loggedIn, loggedIn });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/github-copilot/auth') {
+      const subscription = await (this.config.githubCopilotSubscriptionInfo ?? githubCopilotSubscriptionInfo)();
+      this.sendJson(res, 200, { ...subscription, loggedIn: subscription.signedIn, loginPending: githubCopilotLoginPending() });
+      return;
+    }
+
+    if (method === 'DELETE' && path === '/api/github-copilot/auth') {
+      await (this.config.githubCopilotLogout ?? githubCopilotLogout)();
+      this.sendJson(res, 200, { ok: true, signedIn: false });
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/github-copilot/login') {
+      try {
+        const login = await (this.config.startGithubCopilotLogin ?? startGithubCopilotLogin)();
+        this.sendJson(res, 202, { ...login, url: login.authUrl });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/github-copilot/code') {
+      try {
+        const body = await this.readBody(req);
+        const loginId = typeof body['loginId'] === 'string' ? body['loginId'] : '';
+        const code = typeof body['code'] === 'string' ? body['code'] : '';
+        const loggedIn = await (this.config.submitGithubCopilotLoginCode ?? submitGithubCopilotLoginCode)(loginId, code);
+        this.sendJson(res, 200, { ok: loggedIn, loggedIn });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
+    const providerInstallMatch = path.match(/^\/api\/providers\/([\w-]+)\/install-cli$/);
+    if (providerInstallMatch && method === 'POST') {
+      const providerId = providerInstallMatch[1]!;
+      try {
+        const result = await installCliProvider(providerId);
+        this.sendJson(res, result.ok ? 200 : 400, result);
+      } catch (err) {
+        this.sendJson(res, 400, { ok: false, installed: false, error: (err as Error).message });
+      }
+      return;
+    }
+
+    const providerOAuthStartMatch = path.match(/^\/api\/providers\/([\w-]+)\/oauth\/start$/);
+    if (providerOAuthStartMatch && method === 'POST') {
+      const providerId = providerOAuthStartMatch[1]!;
+      try {
+        const login =
+          providerId === 'chatgpt'
+            ? await (this.config.startChatgptLogin ?? startChatgptLogin)()
+            : providerId === 'claude-code'
+              ? await (this.config.startClaudeLogin ?? startClaudeLogin)()
+              : providerId === 'github-copilot'
+                ? await (this.config.startGithubCopilotLogin ?? startGithubCopilotLogin)()
+                : providerId === 'antigravity'
+                  ? await (this.config.startAntigravityLogin ?? startAntigravityLogin)()
+                  : isCliHarnessId(providerId)
+                    ? await startCliHarnessLogin(providerId)
+                    : undefined;
+        if (!login) {
+          this.sendJson(res, 400, { error: `Provider "${providerId}" does not use OAuth/CLI sign-in.` });
+          return;
+        }
+        this.sendJson(res, 202, { ...login, url: login.authUrl });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
+    const providerOAuthCodeMatch = path.match(/^\/api\/providers\/([\w-]+)\/oauth\/code$/);
+    if (providerOAuthCodeMatch && method === 'POST') {
+      const providerId = providerOAuthCodeMatch[1]!;
+      try {
+        const body = await this.readBody(req);
+        const loginId = typeof body['loginId'] === 'string' ? body['loginId'] : '';
+        const code = typeof body['code'] === 'string' ? body['code'] : '';
+        const loggedIn =
+          providerId === 'chatgpt'
+            ? await (this.config.submitChatgptLoginCode ?? submitChatgptLoginCode)(loginId, code)
+            : providerId === 'claude-code'
+              ? await (this.config.submitClaudeLoginCode ?? submitClaudeLoginCode)(loginId, code)
+              : providerId === 'github-copilot'
+                ? await (this.config.submitGithubCopilotLoginCode ?? submitGithubCopilotLoginCode)(loginId, code)
+                : providerId === 'antigravity'
+                  ? await (this.config.submitAntigravityLoginCode ?? submitAntigravityLoginCode)(loginId, code)
+                  : isCliHarnessId(providerId)
+                    ? await submitCliHarnessLoginCode(providerId, loginId, code)
+                    : false;
+        this.sendJson(res, 200, { ok: loggedIn, loggedIn });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
+    const providerOAuthDisconnectMatch = path.match(/^\/api\/providers\/([\w-]+)\/oauth$/);
+    if (providerOAuthDisconnectMatch && method === 'DELETE') {
+      const providerId = providerOAuthDisconnectMatch[1]!;
+      try {
+        if (providerId === 'chatgpt') await (this.config.chatgptLogout ?? chatgptLogout)();
+        else if (providerId === 'claude-code') await (this.config.claudeLogout ?? claudeLogout)();
+        else if (providerId === 'github-copilot') await (this.config.githubCopilotLogout ?? githubCopilotLogout)();
+        else if (providerId === 'antigravity') await (this.config.antigravityLogout ?? antigravityLogout)();
+        this.sendJson(res, 200, { ok: true, signedIn: false });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
+    const cliHarnessAuthMatch = path.match(/^\/api\/providers\/([\w-]+)\/cli-status$/);
+    if (cliHarnessAuthMatch && method === 'GET') {
+      const providerId = cliHarnessAuthMatch[1]!;
+      if (isCliHarnessId(providerId)) {
+        const info = await cliHarnessInfo(providerId, true);
+        this.sendJson(res, 200, { ...info, loggedIn: info.signedIn, loginPending: cliHarnessLoginPending(providerId) });
+        return;
+      }
     }
 
     if (method === 'GET' && path === '/api/claude-code/auth') {

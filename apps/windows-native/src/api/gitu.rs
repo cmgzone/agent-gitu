@@ -3156,13 +3156,8 @@ impl GituApiClient {
         &self,
         provider_id: &str,
     ) -> Result<ProviderOAuthStartResponse, String> {
-        let path = match provider_id {
-            "chatgpt" => "/api/chatgpt/login",
-            "claude-code" => "/api/claude-code/login",
-            "antigravity" => "/api/antigravity/login",
-            _ => return Err(format!("Unsupported OAuth provider: {provider_id}")),
-        };
-        self.request(Method::POST, path, Some(&json!({}))).await
+        let path = format!("/api/providers/{provider_id}/oauth/start");
+        self.request(Method::POST, &path, Some(&json!({}))).await
     }
 
     pub async fn submit_provider_oauth_code(
@@ -3171,15 +3166,11 @@ impl GituApiClient {
         login_id: &str,
         code: &str,
     ) -> Result<bool, String> {
-        let path = match provider_id {
-            "claude-code" => "/api/claude-code/code",
-            "antigravity" => "/api/antigravity/code",
-            _ => return Err(format!("Code submission not supported for {provider_id}")),
-        };
+        let path = format!("/api/providers/{provider_id}/oauth/code");
         let v: Value = self
             .request(
                 Method::POST,
-                path,
+                &path,
                 Some(&json!({ "loginId": login_id.trim(), "code": code.trim() })),
             )
             .await?;
@@ -3187,15 +3178,21 @@ impl GituApiClient {
     }
 
     pub async fn disconnect_provider_auth(&self, provider_id: &str) -> Result<(), String> {
-        let path = match provider_id {
-            "pikrouter" => "/api/pikrouter/auth",
-            "chatgpt" => "/api/chatgpt/auth",
-            "claude-code" => "/api/claude-code/auth",
-            "antigravity" => "/api/antigravity/auth",
-            _ => return Err(format!("Cannot disconnect provider: {provider_id}")),
+        let path = if provider_id == "pikrouter" {
+            "/api/pikrouter/auth".to_string()
+        } else {
+            format!("/api/providers/{provider_id}/oauth")
         };
-        self.execute_raw(Method::DELETE, path, None).await?;
+        self.execute_raw(Method::DELETE, &path, None).await?;
         Ok(())
+    }
+
+    pub async fn install_provider_cli(
+        &self,
+        provider_id: &str,
+    ) -> Result<crate::models::CliInstallResult, String> {
+        let path = format!("/api/providers/{provider_id}/install-cli");
+        self.request(Method::POST, &path, Some(&json!({}))).await
     }
 
     #[allow(clippy::too_many_arguments)]

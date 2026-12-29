@@ -93,6 +93,7 @@ pub struct PikpamApp {
     conv_missions: HashMap<String, Vec<TeamMission>>,
     conv_progresses: HashMap<String, Vec<TeamProgress>>,
     conv_work_history: HashMap<String, Vec<TeamWorkItem>>,
+    conv_coding_tasks: HashMap<String, Vec<crate::models::CoworkCodingTask>>,
     conv_folders: HashMap<String, Vec<TeamFolder>>,
     conv_widgets: HashMap<String, Vec<TeamWidget>>,
     conv_artifacts: HashMap<String, Vec<TeamArtifact>>,
@@ -359,6 +360,7 @@ impl PikpamApp {
             conv_missions: HashMap::new(),
             conv_progresses: HashMap::new(),
             conv_work_history: HashMap::new(),
+            conv_coding_tasks: HashMap::new(),
             conv_folders: HashMap::new(),
             conv_widgets: HashMap::new(),
             conv_artifacts: HashMap::new(),
@@ -2792,6 +2794,7 @@ impl PikpamApp {
                     self.conv_missions.insert(conv_id.clone(), view.missions);
                     self.conv_progresses.insert(conv_id.clone(), progs);
                     self.conv_work_history.insert(conv_id.clone(), view.work_history);
+                    self.conv_coding_tasks.insert(conv_id.clone(), view.coding_tasks);
                     self.conv_folders.insert(conv_id.clone(), view.folders);
                     self.conv_widgets.insert(conv_id.clone(), view.widgets);
                     self.conv_artifacts.insert(conv_id.clone(), view.artifacts);
@@ -2956,6 +2959,9 @@ impl PikpamApp {
                     };
                     self.conv_progresses.insert(conv_id.clone(), progs);
                     self.conv_busy.insert(conv_id.clone(), frame.busy);
+                    if !frame.coding_tasks.is_empty() || !frame.progress_only {
+                        self.conv_coding_tasks.insert(conv_id.clone(), frame.coding_tasks);
+                    }
 
                     // progress_only frames only carry live streaming text & busy state —
                     // NEVER wipe requests, change_seq, work_history, folders, or artifacts!
@@ -3278,7 +3284,25 @@ impl PikpamApp {
                 AppEvent::FileSaved(Ok(path)) => self.show_toast("File saved", format!("Updated {path}"), false),
                 AppEvent::FileSaved(Err(e)) => self.show_toast("Save failed", e, true),
 
-                AppEvent::ModelsLoaded(Ok(cat)) => self.models_catalog = Some(cat),
+                AppEvent::ModelsLoaded(Ok(cat)) => {
+                    let newly_connected: Vec<String> = cat
+                        .providers
+                        .iter()
+                        .filter(|p| p.signed_in && self.secondary_state.provider_oauth_pending.contains_key(&p.id))
+                        .map(|p| p.id.clone())
+                        .collect();
+                    for pid in newly_connected {
+                        self.secondary_state.provider_oauth_pending.remove(&pid);
+                        let label = cat
+                            .providers
+                            .iter()
+                            .find(|p| p.id == pid)
+                            .map(|p| p.label.as_str())
+                            .unwrap_or(&pid);
+                        self.show_toast("Provider connected", format!("Signed in to {label}."), false);
+                    }
+                    self.models_catalog = Some(cat);
+                }
                 AppEvent::ProviderKeySaved { env_var, result } => match result {
                     Ok(()) => {
                         self.show_toast("Provider connected", format!("Saved {env_var}. Refreshing models…"), false);
@@ -3312,19 +3336,50 @@ impl PikpamApp {
                         if let Some(url) = info.resolved_url() {
                             open_url(url);
                         }
+                        if let Some(uc) = info.user_code.as_deref().filter(|s| !s.trim().is_empty()) {
+                            self.egui_ctx.copy_text(uc.to_string());
+                        }
                         let lid = info.login_id.clone().unwrap_or_default();
-                        self.secondary_state
-                            .provider_oauth_pending
-                            .insert(provider_id.clone(), (lid, info.needs_code));
+                        let user_code = info.user_code.clone().filter(|s| !s.trim().is_empty());
+                        self.secondary_state.provider_oauth_pending.insert(
+                            provider_id.clone(),
+                            crate::ui::views::PendingOAuthFlow {
+                                login_id: lid,
+                                auth_url: info.resolved_url().map(|s| s.to_string()),
+                                user_code: user_code.clone(),
+                                needs_code: info.needs_code,
+                                instructions: info.instructions.clone(),
+                            },
+                        );
                         self.show_toast(
                             "Sign-in opened",
-                            if info.needs_code {
+                            if let Some(code) = user_code {
+                                format!("Enter verification code {code} in your browser (copied to clipboard and shown in Settings).")
+                            } else if info.needs_code {
                                 format!("Finish signing in to {provider_id} in your browser, then paste the code in Settings.")
                             } else {
-                                format!("Finish signing in to {provider_id} in your browser, then click Refresh Models.")
+                                format!("Finish signing in to {provider_id} in your browser — Settings will update automatically.")
                             },
                             false,
                         );
+                        if let Some(c) = self.gitu_client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx = self.egui_ctx.clone();
+                            let watch_pid = provider_id.clone();
+                            self.rt.spawn(async move {
+                                for _ in 0..45 {
+                                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                                    if let Ok(cat) = c.models_catalog(true).await {
+                                        let done = cat.providers.iter().any(|p| p.id == watch_pid && p.signed_in);
+                                        let _ = tx.send(AppEvent::ModelsLoaded(Ok(cat)));
+                                        ctx.request_repaint();
+                                        if done {
+                                            break;
+                                        }
+                                    }
+                                }
+                            });
+                        }
                     }
                     Err(e) => self.show_toast("Sign-in failed", e, true),
                 },
@@ -3358,6 +3413,35 @@ impl PikpamApp {
                     }
                     Err(e) => self.show_toast("Disconnect failed", e, true),
                 },
+                AppEvent::ProviderCliInstalled { provider_id, result } => {
+                    self.secondary_state.provider_cli_installing.remove(&provider_id);
+                    match result {
+                        Ok(res) if res.ok && res.installed => {
+                            let msg = if res.output.trim().is_empty() {
+                                format!("{provider_id} CLI installed and attached.")
+                            } else {
+                                res.output
+                            };
+                            self.show_toast("CLI attached", msg, false);
+                            if let Some(c) = self.gitu_client.clone() {
+                                let tx = self.tx.clone();
+                                let ctx = self.egui_ctx.clone();
+                                self.rt.spawn(async move {
+                                    let _ = tx.send(AppEvent::ModelsLoaded(c.models_catalog(true).await));
+                                    ctx.request_repaint();
+                                });
+                            }
+                        }
+                        Ok(res) => {
+                            self.show_toast(
+                                "CLI install incomplete",
+                                res.error.unwrap_or_else(|| res.output),
+                                true,
+                            );
+                        }
+                        Err(e) => self.show_toast("CLI install failed", e, true),
+                    }
+                }
                 AppEvent::CustomProviderSaved(result) => match result {
                     Ok(prof) => {
                         self.show_toast("Custom provider saved", format!("{} ({}) ready.", prof.label, prof.default_model), false);
@@ -5093,6 +5177,11 @@ impl eframe::App for PikpamApp {
                     .unwrap_or("Pikpam User");
                 let acc_email = acc_user.map(|u| u.email.as_str()).unwrap_or("");
 
+                let coding_busy = self.runs.iter().any(|r| matches!(r.status.as_str(), "running" | "waiting_for_model"))
+                    || self.conv_coding_tasks.values().any(|list| {
+                        list.iter().any(|t| matches!(t.status.as_str(), "running" | "waiting_for_model"))
+                    });
+
                 let rail_act = show_rail(
                     ctx,
                     self.active_tab,
@@ -5105,6 +5194,8 @@ impl eframe::App for PikpamApp {
                     &self.session.server_url,
                     self.connected,
                     self.prefs.pikfly_enabled,
+                    coding_busy,
+                    time,
                     &mut self.rail_more_open,
                     &mut self.rail_account_open,
                 );
@@ -5631,6 +5722,7 @@ impl eframe::App for PikpamApp {
                             let missions = cid_opt.as_ref().and_then(|id| self.conv_missions.get(id)).map(Vec::as_slice).unwrap_or(&[]);
                             let progs = cid_opt.as_ref().and_then(|id| self.conv_progresses.get(id)).map(Vec::as_slice).unwrap_or(&[]);
                             let work = cid_opt.as_ref().and_then(|id| self.conv_work_history.get(id)).map(Vec::as_slice).unwrap_or(&[]);
+                            let coding_tasks = cid_opt.as_ref().and_then(|id| self.conv_coding_tasks.get(id)).map(Vec::as_slice).unwrap_or(&[]);
                             let folders = cid_opt.as_ref().and_then(|id| self.conv_folders.get(id)).map(Vec::as_slice).unwrap_or(&[]);
                             let widgets = cid_opt.as_ref().and_then(|id| self.conv_widgets.get(id)).map(Vec::as_slice).unwrap_or(&[]);
                             let artifacts = cid_opt.as_ref().and_then(|id| self.conv_artifacts.get(id)).map(Vec::as_slice).unwrap_or(&[]);
@@ -5654,6 +5746,8 @@ impl eframe::App for PikpamApp {
                                 missions,
                                 progs,
                                 work,
+                                coding_tasks,
+                                &self.runs,
                                 folders,
                                 widgets,
                                 &self.conv_widgets,
@@ -5688,6 +5782,20 @@ impl eframe::App for PikpamApp {
                             }
                             if let Some((text, files, ref_ids)) = ca.send_message {
                                 self.send_chat_message(text, files, ref_ids);
+                            }
+                            if let Some(effort) = ca.set_effort {
+                                if let (Some(c), Some(aid)) = (self.gitu_client.clone(), self.selected_chat_agent_id()) {
+                                    if let Some(ag) = self.agents.iter_mut().find(|a| a.id == aid) {
+                                        ag.effort = Some(effort.clone());
+                                    }
+                                    let payload = serde_json::json!({ "id": aid, "effort": effort });
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let _ = tx.send(AppEvent::AgentSaved(c.save_teammate_full(&payload).await));
+                                        ctx_c.request_repaint();
+                                    });
+                                }
                             }
                             if let Some(text) = ca.refine_prompt {
                                 if let Some(c) = self.gitu_client.clone() {
@@ -10853,6 +10961,18 @@ impl PikpamApp {
                 self.rt.spawn(async move {
                     let result = c.disconnect_provider_auth(&provider_id).await;
                     let _ = tx.send(AppEvent::ProviderDisconnected { provider_id, result });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(provider_id) = sa.install_provider_cli {
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.show_toast("Installing CLI", format!("Downloading and attaching {provider_id} CLI…"), false);
+                self.rt.spawn(async move {
+                    let result = c.install_provider_cli(&provider_id).await;
+                    let _ = tx.send(AppEvent::ProviderCliInstalled { provider_id, result });
                     ctx.request_repaint();
                 });
             }

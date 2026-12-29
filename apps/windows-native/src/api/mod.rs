@@ -291,6 +291,10 @@ pub enum AppEvent {
     PendingSkillsLoaded(Result<Vec<PendingSkillItem>, String>),
     LearningLoaded(Result<CoworkLearningResponse, String>),
     LearningSaved(Result<CoworkLearningResponse, String>),
+    LocalServerWatchdog {
+        restarted_url: Option<String>,
+        woke_from_sleep: bool,
+    },
     ProactivityLoaded(Result<crate::models::CoworkProactivityResponse, String>),
     ProactivitySaved(Result<crate::models::CoworkProactivityResponse, String>),
     MissionCreated(Result<String, String>),

@@ -2663,6 +2663,7 @@ async function coworkTeamManage(ctx: ToolContext, scope: CoworkToolScope | undef
       } else {
         store.recommendRoleApps(created.id);
       }
+      store.seedAgentWelcome(created.id);
       const capNote = capped.length
         ? ` Capped permission(s) (${capped.join(', ')}) because chief of staff lacks them — the user can enable them in ${created.name}'s profile.`
         : '';

@@ -85,6 +85,7 @@ pub struct PikpamApp {
     agents: Vec<Teammate>,
     conversations: Vec<TeamConversation>,
     active_conv_id: Option<String>,
+    pending_open_agent_dm: Option<String>,
     active_thread_id: String,
     conv_threads: HashMap<String, Vec<TeamThread>>,
     conv_messages: HashMap<String, Vec<TeamMessage>>,
@@ -204,6 +205,9 @@ pub struct PikpamApp {
     help_modal_open: bool,
     splash_started_at: Option<f64>,
     smooth_key_scroll_y: f32,
+    last_wall_tick: std::time::SystemTime,
+    last_local_watchdog_at: f64,
+    local_watchdog_in_flight: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -347,6 +351,7 @@ impl PikpamApp {
             agents: Vec::new(),
             conversations: Vec::new(),
             active_conv_id: None,
+            pending_open_agent_dm: None,
             active_thread_id: "main".to_string(),
             conv_threads: HashMap::new(),
             conv_messages: HashMap::new(),
@@ -461,6 +466,9 @@ impl PikpamApp {
             help_modal_open: false,
             splash_started_at: None,
             smooth_key_scroll_y: 0.0,
+            last_wall_tick: std::time::SystemTime::now(),
+            last_local_watchdog_at: 0.0,
+            local_watchdog_in_flight: false,
         };
 
         if preview_env.is_none() && matches!(app.screen, AppScreen::Onboarding(OnboardingStep::Splash)) {
@@ -2551,7 +2559,19 @@ impl PikpamApp {
                     self.busy_agent_ids = snap.busy_agent_ids;
                     self.waiting_agent_ids = snap.waiting_agent_ids;
                     self.agent_activities = snap.agent_activities;
-                    if self.active_conv_id.is_none() {
+                    if let Some(target_aid) = self.pending_open_agent_dm.clone() {
+                        if let Some(cid) = self
+                            .conversations
+                            .iter()
+                            .find(|c| !is_group_conv(c) && conv_agent_id(c) == Some(target_aid.as_str()))
+                            .map(|c| c.id.clone())
+                        {
+                            self.pending_open_agent_dm = None;
+                            self.sidebar_state.groups_tab = false;
+                            self.sidebar_state.agent_filter = Some(target_aid);
+                            self.select_conversation(cid);
+                        }
+                    } else if self.active_conv_id.is_none() {
                         if let Some(first) = self.conversations.first().map(|c| c.id.clone()) {
                             self.select_conversation(first);
                         }
@@ -2604,6 +2624,9 @@ impl PikpamApp {
                     }
                 },
                 AppEvent::AgentSaved(Ok(ag)) => {
+                    let was_existing = self.agents.iter().any(|a| a.id == ag.id);
+                    let was_editor_open = self.agent_editor.open;
+                    let saved_id = ag.id.clone();
                     self.show_toast("Agent saved", format!("{} is ready.", ag.name), false);
                     if let Some(existing) = self.agents.iter_mut().find(|a| a.id == ag.id) {
                         *existing = ag;
@@ -2612,6 +2635,15 @@ impl PikpamApp {
                     }
                     self.agent_editor.open = false;
                     self.prefetch_custom_avatars();
+                    if !was_existing && was_editor_open {
+                        self.active_tab = RailTab::Chat;
+                        self.sidebar_state.groups_tab = false;
+                        self.sidebar_state.agent_filter = Some(saved_id.clone());
+                        self.pending_open_agent_dm = Some(saved_id);
+                        if let Some(c) = self.gitu_client.clone() {
+                            self.start_workspace_sync(c);
+                        }
+                    }
                 }
                 AppEvent::AgentSaved(Err(e)) => self.show_toast("Agent save failed", e, true),
                 AppEvent::AgentDeleted(Ok(id)) => {
@@ -3889,6 +3921,7 @@ impl PikpamApp {
                 }
                 AppEvent::LocalServerReady(Err(e)) => {
                     self.server_download_busy = false;
+                    self.local_watchdog_in_flight = false;
                     self.server_download = Some(crate::local_server::ServerDownloadProgress {
                         stage: "error".into(),
                         version: self.server_download.as_ref().and_then(|p| p.version.clone()),
@@ -3898,6 +3931,31 @@ impl PikpamApp {
                         message: e.clone(),
                     });
                     self.show_toast("Local server failed", e, true);
+                }
+                AppEvent::LocalServerWatchdog { restarted_url, woke_from_sleep } => {
+                    self.local_watchdog_in_flight = false;
+                    if let Some(url) = restarted_url {
+                        self.session.server_url = url.clone();
+                        let client = GituApiClient::new(&url);
+                        if let Some(k) = self.session.access_key.as_deref() {
+                            client.set_access_key(k);
+                        }
+                        client.restore_cookie_header(self.session.session_cookie.as_deref());
+                        if !self.session.pikpam_token.is_empty() {
+                            client.set_pikpam_token(&self.session.pikpam_token);
+                        }
+                        self.connected = true;
+                        self.start_workspace_sync(client);
+                        self.show_toast(
+                            "Reconnected",
+                            "Local server recovered automatically — resuming unfinished tasks.",
+                            false,
+                        );
+                    } else if woke_from_sleep {
+                        if let Some(client) = self.gitu_client.clone() {
+                            self.start_workspace_sync(client);
+                        }
+                    }
                 }
                 AppEvent::HostDesktopSettingsLoaded(Ok(hd)) => self.host_desktop = Some(hd),
                 AppEvent::UsageLoaded(Ok(u)) => self.usage = Some(u),
@@ -4600,6 +4658,46 @@ impl eframe::App for PikpamApp {
         self.drain_events();
         let time = ctx.input(|i| i.time);
 
+        // Detect OS sleep/wake jumps (> 35s wall-clock gap) and keep local server alive
+        // so crashes or computer sleep/resume seamlessly continue unfinished tasks.
+        let now_wall = std::time::SystemTime::now();
+        let woke_from_sleep = now_wall
+            .duration_since(self.last_wall_tick)
+            .is_ok_and(|d| d.as_secs() >= 35);
+        self.last_wall_tick = now_wall;
+        if matches!(self.screen, AppScreen::Workspace)
+            && !self.connecting
+            && !self.server_download_busy
+            && !self.local_watchdog_in_flight
+            && (woke_from_sleep || (time - self.last_local_watchdog_at >= 20.0))
+        {
+            let url = self.session.server_url.clone();
+            if crate::local_server::is_loopback_url(&url) {
+                self.last_local_watchdog_at = time;
+                self.local_watchdog_in_flight = true;
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                let probe_client = self.gitu_client.clone().unwrap_or_else(|| GituApiClient::new(&url));
+                self.rt.spawn(async move {
+                    let restarted_url = if probe_client.auth_status().await.is_ok() {
+                        None
+                    } else {
+                        crate::local_server::start_installed_local_server().await.ok()
+                    };
+                    let _ = tx.send(AppEvent::LocalServerWatchdog {
+                        restarted_url,
+                        woke_from_sleep,
+                    });
+                    ctx_c.request_repaint();
+                });
+            } else if woke_from_sleep {
+                self.last_local_watchdog_at = time;
+                if let Some(client) = self.gitu_client.clone() {
+                    self.start_workspace_sync(client);
+                }
+            }
+        }
+
         // Smooth keyboard scrolling when no text input has focus.
         let wants_kb = ctx.wants_keyboard_input();
         let (dt, screen_h, mods_clear, active_wheel) = ctx.input(|i| {
@@ -5073,6 +5171,13 @@ impl eframe::App for PikpamApp {
                                 String::new()
                             };
                             previews.insert(cid.clone(), (last.text.clone(), ts));
+                        }
+                    }
+                    for (cid, reqs) in &self.conv_requests {
+                        if !previews.contains_key(cid) {
+                            if let Some(open_req) = reqs.iter().find(|r| r.is_open() && r.app_connection.is_none()) {
+                                previews.insert(cid.clone(), (open_req.title.clone(), String::new()));
+                            }
                         }
                     }
                     let sb_act = show_sidebar(

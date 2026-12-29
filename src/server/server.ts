@@ -112,6 +112,7 @@ import { CoworkLiveMailbox, type CoworkDelivery } from '../cowork/live-messages.
 import { appAwareness, connectionQuestion, connectionReply } from '../cowork/app-awareness.js';
 import { appReviewDue, isBackgroundRead, reviewConnectedApps } from '../cowork/proactive-apps.js';
 import { PA_ONBOARDING_QUESTION_TITLE, Proactivity, assistantBrief, localClock, inQuietHours, type AssistantFact } from '../cowork/proactivity.js';
+import { isAgentWelcomeTitle } from '../cowork/agent-welcome.js';
 import { mainRepositories } from '../cowork/main-repositories.js';
 import { LspManager } from '../lsp/manager.js';
 import { CodeIndex, isGeneratedIndexDirectory } from '../context/code-index.js';
@@ -2030,14 +2031,12 @@ export class GituServer {
       const recoverable = status === 'waiting_for_model' && Boolean(entry.modelRecovery);
       const terminalStored = status === 'completed' || status === 'blocked' || status === 'stalled' || status === 'failed' || status === 'aborted' || status === 'cancelled';
       const interrupted = !recoverable && !terminalStored;
-      // Runs that were live when the app restarted resume by themselves. Give
-      // up after a few attempts so a crash loop cannot keep restarting the same work.
+      // Runs that were live when the app crashed or the computer restarted resume
+      // automatically (including teammate-delegated coding runs), bounded so a
+      // crash loop cannot restart the same broken work forever.
       const MAX_RESTART_RESUMES = 3;
-      // Only a run that was live (status 'running') resumes by itself. Teammate
-      // coding tasks run through the Cowork delegation runtime, so they keep
-      // their existing pause-and-ask recovery instead of direct auto-resume.
       const wasRunning = status === 'running';
-      const autoResume = wasRunning && !entry.coworkTask && (entry.restartRecoveries ?? 0) < MAX_RESTART_RESUMES;
+      const autoResume = wasRunning && (entry.restartRecoveries ?? 0) < MAX_RESTART_RESUMES;
       const restartRecoveries = autoResume ? (entry.restartRecoveries ?? 0) + 1 : entry.restartRecoveries;
       if (interrupted) status = autoResume ? 'running' : 'blocked';
       let mode = entry.mode;
@@ -2678,11 +2677,18 @@ export class GituServer {
   private coworkConversationView(conversation: CoworkConversation) {
     const telegram = conversation.telegram;
     const discord = conversation.discord;
-    const messageCount = this.cowork().messages(conversation.id).length;
+    const store = this.cowork();
+    const messageCount = store.messages(conversation.id).length;
+    const openRequests = store
+      .requests(conversation.id)
+      .filter((r) => r.status === 'open' && !r.hiddenAt && !r.appConnection);
+    const openRequestTitle = openRequests[0]?.title;
     return {
       ...conversation,
       messageCount,
       empty: messageCount === 0,
+      openRequestCount: openRequests.length,
+      ...(openRequestTitle ? { openRequestTitle } : {}),
       ...(telegram
         ? { telegram: { enabled: telegram.enabled, chatId: telegram.chatId, chatTitle: telegram.chatTitle, tokenSaved: Boolean(telegram.token) } }
         : {}),
@@ -6567,12 +6573,24 @@ export class GituServer {
       );
       this.mailInboxMonitor.start();
     }
-    for (const conv of this.cowork().listConversations()) this.startCoworkPoller(conv);
+    const store = this.cowork();
+    for (const conv of store.listConversations()) this.startCoworkPoller(conv);
+    // Automatically resume Cowork turns & active missions interrupted by a crash
+    // or PC shutdown/restart once the server finishes booting.
+    this.scheduleInterruptedCoworkResumes();
     // Due scheduled messages are dispatched on a coarse tick; each tick is
     // guarded so a store error can never kill the server (same contract as
-    // CronScheduler.tick).
+    // CronScheduler.tick). Also detect OS sleep/wake clock jumps (> 45s gap)
+    // and immediately resume pending retries and active missions.
+    let lastLifecycleTickAt = Date.now();
     this.coworkTimer = setInterval(() => {
       try {
+        const now = Date.now();
+        const gap = now - lastLifecycleTickAt;
+        lastLifecycleTickAt = now;
+        if (gap > 45_000) {
+          this.onSystemWakeResume();
+        }
         this.coworkScheduleTick();
         this.personalAssistantTick();
         this.personalBackgroundTick();
@@ -6581,6 +6599,75 @@ export class GituServer {
       }
     }, 20_000);
     this.startCoworkLearning();
+  }
+
+  /** Resume unfinished Cowork turns and active missions that were interrupted
+   *  when the app crashed or the user's computer shut down / restarted. */
+  private scheduleInterruptedCoworkResumes(): void {
+    const store = this.cowork();
+    const interrupted = store.takeInterruptedMessages();
+    const activeMissions = store.missions().filter((m) => m.status === 'running');
+
+    for (const item of interrupted) {
+      const timer = setTimeout(() => {
+        this.restartResumeTimers.delete(timer);
+        if (this.stopping) return;
+        const currentStore = this.cowork();
+        const conv = currentStore.getConversation(item.conversationId);
+        if (!conv) return;
+        const msg = currentStore.getMessage(item.conversationId, item.messageId);
+        if (!msg || msg.role !== 'user' || msg.status !== 'failed' || msg.attempt >= 3) return;
+        const msgs = currentStore.messages(item.conversationId, 0, msg.threadId ?? null);
+        const hasLaterAgentReply = msgs.some((m) => m.seq > msg.seq && m.role === 'agent');
+        if (hasLaterAgentReply) return;
+        const retried = currentStore.retryMessage(item.conversationId, item.messageId);
+        if (!retried) return;
+        const started = this.beginCoworkTurn(item.conversationId, retried);
+        if (started.ok) {
+          const run = this.coworkRuns.get(item.conversationId);
+          const leadAgent = conv.memberIds[0] ? currentStore.getAgent(conv.memberIds[0]) : undefined;
+          if (run && leadAgent) {
+            run.progress = {
+              agentId: leadAgent.id,
+              agentName: leadAgent.name,
+              text: 'Resuming unfinished task after restart…',
+            };
+          }
+          this.publishCowork(item.conversationId);
+          logger.info(
+            { subsystem: 'cowork', conversationId: item.conversationId, messageId: item.messageId, attempt: retried.attempt },
+            'Auto-resumed interrupted cowork message after restart',
+          );
+        } else {
+          currentStore.setMessageStatus(item.conversationId, item.messageId, 'failed');
+        }
+      }, 1_500);
+      timer.unref();
+      this.restartResumeTimers.add(timer);
+    }
+
+    for (const mission of activeMissions) {
+      this.scheduleMissionWake(mission.id, 1_800);
+      logger.info({ subsystem: 'cowork-missions', missionId: mission.id }, 'Scheduled auto-resume for active mission after restart');
+    }
+  }
+
+  /** Re-kick pending model retries and active missions immediately when the
+   *  computer wakes from sleep/hibernation so work continues without user intervention. */
+  private onSystemWakeResume(): void {
+    if (this.stopping) return;
+    logger.info({ subsystem: 'lifecycle' }, 'Detected system wake / clock jump — resuming pending tasks');
+    for (const session of this.sessions.values()) {
+      if (session.status === 'waiting_for_model' && session.modelRecovery) {
+        this.scheduleModelRecovery(session);
+      }
+    }
+    const store = this.cowork();
+    for (const mission of store.missions()) {
+      if (mission.status === 'running' && !this.coworkRuns.get(mission.conversationId)?.busy) {
+        this.scheduleMissionWake(mission.id, 1_200);
+      }
+    }
   }
 
   /** Proactive learning loop: (1) a safe consolidation sweep over team memory
@@ -9526,9 +9613,16 @@ export class GituServer {
           };
           if (existing && (changingComputer || changingName)) await this.withCoworkAgent(existing.id, new AbortController().signal, save);
           else await save();
-          const conversation = store.recommendRoleApps(agent.id);
-          this.publishCoworkHub();
-          this.sendJson(res, 200, { ok: true, agent, conversation });
+          const roleConv = store.recommendRoleApps(agent.id);
+          const welcomeConv = !existing && body['skipWelcome'] !== true ? store.seedAgentWelcome(agent.id) : undefined;
+          const conversation = welcomeConv ?? roleConv;
+          if (conversation) this.publishCowork(conversation.id);
+          else this.publishCoworkHub();
+          this.sendJson(res, 200, {
+            ok: true,
+            agent,
+            conversation: conversation ? this.coworkConversationView(conversation) : undefined,
+          });
         } catch (err) {
           this.sendJson(res, 400, { error: (err as Error).message });
         }
@@ -11032,9 +11126,13 @@ export class GituServer {
         status = 'provided';
       }
       else {
-        if (action !== 'answer') { this.sendJson(res, 400, { error: 'action must be answer' }); return true; }
-        if (!response) { this.sendJson(res, 400, { error: 'an answer is required' }); return true; }
-        status = 'answered';
+        if (action === 'skip' || action === 'dismiss') {
+          status = 'dismissed';
+        } else {
+          if (action !== 'answer') { this.sendJson(res, 400, { error: 'action must be answer or skip' }); return true; }
+          if (!response) { this.sendJson(res, 400, { error: 'an answer is required' }); return true; }
+          status = 'answered';
+        }
       }
       const requestResponse = action === 'always-allow' ? 'Always allowed' : action === 'save-draft' ? 'Save draft only' : response;
       const answer = credentialConnection
@@ -11052,20 +11150,33 @@ export class GituServer {
       if (resolved?.status === 'approved' && agent && request.permission) {
         this.applyApprovedCoworkPermission(store, request, agent);
       }
-      store.appendMessage(request.conversationId, { role: 'system', via: 'web', text: `${request.kind === 'permission' ? 'Permission' : request.kind === 'question' ? 'Question' : request.kind === 'credential' ? 'Credential' : 'Recommendation'} ${status}: ${answer}.` });
+      const isWelcomeQuestion = request.kind === 'question' && isAgentWelcomeTitle(request.title);
+      const isSilentDismiss =
+        request.kind === 'question' &&
+        status === 'dismissed' &&
+        (isWelcomeQuestion || request.title === PA_ONBOARDING_QUESTION_TITLE);
+      if (!isSilentDismiss) {
+        store.appendMessage(request.conversationId, { role: 'system', via: 'web', text: `${request.kind === 'permission' ? 'Permission' : request.kind === 'question' ? 'Question' : request.kind === 'credential' ? 'Credential' : 'Recommendation'} ${status}: ${answer}.` });
+      }
       this.publishCowork(request.conversationId);
-      const instruction = credentialConnection
-        ? `The user saved the credential you requested ("${request.title}") as connection "${credentialConnection.label}" (id: ${credentialConnection.id}). It lives in the local connection store — ${credentialConnection.id.startsWith('ssh-') ? 'use ssh_exec with this connection id for authorized SSH commands' : 'use it through your connection tools'} and continue the task. Never print or quote the secret itself.`
-        : request.kind === 'question' && request.title === PA_ONBOARDING_QUESTION_TITLE && status === 'answered'
-          ? `The user answered your fast-onboarding question ("${request.title}"): ${answer}. Immediately save what you learned about their focus and preferences using user_profile or memory, recommend 1–2 relevant apps to connect (using recommend_app if helpful) or offer to start right away, propose a concrete first next step, and ask at most one short follow-up question if needed to personalize further.`
-          : `The user responded to your ${request.kind} "${request.title}": ${answer}. ${resolved?.appAction && status === 'accepted' ? `Repeat the original proposed connected_apps action with approvalId: ${request.id}. The host applies the user-reviewed fields${action === 'save-draft' ? ' and saves a draft only; sending is not approved' : ''}. Do not create a separate send or bypass the reviewed action.` : 'Continue from that decision and report what you do.'}`;
-      const unblockedMissions = (!request.appConnection || request.appConnection.resumeWork)
-        ? this.unblockMissionsForConversation(request.conversationId, instruction, { agentId: request.agentId })
-        : [];
-      if (unblockedMissions.length > 0) {
-        this.publishCowork(request.conversationId);
-      } else if ((!request.appConnection || request.appConnection.resumeWork) && !this.dispatchAgentWake(request.conversationId, request.agentId, instruction)) {
-        store.addFollowUp({ conversationId: request.conversationId, agentId: request.agentId, note: instruction, dueAt: new Date().toISOString() });
+      if (!isSilentDismiss) {
+        const instruction = credentialConnection
+          ? `The user saved the credential you requested ("${request.title}") as connection "${credentialConnection.label}" (id: ${credentialConnection.id}). It lives in the local connection store — ${credentialConnection.id.startsWith('ssh-') ? 'use ssh_exec with this connection id for authorized SSH commands' : 'use it through your connection tools'} and continue the task. Never print or quote the secret itself.`
+          : request.kind === 'question' && request.title === PA_ONBOARDING_QUESTION_TITLE && status === 'answered'
+            ? `The user answered your fast-onboarding question ("${request.title}"): ${answer}. Immediately save what you learned about their focus and preferences using user_profile or memory, recommend 1–2 relevant apps to connect (using recommend_app if helpful) or offer to start right away, propose a concrete first next step, and ask at most one short follow-up question if needed to personalize further.`
+            : isWelcomeQuestion && status === 'answered'
+              ? `The user picked their starting focus from your welcome prompt: ${answer}. Briefly acknowledge their choice and either start working right away if they already gave you enough context, or ask one concise, concrete follow-up question (such as which company, file, link, or repo to start with) so you can get straight to work.`
+              : request.kind === 'question' && status === 'dismissed'
+                ? `The user skipped your question "${request.title}". Continue without waiting for an answer, or stand by for their next message if you cannot proceed.`
+                : `The user responded to your ${request.kind} "${request.title}": ${answer}. ${resolved?.appAction && status === 'accepted' ? `Repeat the original proposed connected_apps action with approvalId: ${request.id}. The host applies the user-reviewed fields${action === 'save-draft' ? ' and saves a draft only; sending is not approved' : ''}. Do not create a separate send or bypass the reviewed action.` : 'Continue from that decision and report what you do.'}`;
+        const unblockedMissions = (!request.appConnection || request.appConnection.resumeWork)
+          ? this.unblockMissionsForConversation(request.conversationId, instruction, { agentId: request.agentId })
+          : [];
+        if (unblockedMissions.length > 0) {
+          this.publishCowork(request.conversationId);
+        } else if ((!request.appConnection || request.appConnection.resumeWork) && !this.dispatchAgentWake(request.conversationId, request.agentId, instruction)) {
+          store.addFollowUp({ conversationId: request.conversationId, agentId: request.agentId, note: instruction, dueAt: new Date().toISOString() });
+        }
       }
       let rememberedRule: ReturnType<ChiefStore['addStandingAnswer']> | undefined;
       let rememberError: string | undefined;
@@ -17708,7 +17819,9 @@ export class GituServer {
           }
         }
       }
-      const delay = llm.nativeTask ? undefined : providerRecoveryDelay(err, recoveryAttempt + 1, this.config.providerRecoveryDelayMs);
+      // Auto-retry transient provider/network/sleep-wake errors for BOTH legacy
+      // and native Codex runs (native runs persist processedItems & threadId).
+      const delay = providerRecoveryDelay(err, recoveryAttempt + 1, this.config.providerRecoveryDelayMs);
       session.status = delay !== undefined ? 'waiting_for_model' : 'failed';
       session.error = (err as Error).message;
       // Tag every failed turn with the class that ended it, so the failure rate

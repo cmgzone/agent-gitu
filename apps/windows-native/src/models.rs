@@ -474,6 +474,8 @@ pub struct TeamConversation {
     pub updated_at: String,
     pub message_count: Option<i64>,
     pub empty: Option<bool>,
+    pub open_request_count: Option<usize>,
+    pub open_request_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

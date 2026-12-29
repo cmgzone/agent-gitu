@@ -5,6 +5,7 @@ import { sanitizeBrowserAuth, type BrowserAuthCard } from './browser-auth.js';
 import { sanitizeWidgetApp, widgetState } from './widget-app.js';
 import { ensureGituHome } from '../workspace/home.js';
 import { roleAppSuggestions, type AppSuggestion } from './app-recommendations.js';
+import { buildAgentWelcomeSpec, isAgentWelcomeTitle } from './agent-welcome.js';
 import { sanitizeAgentProfile, type AgentProfileSettings } from './profile-config.js';
 import { requiresMessageReview } from '../connections/provider.js';
 import { normalizeConnectionAuth, type ConnectionAuth } from '../connections/connections.js';
@@ -799,6 +800,9 @@ export class CoworkStore {
   /** Highest per-conversation change sequence handed out in this process; the
    *  durable floor is re-derived from stored messages and tombstones. */
   private changeSeqs = new Map<string, number>();
+  /** User messages found in-flight (`sending`/`retrying`) on startup load after
+   *  a crash or PC shutdown, eligible for bounded automatic resume. */
+  private interruptedMessages: Array<{ conversationId: string; messageId: string; threadId?: string }> = [];
   /** Process-local roster version; message appends do not change it. */
   private localRosterRevision = 0;
   get rosterRevision(): number { return this.localRosterRevision; }
@@ -850,6 +854,7 @@ export class CoworkStore {
     this.loaded = false;
     this.data = emptyCoworkData();
     this.changeSeqs.clear();
+    this.interruptedMessages = [];
     registry.setActive(id);
     this.localRosterRevision += 1;
     this.onRosterChange?.();
@@ -964,7 +969,8 @@ export class CoworkStore {
         const list = rawList.filter((message) => Boolean(message) && typeof message === 'object' && !Array.isArray(message));
         this.data.messages[conversationId] = list;
         let change = this.messageChangeCursor(conversationId);
-        for (const message of list) {
+        for (let idx = 0; idx < list.length; idx++) {
+          const message = list[idx]!;
           const before = JSON.stringify(message);
           message.conversationId = conversationId;
           message.revision = Number.isFinite(message.revision) ? Math.max(0, Math.trunc(message.revision)) : 0;
@@ -974,6 +980,16 @@ export class CoworkStore {
           if (message.status === 'sending' || message.status === 'retrying') {
             message.status = 'failed';
             message.changeSeq = ++change;
+            const hasLaterAgentReply = list
+              .slice(idx + 1)
+              .some((later) => later.role === 'agent' && (later.threadId ?? null) === (message.threadId ?? null));
+            if (message.role === 'user' && message.attempt < 3 && !hasLaterAgentReply) {
+              this.interruptedMessages.push({
+                conversationId,
+                messageId: message.id,
+                ...(message.threadId ? { threadId: message.threadId } : {}),
+              });
+            }
           }
           identityChanged ||= before !== JSON.stringify(message);
         }
@@ -1548,6 +1564,15 @@ export class CoworkStore {
     message.changeSeq = this.nextChangeSeq(conversationId);
     this.save();
     return message;
+  }
+
+  /** Drain user messages that were in-flight when the previous process crashed
+   *  or the computer shut down, so the server can automatically resume them. */
+  takeInterruptedMessages(): Array<{ conversationId: string; messageId: string; threadId?: string }> {
+    this.load();
+    const out = this.interruptedMessages.slice();
+    this.interruptedMessages = [];
+    return out;
   }
 
   /** Delivery state only: never a revision, never a second message. */
@@ -2362,6 +2387,33 @@ export class CoworkStore {
     for (const suggestion of suggestions) {
       if (!this.appConnections(agentId).some(connection => connection.service === suggestion.service)) this.recommendAppConnection(conversation.id, agentId, suggestion);
     }
+    return conversation;
+  }
+
+  /** Seed a proactive welcome question card in a newly created agent's DM so
+   *  the teammate immediately introduces itself with concrete A/B/C starting
+   *  options instead of sitting silently in an empty chat. */
+  seedAgentWelcome(agentId: string): CoworkConversation | undefined {
+    const agent = this.getAgent(agentId);
+    if (!agent) return undefined;
+    const spec = buildAgentWelcomeSpec(agent);
+    if (!spec) return undefined;
+    const conversation =
+      this.listConversations().find((conv) => conv.kind === 'dm' && conv.memberIds[0] === agentId) ??
+      this.saveConversation({ kind: 'dm', memberIds: [agentId] });
+    if (this.messages(conversation.id).some((m) => m.role === 'user')) return conversation;
+    if (this.requests(conversation.id).some((r) => r.kind === 'question' && isAgentWelcomeTitle(r.title))) {
+      return conversation;
+    }
+    this.addRequest({
+      conversationId: conversation.id,
+      agentId,
+      kind: 'question',
+      title: spec.title,
+      detail: spec.detail,
+      options: spec.options,
+      recommended: spec.recommended,
+    });
     return conversation;
   }
 

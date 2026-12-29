@@ -2579,6 +2579,275 @@ pub fn show_chart_block(ui: &mut egui::Ui, title: &str, bars: &[(String, f64)], 
     show_chart_block_ext(ui, title, "bar", &labels, &[ChartSeries { name: "Value".into(), values }], max_w);
 }
 
+/// Compute proportional, wrap-friendly column widths so comparison tables fill
+/// available space cleanly and never force horizontal scrolling when columns fit.
+pub(crate) fn compute_table_column_widths(headers: &[String], rows: &[Vec<String>], avail_w: f32, col_gap: f32) -> (Vec<f32>, bool) {
+    let ncols = headers
+        .len()
+        .max(rows.iter().map(|r| r.len()).max().unwrap_or(0));
+    if ncols == 0 {
+        return (Vec::new(), false);
+    }
+    let total_gap = col_gap * ncols.saturating_sub(1) as f32;
+    let usable = (avail_w - total_gap).max(120.0);
+
+    // Measure each column's typical & peak character length.
+    let mut max_chars = vec![0usize; ncols];
+    let mut sum_chars = vec![0usize; ncols];
+    for (ci, h) in headers.iter().enumerate() {
+        let len = h.trim().chars().count();
+        max_chars[ci] = max_chars[ci].max(len);
+        sum_chars[ci] += len;
+    }
+    for row in rows {
+        for (ci, c) in row.iter().enumerate() {
+            if ci >= ncols {
+                break;
+            }
+            let len = c.trim().chars().count();
+            max_chars[ci] = max_chars[ci].max(len);
+            sum_chars[ci] += len;
+        }
+    }
+    let row_count = (rows.len() + 1).max(1);
+
+    // Assign compact natural width to short label/metric columns (e.g. "Type",
+    // "Pricing") and give rich prose columns generous share of remaining space.
+    let mut min_widths = vec![0.0_f32; ncols];
+    let mut weights = vec![0.0_f32; ncols];
+    let mut is_compact = vec![false; ncols];
+    for ci in 0..ncols {
+        let avg = (sum_chars[ci] as f32) / (row_count as f32);
+        let peak = max_chars[ci] as f32;
+        if peak <= 18.0 && ncols >= 2 {
+            // Short label / numeric / key column: keep tight and readable without waste.
+            let natural = (peak * 7.2 + 16.0).clamp(64.0, 148.0);
+            min_widths[ci] = natural;
+            weights[ci] = 0.0;
+            is_compact[ci] = true;
+        } else {
+            min_widths[ci] = if ncols <= 3 { 140.0 } else if ncols <= 5 { 110.0 } else { 96.0 };
+            weights[ci] = (avg.max(peak * 0.45)).clamp(12.0, 140.0);
+        }
+    }
+
+    let min_sum: f32 = min_widths.iter().sum();
+    if min_sum > usable {
+        // Too many wide columns for this viewport — keep readable minimums and allow horizontal scroll.
+        let mut out = Vec::with_capacity(ncols);
+        for ci in 0..ncols {
+            let w = if is_compact[ci] {
+                min_widths[ci]
+            } else {
+                (min_widths[ci] + weights[ci].min(90.0) * 1.1).clamp(110.0, 260.0)
+            };
+            out.push(w);
+        }
+        return (out, true);
+    }
+
+    let extra = (usable - min_sum).max(0.0);
+    let weight_sum: f32 = weights.iter().sum();
+    let mut out = min_widths.clone();
+    if weight_sum > 0.0 {
+        for ci in 0..ncols {
+            if weights[ci] > 0.0 {
+                out[ci] += extra * (weights[ci] / weight_sum);
+            }
+        }
+    } else {
+        // Every column is short — distribute evenly across usable width.
+        let per = extra / ncols as f32;
+        for w in &mut out {
+            *w += per;
+        }
+    }
+    (out, false)
+}
+
+/// Build a wrapped LayoutJob for a table cell that cleanly renders inline
+/// `` `code` `` and `**bold**` spans instead of showing raw markdown markers.
+fn table_cell_layout_job(text: &str, font_size: f32, base_col: Color32, is_header_or_label: bool) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let base_font = if is_header_or_label { medium_font(font_size) } else { regular_font(font_size) };
+    let bold_f = bold_font(font_size);
+    let code_f = mono_font((font_size - 0.8).max(9.5));
+    let mut rest = text.trim();
+
+    while !rest.is_empty() {
+        let next_code = rest.find('`');
+        let next_bold = rest.find("**");
+        let pick_code = match (next_code, next_bold) {
+            (Some(c), Some(b)) => c <= b,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if pick_code {
+            let idx = next_code.unwrap();
+            if idx > 0 {
+                job.append(&rest[..idx], 0.0, egui::TextFormat::simple(base_font.clone(), base_col));
+            }
+            let after = &rest[idx + 1..];
+            if let Some(end) = after.find('`') {
+                let code = &after[..end];
+                if !code.is_empty() {
+                    let mut fmt = egui::TextFormat::simple(code_f.clone(), TEXT_PRIMARY());
+                    fmt.background = BG_ELEVATED();
+                    job.append(&format!(" {code} "), 0.0, fmt);
+                }
+                rest = &after[end + 1..];
+            } else {
+                job.append("`", 0.0, egui::TextFormat::simple(base_font.clone(), base_col));
+                rest = after;
+            }
+        } else if let Some(idx) = next_bold {
+            if idx > 0 {
+                job.append(&rest[..idx], 0.0, egui::TextFormat::simple(base_font.clone(), base_col));
+            }
+            let after = &rest[idx + 2..];
+            if let Some(end) = after.find("**") {
+                let btxt = &after[..end];
+                if !btxt.is_empty() {
+                    job.append(btxt, 0.0, egui::TextFormat::simple(bold_f.clone(), TEXT_PRIMARY()));
+                }
+                rest = &after[end + 2..];
+            } else {
+                job.append("**", 0.0, egui::TextFormat::simple(base_font.clone(), base_col));
+                rest = after;
+            }
+        } else {
+            job.append(rest, 0.0, egui::TextFormat::simple(base_font.clone(), base_col));
+            break;
+        }
+    }
+    job
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_wrapped_table(
+    ui: &mut egui::Ui,
+    headers: &[String],
+    rows: &[Vec<String>],
+    max_w: f32,
+    sort_state: Option<(usize, bool)>,
+    mut on_sort: Option<&mut dyn FnMut(usize)>,
+    scroll_salt: impl std::hash::Hash,
+) {
+    let col_gap = 14.0_f32;
+    let pad_x = 8.0_f32;
+    let inner_avail = (max_w - pad_x * 2.0).max(160.0);
+    let (col_widths, needs_scroll) = compute_table_column_widths(headers, rows, inner_avail, col_gap);
+    if col_widths.is_empty() {
+        return;
+    }
+    let ncols = col_widths.len();
+    let total_w: f32 = col_widths.iter().sum::<f32>() + col_gap * ncols.saturating_sub(1) as f32 + pad_x * 2.0;
+    let first_col_is_label = headers.first().map(|h| h.trim().is_empty()).unwrap_or(false)
+        || (ncols >= 2 && col_widths[0] <= 150.0);
+
+    let mut draw_rows = |ui: &mut egui::Ui| {
+        ui.set_min_width(total_w);
+        ui.spacing_mut().item_spacing.y = 0.0;
+
+        // Header row
+        let has_any_header = headers.iter().any(|h| !h.trim().is_empty());
+        if has_any_header {
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::symmetric(pad_x as i8, 7))
+                .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = col_gap;
+                        for (ci, &cw) in col_widths.iter().enumerate() {
+                            let h = headers.get(ci).map(String::as_str).unwrap_or("");
+                            let arrow = match sort_state {
+                                Some((sc, true)) if sc == ci => " ↑",
+                                Some((sc, false)) if sc == ci => " ↓",
+                                _ => "",
+                            };
+                            ui.allocate_ui_with_layout(
+                                vec2(cw, 0.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_width(cw);
+                                    if h.trim().is_empty() {
+                                        ui.add_space(1.0);
+                                    } else if let Some(ref mut click_sort) = on_sort {
+                                        let resp = ui
+                                            .add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(format!("{h}{arrow}"))
+                                                        .font(bold_font(11.5))
+                                                        .color(TEXT_PRIMARY()),
+                                                )
+                                                .wrap()
+                                                .sense(Sense::click()),
+                                            )
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .on_hover_text("Click to sort");
+                                        if resp.clicked() {
+                                            click_sort(ci);
+                                        }
+                                    } else {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(h).font(bold_font(11.5)).color(TEXT_PRIMARY()),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                },
+                            );
+                        }
+                    });
+                });
+            let sep_r = ui.available_rect_before_wrap();
+            ui.painter().line_segment(
+                [pos2(sep_r.min.x, sep_r.min.y), pos2(sep_r.min.x + total_w, sep_r.min.y)],
+                Stroke::new(1.0, BORDER_SUBTLE()),
+            );
+        }
+
+        // Body rows with subtle alternating stripe and full text wrapping
+        let stripe_bg = if crate::theme::is_light_mode() {
+            Color32::from_rgba_unmultiplied(0, 0, 0, 8)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 7)
+        };
+        for (ri, row) in rows.iter().enumerate() {
+            let row_bg = if ri % 2 == 1 { stripe_bg } else { Color32::TRANSPARENT };
+            egui::Frame::NONE
+                .fill(row_bg)
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(pad_x as i8, 7))
+                .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = col_gap;
+                        for (ci, &cw) in col_widths.iter().enumerate() {
+                            let cell = row.get(ci).map(String::as_str).unwrap_or("");
+                            let is_label = ci == 0 && first_col_is_label;
+                            let col = if is_label { TEXT_PRIMARY() } else { TEXT_SECONDARY() };
+                            ui.allocate_ui_with_layout(
+                                vec2(cw, 0.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_width(cw);
+                                    let job = table_cell_layout_job(cell, 11.8, col, is_label);
+                                    ui.add(egui::Label::new(job).wrap().selectable(true));
+                                },
+                            );
+                        }
+                    });
+                });
+        }
+    };
+
+    if needs_scroll {
+        egui::ScrollArea::horizontal().id_salt(scroll_salt).show(ui, draw_rows);
+    } else {
+        draw_rows(ui);
+    }
+}
+
 pub fn show_table_block_interactive(
     ui: &mut egui::Ui,
     runtime: &mut A2uiRuntimeState,
@@ -2604,50 +2873,40 @@ pub fn show_table_block_interactive(
         });
     }
 
+    let mut clicked_col: Option<usize> = None;
     egui::Frame::NONE
         .fill(BG_CARD())
         .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
         .corner_radius(CornerRadius::same(11))
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
-            ui.set_max_width(max_w);
+            let inner_w = (max_w - 20.0).max(180.0);
+            ui.set_width(inner_w);
             if let Some(t) = title {
                 ui.label(egui::RichText::new(t).font(bold_font(12.0)).color(TEXT_PRIMARY()));
-                ui.add_space(5.0);
+                ui.add_space(6.0);
             }
-            egui::ScrollArea::horizontal().id_salt(("tbl_h", table_key)).show(ui, |ui| {
-                egui::Grid::new(("tbl_grid", table_key)).striped(true).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
-                    for (ci, h) in headers.iter().enumerate() {
-                        let arrow = match sort_state {
-                            Some((sc, true)) if sc == ci => " ↑",
-                            Some((sc, false)) if sc == ci => " ↓",
-                            _ => "",
-                        };
-                        if ui
-                            .add(
-                                egui::Button::new(egui::RichText::new(format!("{h}{arrow}")).font(bold_font(11.0)).color(TEXT_PRIMARY()))
-                                    .frame(false),
-                            )
-                            .on_hover_text("Click to sort")
-                            .clicked()
-                        {
-                            let next = match sort_state {
-                                Some((sc, true)) if sc == ci => (ci, false),
-                                _ => (ci, true),
-                            };
-                            runtime.table_sorts.insert(table_key.to_string(), next);
-                        }
-                    }
-                    ui.end_row();
-                    for row in &sorted_rows {
-                        for c in row {
-                            ui.add(egui::Label::new(egui::RichText::new(c).font(regular_font(11.5)).color(TEXT_SECONDARY())).selectable(true));
-                        }
-                        ui.end_row();
-                    }
-                });
-            });
+            let mut on_sort = |ci: usize| {
+                clicked_col = Some(ci);
+            };
+            render_wrapped_table(
+                ui,
+                headers,
+                &sorted_rows,
+                inner_w,
+                sort_state,
+                Some(&mut on_sort),
+                ("tbl_h", table_key),
+            );
         });
+
+    if let Some(ci) = clicked_col {
+        let next = match sort_state {
+            Some((sc, true)) if sc == ci => (ci, false),
+            _ => (ci, true),
+        };
+        runtime.table_sorts.insert(table_key.to_string(), next);
+    }
 }
 
 pub fn show_table_block(ui: &mut egui::Ui, headers: &[String], rows: &[Vec<String>], max_w: f32) {
@@ -2657,21 +2916,9 @@ pub fn show_table_block(ui: &mut egui::Ui, headers: &[String], rows: &[Vec<Strin
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
-            ui.set_max_width(max_w);
-            egui::ScrollArea::horizontal().id_salt(ui.next_auto_id()).show(ui, |ui| {
-                egui::Grid::new(ui.next_auto_id()).striped(true).spacing(vec2(16.0, 5.0)).show(ui, |ui| {
-                    for h in headers {
-                        ui.label(egui::RichText::new(h).font(bold_font(11.0)).color(TEXT_PRIMARY()));
-                    }
-                    ui.end_row();
-                    for row in rows {
-                        for c in row {
-                            ui.add(egui::Label::new(egui::RichText::new(c).font(regular_font(11.5)).color(TEXT_SECONDARY())).selectable(true));
-                        }
-                        ui.end_row();
-                    }
-                });
-            });
+            let inner_w = (max_w - 20.0).max(180.0);
+            ui.set_width(inner_w);
+            render_wrapped_table(ui, headers, rows, inner_w, None, None, ui.next_auto_id());
         });
 }
 
@@ -3667,5 +3914,36 @@ mod tests {
             parsed.initial_data_model.get("/focus"),
             Some(&json!(["Web research"]))
         );
+    }
+
+    #[test]
+    fn comparison_table_wraps_without_horizontal_scroll_when_space_available() {
+        let headers = vec![
+            "".to_string(),
+            "Agent Gitu — Pikpam".to_string(),
+            "Hermes Agent — Nous Research".to_string(),
+        ];
+        let rows = vec![
+            vec![
+                "Type".to_string(),
+                "Desktop AI assistant / coding teammate, plus AI employee roles on a hosted Ubuntu VPS".to_string(),
+                "Free, open-source (MIT) self-improving agent harness".to_string(),
+            ],
+            vec![
+                "Platforms".to_string(),
+                "Windows, Linux (desktop); dedicated Ubuntu cloud VPS".to_string(),
+                "macOS, Windows, Linux/WSL2, Docker; web, desktop, iOS/Android, CLI".to_string(),
+            ],
+            vec![
+                "Pricing".to_string(),
+                "Free account; prepaid credits/local or global payments".to_string(),
+                "Free pay-as-you-go; Plus $20, Super $100, Ultra $200 /month".to_string(),
+            ],
+        ];
+        let (widths, needs_scroll) = compute_table_column_widths(&headers, &rows, 860.0, 14.0);
+        assert_eq!(widths.len(), 3);
+        assert!(!needs_scroll, "3-column comparison table must fit cleanly without horizontal scroll");
+        assert!(widths[0] < 150.0, "short label column should stay compact, got {}", widths[0]);
+        assert!(widths[1] > 280.0 && widths[2] > 280.0, "comparison prose columns should share remaining width: {:?}", widths);
     }
 }

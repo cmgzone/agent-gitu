@@ -430,7 +430,11 @@ pub fn show_sidebar(
                 if !query.is_empty() && !title.to_ascii_lowercase().contains(&query) {
                     continue;
                 }
-                let req_cnt = open_request_counts.get(&conv.id).copied().unwrap_or(0);
+                let req_cnt = open_request_counts
+                    .get(&conv.id)
+                    .copied()
+                    .unwrap_or(0)
+                    .max(conv.open_request_count.unwrap_or(0));
                 let is_waiting = req_cnt > 0
                     || agent.is_some_and(|a| waiting_agent_ids.contains(&a.id));
 
@@ -1258,7 +1262,14 @@ fn conv_row(
             .get(&conv.id)
             .cloned()
             .unwrap_or_else(|| {
-                let p = if waiting {
+                let p = if let Some(req_title) = conv
+                    .open_request_title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    req_title.to_string()
+                } else if waiting {
                     "Waiting for your answer".to_string()
                 } else if busy {
                     agent
@@ -1274,7 +1285,7 @@ fn conv_row(
 
         let text_x = rect.min.x + 52.0;
         let ts_w = if waiting {
-            24.0
+            70.0
         } else if !ts.is_empty() {
             ui.painter()
                 .layout_no_wrap(ts.clone(), mono_font(10.5), COWORK_MUTED())
@@ -1305,9 +1316,24 @@ fn conv_row(
             );
 
         if waiting {
-            let bc = pos2(rect.max.x - 14.0, rect.min.y + 19.0);
-            ui.painter().circle_filled(bc, 7.0, with_alpha(ACCENT_AMBER(), 42));
-            ui.painter().text(bc, Align2::CENTER_CENTER, "?", bold_font(9.5), ACCENT_AMBER());
+            let pill = Rect::from_min_size(
+                pos2(rect.max.x - 66.0, rect.min.y + 10.0),
+                vec2(58.0, 18.0),
+            );
+            ui.painter().rect_filled(pill, CornerRadius::same(6), with_alpha(ACCENT_AMBER(), 34));
+            ui.painter().rect_stroke(
+                pill,
+                CornerRadius::same(6),
+                Stroke::new(1.0, with_alpha(ACCENT_AMBER(), 75)),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                pill.center(),
+                Align2::CENTER_CENTER,
+                "? Answer",
+                bold_font(10.0),
+                ACCENT_AMBER(),
+            );
         } else if !ts.is_empty() {
             ui.painter().text(
                 pos2(rect.max.x - 10.0, rect.min.y + 19.0),

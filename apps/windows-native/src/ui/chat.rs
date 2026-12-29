@@ -1220,13 +1220,20 @@ pub fn show_chat(
                             ui.ctx().request_repaint();
                         } else if open_req_count > 0 {
                             ui.horizontal(|ui| {
-                                ui.add_space(28.0);
-                                let pulse = ((time * 2.4).sin() as f32) * 0.5 + 0.5;
-                                let (dr, _) = ui.allocate_exact_size(vec2(12.0, 18.0), Sense::hover());
-                                ui.painter().circle_filled(dr.center(), 5.5, with_alpha(ACCENT_AMBER(), (30.0 + pulse * 45.0) as u8));
-                                ui.painter().circle_filled(dr.center(), 3.0, ACCENT_AMBER());
-                                ui.add_space(4.0);
-                                ui.label(egui::RichText::new("Waiting for your answer").font(medium_font(12.5)).color(TEXT_MUTED()));
+                                ui.add_space(row_pad + 4.0);
+                                let (ar, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+                                paint_agent_avatar(
+                                    ui.ctx(),
+                                    ui.painter(),
+                                    ar,
+                                    active_agent,
+                                    AvatarExpression::Idle,
+                                    time,
+                                    0.2,
+                                );
+                                ui.add_space(8.0);
+                                ui.label(egui::RichText::new("Waiting").font(bold_font(12.5)).color(TEXT_PRIMARY()));
+                                ui.label(egui::RichText::new("for your answer").font(regular_font(12.5)).color(TEXT_MUTED()));
                             });
                         } else if messages.is_empty() && visible_reqs.is_empty() {
                             ui.add_space((timeline_rect.height() * 0.28).max(36.0));
@@ -3033,9 +3040,24 @@ fn show_message_bubble(
             .filter(|s| !s.is_empty())
             .or_else(|| agent.map(|a| a.name.as_str()))
             .unwrap_or("Assistant");
-        let content_max = (row_w * 0.82).clamp(280.0, 740.0);
         let visible_text = strip_protocol_noise(&msg.text);
         let blocks = parse_cowork_rich_blocks(&visible_text, false);
+        let has_wide_block = blocks.iter().any(|b| {
+            matches!(
+                b,
+                crate::ui::a2ui::RichBlock::Table { .. }
+                    | crate::ui::a2ui::RichBlock::AdaptiveResult(_)
+                    | crate::ui::a2ui::RichBlock::Chart { .. }
+                    | crate::ui::a2ui::RichBlock::A2ui(_)
+                    | crate::ui::a2ui::RichBlock::EmailDigest { .. }
+                    | crate::ui::a2ui::RichBlock::Gallery { .. }
+            )
+        });
+        let content_max = if has_wide_block {
+            (row_w - 8.0).clamp(280.0, 1220.0)
+        } else {
+            (row_w * 0.84).clamp(280.0, 760.0)
+        };
 
         let md_style = MarkdownStyle {
             body_size: 14.0,

@@ -6,7 +6,8 @@ use crate::models::{
 use crate::theme::{
     auto_contrast_ink, bold_font, highlight_text_bg, is_light_mode, medium_font, mono_font, paint_curved_canvas,
     paint_status_pill, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_COBALT,
-    ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED,
+    ACCENT_GREEN, ACCENT_PURPLE, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD,
+    BG_ELEVATED,
     BG_HOVER, BG_INPUT, BG_RAIL, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE,
     COWORK_BUBBLE, COWORK_BUBBLE_EDGE, COWORK_CANVAS, COWORK_COMPOSER_BORDER, COWORK_LINK,
     COWORK_MUTED, COWORK_SIDEBAR, COWORK_SOFT, COWORK_TEXT, SHELL_GUTTER, TEXT_FAINT,
@@ -3162,6 +3163,48 @@ fn show_message_bubble(
                                         }
                                     }
                                 }
+                            }
+
+                            if !msg.learned.is_empty() {
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                                    for item in &msg.learned {
+                                        let (badge, accent) = match item.kind.as_str() {
+                                            "skill_created" => ("Skill created", ACCENT_GREEN()),
+                                            "skill_updated" => ("Skill improved", ACCENT_GREEN()),
+                                            "skill_staged" => ("Skill staged", ACCENT_AMBER()),
+                                            "pattern_promoted" => ("Pattern learned", ACCENT_PURPLE()),
+                                            "pattern_recorded" => ("Learned", ACCENT_PURPLE()),
+                                            _ => ("Remembered", ACCENT_BLUE()),
+                                        };
+                                        let tip = item
+                                            .detail
+                                            .as_deref()
+                                            .filter(|s| !s.trim().is_empty())
+                                            .unwrap_or(item.title.as_str());
+                                        egui::Frame::NONE
+                                            .fill(with_alpha(accent, 22))
+                                            .stroke(Stroke::new(1.0, with_alpha(accent, 72)))
+                                            .corner_radius(CornerRadius::same(12))
+                                            .inner_margin(egui::Margin::symmetric(8, 3))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    ui.label(egui::RichText::new(badge).font(bold_font(10.5)).color(accent));
+                                                    ui.label(
+                                                        egui::RichText::new(&item.title)
+                                                            .font(regular_font(10.8))
+                                                            .color(TEXT_PRIMARY()),
+                                                    );
+                                                });
+                                            })
+                                            .response
+                                            .on_hover_text(tip);
+                                    }
+                                });
                             }
                         });
                     });

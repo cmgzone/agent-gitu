@@ -1,3 +1,5 @@
+import type { LearnedItem } from './learning/reflection.js';
+
 export type TaskStatus = 'intake' | 'planning' | 'review' | 'executing' | 'verifying' | 'blocked' | 'completed' | 'failed' | 'aborted';
 
 export interface ProjectLock {
@@ -378,6 +380,8 @@ export interface CompletionReport {
   verification: string[];
   /** Per-run memory lifecycle stats (review Phase 13). */
   memoryStats?: MemoryStatsSnapshot;
+  /** Skills created/updated and durable patterns learned during or after this run. */
+  learned?: LearnedItem[];
   /** Structured evidence for the UI. `verification` remains for text/CLI reports. */
   verificationDetails?: VerificationReportItem[];
   /** Browser work recorded during the task, when visual verification was used. */

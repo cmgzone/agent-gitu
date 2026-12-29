@@ -177,6 +177,7 @@ import { McpManager } from '../mcp/client.js';
 import { Reporter } from '../report/reporter.js';
 import { SkillStore } from '../skills/skills.js';
 import { PendingSkillStore, type PendingSkillChange } from '../skills/pending.js';
+import { formatLearnedItemText, type LearnedItem } from '../learning/reflection.js';
 import { reflectOnDemonstration, TeachingRecorder, type DemonstrationSkill, type TeachEvent, type TeachingEpisode } from '../cowork/teaching.js';
 import { CoworkRecall } from '../cowork/recall.js';
 import { ConnectionRegistry, normalizeConnectionOperation, sameConnectionOperation, normalizeConnectionOperationBody, type ConnectionOperationRisk, type ConnectionRequirement } from '../connections/connections.js';
@@ -6700,17 +6701,30 @@ export class GituServer {
       const parsed = extractLastJsonObject(reply) as { memories?: { type?: unknown; claim?: unknown }[] } | undefined;
       const allowed = new Set(['decision', 'fact', 'lesson', 'constraint', 'project_convention', 'architecture', 'task', 'failure']);
       let recorded = 0;
+      const distilledItems: LearnedItem[] = [];
       for (const item of (parsed?.memories ?? []).slice(0, 5)) {
         const type = String(item?.type ?? '');
         const claim = String(item?.claim ?? '').trim().slice(0, 400);
         if (!claim || !allowed.has(type)) continue;
         if (this.coworkMemory().recordDistilled({ agent, type: type as never, claim, source: `distilled from ${target.conv.title}` })) {
           recorded += 1;
+          distilledItems.push({
+            kind: 'memory',
+            title: claim,
+            detail: `Distilled (${type}) from ${target.conv.title}`,
+            agentId: agent.id,
+            agentName: agent.name,
+            conversationId: target.conv.id,
+            ts: nowIso(),
+          });
           const added = this.coworkMemory().sharedEntries(500).find((e) => e.claim === claim);
           if (added) {
             index.indexDoc({ kind: 'memory', key: `memory:${added.id}`, title: type, role: 'memory', ts: added.createdAt, text: claim });
           }
         }
+      }
+      if (distilledItems.length > 0) {
+        store.recordLearning(distilledItems);
       }
       index.setCursor(`distill:${target.conv.id}`, String(target.fresh.at(-1)!.seq));
       const msg = `[cowork learn] distilled ${recorded} candidate(s) from ${target.conv.title} (${target.fresh.length} messages)`;
@@ -6773,15 +6787,35 @@ export class GituServer {
     }
     if (!best) return 'no recent activity to review';
     const agent = store.getAgent(best.agentId);
-    if (!agent || !agent.allowConfig) return undefined;
+    if (!agent) return undefined;
     if (this.coworkRuns.get(best.conv.id)?.busy) return 'conversation busy — review deferred';
     this.coworkLastReviewAt = Date.now();
-    await reviewCoworkLearning(agent, best.conv, store.messages(best.conv.id).slice(-40), {
-      agents: [agent], resolveLlm: current => this.coworkLlm(current), toolContext: current => this.coworkToolContext(current),
-      store, memory: this.coworkMemory(), userContext: this.coworkUserContext(), memoryFor: current => this.coworkMemoryFor(current),
-      signal: AbortSignal.timeout(90_000),
-    });
-    return `learning review finished for ${agent.name}`;
+    const history = store.messages(best.conv.id).slice(-40);
+    const lastAgentMsg = history.filter((m) => m.role === 'agent').at(-1);
+    const learned = await reviewCoworkLearning(
+      agent,
+      best.conv,
+      history,
+      {
+        agents: [agent],
+        resolveLlm: (current) => this.coworkLlm(current),
+        toolContext: (current) => this.coworkToolContext(current),
+        store,
+        memory: this.coworkMemory(),
+        userContext: this.coworkUserContext(),
+        memoryFor: (current) => this.coworkMemoryFor(current),
+        onLearned: (items, messageId) => {
+          if (messageId) store.attachMessageLearning(best.conv.id, messageId, items);
+          else store.recordLearning(items);
+          this.publishCowork(best.conv.id);
+        },
+        signal: AbortSignal.timeout(90_000),
+      },
+      lastAgentMsg?.id,
+    );
+    return learned
+      ? `learning review finished for ${agent.name}: ${formatLearnedItemText(learned)}`
+      : `learning review finished for ${agent.name}`;
   }
 
   private async stopCoworkLifecycle(): Promise<void> {
@@ -7736,6 +7770,11 @@ export class GituServer {
           autoLearn,
           requireCompletionState: this.config.coworkCompletionProtocol !== 'legacy',
           learningReview: isLearningReview,
+          onLearned: (items, messageId) => {
+            if (messageId) store.attachMessageLearning(conversationId, messageId, items);
+            else store.recordLearning(items);
+            this.publishCowork(conversationId);
+          },
           recall: this.coworkRecallIndex(),
           subAgents: this.subAgents(),
           subAgentLlm: (agent, account, onExhausted) => this.coworkMissionLlm(agent, account, onExhausted),
@@ -9881,7 +9920,25 @@ export class GituServer {
                 // Never let typed content reach the model as literal text.
                 proposal.instructions = proposal.instructions.replace(/"[^"]{0,200}"/g, (match) => match.length > 60 ? '"…"' : match);
               }
-              await this.stageDemonstratedSkill(learnedAgent, episode, dir, proposal);
+              const staged = await this.stageDemonstratedSkill(learnedAgent, episode, dir, proposal);
+              const dm = store.listConversations().find((conv) => conv.kind === 'dm' && conv.memberIds.includes(learnedAgent.id));
+              const lastMsg = dm ? store.messages(dm.id).filter((m) => m.role === 'agent').at(-1) : undefined;
+              const stagedItem: LearnedItem = {
+                kind: 'skill_staged',
+                title: proposal.name,
+                detail: proposal.description || 'Demonstrated on desktop — staged for approval',
+                stagedId: staged.id,
+                agentId: learnedAgent.id,
+                agentName: learnedAgent.name,
+                ...(dm ? { conversationId: dm.id } : {}),
+                ts: nowIso(),
+              };
+              if (dm && lastMsg) {
+                store.attachMessageLearning(dm.id, lastMsg.id, [stagedItem]);
+                this.publishCowork(dm.id);
+              } else {
+                store.recordLearning([stagedItem]);
+              }
               this.publishCoworkNotice(learnedAgent.id, `learn   skill "${proposal.name}" staged for your approval`);
             } catch (error) {
               this.publishCoworkNotice(learnedAgent.id, `learn   could not learn from the demonstration: ${(error as Error).message.slice(0, 200)}`);
@@ -9928,6 +9985,33 @@ export class GituServer {
         } else {
           const query = new URL(req.url ?? '/', 'http://localhost').searchParams.get('q') ?? '';
           this.sendJson(res, 200, safe({ count: this.coworkMemory().count(target), entries: this.coworkMemory().entries(target, query) }));
+        }
+        return true;
+      }
+      if (method === 'POST' && !memoryMatch[2]) {
+        const body = await this.readBody(req);
+        const claim = String(body['claim'] ?? body['text'] ?? '').trim();
+        const type = typeof body['type'] === 'string' ? body['type'] : typeof body['kind'] === 'string' ? body['kind'] : undefined;
+        if (!claim) {
+          this.sendJson(res, 400, { error: 'Memory text is required.' });
+          return true;
+        }
+        try {
+          const count = this.coworkMemory().remember(target, claim, type);
+          store.recordLearning([
+            {
+              kind: 'memory',
+              title: claim.slice(0, 200),
+              detail: type ? `Saved as ${type}` : 'Saved to agent memory',
+              agentId: target.id,
+              agentName: target.name,
+              ts: nowIso(),
+            },
+          ]);
+          const safe = <T>(value: T): T => JSON.parse(JSON.stringify(value, (_key, item: unknown) => typeof item === 'string' ? credentialChatInput(item).safeText : item)) as T;
+          this.sendJson(res, 201, safe({ ok: true, count, entries: this.coworkMemory().entries(target, '') }));
+        } catch (error) {
+          this.sendJson(res, 400, { error: (error as Error).message });
         }
         return true;
       }
@@ -13701,6 +13785,7 @@ export class GituServer {
           reviewEvery: settings.reviewEvery ?? '1d',
           skillApproval: settings.skillApproval === true,
           jobs: jobs.map((j) => ({ id: j.id, every: j.every, enabled: j.enabled, lastRunAt: j.lastRunAt, status:j.status, lastSuccessAt:j.lastSuccessAt, error:j.error, nextRetryAt:j.nextRetryAt })),
+          recent: this.cowork().recentLearning(30),
         });
         return;
       }
@@ -13721,7 +13806,17 @@ export class GituServer {
         });
         this.startCoworkLearning();
         const settings = loadWorkspaceSettings().coworkLearning ?? {};
-        this.sendJson(res, 200, { ok: true, mode: this.coworkLearningMode(), consolidate: settings.consolidate !== false, review: this.coworkLearningMode() === 'proactive', reviewEvery: settings.reviewEvery ?? '1d' });
+        const jobs = CronStore.forProject(this.spacePath(ensureGituHome().workspace)).jobs().filter((j) => j.id.startsWith('cowork_learn_'));
+        this.sendJson(res, 200, {
+          ok: true,
+          mode: this.coworkLearningMode(),
+          consolidate: settings.consolidate !== false,
+          review: this.coworkLearningMode() === 'proactive',
+          reviewEvery: settings.reviewEvery ?? '1d',
+          skillApproval: settings.skillApproval === true,
+          jobs: jobs.map((j) => ({ id: j.id, every: j.every, enabled: j.enabled, lastRunAt: j.lastRunAt, status: j.status, lastSuccessAt: j.lastSuccessAt, error: j.error, nextRetryAt: j.nextRetryAt })),
+          recent: this.cowork().recentLearning(30),
+        });
         return;
       }
       this.sendJson(res, 405, { error: 'method not allowed' });

@@ -417,33 +417,83 @@ pub fn compile_shorthand(raw: &str) -> Option<A2uiParsedPayload> {
     let val: Value = serde_json::from_str(&clean_relaxed_json(raw.trim())).ok()?;
     let obj = val.as_object()?;
 
-    let raw_fields: Vec<Map<String, Value>> = if let Some(Value::Array(fields)) = obj.get("fields") {
-        if fields.is_empty() {
-            return None;
+    let mut step_specs: Vec<(String, Option<String>, Vec<Map<String, Value>>)> = Vec::new();
+    let grouped = obj
+        .get("steps")
+        .or_else(|| obj.get("sections"))
+        .or_else(|| obj.get("groups"))
+        .or_else(|| obj.get("pages"))
+        .and_then(|v| v.as_array());
+    if let Some(groups) = grouped {
+        for (i, step) in groups.iter().take(6).enumerate() {
+            let Some(sobj) = step.as_object() else { continue };
+            let Some(Value::Array(fields)) = sobj.get("fields") else { continue };
+            let cleaned: Vec<Map<String, Value>> = fields.iter().take(12).filter_map(|v| v.as_object().cloned()).collect();
+            if cleaned.is_empty() {
+                continue;
+            }
+            let stitle = sobj
+                .get("title")
+                .or_else(|| sobj.get("label"))
+                .or_else(|| sobj.get("name"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("Step {}", i + 1));
+            let sdesc = sobj
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            step_specs.push((stitle, sdesc, cleaned));
         }
-        fields.iter().take(20).filter_map(|v| v.as_object().cloned()).collect()
-    } else if let Some(Value::Array(opts)) = obj.get("options").or_else(|| obj.get("choices")) {
-        if opts.is_empty() {
-            return None;
+    }
+
+    if step_specs.is_empty() {
+        if let Some(Value::Array(fields)) = obj.get("fields") {
+            let cleaned: Vec<Map<String, Value>> = fields.iter().take(20).filter_map(|v| v.as_object().cloned()).collect();
+            if !cleaned.is_empty() {
+                step_specs.push((String::new(), None, cleaned));
+            }
+        } else if let Some(Value::Array(opts)) = obj.get("options").or_else(|| obj.get("choices")) {
+            if !opts.is_empty() {
+                let multi = obj.get("multiple").and_then(|v| v.as_bool()).unwrap_or(false);
+                let lbl = obj
+                    .get("label")
+                    .or_else(|| obj.get("question"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let mut f = Map::new();
+                f.insert("id".into(), json!("choice"));
+                f.insert("type".into(), json!(if multi { "multiselect" } else { "select" }));
+                f.insert("label".into(), json!(lbl));
+                f.insert("options".into(), Value::Array(opts.clone()));
+                if let Some(d) = obj.get("default") {
+                    f.insert("default".into(), d.clone());
+                }
+                step_specs.push((String::new(), None, vec![f]));
+            }
         }
-        let multi = obj.get("multiple").and_then(|v| v.as_bool()).unwrap_or(false);
-        let lbl = obj
-            .get("label")
-            .or_else(|| obj.get("question"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let mut f = Map::new();
-        f.insert("id".into(), json!("choice"));
-        f.insert("type".into(), json!(if multi { "multiselect" } else { "select" }));
-        f.insert("label".into(), json!(lbl));
-        f.insert("options".into(), Value::Array(opts.clone()));
-        if let Some(d) = obj.get("default") {
-            f.insert("default".into(), d.clone());
-        }
-        vec![f]
-    } else {
+    }
+
+    if step_specs.is_empty() {
         return None;
-    };
+    }
+
+    let mut flat_fields: Vec<(usize, Map<String, Value>)> = Vec::new();
+    for (si, (_, _, fields)) in step_specs.iter().enumerate() {
+        for f in fields {
+            if flat_fields.len() >= 24 {
+                break;
+            }
+            flat_fields.push((si, f.clone()));
+        }
+    }
+    if flat_fields.is_empty() {
+        return None;
+    }
 
     let title = obj
         .get("title")
@@ -467,6 +517,7 @@ pub fn compile_shorthand(raw: &str) -> Option<A2uiParsedPayload> {
     let mut components: HashMap<String, Value> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     let mut root_children: Vec<Value> = Vec::new();
+    let mut step_children: Vec<Vec<Value>> = vec![Vec::new(); step_specs.len()];
     let mut data_model: HashMap<String, Value> = HashMap::new();
     let mut used_keys: Vec<String> = Vec::new();
 
@@ -476,7 +527,7 @@ pub fn compile_shorthand(raw: &str) -> Option<A2uiParsedPayload> {
         root_children.push(json!("desc"));
     }
 
-    for (idx, field) in raw_fields.iter().enumerate() {
+    for (idx, (step_idx, field)) in flat_fields.iter().enumerate() {
         let base_key = slug(
             field
                 .get("id")
@@ -526,7 +577,10 @@ pub fn compile_shorthand(raw: &str) -> Option<A2uiParsedPayload> {
                 if opts.is_empty() {
                     return None;
                 }
-                let is_multi = matches!(raw_type.as_str(), "multiselect" | "multi" | "checkboxes" | "chips");
+                let is_multi = field
+                    .get("multiple")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or_else(|| matches!(raw_type.as_str(), "multiselect" | "multi" | "checkboxes" | "chips"));
                 let opts_json: Vec<Value> = opts.into_iter().map(|(l, v)| json!({ "label": l, "value": v })).collect();
                 components.insert(
                     comp_id.clone(),
@@ -588,8 +642,47 @@ pub fn compile_shorthand(raw: &str) -> Option<A2uiParsedPayload> {
             }
         }
         order.push(comp_id.clone());
-        root_children.push(json!(comp_id));
+        if step_specs.len() > 1 {
+            step_children[*step_idx].push(json!(comp_id));
+        } else {
+            root_children.push(json!(comp_id));
+        }
         used_keys.push(key);
+    }
+
+    if step_specs.len() > 1 {
+        let mut tab_items: Vec<Value> = Vec::new();
+        for (si, (stitle, sdesc, _)) in step_specs.iter().enumerate() {
+            let mut body_children: Vec<Value> = Vec::new();
+            if let Some(desc) = sdesc {
+                let d_id = format!("step_desc_{si}");
+                components.insert(d_id.clone(), json!({ "id": d_id, "component": "Text", "text": desc, "variant": "caption" }));
+                order.push(d_id.clone());
+                body_children.push(json!(d_id));
+            }
+            body_children.extend(step_children[si].clone());
+            let body_id = format!("step_body_{si}");
+            components.insert(
+                body_id.clone(),
+                json!({ "id": body_id, "component": "Column", "children": { "explicitList": Value::Array(body_children) } }),
+            );
+            order.push(body_id.clone());
+            tab_items.push(json!({ "title": stitle, "child": body_id }));
+        }
+        components.insert("steps_tabs".into(), json!({ "id": "steps_tabs", "component": "Tabs", "tabItems": Value::Array(tab_items) }));
+        order.push("steps_tabs".into());
+        root_children.push(json!("steps_tabs"));
+    } else if let Some((stitle, sdesc, _)) = step_specs.first() {
+        if !stitle.is_empty() && !stitle.eq_ignore_ascii_case(&title) {
+            components.insert("sec_0_title".into(), json!({ "id": "sec_0_title", "component": "Text", "text": format!("### {stitle}") }));
+            order.insert(0, "sec_0_title".into());
+            root_children.insert(0, json!("sec_0_title"));
+        }
+        if let Some(desc) = sdesc {
+            components.insert("sec_0_desc".into(), json!({ "id": "sec_0_desc", "component": "Text", "text": desc, "variant": "caption" }));
+            order.insert(0, "sec_0_desc".into());
+            root_children.insert(0, json!("sec_0_desc"));
+        }
     }
 
     let submit_label = obj
@@ -615,7 +708,34 @@ pub fn compile_shorthand(raw: &str) -> Option<A2uiParsedPayload> {
         }),
     );
     order.push("submit".into());
-    root_children.push(json!("submit"));
+    if let Some(cancel_label) = obj
+        .get("cancelLabel")
+        .or_else(|| obj.get("cancel"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        components.insert("cancel_label".into(), json!({ "id": "cancel_label", "component": "Text", "text": cancel_label }));
+        components.insert(
+            "cancel".into(),
+            json!({
+                "id": "cancel",
+                "component": "Button",
+                "variant": "secondary",
+                "child": "cancel_label",
+                "action": { "event": { "name": format!("{action_name}_cancel"), "context": {} } },
+            }),
+        );
+        components.insert(
+            "actions_row".into(),
+            json!({ "id": "actions_row", "component": "Row", "children": { "explicitList": ["submit", "cancel"] } }),
+        );
+        order.push("cancel".into());
+        order.push("actions_row".into());
+        root_children.push(json!("actions_row"));
+    } else {
+        root_children.push(json!("submit"));
+    }
     components.insert(
         "root".into(),
         json!({ "id": "root", "component": "Column", "children": { "explicitList": Value::Array(root_children) } }),
@@ -801,15 +921,30 @@ fn render_a2ui_node(
                 let tab_key = format!("{surface_key}:{node_id}");
                 let cur = *active_tabs.get(&tab_key).unwrap_or(&0);
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     for (i, tab) in items.iter().enumerate() {
                         let lbl = resolve_string(tab.get("title").or_else(|| tab.get("label")), model);
-                        let lbl = if lbl.is_empty() { format!("Tab {}", i + 1) } else { lbl };
-                        if ui.selectable_label(i == cur, lbl).clicked() {
+                        let lbl = if lbl.is_empty() { format!("Step {}", i + 1) } else { lbl };
+                        let is_sel = i == cur;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(format!("{}. {}", i + 1, lbl))
+                                        .font(if is_sel { bold_font(11.5) } else { medium_font(11.5) })
+                                        .color(if is_sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_SECONDARY() }),
+                                )
+                                .fill(if is_sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                .stroke(Stroke::new(1.0, if is_sel { Color32::TRANSPARENT } else { BORDER_SUBTLE() }))
+                                .corner_radius(CornerRadius::same(14))
+                                .min_size(vec2(0.0, 26.0)),
+                            )
+                            .clicked()
+                        {
                             active_tabs.insert(tab_key.clone(), i);
                         }
                     }
                 });
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 let active_idx = *active_tabs.get(&tab_key).unwrap_or(&0);
                 if let Some(cid) = items.get(active_idx).and_then(|t| t.get("child")).and_then(|v| v.as_str()) {
                     render_a2ui_node(ui, cid, payload, surface_key, model, active_tabs, open_modals, depth + 1, fired_action);
@@ -3502,5 +3637,35 @@ mod tests {
         let blocks = parse_coding_rich_blocks(md);
         assert!(blocks.iter().any(|b| matches!(b, RichBlock::Code { lang, .. } if lang == "rust")));
         assert!(blocks.iter().any(|b| matches!(b, RichBlock::A2ui(_))));
+    }
+
+    #[test]
+    fn output_form_with_sections_and_steps_compiles_to_interactive_a2ui_tabs() {
+        let md = concat!(
+            "Adjust anything below and I'll create it.\n",
+            "```output form\n",
+            r#"{"title":"Create Research Agent","submitLabel":"Create Scout","cancelLabel":"Discuss first","sections":[{"title":"Who","fields":[{"id":"name","type":"text","label":"Name","default":"Scout"},{"id":"focus","type":"multiselect","label":"Specialities","style":"chips","options":["Web research","Competitor analysis"],"default":["Web research"]}]},{"title":"Where & access","fields":[{"id":"routing","type":"select","label":"Workspace","style":"chips","options":["Private 1-on-1 chat","New dedicated group room"],"default":"Private 1-on-1 chat"},{"id":"perms","type":"select","label":"Permissions","style":"chips","options":["Read-only research","Can write files"],"default":"Read-only research"}]}]}"#,
+            "\n```"
+        );
+        let blocks = parse_cowork_rich_blocks(md, false);
+        assert!(
+            !blocks.iter().any(|b| matches!(b, RichBlock::SnippetPreview { .. })),
+            "output form with sections must render as A2UI form, not SnippetPreview"
+        );
+        let parsed = blocks
+            .iter()
+            .find_map(|b| match b {
+                RichBlock::A2ui(p) => Some(p),
+                _ => None,
+            })
+            .expect("expected A2UI form block");
+        assert!(parsed.components.contains_key("steps_tabs"));
+        assert!(parsed.components.contains_key("submit"));
+        assert!(parsed.components.contains_key("cancel"));
+        assert_eq!(parsed.initial_data_model.get("/name"), Some(&json!("Scout")));
+        assert_eq!(
+            parsed.initial_data_model.get("/focus"),
+            Some(&json!(["Web research"]))
+        );
     }
 }

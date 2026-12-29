@@ -5313,9 +5313,24 @@ impl eframe::App for PikpamApp {
                             let tx = self.tx.clone();
                             let ctx_c = ctx.clone();
                             self.rt.spawn(async move {
-                                let _ = c.add_agent_memory(&aid, &claim, &kind).await;
-                                let r = c.list_agent_memory(&aid, "").await.map(|m| m.entries);
-                                let _ = tx.send(AppEvent::AgentMemoryLoaded { agent_id: aid, result: r });
+                                match c.add_agent_memory(&aid, &claim, &kind).await {
+                                    Ok(()) => {
+                                        let r = c.list_agent_memory(&aid, "").await.map(|m| m.entries);
+                                        let _ = tx.send(AppEvent::AgentMemoryLoaded { agent_id: aid, result: r });
+                                        let _ = tx.send(AppEvent::Toast {
+                                            title: "Memory saved".into(),
+                                            message: "Added to this agent's memory.".into(),
+                                            is_error: false,
+                                        });
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(AppEvent::Toast {
+                                            title: "Could not save memory".into(),
+                                            message: e,
+                                            is_error: true,
+                                        });
+                                    }
+                                }
                                 ctx_c.request_repaint();
                             });
                         }
@@ -5325,9 +5340,19 @@ impl eframe::App for PikpamApp {
                             let tx = self.tx.clone();
                             let ctx_c = ctx.clone();
                             self.rt.spawn(async move {
-                                let _ = c.delete_agent_memory(&aid, &mid).await;
-                                let r = c.list_agent_memory(&aid, "").await.map(|m| m.entries);
-                                let _ = tx.send(AppEvent::AgentMemoryLoaded { agent_id: aid, result: r });
+                                match c.delete_agent_memory(&aid, &mid).await {
+                                    Ok(()) => {
+                                        let r = c.list_agent_memory(&aid, "").await.map(|m| m.entries);
+                                        let _ = tx.send(AppEvent::AgentMemoryLoaded { agent_id: aid, result: r });
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(AppEvent::Toast {
+                                            title: "Could not delete memory".into(),
+                                            message: e,
+                                            is_error: true,
+                                        });
+                                    }
+                                }
                                 ctx_c.request_repaint();
                             });
                         }
@@ -9326,6 +9351,7 @@ impl PikpamApp {
             via: None,
             artifact_ids: if pending_art_ids.is_empty() { None } else { Some(pending_art_ids) },
             referenced_message_ids: if referenced_ids.is_empty() { None } else { Some(referenced_ids.clone()) },
+            learned: Vec::new(),
         });
         let Some(client) = self.gitu_client.clone() else {
             self.show_toast("Offline", "Message queued locally (connect to send).", false);

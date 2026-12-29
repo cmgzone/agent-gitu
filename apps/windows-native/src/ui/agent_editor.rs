@@ -426,31 +426,24 @@ impl AgentEditorState {
         obj.insert("allowConfig".into(), json!(self.allow_config));
         obj.insert("useHostComputer".into(), json!(self.use_host_computer));
         obj.insert("allowComputerSwitch".into(), json!(self.allow_computer_switch));
-        if !self.cloud_connection_id.trim().is_empty() {
-            obj.insert("cloudConnectionId".into(), json!(self.cloud_connection_id.trim()));
-        }
+        // Always include cloudConnectionId, provider, model, and roles so clearing
+        // back to defaults or deleting the last role persists on the server.
+        obj.insert("cloudConnectionId".into(), json!(self.cloud_connection_id.trim()));
         obj.insert("skills".into(), json!(self.skills));
         obj.insert("effort".into(), json!(self.effort));
-        if !self.provider.is_empty() {
-            obj.insert("provider".into(), json!(self.provider));
-        }
-        if !self.model.is_empty() {
-            obj.insert("model".into(), json!(self.model));
-        }
+        obj.insert("provider".into(), json!(self.provider.trim()));
+        obj.insert("model".into(), json!(self.model.trim()));
         let mut norm_personality = self.personality.clone();
         norm_personality.proactivity = normalize_proactivity(&norm_personality.proactivity).to_string();
         obj.insert("personality".into(), json!(norm_personality));
-        if !self.roles.is_empty() {
-            obj.insert("roles".into(), json!(self.roles));
-            let primary = self
-                .primary_role_id
-                .as_deref()
-                .filter(|id| self.roles.iter().any(|r| r.id == *id))
-                .or_else(|| self.roles.first().map(|r| r.id.as_str()));
-            if let Some(pid) = primary {
-                obj.insert("primaryRoleId".into(), json!(pid));
-            }
-        }
+        obj.insert("roles".into(), json!(self.roles));
+        let primary = self
+            .primary_role_id
+            .as_deref()
+            .filter(|id| self.roles.iter().any(|r| r.id == *id))
+            .or_else(|| self.roles.first().map(|r| r.id.as_str()))
+            .unwrap_or("");
+        obj.insert("primaryRoleId".into(), json!(primary));
         Value::Object(obj)
     }
 }
@@ -564,24 +557,29 @@ pub fn show_agent_editor(
                     ui.label(egui::RichText::new(title).font(bold_font(18.0)).color(TEXT_PRIMARY()));
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let role_count = state.roles.len();
+                        let personality_count = state.personality.traits.len() + state.roles.len();
                         let skill_count = state.skills.len();
                         let mem_count = memory.len();
-                        let app_count = apps.map(|a| a.accounts.len()).unwrap_or(0);
+                        let app_count = apps.map(|a| a.all_assigned_accounts().len()).unwrap_or(0);
+                        let personality_label = if personality_count > 0 {
+                            format!("Personality ({personality_count})")
+                        } else {
+                            "Personality".to_string()
+                        };
                         let tabs: Vec<(EditorTab, String)> = if is_editing {
                             vec![
                                 (EditorTab::ConnectedApps, format!("Apps ({app_count})")),
                                 (EditorTab::Memory, format!("Memory ({mem_count})")),
                                 (EditorTab::SkillsPerms, format!("Skills & Access ({skill_count})")),
                                 (EditorTab::ProactivityLearning, "Proactivity & Learn".to_string()),
-                                (EditorTab::Personality, format!("Personality ({role_count})")),
+                                (EditorTab::Personality, personality_label),
                                 (EditorTab::Details, "Identity".to_string()),
                             ]
                         } else {
                             vec![
                                 (EditorTab::SkillsPerms, format!("Skills & Access ({skill_count})")),
                                 (EditorTab::ProactivityLearning, "Proactivity & Learn".to_string()),
-                                (EditorTab::Personality, format!("Personality ({role_count})")),
+                                (EditorTab::Personality, personality_label),
                                 (EditorTab::Details, "Identity & Templates".to_string()),
                             ]
                         };
@@ -1412,6 +1410,50 @@ fn show_proactivity_learning_tab(
                 }));
             }
         });
+
+        if let Some(l) = learning {
+            if !l.recent.is_empty() {
+                ui.add_space(12.0);
+                ui.label(
+                    egui::RichText::new(format!("Recent Learning & Skills ({})", l.recent.len()))
+                        .font(bold_font(12.0))
+                        .color(TEXT_SECONDARY()),
+                );
+                ui.add_space(6.0);
+                for item in l.recent.iter().take(12) {
+                    let (badge, col) = match item.kind.as_str() {
+                        "skill_created" => ("Skill created", ACCENT_GREEN()),
+                        "skill_updated" => ("Skill improved", ACCENT_GREEN()),
+                        "skill_staged" => ("Skill staged", ACCENT_AMBER()),
+                        "pattern_promoted" => ("Pattern learned", ACCENT_PURPLE()),
+                        "pattern_recorded" => ("Learned", ACCENT_PURPLE()),
+                        _ => ("Remembered", ACCENT_BLUE()),
+                    };
+                    egui::Frame::NONE
+                        .fill(BG_INPUT())
+                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                paint_status_pill(ui, badge, col);
+                                ui.label(egui::RichText::new(&item.title).font(medium_font(11.5)).color(TEXT_PRIMARY()));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if let Some(an) = item.agent_name.as_deref().filter(|s| !s.trim().is_empty()) {
+                                        ui.label(egui::RichText::new(an).font(regular_font(10.5)).color(TEXT_MUTED()));
+                                    }
+                                });
+                            });
+                            if let Some(det) = item.detail.as_deref().filter(|s| !s.trim().is_empty()) {
+                                ui.add_space(2.0);
+                                ui.label(egui::RichText::new(det).font(regular_font(10.5)).color(TEXT_MUTED()));
+                            }
+                        });
+                    ui.add_space(4.0);
+                }
+            }
+        }
     });
 
     ui.add_space(14.0);
@@ -1751,8 +1793,16 @@ fn show_memory_tab(
         let filtered: Vec<&AgentMemoryEntry> = memory
             .iter()
             .filter(|m| {
-                (state.memory_kind_filter == "all" || m.kind.eq_ignore_ascii_case(&state.memory_kind_filter))
-                    && (q.is_empty() || m.claim.to_ascii_lowercase().contains(&q))
+                let mk = m.kind.to_ascii_lowercase();
+                let kind_ok = match state.memory_kind_filter.as_str() {
+                    "all" => true,
+                    "fact" => matches!(mk.as_str(), "fact" | "project" | "architecture"),
+                    "preference" => matches!(mk.as_str(), "preference" | "project_convention"),
+                    "rule" => matches!(mk.as_str(), "rule" | "constraint"),
+                    "note" => matches!(mk.as_str(), "note" | "lesson" | "decision" | "pattern" | "evidence" | "observation" | "task" | "task_result" | "failure"),
+                    other => mk == other,
+                };
+                kind_ok && (q.is_empty() || m.claim.to_ascii_lowercase().contains(&q))
             })
             .collect();
         if filtered.is_empty() {
@@ -1760,9 +1810,9 @@ fn show_memory_tab(
         } else {
             for m in filtered {
                 let kind_col = match m.kind.to_ascii_lowercase().as_str() {
-                    "rule" => ACCENT_RED(),
-                    "preference" => ACCENT_BLUE(),
-                    "note" => ACCENT_GREEN(),
+                    "rule" | "constraint" => ACCENT_RED(),
+                    "preference" | "project_convention" => ACCENT_BLUE(),
+                    "note" | "lesson" | "pattern" | "evidence" => ACCENT_GREEN(),
                     _ => ACCENT_AMBER(),
                 };
                 egui::Frame::NONE

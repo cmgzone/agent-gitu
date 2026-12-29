@@ -127,7 +127,7 @@ export class Proactivity {
       quietEnd: [0, 23],
       morningHour: [0, 23],
       eveningHour: [0, 23],
-      dailyNotifications: [1, 100],
+      dailyNotifications: [0, 100],
       dailyModelCalls: [0, 100],
       dailyOutputTokens: [0, 100000],
       dailyCostUsd: [0, 100],

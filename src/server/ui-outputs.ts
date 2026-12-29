@@ -597,8 +597,17 @@ function outCompileA2uiShorthand(spec){
   // A wizard keeps a long setup short: each step becomes one tab holding a few
   // fields, while the submit button stays outside the tabs and sends them all.
   var steps = [];
-  if(Array.isArray(spec.steps) && spec.steps.length){
-    spec.steps.slice(0, 6).forEach(function(step, index){
+  var rawGroups = Array.isArray(spec.steps) && spec.steps.length
+    ? spec.steps
+    : Array.isArray(spec.sections) && spec.sections.length
+      ? spec.sections
+      : Array.isArray(spec.groups) && spec.groups.length
+        ? spec.groups
+        : Array.isArray(spec.pages) && spec.pages.length
+          ? spec.pages
+          : null;
+  if(rawGroups){
+    rawGroups.slice(0, 6).forEach(function(step, index){
       if(!step || typeof step !== 'object' || Array.isArray(step)) return;
       var fields = Array.isArray(step.fields) ? step.fields.slice(0, 12) : [];
       if(!fields.length) return;

@@ -58,6 +58,12 @@ export const COWORK_CSS = String.raw`
   .cw-desktop-dialog .box:fullscreen { width: 100vw; height: 100dvh; max-height: none; border-radius: 0; }
   @media(max-width:720px),(pointer:coarse) { .cw-desktop-dialog { padding:0;align-items:stretch; }.cw-desktop-dialog .box { width:100%;height:var(--desktop-visible-height,100dvh);max-height:var(--desktop-visible-height,100dvh);max-width:none;margin:0;border:0;border-radius:0; }.cw-desktop-dialog .bar { padding:6px max(8px,env(safe-area-inset-right)) 6px max(8px,env(safe-area-inset-left));gap:6px; }.cw-desktop-dialog .bar b { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px; }.cw-desktop-dialog .btn { min-height:44px;min-width:44px;font-size:13px;touch-action:manipulation; }.cw-desktop-toolbar { flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding:6px 8px max(6px,env(safe-area-inset-bottom)); }.cw-desktop-toolbar::-webkit-scrollbar{display:none}.cw-desktop-toolbar > * { flex:none;white-space:nowrap; }.cw-desktop-status { min-width:0;max-width:180px;overflow:hidden;text-overflow:ellipsis; }.cw-desktop-dialog .chip { display:none; }.cw-desktop-handoff { font-size:12px;padding:6px 10px;max-height:64px;overflow:auto; } }
   .cw-message-refs { margin-top: 8px; padding: 5px 9px; border-radius: 8px; border-left: 2px solid var(--cw-agent-color, var(--accent)); background: color-mix(in srgb, var(--card2) 72%, transparent); overflow-wrap: anywhere; }
+  .cw-learned-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding-top: 7px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+  .cw-learned-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; line-height: 1.3; padding: 3px 8px; border-radius: 999px; background: color-mix(in srgb, #8b5cf6 14%, var(--card2)); border: 1px solid color-mix(in srgb, #8b5cf6 35%, transparent); color: var(--text); max-width: 100%; }
+  .cw-learned-pill[data-kind="skill_created"], .cw-learned-pill[data-kind="skill_updated"] { background: color-mix(in srgb, #10b981 14%, var(--card2)); border-color: color-mix(in srgb, #10b981 38%, transparent); }
+  .cw-learned-pill[data-kind="skill_staged"] { background: color-mix(in srgb, #f59e0b 14%, var(--card2)); border-color: color-mix(in srgb, #f59e0b 38%, transparent); }
+  .cw-learned-pill strong { font-weight: 600; white-space: nowrap; }
+  .cw-learned-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cw-references > span { max-width: 280px; }
 
   /* ---- Cowork mode ---- */
@@ -3219,9 +3225,26 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     }
     var reply=cwVisibleReply(m.text),replyImages=cwChatImageParts(reply,m.artifactIds);
     var citations=typeof cwCitationsHtml==='function'?cwCitationsHtml({role:m.role,text:reply,tools:m.tools}):'';
+    var learnedHtml=cwLearnedHtml(m.learned);
     var replyRefs=typeof cwMessageRefsHtml==='function'?cwMessageRefsHtml(m):'';
     return cwReplyHtml(agent || { name: m.agentName || 'agent', avatar: { color: '#8f80ff', shape: 'cube' } }, cwTime(m.ts),
-      cwBody(replyImages.text, members, false) + citations + replyRefs, cwMessageActionsHtml(m, { omitRefs: true }), m.id) + cwPhotoCardsHtml(replyImages.images,'agent') + cwChatMediaHtml(reply, 'agent', m.id) + cwFilesHtml(m.artifactIds, 'agent', true);
+      cwBody(replyImages.text, members, false) + citations + learnedHtml + replyRefs, cwMessageActionsHtml(m, { omitRefs: true }), m.id) + cwPhotoCardsHtml(replyImages.images,'agent') + cwChatMediaHtml(reply, 'agent', m.id) + cwFilesHtml(m.artifactIds, 'agent', true);
+  }
+
+  function cwLearnedHtml(items) {
+    if (!Array.isArray(items) || !items.length) return '';
+    return '<div class="cw-learned-strip">' + items.map(function (it) {
+      var kind = String(it && it.kind || 'memory');
+      var label = kind === 'skill_created' ? 'Skill created'
+        : kind === 'skill_updated' ? 'Skill improved'
+        : kind === 'skill_staged' ? 'Skill staged'
+        : kind === 'pattern_promoted' ? 'Pattern learned'
+        : kind === 'pattern_recorded' ? 'Learned'
+        : 'Remembered';
+      var title = String(it && it.title || '').trim();
+      var detail = String(it && it.detail || '').trim();
+      return '<span class="cw-learned-pill" data-kind="' + esc(kind) + '" title="' + esc(detail || title) + '"><strong>' + esc(label) + '</strong><span>' + esc(title) + '</span></span>';
+    }).join('') + '</div>';
   }
 
   // Shared by Cowork replies and the main agent's completion report.

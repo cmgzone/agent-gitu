@@ -1,5 +1,6 @@
 import type { TaskLedger } from '../ledger/task-ledger.js';
 import type { CompletionReport, VerificationReportItem } from '../types.js';
+import type { LearnedItem } from '../learning/reflection.js';
 import { nowIso } from '../util.js';
 import { scoreRunQuality } from '../agent/quality-metrics.js';
 import { evidenceMatchesWorkspace, latestVerificationEvidence } from '../evidence/evidence.js';
@@ -101,6 +102,40 @@ export class Reporter {
         }
       : undefined;
 
+    const learned: LearnedItem[] = [];
+    for (const action of phaseActions) {
+      if (action.status !== 'success') continue;
+      if (action.tool === 'create_skill' || action.tool === 'update_skill') {
+        const obs = action.observation ?? '';
+        const nameMatch = /"([^"]+)"/.exec(obs) ?? /"name"\s*:\s*"([^"]+)"/.exec(action.paramsSummary);
+        const title = nameMatch?.[1]?.trim() || 'skill';
+        const stagedMatch = /STAGED for approval \(id ([\w-]+)\)/i.exec(obs);
+        const kind: LearnedItem['kind'] = stagedMatch
+          ? 'skill_staged'
+          : action.tool === 'create_skill'
+            ? 'skill_created'
+            : 'skill_updated';
+        if (!learned.some((cur) => cur.kind === kind && cur.title.toLowerCase() === title.toLowerCase())) {
+          learned.push({
+            kind,
+            title,
+            ...(stagedMatch ? { stagedId: stagedMatch[1] } : {}),
+            ts: action.createdAt,
+          });
+        }
+      } else if (action.tool === 'memory' && /record_pattern|record_verified/.test(action.paramsSummary)) {
+        const subjectMatch = /"(?:subject|claim)"\s*:\s*"([^"]+)"/.exec(action.paramsSummary);
+        const title = subjectMatch?.[1]?.trim();
+        if (title && !learned.some((cur) => cur.title.toLowerCase() === title.toLowerCase())) {
+          learned.push({
+            kind: /promoted/i.test(action.observation ?? '') ? 'pattern_promoted' : 'pattern_recorded',
+            title,
+            ts: action.createdAt,
+          });
+        }
+      }
+    }
+
     const statusMap: Record<typeof exitReason, CompletionReport['status']> = {
       complete: 'complete',
       blocked: 'blocked',
@@ -146,6 +181,7 @@ export class Reporter {
       tokenTelemetry: d.tokenTelemetry,
       qualityMetrics,
       memoryStats: d.memoryStats,
+      ...(learned.length ? { learned } : {}),
       evidence: phaseEvidence.map((e) => `${e.id}: ${e.passed ? 'PASS' : 'FAIL'} ${e.label}`),
       remainingRisks: completionInput?.risks ?? (d.blockers.length > 0 ? [`Unresolved blockers: ${d.blockers.join('; ')}`] : []),
       followUps: completionInput?.followUps ?? [],

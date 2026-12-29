@@ -478,6 +478,20 @@ pub struct TeamConversation {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct LearnedItem {
+    pub kind: String,
+    pub title: String,
+    pub detail: Option<String>,
+    pub scope: Option<String>,
+    pub staged_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub agent_name: Option<String>,
+    pub conversation_id: Option<String>,
+    pub ts: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct TeamMessage {
     pub id: String,
     pub seq: i64,
@@ -492,6 +506,7 @@ pub struct TeamMessage {
     pub via: Option<String>,
     pub artifact_ids: Option<Vec<String>>,
     pub referenced_message_ids: Option<Vec<String>>,
+    pub learned: Vec<LearnedItem>,
 }
 
 impl TeamMessage {
@@ -1644,6 +1659,7 @@ pub struct RunReport {
     pub evidence: Vec<String>,
     pub remaining_risks: Vec<String>,
     pub follow_ups: Vec<String>,
+    pub learned: Vec<LearnedItem>,
     pub execution_report_only: bool,
 }
 
@@ -2118,6 +2134,7 @@ pub struct CoworkLearningResponse {
     pub review_every: String,
     pub skill_approval: bool,
     pub jobs: Vec<CoworkLearningJob>,
+    pub recent: Vec<LearnedItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

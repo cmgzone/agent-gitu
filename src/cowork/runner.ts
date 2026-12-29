@@ -23,6 +23,12 @@ import { compactHistory } from '../agent/compaction.js';
 import { estimateTokens, messageTextChars } from '../agent/telemetry.js';
 import { formatLineCounts } from '../tools/diff.js';
 import { parseReplyAction } from '../agent/action-parser.js';
+import { PendingSkillStore } from '../skills/pending.js';
+import {
+  extractInTurnLearnedItem,
+  parseLearningReflection,
+  type LearnedItem,
+} from '../learning/reflection.js';
 import type { CoworkDelegation } from './delegation.js';
 import type { CoworkMemory } from './memory.js';
 import type { CoworkRecall } from './recall.js';
@@ -143,6 +149,8 @@ export interface CoworkRunnerDeps {
   learningReview?: boolean;
   /** Called after every appended agent/system message (Telegram mirror). */
   onMessage?: (message: CoworkMessage) => void | Promise<void>;
+  /** Called whenever a turn or post-turn reflection saves/stages a skill or records durable learning. */
+  onLearned?: (items: LearnedItem[], targetMessageId?: string) => void;
   /** Called when an agent starts composing (UI "thinking" indicator). */
   onWorking?: (agent: CoworkAgent) => void;
   /** A coordinator opened a shared topic during this turn. */
@@ -862,6 +870,55 @@ async function agentTurn(input: {
   let endedByWaiting = false;
   let repliesWithoutTools = 0;
   let latestWorkCheckpoint = '';
+  const inTurnLearned: LearnedItem[] = [];
+  const recordInTurnLearning = (tool: string, params: Record<string, unknown>, result: ToolResult) => {
+    const item = extractInTurnLearnedItem(tool, params, result, {
+      agentId: agent.id,
+      agentName: agent.name,
+      conversationId: conversation.id,
+    });
+    if (item && !inTurnLearned.some((cur) => cur.kind === item.kind && cur.title.toLowerCase() === item.title.toLowerCase())) {
+      inTurnLearned.push(item);
+    }
+  };
+  const schedulePostTurnLearning = (
+    storedMessage: CoworkMessage,
+    summaryText: string,
+    reflectionMessages: LlmMessage[],
+    reflectionLlm: LlmClient,
+  ) => {
+    if (inTurnLearned.length > 0) {
+      if (deps.onLearned) deps.onLearned(inTurnLearned, storedMessage.id);
+      else deps.store?.attachMessageLearning(conversation.id, storedMessage.id, inTurnLearned);
+    }
+    const didWork = usedTools.some((t) => t.ok);
+    const shouldReflect =
+      deps.autoLearn !== false &&
+      !deps.signal?.aborted &&
+      typeof reflectionLlm.complete === 'function' &&
+      (deps.learningReview === true || (didWork && !endedByWaiting));
+    if (shouldReflect) {
+      // Reflection is advisory. Run it detached so it can never hold the turn,
+      // the conversation queue, or the next user message open; its failures stay
+      // visible in progress but cannot fail the finished turn.
+      const learning = coworkAutoLearn(
+        agent,
+        conversation,
+        reflectionMessages,
+        usedTools,
+        summaryText,
+        reflectionLlm,
+        deps,
+        deps.learningReview === true ? 'review' : 'turn',
+        storedMessage.id,
+      )
+        .then(() => undefined)
+        .catch((err: Error) => {
+          deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: `learn   post-turn learning skipped: ${err.message}` });
+        });
+      if (deps.background) deps.background(learning);
+    }
+  };
   const repeatedResults = new Map<string, { output: string; count: number }>();
   let finishRepeatedWork = false;
   let nativeTools = Boolean(client.completeTurn || client.completeTurnStream);
@@ -894,12 +951,31 @@ async function agentTurn(input: {
         const meta = coworkProgressMeta(tool, args ?? {}, ctx);
         progress(text, tool, ok, meta.webUrl, detail, phase, meta.mcpServer, meta.appService);
       },
-      onTool: (tool, params, result) => { usedTools.push({ name: tool, ok: result.ok }); recordToolResult(scope, tool, result, lastPublicUpdate); },
+      onTool: (tool, params, result) => {
+        usedTools.push({ name: tool, ok: result.ok });
+        recordInTurnLearning(tool, params, result);
+        recordToolResult(scope, tool, result, lastPublicUpdate);
+      },
     });
     reply = native.text;
-    const saved = append({ role: 'agent', agentId: agent.id, agentName: agent.name, text: reply, via: 'web', tools: usedTools.length ? usedTools : undefined, artifactIds: artifactIds.length ? artifactIds : undefined });
+    const saved = append({
+      role: 'agent',
+      agentId: agent.id,
+      agentName: agent.name,
+      text: reply,
+      via: 'web',
+      tools: usedTools.length ? usedTools : undefined,
+      learned: inTurnLearned.length ? [...inTurnLearned] : undefined,
+      artifactIds: artifactIds.length ? artifactIds : undefined,
+    });
     await deps.onMessage?.(saved);
+    prepareCoworkContextInBackground({ history, conversationId: conversation.id, agentId: agent.id, threadId: thread?.id, store: deps.store, client, signal: deps.signal });
     if (seenInbox.size) deps.store?.markInboxDelivered([...seenInbox]);
+    const nativeReflectionMessages: LlmMessage[] = [
+      ...messages,
+      ...(reply.trim() ? [{ role: 'assistant' as const, content: reply }] : []),
+    ];
+    schedulePostTurnLearning(saved, reply, nativeReflectionMessages, llm);
     return;
   }
   for (let segmentRounds = 0; ; ) {
@@ -1050,6 +1126,7 @@ async function agentTurn(input: {
       repliesWithoutTools = 0;
       lastToolFailed = !result.ok;
       usedTools.push({ name: call.tool, ok: result.ok });
+      recordInTurnLearning(call.tool, call.params, result);
       checkpointActions.push({ tool: call.tool, detail: detail.slice(0, 400), result: { ok: result.ok, output: result.output.slice(0, 4000), status: result.status, exitCode: result.exitCode, filesTouched: result.filesTouched } });
       recordToolResult(scope, call.tool, result, visibleCoworkText(reply));
       // A screenshot the agent took is proof the user should SEE, not just the
@@ -1211,25 +1288,20 @@ async function agentTurn(input: {
 
   const text = visibleCoworkText(reply) || '(no reply)';
   deps.signal?.throwIfAborted();
-  const stored = append({ role: 'agent', agentId: agent.id, agentName: agent.name, text, via: 'web', tools: usedTools.length ? usedTools : undefined, artifactIds: artifactIds.length ? artifactIds : undefined });
+  const stored = append({
+    role: 'agent',
+    agentId: agent.id,
+    agentName: agent.name,
+    text,
+    via: 'web',
+    tools: usedTools.length ? usedTools : undefined,
+    learned: inTurnLearned.length ? [...inTurnLearned] : undefined,
+    artifactIds: artifactIds.length ? artifactIds : undefined,
+  });
   await deps.onMessage?.(stored);
   prepareCoworkContextInBackground({ history, conversationId: conversation.id, agentId: agent.id, threadId: thread?.id, store: deps.store, client, signal: deps.signal });
   if (seenInbox.size > 0) deps.store?.markInboxDelivered([...seenInbox]);
-  const didWork = usedTools.some((t) => t.ok);
-  // A scheduled learning review has no tool work by design ("reflection only"),
-  // so it must be allowed to reflect on its own; ordinary turns keep the
-  // "only after real work" guard.
-  const shouldReflect = deps.autoLearn !== false && !deps.signal?.aborted &&
-    (deps.learningReview === true || (didWork && !endedByWaiting));
-  if (shouldReflect) {
-    // Reflection is advisory. Run it detached so it can never hold the turn,
-    // the conversation queue, or the next user message open; its failures stay
-    // visible in progress but cannot fail the finished turn.
-    const learning = coworkAutoLearn(agent, messages, usedTools, text, llm, deps, deps.learningReview === true ? 'review' : 'turn').catch((err: Error) => {
-      deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text: `learn   post-turn learning skipped: ${err.message}` });
-    });
-    if (deps.background) deps.background(learning);
-  }
+  schedulePostTurnLearning(stored, text, messages, llm);
   } finally {
     scope?.releaseHostBrowser?.();
   }
@@ -1241,36 +1313,56 @@ async function agentTurn(input: {
  * (at least one tool succeeded, not budget-exhausted, not parked on a card).
  *
  * The reflection pass can do one of two things, both opt-in by the model:
- *   1. create_skill — a genuinely repeatable multi-step workflow, saved
- *      through the SAME SkillStore the main agent uses (toolCreateSkill).
+ *   1. create_skill / update_skill — a genuinely repeatable multi-step workflow,
+ *      saved through SkillStore (or staged in PendingSkillStore when
+ *      `skillApproval` is enabled).
  *   2. memory record_pattern — a smaller durable success pattern, recorded
  *      through MemoryStore.recordSuccessObservation. Like the main agent, the
  *      model contributes the generalized SUBJECT, never the trust: the source
  *      is 'task_completion' because this pass only runs after a completed
  *      turn, and recordSuccessObservation rejects untrusted sources outright.
  *
- * Best-effort and invisible: a 'complete' reflection reply is not appended to
- * the conversation, and an unexpected throw is swallowed by the caller.
+ * Learned items are attached in place to the completed message (`learned[]`)
+ * and reported via `deps.onLearned` so the user sees what was learned and
+ * which skill was created/staged without spamming extra chat replies.
  */
-export async function reviewCoworkLearning(agent: CoworkAgent, conversation: CoworkConversation, history: CoworkMessage[], deps: CoworkRunnerDeps): Promise<void> {
+export async function reviewCoworkLearning(
+  agent: CoworkAgent,
+  conversation: CoworkConversation,
+  history: CoworkMessage[],
+  deps: CoworkRunnerDeps,
+  targetMessageId?: string,
+): Promise<LearnedItem | undefined> {
   const silentDeps = { ...deps, onProgress: undefined, onMessage: undefined };
   const messages = buildCoworkMessages(agent, conversation, [agent], history, silentDeps);
-  await coworkAutoLearn(agent, messages, [], history.filter(message => message.role === 'agent').at(-1)?.text ?? '', deps.resolveLlm(agent), silentDeps, 'review');
+  return coworkAutoLearn(
+    agent,
+    conversation,
+    messages,
+    [],
+    history.filter((message) => message.role === 'agent').at(-1)?.text ?? '',
+    deps.resolveLlm(agent),
+    silentDeps,
+    'review',
+    targetMessageId,
+  );
 }
 
 async function coworkAutoLearn(
   agent: CoworkAgent,
+  conversation: CoworkConversation,
   messages: LlmMessage[],
   usedTools: { name: string; ok: boolean }[],
   summary: string,
   llm: LlmClient,
   deps: CoworkRunnerDeps,
   trigger: 'turn' | 'review' = 'turn',
-): Promise<void> {
+  targetMessageId?: string,
+): Promise<LearnedItem | undefined> {
   const progress = (text: string) => deps.onProgress?.({ agentId: agent.id, agentName: agent.name, text });
-  if (deps.autoLearn === false) return;
-  const alreadyLearned = usedTools.some((t) => t.ok && t.name === 'create_skill');
-  if (alreadyLearned && trigger === 'turn') return;
+  if (deps.autoLearn === false) return undefined;
+  const alreadyLearned = usedTools.some((t) => t.ok && (t.name === 'create_skill' || t.name === 'update_skill'));
+  if (alreadyLearned && trigger === 'turn') return undefined;
 
   const toolsUsed = usedTools.filter((t) => t.ok).map((t) => t.name).join(', ') || '(none)';
 
@@ -1310,59 +1402,142 @@ async function coworkAutoLearn(
   ];
   progress(trigger === 'review' ? 'learn   scheduled review — reflecting on recent work' : 'learn   reflecting on the completed turn to extract a reusable skill or pattern');
   const reply = await llm.complete(reflectionMessages, { temperature: 0.6, effort: agent.effort, signal: deps.signal });
-  if (deps.signal?.aborted) return;
-  const parsed = parseReplyAction(reply);
+  if (deps.signal?.aborted) return undefined;
+  const parsed = parseLearningReflection(reply);
+  const meta = {
+    agentId: agent.id,
+    agentName: agent.name,
+    conversationId: conversation.id,
+    ts: new Date().toISOString(),
+  };
+  const reportLearned = (item: LearnedItem): LearnedItem => {
+    if (deps.onLearned) {
+      deps.onLearned([item], targetMessageId);
+    } else if (deps.store) {
+      if (targetMessageId) deps.store.attachMessageLearning(conversation.id, targetMessageId, [item]);
+      else deps.store.recordLearning([item]);
+    }
+    return item;
+  };
+  const requireSkillApproval = loadWorkspaceSettings().coworkLearning?.skillApproval === true;
 
-  if (parsed?.type === 'tool_call' && parsed.tool === 'create_skill') {
+  if (parsed?.tool === 'create_skill') {
     let outcome = '';
+    let learned: LearnedItem | undefined;
     try {
-      const ctx = deps.toolContext(agent);
-      const skill = ctx.skills?.create({
-        name: String(parsed.params['name'] ?? 'skill'),
-        description: String(parsed.params['description'] ?? ''),
-        instructions: String(parsed.params['instructions'] ?? ''),
-        createdBy: 'agent',
-        scope: parsed.params['global'] === true ? 'global' : 'project',
-      });
-      outcome = skill ? `learn   auto-saved skill "${skill.name}"` : 'learn   skills not available in this session';
+      if (requireSkillApproval) {
+        const staged = PendingSkillStore.forHome().add({
+          kind: 'create',
+          name: parsed.name,
+          description: parsed.description,
+          instructions: parsed.instructions,
+          agentName: agent.name,
+        });
+        learned = reportLearned({
+          kind: 'skill_staged',
+          title: staged.name,
+          detail: parsed.description,
+          stagedId: staged.id,
+          ...meta,
+        });
+        outcome = `learn   staged skill "${staged.name}" for approval`;
+      } else {
+        const ctx = deps.toolContext(agent);
+        const scope = parsed.global ? 'global' : 'project';
+        const skill = ctx.skills?.create({
+          name: parsed.name,
+          description: parsed.description,
+          instructions: parsed.instructions,
+          createdBy: 'agent',
+          scope,
+        });
+        if (skill) {
+          learned = reportLearned({
+            kind: 'skill_created',
+            title: skill.name,
+            detail: skill.description || parsed.description,
+            scope,
+            ...meta,
+          });
+          outcome = `learn   auto-saved skill "${skill.name}"`;
+        } else {
+          outcome = 'learn   skills not available in this session';
+        }
+      }
     } catch (err) {
       outcome = `learn   could not save skill: ${(err as Error).message.slice(0, 200)}`;
     }
     progress(outcome);
-  } else if (parsed?.type === 'tool_call' && parsed.tool === 'update_skill') {
-    // Skill self-improvement: correct an existing skill instead of making a
-    // near-duplicate. Only the named skill is touched, and only by its fields.
+    return learned;
+  } else if (parsed?.tool === 'update_skill') {
     let outcome = '';
+    let learned: LearnedItem | undefined;
     try {
-      const ctx = deps.toolContext(agent);
-      const skill = ctx.skills?.update(String(parsed.params['name'] ?? ''), {
-        ...(typeof parsed.params['description'] === 'string' ? { description: parsed.params['description'] } : {}),
-        ...(typeof parsed.params['instructions'] === 'string' ? { instructions: parsed.params['instructions'] } : {}),
-      });
-      outcome = skill ? `learn   improved existing skill "${skill.name}"` : `learn   could not improve: unknown skill`;
+      if (requireSkillApproval) {
+        const staged = PendingSkillStore.forHome().add({
+          kind: 'update',
+          name: parsed.name,
+          ...(parsed.description ? { description: parsed.description } : {}),
+          ...(parsed.instructions ? { instructions: parsed.instructions } : {}),
+          agentName: agent.name,
+        });
+        learned = reportLearned({
+          kind: 'skill_staged',
+          title: staged.name,
+          detail: parsed.description ?? 'Skill improvement staged for approval',
+          stagedId: staged.id,
+          ...meta,
+        });
+        outcome = `learn   staged improvement to skill "${staged.name}" for approval`;
+      } else {
+        const ctx = deps.toolContext(agent);
+        const skill = ctx.skills?.update(parsed.name, {
+          ...(parsed.description ? { description: parsed.description } : {}),
+          ...(parsed.instructions ? { instructions: parsed.instructions } : {}),
+        });
+        if (skill) {
+          learned = reportLearned({
+            kind: 'skill_updated',
+            title: skill.name,
+            detail: skill.description,
+            ...meta,
+          });
+          outcome = `learn   improved existing skill "${skill.name}"`;
+        } else {
+          outcome = 'learn   could not improve: unknown skill';
+        }
+      }
     } catch (err) {
       outcome = `learn   could not improve skill: ${(err as Error).message.slice(0, 200)}`;
     }
     progress(outcome);
-  } else if (parsed?.type === 'tool_call' && parsed.tool === 'memory' && parsed.params['action'] === 'record_pattern') {
-    const subject = String(parsed.params['subject'] ?? '').trim().replace(/\s+/g, ' ').slice(0, 160);
-    if (!subject) {
-      progress('learn   reflection returned an empty pattern subject — nothing recorded');
-    } else if (!deps.memory) {
+    return learned;
+  } else if (parsed?.tool === 'record_pattern') {
+    if (!deps.memory) {
       progress('learn   memory store unavailable — pattern not recorded');
-    } else {
-      const outcome = deps.memory.recordSuccessObservation(agent, {
-        subject,
-        evidence: String(parsed.params['evidence'] ?? '').trim() || `auto-learned after completed turn "${summary.slice(0, 80)}"`,
-      });
-      progress(
-        outcome.promoted
-          ? `learn   success pattern promoted "${subject.slice(0, 80)}"`
-          : `learn   success observation recorded (${outcome.distinctObservations}/3 for this subject)`,
-      );
+      return undefined;
     }
+    const outcome = deps.memory.recordSuccessObservation(agent, {
+      subject: parsed.subject,
+      evidence: parsed.evidence || `auto-learned after completed turn "${summary.slice(0, 80)}"`,
+    });
+    const learned = reportLearned({
+      kind: outcome.promoted ? 'pattern_promoted' : 'pattern_recorded',
+      title: parsed.subject,
+      detail: outcome.promoted
+        ? 'Promoted to durable team pattern'
+        : `Observation ${outcome.distinctObservations}/3`,
+      ...meta,
+    });
+    progress(
+      outcome.promoted
+        ? `learn   success pattern promoted "${parsed.subject.slice(0, 80)}"`
+        : `learn   success observation recorded (${outcome.distinctObservations}/3 for this subject)`,
+    );
+    return learned;
   } else {
     progress('learn   nothing new worth saving');
+    return undefined;
   }
 }
 

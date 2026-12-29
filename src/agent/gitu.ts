@@ -14,6 +14,8 @@ import { Executor } from '../executor/executor.js';
 import { generateSmartCommitMessage, getWorkspaceFingerprint, gitExec, gitInfo, invalidateWorkspaceFingerprint, runWithFingerprintScope } from '../git/git.js';
 import { ProjectGuard, ProjectGuardError } from '../guard/project-guard.js';
 import { TaskLedger } from '../ledger/task-ledger.js';
+import { parseLearningReflection, type LearnedItem } from '../learning/reflection.js';
+import { nowIso } from '../util.js';
 import { DEFAULT_LOOP_POLICY, LoopDetector } from '../loop/loop-detector.js';
 import { MalformedCallTracker, malformedIntervention, malformedKindFor } from '../loop/malformed-tracker.js';
 import {
@@ -4498,9 +4500,19 @@ export class Gitu {
       }
       ledger.save();
 
+      const appendReportLearned = (item: LearnedItem) => {
+        report.learned ??= [];
+        if (!report.learned.some((cur) => cur.kind === item.kind && cur.title.toLowerCase() === item.title.toLowerCase())) {
+          report.learned.push(item);
+        }
+        ledger.data.report = report;
+        ledger.save();
+      };
+
       if ((this.config.autoLearn ?? true) && exitReason === 'complete' && !conversationCompleted && !this.aborted) {
         try {
-          await this.autoLearn(memory, messages, ledger, executor, skills, guard.lock.name);
+          const learned = await this.autoLearn(memory, messages, ledger, executor, skills, guard.lock.name);
+          if (learned) appendReportLearned(learned);
         } catch (err) {
           // The run already completed and the report is saved; a transient
           // failure in this optional reflection pass must not flip the session
@@ -4561,6 +4573,12 @@ export class Gitu {
             if (outcome.promoted && outcome.pattern && !announcedMemoryPatterns.has(patternKey)) {
               announcedMemoryPatterns.add(patternKey);
               this.emit(`memory   success pattern promoted (${outcome.pattern.claim.slice(0, 90)})`);
+              appendReportLearned({
+                kind: 'pattern_promoted',
+                title: outcome.pattern.claim.slice(0, 160),
+                detail: 'Promoted to durable project pattern',
+                ts: nowIso(),
+              });
             }
           }
         }
@@ -4588,11 +4606,11 @@ export class Gitu {
     executor: Executor,
     skills: SkillStore,
     scope: string,
-  ): Promise<void> {
+  ): Promise<LearnedItem | undefined> {
     const d = ledger.data;
     const didWork = d.actions.length > 0 && (d.filesChanged.length > 0 || d.evidence.some((e) => e.passed));
-    const alreadyLearned = d.actions.some((a) => a.tool === 'create_skill' && a.status === 'success');
-    if (!didWork || alreadyLearned) return;
+    const alreadyLearned = d.actions.some((a) => (a.tool === 'create_skill' || a.tool === 'update_skill') && a.status === 'success');
+    if (!didWork || alreadyLearned) return undefined;
     this.emit('learn   reflecting on the completed work to extract a reusable skill');
     const existing =
       skills
@@ -4608,47 +4626,85 @@ export class Gitu {
         `If this task revealed a genuinely repeatable multi-step pattern (deploy flow, design convention, checklist, project-specific process), save it as a skill:\n` +
         `{"thought":"...","action":{"type":"tool_call","stepId":"step-1","tool":"create_skill","params":{"name":"kebab-case-name","description":"when to use it","instructions":"step-by-step reusable knowledge","global":true},"reason":"auto-learned from completed task","expected":"skill saved"}}\n` +
         `Use global:true unless the pattern is specific to THIS project's internals (global skills are visible from every project).\n` +
+        `If an EXISTING skill from the list above proved incomplete or outdated, improve it:\n` +
+        `{"thought":"...","action":{"type":"tool_call","stepId":"step-1","tool":"update_skill","params":{"name":"existing-skill","instructions":"the improved step-by-step knowledge"},"reason":"auto-improved from completed task","expected":"skill updated"}}\n` +
         `If it revealed a durable success pattern worth remembering but NOT worth a full skill (e.g. "responsive fixes here are verified at 3 viewports"), record it instead:\n` +
         `{"thought":"...","action":{"type":"tool_call","tool":"memory","params":{"action":"record_pattern","subject":"short generalized subject","evidence":"what verified it"}},"reason":"auto-learned from completed task","expected":"pattern observation recorded"}\n` +
         `Otherwise respond with: {"thought":"nothing reusable","action":{"type":"complete","summary":"nothing to learn","chat":true}}`,
     });
     const reply = await this.config.llm.completeStream(messages, { effort: this.config.effort, signal: this.abortController?.signal }, () => {});
     messages.push({ role: 'assistant', content: reply });
-    const parsed = parseReplyAction(reply);
-    if (parsed?.type === 'tool_call' && parsed.tool === 'create_skill') {
+    const parsed = parseLearningReflection(reply);
+    if (parsed?.tool === 'create_skill') {
       const outcome = await executor.execute({
         tool: 'create_skill',
-        params: parsed.params,
+        params: {
+          name: parsed.name,
+          description: parsed.description,
+          instructions: parsed.instructions,
+          global: parsed.global,
+        },
         reason: 'auto-learned from completed task',
         expected: 'skill saved',
       });
       ledger.save();
-      const name = String(parsed.params['name'] ?? 'skill');
-      this.emit(outcome.result.ok ? `learn   auto-saved skill "${name}"` : `learn   could not save skill: ${outcome.result.output.slice(0, 200)}`);
-    } else if (parsed?.type === 'tool_call' && parsed.tool === 'memory' && parsed.params['action'] === 'record_pattern') {
-      const subject = String(parsed.params['subject'] ?? '').trim().replace(/\s+/g, ' ').slice(0, 160);
-      if (!subject) {
-        this.emit('learn   reflection returned an empty pattern subject — nothing recorded');
-      } else {
-        // Trust anchor: this pass runs ONLY after a verified-complete run, so
-        // task_completion is a trusted source here. The model contributes the
-        // generalized SUBJECT, never the trust — recordSuccessObservation
-        // rejects untrusted sources outright.
-        const outcome = memory.recordSuccessObservation({
-          subject,
-          taskId: d.taskId,
-          scope,
-          sourceType: 'task_completion',
-          evidence: String(parsed.params['evidence'] ?? '').trim() || `auto-learned after verified completion of "${d.goal.slice(0, 80)}"`,
-        });
-        this.emit(
-          outcome.promoted
-            ? `learn   success pattern promoted "${subject.slice(0, 80)}"`
-            : `learn   success observation recorded (${outcome.distinctObservations}/3 for this subject)`,
-        );
+      this.emit(outcome.result.ok ? `learn   auto-saved skill "${parsed.name}"` : `learn   could not save skill: ${outcome.result.output.slice(0, 200)}`);
+      if (outcome.result.ok) {
+        return {
+          kind: 'skill_created',
+          title: parsed.name,
+          detail: parsed.description,
+          scope: parsed.global ? 'global' : 'project',
+          ts: nowIso(),
+        };
       }
+      return undefined;
+    } else if (parsed?.tool === 'update_skill') {
+      const outcome = await executor.execute({
+        tool: 'update_skill',
+        params: {
+          name: parsed.name,
+          ...(parsed.description ? { description: parsed.description } : {}),
+          ...(parsed.instructions ? { instructions: parsed.instructions } : {}),
+        },
+        reason: 'auto-improved from completed task',
+        expected: 'skill updated',
+      });
+      ledger.save();
+      this.emit(outcome.result.ok ? `learn   improved existing skill "${parsed.name}"` : `learn   could not improve skill: ${outcome.result.output.slice(0, 200)}`);
+      if (outcome.result.ok) {
+        return {
+          kind: 'skill_updated',
+          title: parsed.name,
+          detail: parsed.description ?? 'Skill instructions updated',
+          ts: nowIso(),
+        };
+      }
+      return undefined;
+    } else if (parsed?.tool === 'record_pattern') {
+      const outcome = memory.recordSuccessObservation({
+        subject: parsed.subject,
+        taskId: d.taskId,
+        scope,
+        sourceType: 'task_completion',
+        evidence: parsed.evidence || `auto-learned after verified completion of "${d.goal.slice(0, 80)}"`,
+      });
+      this.emit(
+        outcome.promoted
+          ? `learn   success pattern promoted "${parsed.subject.slice(0, 80)}"`
+          : `learn   success observation recorded (${outcome.distinctObservations}/3 for this subject)`,
+      );
+      return {
+        kind: outcome.promoted ? 'pattern_promoted' : 'pattern_recorded',
+        title: parsed.subject,
+        detail: outcome.promoted
+          ? 'Promoted to durable project pattern'
+          : `Observation ${outcome.distinctObservations}/3`,
+        ts: nowIso(),
+      };
     } else {
       this.emit('learn   nothing new worth saving');
+      return undefined;
     }
   }
 }

@@ -14,6 +14,7 @@ import {
   type CalendarScheduleFields,
 } from '../cron/calendar-schedule.js';
 import { DEFAULT_SPACE_ID, SpaceRegistry, spaceDocumentPath, type CoworkSpace } from './spaces.js';
+import { sanitizeLearnedItems, type LearnedItem } from '../learning/reflection.js';
 
 /** Foreign (Windows) absolute paths stay intact when this server runs on another OS. */
 function isForeignTaggedPath(value: string): boolean {
@@ -128,6 +129,8 @@ export interface CoworkMessage {
   from?: string;
   /** Tool calls the agent made while composing this message. */
   tools?: { name: string; ok: boolean }[];
+  /** Durable skills or patterns learned/created during or after this turn. */
+  learned?: LearnedItem[];
   /** Durable public outcome at a continuation checkpoint. */
   checkpoint?: { number: number; accomplished: string; issues?: string; next: string };
   /** Finished voice call, rendered as an expandable phone-call transcript card. */
@@ -671,6 +674,8 @@ export interface CoworkData {
   budgets?: CoworkBudgetData;
   contextCheckpoints?: CoworkContextCheckpoint[];
   appReviewState?: Record<string, AppReviewState>;
+  /** Recent workspace learning & skill-creation events surfaced in Learning settings. */
+  learningLog?: LearnedItem[];
 }
 
 export interface CoworkWorkEntry {
@@ -921,6 +926,7 @@ export class CoworkStore {
         budgets: sanitizeBudgets(parsed.budgets),
         contextCheckpoints: Array.isArray(parsed.contextCheckpoints) ? parsed.contextCheckpoints.filter(entry => entry && typeof entry.conversationId === 'string' && typeof entry.agentId === 'string' && Number.isSafeInteger(entry.throughSeq) && entry.throughSeq > 0 && typeof entry.summary === 'string').map(entry => ({ ...entry, summary: entry.summary })) : [],
         appReviewState: parsed.appReviewState && typeof parsed.appReviewState === 'object' && !Array.isArray(parsed.appReviewState) ? parsed.appReviewState : {},
+        learningLog: sanitizeLearnedItems(parsed.learningLog) ?? [],
       };
       // Repair older documents: conversations gain well-formed folders/threads.
       for (const conversation of this.data.conversations) {
@@ -1552,6 +1558,72 @@ export class CoworkStore {
     message.changeSeq = this.nextChangeSeq(conversationId);
     this.save();
     return message;
+  }
+
+  /** Attach learned patterns/skills to an existing message in place (bumping
+   *  `changeSeq` so live clients update the row without inserting a second message)
+   *  and mirror them into the workspace learning activity log. */
+  attachMessageLearning(conversationId: string, messageId: string, items: LearnedItem[]): CoworkMessage | undefined {
+    const clean = sanitizeLearnedItems(items);
+    if (!clean?.length) return this.getMessage(conversationId, messageId);
+    const data = this.load();
+    const message = this.getMessage(conversationId, messageId);
+    this.pushLearningLog(data, clean.map((item) => ({ ...item, conversationId: item.conversationId ?? conversationId })));
+    if (!message) {
+      this.save();
+      return undefined;
+    }
+    const existing = message.learned ?? [];
+    const merged = [...existing];
+    let changed = false;
+    for (const item of clean) {
+      const dup = merged.some(
+        (cur) => cur.kind === item.kind && cur.title.toLowerCase() === item.title.toLowerCase(),
+      );
+      if (!dup) {
+        merged.push(item);
+        changed = true;
+      }
+    }
+    if (changed) {
+      message.learned = merged;
+      message.changeSeq = this.nextChangeSeq(conversationId);
+    }
+    this.save();
+    return message;
+  }
+
+  /** Record workspace learning activity not tied to a single chat message
+   *  (e.g. background distillation, scheduled reviews, or Teacher Mode). */
+  recordLearning(items: LearnedItem[]): void {
+    const clean = sanitizeLearnedItems(items);
+    if (!clean?.length) return;
+    const data = this.load();
+    this.pushLearningLog(data, clean);
+    this.save();
+  }
+
+  /** Most recent learned items and created/staged skills across the workspace. */
+  recentLearning(limit = 30): LearnedItem[] {
+    const list = this.load().learningLog ?? [];
+    return list.slice(0, Math.max(0, limit)).map((item) => ({ ...item }));
+  }
+
+  private pushLearningLog(data: CoworkData, items: LearnedItem[]): void {
+    const log = (data.learningLog ??= []);
+    for (const item of items) {
+      const ts = item.ts ?? new Date().toISOString();
+      const normalized: LearnedItem = { ...item, ts };
+      const existingIdx = log.findIndex(
+        (cur) =>
+          cur.kind === normalized.kind &&
+          cur.title.toLowerCase() === normalized.title.toLowerCase() &&
+          (cur.agentName ?? '') === (normalized.agentName ?? ''),
+      );
+      if (existingIdx >= 0) log.splice(existingIdx, 1);
+      log.unshift(normalized);
+    }
+    if (log.length > 60) log.length = 60;
   }
 
   /** Remove one logical message and record a tombstone for live clients. */

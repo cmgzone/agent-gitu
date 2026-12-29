@@ -17,6 +17,31 @@ import type { CoworkAgent } from './store.js';
 
 const PREFERENCE_RE = /\b(prefer|prefers|likes|dislikes|hates|avoid|favorite|tone|style)\b|\buser\b/i;
 
+const EXPLICIT_MEMORY_TYPES = new Set<MemoryType>([
+  'project',
+  'architecture',
+  'decision',
+  'task',
+  'failure',
+  'preference',
+  'fact',
+  'constraint',
+  'lesson',
+  'pattern',
+  'task_result',
+  'project_convention',
+  'evidence',
+  'observation',
+]);
+
+function normalizeMemoryType(raw: string | undefined, claim: string): MemoryType {
+  const lower = (raw ?? '').trim().toLowerCase();
+  if (lower === 'rule') return 'constraint';
+  if (lower === 'note') return 'lesson';
+  if (EXPLICIT_MEMORY_TYPES.has(lower as MemoryType)) return lower as MemoryType;
+  return guessType(claim);
+}
+
 function guessType(text: string): MemoryType {
   return PREFERENCE_RE.test(text) ? 'preference' : 'fact';
 }
@@ -45,11 +70,11 @@ export class CoworkMemory {
   private identity(agent: CoworkAgent): string { return this.agentPrefix + agent.name; }
   private identityForName(name: string): string { return this.agentPrefix + name; }
 
-  remember(agent: CoworkAgent, text: string): number {
+  remember(agent: CoworkAgent, text: string, explicitType?: string): number {
     const claim = text.trim();
     if (!claim) throw new Error('Memory text is required');
     this.memory.add({
-      type: guessType(claim),
+      type: normalizeMemoryType(explicitType, claim),
       claim,
       scope: this.scope,
       visibility: 'agent',

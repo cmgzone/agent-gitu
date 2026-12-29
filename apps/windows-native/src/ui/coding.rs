@@ -1,13 +1,13 @@
 use crate::models::{
-    BrowserActivitySummary, GitStatus, ModelsCatalogResponse, Project, Run, RunCheckpoint,
-    RunEvent, RunFile, RunFrame, SpecialistDef,
+    BrowserActivitySummary, GitStatus, LearnedItem, ModelsCatalogResponse, Project, Run,
+    RunCheckpoint, RunEvent, RunFile, RunFrame, SpecialistDef,
 };
 use crate::system::open_url;
 use crate::theme::{
     auto_contrast_ink, bold_font, highlight_text_bg, is_light_mode, medium_font, mono_font, paint_curved_canvas,
     paint_curved_surface, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_COBALT,
-    ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP, BG_CARD,
-    BG_ELEVATED, BG_HOVER, BG_INPUT, BG_RAIL, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG,
+    ACCENT_GREEN, ACCENT_PURPLE, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP,
+    BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT, BG_RAIL, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG,
     BORDER_SUBTLE, SHELL_GUTTER, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::a2ui::{
@@ -1155,6 +1155,7 @@ pub struct CodingFeed {
     pub stream_text: String,
     pub live_status: String,
     pub evidence_checks: Vec<EvidenceCheckItem>,
+    pub learned_items: Vec<LearnedItem>,
 }
 
 fn classify_tool_step(body: &str) -> (ToolStepKind, &'static str, String) {
@@ -1619,6 +1620,7 @@ struct RunEvidenceSummary {
     browser_activity: Option<BrowserActivitySummary>,
     remaining_risks: Vec<String>,
     blockers: Vec<String>,
+    learned: Vec<LearnedItem>,
 }
 
 impl RunEvidenceSummary {
@@ -1630,7 +1632,93 @@ impl RunEvidenceSummary {
             && self.browser_activity.as_ref().is_none_or(|b| b.total == 0)
             && self.remaining_risks.is_empty()
             && self.blockers.is_empty()
+            && self.learned.is_empty()
     }
+}
+
+fn push_unique_learned(dst: &mut Vec<LearnedItem>, item: LearnedItem) {
+    if item.title.trim().is_empty() {
+        return;
+    }
+    let dup = dst
+        .iter()
+        .any(|cur| cur.kind == item.kind && cur.title.eq_ignore_ascii_case(&item.title));
+    if !dup {
+        dst.push(item);
+    }
+}
+
+fn parse_learn_event_line(kind_prefix: &str, body: &str) -> Option<LearnedItem> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let extract_quoted = |s: &str| -> Option<String> {
+        let start = s.find('"')?;
+        let rest = &s[start + 1..];
+        let end = rest.find('"')?;
+        let inner = rest[..end].trim();
+        (!inner.is_empty()).then(|| inner.to_string())
+    };
+    let extract_parens = |s: &str| -> Option<String> {
+        let start = s.find('(')?;
+        let rest = &s[start + 1..];
+        let end = rest.rfind(')')?;
+        let inner = rest[..end].trim();
+        (!inner.is_empty()).then(|| inner.to_string())
+    };
+    if kind_prefix == "learn" {
+        if lower.starts_with("auto-saved skill") {
+            return Some(LearnedItem {
+                kind: "skill_created".into(),
+                title: extract_quoted(trimmed).unwrap_or_else(|| trimmed.to_string()),
+                detail: Some("Auto-learned reusable skill".into()),
+                ..Default::default()
+            });
+        }
+        if lower.starts_with("staged skill") || lower.starts_with("staged improvement") {
+            return Some(LearnedItem {
+                kind: "skill_staged".into(),
+                title: extract_quoted(trimmed).unwrap_or_else(|| trimmed.to_string()),
+                detail: Some("Staged for your approval".into()),
+                ..Default::default()
+            });
+        }
+        if lower.starts_with("improved existing skill") {
+            return Some(LearnedItem {
+                kind: "skill_updated".into(),
+                title: extract_quoted(trimmed).unwrap_or_else(|| trimmed.to_string()),
+                detail: Some("Existing skill updated".into()),
+                ..Default::default()
+            });
+        }
+        if lower.starts_with("success pattern promoted") {
+            return Some(LearnedItem {
+                kind: "pattern_promoted".into(),
+                title: extract_quoted(trimmed).unwrap_or_else(|| trimmed.to_string()),
+                detail: Some("Promoted to durable project pattern".into()),
+                ..Default::default()
+            });
+        }
+        if lower.starts_with("success observation recorded") {
+            return Some(LearnedItem {
+                kind: "pattern_recorded".into(),
+                title: trimmed.to_string(),
+                ..Default::default()
+            });
+        }
+    } else if kind_prefix == "memory" && lower.starts_with("success pattern promoted") {
+        return Some(LearnedItem {
+            kind: "pattern_promoted".into(),
+            title: extract_parens(trimmed)
+                .or_else(|| extract_quoted(trimmed))
+                .unwrap_or_else(|| trimmed.to_string()),
+            detail: Some("Promoted to durable project pattern".into()),
+            ..Default::default()
+        });
+    }
+    None
 }
 
 fn build_run_evidence_summary(run: &Run, feed: &CodingFeed) -> RunEvidenceSummary {
@@ -1699,6 +1787,12 @@ fn build_run_evidence_summary(run: &Run, feed: &CodingFeed) -> RunEvidenceSummar
                 }
             }
         }
+        for item in &report.learned {
+            push_unique_learned(&mut out.learned, item.clone());
+        }
+    }
+    for item in &feed.learned_items {
+        push_unique_learned(&mut out.learned, item.clone());
     }
 
     if out.latest_checks.is_empty() && out.historical_checks.is_empty() {
@@ -1952,6 +2046,67 @@ fn render_run_evidence_card(
 ) {
     let summary = build_run_evidence_summary(run, feed);
     if summary.is_empty() {
+        return;
+    }
+
+    // Surface created skills and learned patterns directly beneath the reply so
+    // the user sees them immediately without having to expand the Evidence card.
+    if !summary.learned.is_empty() {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add_space(left_pad);
+            ui.allocate_ui_with_layout(
+                vec2(content_w, 0.0),
+                egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                |ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                    for item in &summary.learned {
+                        let (badge, col) = match item.kind.as_str() {
+                            "skill_created" => ("Skill created", ACCENT_GREEN()),
+                            "skill_updated" => ("Skill improved", ACCENT_GREEN()),
+                            "skill_staged" => ("Skill staged", ACCENT_AMBER()),
+                            "pattern_promoted" => ("Pattern learned", ACCENT_PURPLE()),
+                            "pattern_recorded" => ("Learned", ACCENT_PURPLE()),
+                            _ => ("Remembered", ACCENT_BLUE()),
+                        };
+                        let tip = item
+                            .detail
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(item.title.as_str());
+                        egui::Frame::NONE
+                            .fill(with_alpha(col, 22))
+                            .stroke(Stroke::new(1.0, with_alpha(col, 78)))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(egui::Margin::symmetric(9, 3))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    ui.label(egui::RichText::new(badge).font(bold_font(10.5)).color(col));
+                                    ui.label(
+                                        egui::RichText::new(clip_chars(&item.title, 72))
+                                            .font(regular_font(10.8))
+                                            .color(TEXT_PRIMARY()),
+                                    );
+                                });
+                            })
+                            .response
+                            .on_hover_text(tip);
+                    }
+                },
+            );
+        });
+    }
+
+    let only_learned = summary.latest_checks.is_empty()
+        && summary.historical_checks.is_empty()
+        && summary.files.is_empty()
+        && summary.screenshots.is_empty()
+        && summary.browser_activity.as_ref().is_none_or(|b| b.total == 0)
+        && summary.remaining_risks.is_empty()
+        && summary.blockers.is_empty();
+    if only_learned {
+        ui.add_space(4.0);
         return;
     }
 
@@ -2408,6 +2563,34 @@ fn render_run_evidence_card(
                                             }
                                         });
                                 }
+
+                                // 5. Learned patterns & skills created
+                                if !summary.learned.is_empty() {
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        egui::RichText::new("LEARNED & SKILLS")
+                                            .font(bold_font(9.2))
+                                            .color(TEXT_FAINT()),
+                                    );
+                                    for item in &summary.learned {
+                                        let (badge, col) = match item.kind.as_str() {
+                                            "skill_created" => ("Skill created", ACCENT_GREEN()),
+                                            "skill_updated" => ("Skill improved", ACCENT_GREEN()),
+                                            "skill_staged" => ("Skill staged", ACCENT_AMBER()),
+                                            "pattern_promoted" => ("Pattern learned", ACCENT_PURPLE()),
+                                            "pattern_recorded" => ("Learned", ACCENT_PURPLE()),
+                                            _ => ("Remembered", ACCENT_BLUE()),
+                                        };
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            ui.label(egui::RichText::new(badge).font(bold_font(10.5)).color(col));
+                                            ui.label(egui::RichText::new(&item.title).font(regular_font(11.0)).color(TEXT_PRIMARY()));
+                                            if let Some(det) = item.detail.as_deref().filter(|s| !s.trim().is_empty()) {
+                                                ui.label(egui::RichText::new(format!("— {det}")).font(regular_font(10.5)).color(TEXT_MUTED()));
+                                            }
+                                        });
+                                    }
+                                }
                             });
                     }
                 });
@@ -2756,6 +2939,18 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
                         text: body.to_string(),
                         tone: ACCENT_RED(),
                     });
+                }
+            }
+            "learn" => {
+                if body.to_ascii_lowercase().starts_with("reflecting") {
+                    feed.live_status = "Reflecting & learning…".into();
+                } else if let Some(item) = parse_learn_event_line("learn", body) {
+                    push_unique_learned(&mut feed.learned_items, item);
+                }
+            }
+            "memory" => {
+                if let Some(item) = parse_learn_event_line("memory", body) {
+                    push_unique_learned(&mut feed.learned_items, item);
                 }
             }
             "recover" | "replan" => {
@@ -8841,5 +9036,33 @@ mod tests {
         let png = dib_to_png(&dib).expect("PNG encode");
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(dib_to_rgba(&dib[..32]).is_none());
+    }
+
+    #[test]
+    fn coding_feed_and_evidence_surface_learned_skills_and_patterns() {
+        let mut run = Run::default();
+        run.run_id = "r-learn".into();
+        run.status = "completed".into();
+        run.report = Some(crate::models::RunReport {
+            summary: "Done.".into(),
+            learned: vec![LearnedItem {
+                kind: "skill_created".into(),
+                title: "deploy-landing".into(),
+                detail: Some("Deploy checklist".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let events = vec![
+            RunEvent { i: 1, t: "2026-12-29T10:00:00Z".into(), text: "learn   auto-saved skill \"deploy-landing\"".into(), typed: None },
+            RunEvent { i: 2, t: "2026-12-29T10:00:01Z".into(), text: "memory   success pattern promoted (verification \"npm test\" passes)".into(), typed: None },
+        ];
+        let feed = build_coding_feed(&run, &events, &[]);
+        assert_eq!(feed.learned_items.len(), 2);
+        let summary = build_run_evidence_summary(&run, &feed);
+        assert_eq!(summary.learned.len(), 2);
+        assert_eq!(summary.learned[0].kind, "skill_created");
+        assert_eq!(summary.learned[0].title, "deploy-landing");
+        assert_eq!(summary.learned[1].kind, "pattern_promoted");
     }
 }

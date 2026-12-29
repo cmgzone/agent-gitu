@@ -25,7 +25,11 @@ import { RunTelemetry } from '../agent/telemetry.js';
 import { classifyCommand } from '../policy/policy.js';
 import { connectionResultDisclosure } from '../agent/recovery-synthesizer.js';
 import type { CriterionSpec, ToolResult } from '../types.js';
-import { canonicalJson, sha256 } from '../util.js';
+import { canonicalJson, nowIso, sha256 } from '../util.js';
+import { parseLearningReflection, type LearnedItem } from '../learning/reflection.js';
+import { SkillStore } from '../skills/skills.js';
+import { PendingSkillStore } from '../skills/pending.js';
+import { loadWorkspaceSettings } from '../workspace/home.js';
 import { nativeCodexPermissions, NATIVE_PERMISSION_PROFILE } from './native-codex-permissions.js';
 import { COMMAND_RECOVERY_CONTRACT } from '../agent/command-recovery.js';
 import { runNativeTurnWithRecovery } from '../agent/task-recovery.js';
@@ -109,6 +113,7 @@ export async function runNativeCodexTask(input: {
   };
   const evidence = new EvidenceEngine();
   const telemetry = new RunTelemetry();
+  const skills = config.skills ?? SkillStore.forProject(guard.activeWritableRoot);
   const phase = ledger.activeWorkPhase()!;
   const executor = new Executor(
     guard,
@@ -116,7 +121,7 @@ export async function runNativeCodexTask(input: {
     policy,
     new LoopDetector(),
     emit,
-    config.skills,
+    skills,
     config.mcp,
     config.browser,
     config.lsp,
@@ -609,7 +614,7 @@ export async function runNativeCodexTask(input: {
       config.requirePlanReview ? 'Publish a plan and request approval through gitu_service before implementation. Approval must be granted before changes.' : '',
       'User constraints: ' + ledger.data.constraints.join('\n'),
       'Active user instructions: ' + JSON.stringify(ledger.activeInstructions()),
-      config.skills?.renderForPrompt(ledger.data.activeSkills),
+      skills.renderForPrompt(ledger.data.activeSkills),
       config.connectionContext?.(),
       memory.renderProtected(guard.lock.name, 12, config.memoryRetrieval),
       memory
@@ -1115,6 +1120,181 @@ export async function runNativeCodexTask(input: {
       }
     } catch {}
   }
+  ledger.data.report = report;
+  ledger.save();
+  const appendReportLearned = (item: LearnedItem) => {
+    report.learned ??= [];
+    if (!report.learned.some((cur) => cur.kind === item.kind && cur.title.toLowerCase() === item.title.toLowerCase())) {
+      report.learned.push(item);
+    }
+    ledger.data.report = report;
+    ledger.save();
+  };
+  const phaseActionsAfter = ledger.data.actions.slice(phase.actionStartIndex);
+  const isConversationalAtEnd = Boolean(conversationIntent(goal) || conversationIntent(input.message));
+  if (
+    exited === 'complete' &&
+    !answeredDiscussion &&
+    !isConversationalAtEnd &&
+    !signal.aborted
+  ) {
+    // Success-pattern learning from passing verification commands (matching gitu.ts).
+    const verifiedCommands = new Set<string>();
+    for (const detail of report.verificationDetails ?? []) {
+      if (!detail.passed || detail.authority === 'historical') continue;
+      const command = detail.command?.trim() ?? '';
+      if (command) verifiedCommands.add(command);
+    }
+    for (const command of [...verifiedCommands].slice(0, 4)) {
+      const outcome = memory.recordSuccessObservation({
+        subject: `verification "${command}" passes on the final workspace`,
+        taskId: ledger.data.taskId,
+        scope: guard.lock.name,
+        sourceType: 'task_completion',
+        evidence: `task ${ledger.data.taskId} completed with passing verification "${command}"`,
+      });
+      if (outcome.promoted && outcome.pattern) {
+        emit(`memory   success pattern promoted (${outcome.pattern.claim.slice(0, 90)})`);
+        appendReportLearned({
+          kind: 'pattern_promoted',
+          title: outcome.pattern.claim.slice(0, 160),
+          detail: 'Promoted to durable project pattern',
+          ts: nowIso(),
+        });
+      }
+    }
+
+    // Post-run auto-learn reflection for native Codex runs (previously only the legacy pi loop ran autoLearn).
+    const didWork = phaseActionsAfter.length > 0 && (report.filesChanged.length > 0 || ledger.data.evidence.slice(phase.evidenceStartIndex).some((e) => e.passed));
+    const alreadyLearned = phaseActionsAfter.some((a) => (a.tool === 'create_skill' || a.tool === 'update_skill') && a.status === 'success');
+    if ((config.autoLearn ?? true) && didWork && !alreadyLearned && typeof config.llm.complete === 'function') {
+      try {
+        emit('learn   reflecting on the completed work to extract a reusable skill');
+        const existingSkills = skills.list().map((s) => s.name).join(', ') || '(none)';
+        const reflectionReply = await config.llm.complete(
+          [
+            {
+              role: 'system',
+              content:
+                'You perform a concise post-task learning reflection. Reply with JSON only — either create_skill, update_skill, record_pattern, or complete (nothing reusable).',
+            },
+            {
+              role: 'user',
+              content:
+                `REFLECTION (auto-learn pass — optional, after a successful coding task).\n` +
+                `Goal: ${goal}\nSummary: ${report.summary.slice(0, 800)}\n` +
+                `Files changed: ${report.filesChanged.slice(0, 20).join(', ') || '(none)'}\n` +
+                `Verification checks: ${report.verification.slice(-8).join('; ') || '(none)'}\n` +
+                `Existing skills: ${existingSkills}\n` +
+                `If this task revealed a genuinely repeatable multi-step pattern (deploy flow, design convention, checklist, project-specific process), save it as a skill:\n` +
+                `{"thought":"...","action":{"type":"tool_call","stepId":"step-1","tool":"create_skill","params":{"name":"kebab-case-name","description":"when to use it","instructions":"step-by-step reusable knowledge","global":true},"reason":"auto-learned from completed task","expected":"skill saved"}}\n` +
+                `If an EXISTING skill proved incomplete or outdated, improve it:\n` +
+                `{"thought":"...","action":{"type":"tool_call","stepId":"step-1","tool":"update_skill","params":{"name":"existing-skill","instructions":"improved step-by-step knowledge"},"reason":"auto-improved from completed task","expected":"skill updated"}}\n` +
+                `If it revealed a durable success pattern worth remembering but NOT worth a full skill, record it instead:\n` +
+                `{"thought":"...","action":{"type":"tool_call","tool":"memory","params":{"action":"record_pattern","subject":"short generalized subject","evidence":"what verified it"}},"reason":"auto-learned from completed task","expected":"pattern observation recorded"}\n` +
+                `Otherwise respond with: {"thought":"nothing reusable","action":{"type":"complete","summary":"nothing to learn","chat":true}}`,
+            },
+          ],
+          { effort: 'low', signal },
+        );
+        const parsed = parseLearningReflection(reflectionReply);
+        const requireSkillApproval = loadWorkspaceSettings().coworkLearning?.skillApproval === true;
+        if (parsed?.tool === 'create_skill') {
+          if (requireSkillApproval) {
+            const staged = PendingSkillStore.forHome().add({
+              kind: 'create',
+              name: parsed.name,
+              description: parsed.description,
+              instructions: parsed.instructions,
+              agentName: 'Coding Agent',
+            });
+            emit(`learn   staged skill "${staged.name}" for approval`);
+            appendReportLearned({
+              kind: 'skill_staged',
+              title: staged.name,
+              detail: parsed.description,
+              stagedId: staged.id,
+              ts: nowIso(),
+            });
+          } else {
+            const scope = parsed.global ? 'global' : 'project';
+            const created = skills.create({
+              name: parsed.name,
+              description: parsed.description,
+              instructions: parsed.instructions,
+              createdBy: 'agent',
+              scope,
+            });
+            emit(`learn   auto-saved skill "${created.name}"`);
+            appendReportLearned({
+              kind: 'skill_created',
+              title: created.name,
+              detail: created.description || parsed.description,
+              scope,
+              ts: nowIso(),
+            });
+          }
+        } else if (parsed?.tool === 'update_skill') {
+          if (requireSkillApproval) {
+            const staged = PendingSkillStore.forHome().add({
+              kind: 'update',
+              name: parsed.name,
+              ...(parsed.description ? { description: parsed.description } : {}),
+              ...(parsed.instructions ? { instructions: parsed.instructions } : {}),
+              agentName: 'Coding Agent',
+            });
+            emit(`learn   staged improvement to skill "${staged.name}" for approval`);
+            appendReportLearned({
+              kind: 'skill_staged',
+              title: staged.name,
+              detail: parsed.description ?? 'Skill improvement staged for approval',
+              stagedId: staged.id,
+              ts: nowIso(),
+            });
+          } else {
+            const updated = skills.update(parsed.name, {
+              ...(parsed.description ? { description: parsed.description } : {}),
+              ...(parsed.instructions ? { instructions: parsed.instructions } : {}),
+            });
+            emit(`learn   improved existing skill "${updated.name}"`);
+            appendReportLearned({
+              kind: 'skill_updated',
+              title: updated.name,
+              detail: updated.description || 'Skill instructions updated',
+              ts: nowIso(),
+            });
+          }
+        } else if (parsed?.tool === 'record_pattern') {
+          const outcome = memory.recordSuccessObservation({
+            subject: parsed.subject,
+            taskId: ledger.data.taskId,
+            scope: guard.lock.name,
+            sourceType: 'task_completion',
+            evidence: parsed.evidence || `auto-learned after verified completion of "${goal.slice(0, 80)}"`,
+          });
+          emit(
+            outcome.promoted
+              ? `learn   success pattern promoted "${parsed.subject.slice(0, 80)}"`
+              : `learn   success observation recorded (${outcome.distinctObservations}/3 for this subject)`,
+          );
+          appendReportLearned({
+            kind: outcome.promoted ? 'pattern_promoted' : 'pattern_recorded',
+            title: parsed.subject,
+            detail: outcome.promoted
+              ? 'Promoted to durable project pattern'
+              : `Observation ${outcome.distinctObservations}/3`,
+            ts: nowIso(),
+          });
+        } else {
+          emit('learn   nothing new worth saving');
+        }
+      } catch (err) {
+        emit(`warn    post-run learning skipped: ${(err as Error).message}`);
+      }
+    }
+  }
+  ledger.data.memoryStats = memory.stats();
+  report.memoryStats = ledger.data.memoryStats;
   ledger.data.report = report;
   ledger.save();
   memory.add({

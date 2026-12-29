@@ -185,12 +185,34 @@ export function isGitRepo(root: string): boolean {
   }
 }
 
-const FINGERPRINT_SKIP_DIRS = new Set(['.git', '.hermes', 'node_modules', 'coverage', '.cache', '.freebuff']);
+const FINGERPRINT_SKIP_DIRS = new Set([
+  '.git',
+  '.hermes',
+  'node_modules',
+  'coverage',
+  '.cache',
+  '.freebuff',
+  'target',
+  '__pycache__',
+  'test-results',
+  'playwright-report',
+  'blob-report',
+  'storybook-static',
+  'logs',
+  'tmp',
+  'temp',
+  'screenshots',
+  'artifacts',
+]);
 /** Hidden directories that hold project configuration rather than agent or
  *  build scratch state. Everything else starting with "." (harnesses,
  *  extraction probes, tool caches, backups) is ignored by verification. */
 const FINGERPRINT_KEEP_HIDDEN_DIRS = new Set(['.github', '.gitlab', '.vscode', '.devcontainer', '.husky', '.storybook', '.changeset', '.circleci']);
 const FINGERPRINT_GENERATED_DIRS = /^(?:dist(?:[-_].*|\d+)?|build(?:[-_].*|\d+)?|release(?:[-_].*)?|win-unpacked|app\.asar(?:\.unpacked)?|browser-profiles|venv|pods|deriveddata|htmlcov|captures)$/i;
+/** Volatile runtime/cache/lock files touched by dev servers, browsers, and test
+ *  runners without changing any source code. */
+const FINGERPRINT_VOLATILE_FILE_RE = /(?:\.tsbuildinfo|\.log|\.pid|\.db-(?:wal|shm|journal)|\.sqlite(?:3)?-(?:wal|shm|journal)|\.pyc|\.pyo|\.tmp|\.lcov|\.swp|\.swo|^vite\.config\..*\.timestamp-\d+\.mjs)$/i;
+const FINGERPRINT_SKIP_FILES = new Set(['.ds_store', 'thumbs.db', '.eslintcache', '.stylelintcache', '.prettiercache', 'junit.xml', 'coverage-final.json']);
 
 export function isFingerprintSkippedDirectory(name: string): boolean {
   const lower = name.toLowerCase();
@@ -199,12 +221,18 @@ export function isFingerprintSkippedDirectory(name: string): boolean {
   return FINGERPRINT_GENERATED_DIRS.test(lower);
 }
 
+export function isFingerprintSkippedFile(name: string): boolean {
+  const lower = name.toLowerCase();
+  return FINGERPRINT_SKIP_FILES.has(lower) || FINGERPRINT_VOLATILE_FILE_RE.test(lower);
+}
+
 function isFingerprintSkippedPath(relative: string): boolean {
   const parts = relative.split('/');
   for (let i = 0; i < parts.length - 1; i++) {
     if (isFingerprintSkippedDirectory(parts[i]!)) return true;
   }
-  return false;
+  const base = parts[parts.length - 1];
+  return base ? isFingerprintSkippedFile(base) : false;
 }
 
 /**
@@ -237,7 +265,7 @@ async function nonGitFingerprint(root: string, options: FingerprintOptions): Pro
         if (isFingerprintSkippedDirectory(name)) continue;
         await walk(full);
       } else {
-        if (FINGERPRINT_SKIP_DIRS.has(name.toLowerCase())) continue;
+        if (FINGERPRINT_SKIP_DIRS.has(name.toLowerCase()) || isFingerprintSkippedFile(name)) continue;
         const rel = path.relative(root, full).replace(/\\/g, '/');
         if (inFingerprintScope(rel, options)) paths.push(rel);
       }

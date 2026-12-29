@@ -138,4 +138,29 @@ describe('workspace fingerprint coverage', () => {
     writeFileSync(path.join(dir, 'source.ts'), 'after');
     expect(await getWorkspaceFingerprint(dir)).not.toBe(before);
   });
+
+  it('ignores volatile test, log, tsbuildinfo, target, and SQLite WAL runtime artifacts', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'gitu-volatile-fingerprint-'));
+    await gitExec(dir, ['init', '-q']);
+    writeFileSync(path.join(dir, 'index.html'), '<h1>v1</h1>');
+    const before = await getWorkspaceFingerprint(dir);
+
+    mkdirSync(path.join(dir, 'target', 'debug'), { recursive: true });
+    mkdirSync(path.join(dir, 'playwright-report'), { recursive: true });
+    mkdirSync(path.join(dir, 'logs'), { recursive: true });
+    writeFileSync(path.join(dir, 'target', 'debug', 'app.d'), 'cargo');
+    writeFileSync(path.join(dir, 'playwright-report', 'index.html'), 'report');
+    writeFileSync(path.join(dir, 'logs', 'dev.log'), 'GET / 200');
+    writeFileSync(path.join(dir, 'tsconfig.tsbuildinfo'), '{"version":"5.6"}');
+    writeFileSync(path.join(dir, 'dev.db-wal'), 'wal-bytes');
+    writeFileSync(path.join(dir, 'dev.db-shm'), 'shm-bytes');
+    writeFileSync(path.join(dir, 'server.log'), 'started');
+    writeFileSync(path.join(dir, 'server.pid'), '12345');
+    writeFileSync(path.join(dir, '.eslintcache'), '[{"filePath":"index.html"}]');
+    writeFileSync(path.join(dir, 'vite.config.ts.timestamp-1735450000000.mjs'), 'export default {}');
+
+    expect(await getWorkspaceFingerprint(dir)).toBe(before);
+    writeFileSync(path.join(dir, 'index.html'), '<h1>v2</h1>');
+    expect(await getWorkspaceFingerprint(dir)).not.toBe(before);
+  });
 });

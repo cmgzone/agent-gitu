@@ -142,6 +142,30 @@ describe('uiVisualGate', () => {
     expect(uiVisualGate(data, { browserAvailable: true })).toMatchObject({ required: true, verified: true });
   });
 
+  it('does not falsely fail when a partial screenshot fingerprint is followed by a complete fingerprint with no edits', () => {
+    const data = ledger({
+      filesChanged: ['index.html'],
+      actions: [
+        action({ tool: 'apply_edit', paramsSummary: 'edit index.html' }),
+        action({ tool: 'browse', paramsSummary: 'browse screenshot', verifiedWorkspaceFingerprint: 'partial-locked' }),
+        action({ tool: 'read_file', paramsSummary: 'read notes.md', observationOnly: true }),
+      ],
+    });
+    expect(uiVisualGate(data, { browserAvailable: true, workspaceFingerprint: 'clean-after-unlock' }).verified).toBe(true);
+  });
+
+  it('does not treat stopping a dev server after a screenshot as a file edit', () => {
+    const data = ledger({
+      filesChanged: ['index.html'],
+      actions: [
+        action({ tool: 'apply_edit', paramsSummary: 'edit index.html' }),
+        action({ tool: 'browse', paramsSummary: 'browse screenshot' }),
+        action({ tool: 'run_command', paramsSummary: 'command stop cmd-1' }),
+      ],
+    });
+    expect(uiVisualGate(data, { browserAvailable: true }).verified).toBe(true);
+  });
+
   it('ignores failed screenshots and failed edits', () => {
     const data = ledger({
       filesChanged: ['app.css'],

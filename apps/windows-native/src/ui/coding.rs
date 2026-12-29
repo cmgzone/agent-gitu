@@ -5079,6 +5079,31 @@ fn paint_coding_feed_items(
     }
 }
 
+fn coding_prose_colors(light: bool, theme_primary: Color32, theme_muted: Color32) -> (Color32, Color32) {
+    if light {
+        (theme_primary, theme_muted)
+    } else {
+        (CODING_PROSE, CODING_MUTED)
+    }
+}
+
+fn coding_markdown_style() -> MarkdownStyle {
+    let (prose_col, muted_col) = coding_prose_colors(is_light_mode(), TEXT_PRIMARY(), TEXT_MUTED());
+    MarkdownStyle {
+        body_size: 14.0,
+        text_color: prose_col,
+        muted_color: muted_col,
+        accent_color: prose_col,
+        code_bg: BG_CARD(),
+        code_fg: ACCENT_COBALT(),
+        quote_bg: BG_CARD(),
+        link_color: ACCENT_BLUE(),
+        highlight_bg: highlight_text_bg(),
+        highlight_fg: TEXT_PRIMARY(),
+        thick_body: false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_coding_view(
     ctx: &egui::Context,
@@ -5791,19 +5816,7 @@ pub fn show_coding_view(
                     ui.add_space(16.0);
 
                     if let Some(run) = active_run {
-                        let md_style = MarkdownStyle {
-                            body_size: 14.0,
-                            text_color: CODING_PROSE,
-                            muted_color: CODING_MUTED,
-                            accent_color: CODING_PROSE,
-                            code_bg: BG_CARD(),
-                            code_fg: ACCENT_COBALT(),
-                            quote_bg: BG_CARD(),
-                            link_color: ACCENT_BLUE(),
-                            highlight_bg: highlight_text_bg(),
-                            highlight_fg: TEXT_PRIMARY(),
-                            thick_body: false,
-                        };
+                        let md_style = coding_markdown_style();
 
                         // Clean frameless left-bar Task header (no bubble).
                         ui.horizontal(|ui| {
@@ -5958,7 +5971,7 @@ pub fn show_coding_view(
                                             ui.add_space(8.0);
                                             ui.horizontal(|ui| {
                                                 if ui
-                                                    .add(egui::Button::new(egui::RichText::new("Approve").font(medium_font(11.5)).color(Color32::from_rgb(0x0A, 0x1A, 0x10))).fill(ACCENT_GREEN()).corner_radius(CornerRadius::same(7)))
+                                                    .add(egui::Button::new(egui::RichText::new("Approve").font(medium_font(11.5)).color(auto_contrast_ink(ACCENT_GREEN()))).fill(ACCENT_GREEN()).corner_radius(CornerRadius::same(7)))
                                                     .clicked()
                                                 {
                                                     action.resolve_approval = Some((ap.id.clone(), true));
@@ -6000,7 +6013,7 @@ pub fn show_coding_view(
                                             ui.add_space(6.0);
                                             ui.horizontal(|ui| {
                                                 if ui
-                                                    .add(egui::Button::new(egui::RichText::new("Approve Plan").color(Color32::from_rgb(0x0A, 0x1A, 0x10))).fill(ACCENT_GREEN()).corner_radius(CornerRadius::same(7)))
+                                                    .add(egui::Button::new(egui::RichText::new("Approve Plan").color(auto_contrast_ink(ACCENT_GREEN()))).fill(ACCENT_GREEN()).corner_radius(CornerRadius::same(7)))
                                                     .clicked()
                                                 {
                                                     let n = (!state.plan_note.trim().is_empty()).then(|| state.plan_note.trim().to_string());
@@ -8273,6 +8286,22 @@ mod tests {
         assert!(expanded.iter().any(|(s, _)| s.contains("cargo test --release")));
         assert!(expanded.iter().any(|(s, _)| s.contains("1 earlier attempt")));
         assert!(expanded.iter().any(|(s, _)| s.contains("auth.rs")));
+    }
+
+    #[test]
+    fn coding_markdown_style_uses_dark_ink_in_light_mode() {
+        let light_primary = Color32::from_rgb(0x11, 0x18, 0x27);
+        let light_muted_in = Color32::from_rgb(0x64, 0x74, 0x8B);
+        let (light_prose, light_muted) = coding_prose_colors(true, light_primary, light_muted_in);
+        let (dark_prose, dark_muted) = coding_prose_colors(false, light_primary, light_muted_in);
+
+        // Light mode must use theme dark ink rather than hardcoded dark-mode CODING_PROSE (#E6E8EC).
+        assert_eq!(light_prose, light_primary);
+        assert_eq!(light_muted, light_muted_in);
+        assert_ne!(light_prose, CODING_PROSE);
+        // Dark mode keeps crisp off-white prose.
+        assert_eq!(dark_prose, CODING_PROSE);
+        assert_eq!(dark_muted, CODING_MUTED);
     }
 
     #[test]

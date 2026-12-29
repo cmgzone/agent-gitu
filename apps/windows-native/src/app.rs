@@ -7172,11 +7172,19 @@ impl eframe::App for PikpamApp {
                                 .and_then(|c| c.currency_formatted.clone())
                                 .filter(|s| !s.trim().is_empty())
                                 .unwrap_or_else(|| "—".to_string());
+                            let cardholder = self
+                                .account
+                                .as_ref()
+                                .and_then(|a| a.user.as_ref())
+                                .map(|u| u.display_name())
+                                .unwrap_or_else(|| "Pikpam Member".to_string());
                             let oa = show_offers_view(
                                 ctx,
-                                &self.offers_state,
+                                &mut self.offers_state,
                                 signed_in,
                                 &credits_label,
+                                &cardholder,
+                                time,
                             );
                             if oa.refresh {
                                 self.refresh_offers();

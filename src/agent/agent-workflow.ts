@@ -50,7 +50,11 @@ export function isObservationTool(tool: string, params: Record<string, unknown> 
   )
     return true;
   if (tool === 'schedule_manage') return params['action'] === 'list';
-  return tool === 'browse' && ['screenshot', 'evidence'].includes(String(params['action']));
+  if (tool === 'browse' || tool === 'browser') {
+    const action = String(params['action'] ?? (params['url'] ? 'navigate' : 'screenshot'));
+    return action === 'screenshot' || action === 'evidence';
+  }
+  return false;
 }
 
 /** Quick work needs fresh checks, without inventing formal acceptance criteria. */

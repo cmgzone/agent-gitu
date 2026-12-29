@@ -202,6 +202,7 @@ pub struct PikpamOffer {
 }
 
 impl PikpamOffer {
+    #[allow(dead_code)]
     pub fn per_user_limit_or_default(&self) -> i64 {
         if self.per_user_limit > 0 { self.per_user_limit } else { 1 }
     }

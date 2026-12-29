@@ -100,13 +100,33 @@ export function uiVisualGate(
   const cleanEvidence = lastMatchingAction(data, isCleanEvidenceAction);
   const screenshotAt = screenshot?.createdAt;
   const cleanEvidenceAt = cleanEvidence?.createdAt;
-  const editAt = lastMatchingAction(data, (a) => FILE_EDIT_TOOLS.has(a.tool) && !a.observationOnly && a.status === 'success')?.createdAt;
+  const editAt = lastMatchingAction(
+    data,
+    (a) =>
+      FILE_EDIT_TOOLS.has(a.tool) &&
+      !a.observationOnly &&
+      a.status === 'success' &&
+      !(a.tool === 'run_command' && /^command (?:status|stop)\b/.test(a.paramsSummary)),
+  )?.createdAt;
   const lookIsCurrent = (look: ActionRecord): boolean => {
-    if (opts.workspaceFingerprint && opts.workspaceFingerprint !== 'unknown-fp' && !opts.workspaceFingerprint.startsWith('partial-') && look.verifiedWorkspaceFingerprint) {
-      return look.verifiedWorkspaceFingerprint === opts.workspaceFingerprint || look.verificationScope?.validatedFor === opts.workspaceFingerprint;
+    const hasCompleteCurrent = Boolean(
+      opts.workspaceFingerprint &&
+      opts.workspaceFingerprint !== 'unknown-fp' &&
+      !opts.workspaceFingerprint.startsWith('partial-'),
+    );
+    if (hasCompleteCurrent && look.verificationScope?.validatedFor === opts.workspaceFingerprint) {
+      return true;
     }
-    // Older ledgers have no browser fingerprint. Preserve their conservative
-    // timestamp check rather than trusting the name of a shell command.
+    const hasCompleteLook = Boolean(
+      look.verifiedWorkspaceFingerprint &&
+      look.verifiedWorkspaceFingerprint !== 'unknown-fp' &&
+      !look.verifiedWorkspaceFingerprint.startsWith('partial-'),
+    );
+    if (hasCompleteCurrent && hasCompleteLook) {
+      return look.verifiedWorkspaceFingerprint === opts.workspaceFingerprint;
+    }
+    // Older or partially-scanned snapshots fall back to conservative timestamp
+    // ordering rather than failing on a partial-vs-complete fingerprint mismatch.
     return !editAt || editAt <= look.createdAt;
   };
   const requiredLook = visionAvailable ? screenshot : (screenshotAt && cleanEvidenceAt ? (screenshotAt > cleanEvidenceAt ? screenshot : cleanEvidence) : (screenshot ?? cleanEvidence));

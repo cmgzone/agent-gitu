@@ -6,7 +6,7 @@ import { bindCriterionVerification, inspectVerificationCommand } from '../eviden
 import { isConsequentialChange, selectVerificationCommands, verifiedDocumentationWrites, verifiedHostConfirmedWrites } from '../evidence/verification-policy.js';
 import { planRisk } from '../agent/risk-planner.js';
 import { Executor } from '../executor/executor.js';
-import { generateSmartCommitMessage, getWorkspaceFingerprint, gitExec, gitInfo, type GitInfo } from '../git/git.js';
+import { generateSmartCommitMessage, getWorkspaceFingerprint, gitExec, gitInfo, invalidateWorkspaceFingerprint, type GitInfo } from '../git/git.js';
 import type { ProjectGuard } from '../guard/project-guard.js';
 import type { TaskLedger } from '../ledger/task-ledger.js';
 import { LoopDetector } from '../loop/loop-detector.js';
@@ -354,11 +354,17 @@ export async function runNativeCodexTask(input: {
       }
     }
     if ((tool === 'browse' || tool === 'browser') && result.result.ok) {
-      const action = String(object(params['params'])['action'] ?? '');
+      const browseParams = object(params['params']);
+      const action = String(browseParams['action'] ?? (browseParams['url'] ? 'navigate' : 'screenshot'));
       // A finished look at the page belongs to the workspace it observed: the
       // same contract the pi loop uses, so a later edit makes it stale.
       if (action === 'screenshot' || action === 'evidence') {
+        invalidateWorkspaceFingerprint();
         result.record.verifiedWorkspaceFingerprint = await workspaceFingerprint();
+        result.record.verificationScope = await captureVerificationScope(
+          browseParams['verificationScope'],
+          guard.activeWritableRoot,
+        );
         ledger.save();
       }
       // Let the user see what the agent saw.
@@ -925,12 +931,28 @@ export async function runNativeCodexTask(input: {
     } else {
       // One verification phase after the model's completed turn. No second model loop.
       emit('verify   The model turn finished. Gitu is checking saved evidence and workspace state locally; no model request is running.');
+      invalidateWorkspaceFingerprint();
       const verificationFingerprint = await workspaceFingerprint();
       await refreshScopedVerification(ledger.data, guard.activeWritableRoot, verificationFingerprint);
       const phaseActions = ledger.data.actions.slice(phase.actionStartIndex);
       const changedFiles = ledger.data.filesChanged.filter((file, index) => index >= (phase.fileStartIndex ?? 0) || phaseActions.some((action) =>
         action.status === 'success' && ['write_file', 'apply_edit'].includes(action.tool) &&
         (action.paramsSummary === `write ${file}` || action.paramsSummary === `edit ${file}` || action.verificationScope?.paths.includes(file))));
+      // Check UI visual freshness BEFORE Gitu executes its own post-turn
+      // acceptance commands so running `npm test`/`tsc`/`build` afterward never
+      // falsely invalidates a screenshot the model already took of the final UI.
+      const diffBody = changedFiles.length > 0
+        ? await gitExec(guard.lock.repoRoot, ['diff', 'HEAD', '--', ...changedFiles]).catch(() => '')
+        : '';
+      const visualDiff = changedFiles.length > 0
+        ? { changedFiles, diffBody: diffBody || undefined, diffBodyTruncated: diffBody.length > 200_000 }
+        : undefined;
+      const preVerifyVisual = config.browser?.available() && config.mode !== 'chat' && !isConversationalTurn
+        ? uiVisualGate(
+            { ...ledger.data, filesChanged: changedFiles },
+            { browserAvailable: true, visionAvailable: config.supportsImages, workspaceFingerprint: verificationFingerprint, diff: visualDiff },
+          )
+        : undefined;
       const documentationOnly = changedFiles.length > 0 && changedFiles.every((file) => /\.(?:md|rst|txt)$/i.test(file)) && !planRisk(goal).strictVerification;
       const nonConsequentialWithoutCriteria = !currentCriteria().length && !isConsequentialChange(goal, changedFiles);
       const commands = selectVerificationCommands({
@@ -1005,12 +1027,16 @@ export async function runNativeCodexTask(input: {
         ledger.addBlocker('The model supplied prose without performing the requested work or defining acceptance criteria after an automatic continuation. Task saved without repeating further turns.');
       // Frontend work must be seen after the last edit, exactly as in the pi
       // loop. Only enforced when a browser is actually usable: a missing
-      // browser is a host condition the model cannot repair.
+      // browser is a host condition the model cannot repair. If the model's
+      // final UI was already verified before Gitu's own post-turn acceptance
+      // commands ran, preserve that verified status.
       if (config.browser?.available() && config.mode !== 'chat' && !isConversationalTurn) {
-        const visual = uiVisualGate(
-          { ...ledger.data, filesChanged: changedFiles },
-          { browserAvailable: true, visionAvailable: config.supportsImages, workspaceFingerprint: fingerprint },
-        );
+        const visual = preVerifyVisual?.verified
+          ? preVerifyVisual
+          : uiVisualGate(
+              { ...ledger.data, filesChanged: changedFiles },
+              { browserAvailable: true, visionAvailable: config.supportsImages, workspaceFingerprint: fingerprint, diff: visualDiff },
+            );
         if (visual.required && !visual.verified)
           ledger.addBlocker('The final UI state was not inspected after the last edit: ' + (visual.reason ?? 'look at the page with browse screenshot or browse evidence'));
       }

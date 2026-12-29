@@ -11,7 +11,7 @@ import { parentReverifyCriterion, type OracleRunner } from '../evidence/reverify
 import { bindCriterionVerification, inspectVerificationCommand } from '../evidence/verification-command.js';
 import { MissionGraph } from '../execution/mission.js';
 import { Executor } from '../executor/executor.js';
-import { generateSmartCommitMessage, getWorkspaceFingerprint, gitExec, gitInfo, runWithFingerprintScope } from '../git/git.js';
+import { generateSmartCommitMessage, getWorkspaceFingerprint, gitExec, gitInfo, invalidateWorkspaceFingerprint, runWithFingerprintScope } from '../git/git.js';
 import { ProjectGuard, ProjectGuardError } from '../guard/project-guard.js';
 import { TaskLedger } from '../ledger/task-ledger.js';
 import { DEFAULT_LOOP_POLICY, LoopDetector } from '../loop/loop-detector.js';
@@ -2686,13 +2686,18 @@ export class Gitu {
                 }
               }
 
-              if (outcome.result.ok && (action.tool === 'create_document' || action.tool === 'schedule_manage' || (action.tool === 'browse' && ['screenshot', 'evidence'].includes(String(action.params['action']))))) {
+              const isBrowse = action.tool === 'browse' || action.tool === 'browser';
+              const browseAction = isBrowse
+                ? String(action.params['action'] ?? (action.params['url'] ? 'navigate' : 'screenshot'))
+                : '';
+              if (outcome.result.ok && (action.tool === 'create_document' || action.tool === 'schedule_manage' || (isBrowse && (browseAction === 'screenshot' || browseAction === 'evidence')))) {
+                if (isBrowse) invalidateWorkspaceFingerprint();
                 const currentFp = await getWorkspaceFingerprint(guard.activeWritableRoot);
-                if (action.tool === 'browse') outcome.record.verifiedWorkspaceFingerprint = currentFp;
+                if (isBrowse) outcome.record.verifiedWorkspaceFingerprint = currentFp;
                 const verificationScope = await captureVerificationScope(action.params['verificationScope'], guard.activeWritableRoot);
-                if (action.tool === 'browse') outcome.record.verificationScope = verificationScope;
+                if (isBrowse) outcome.record.verificationScope = verificationScope;
                 const ev = evidence.record(ledger.data, {
-                  kind: action.tool === 'create_document' ? 'file' : action.tool === 'browse' ? 'manual' : 'log',
+                  kind: action.tool === 'create_document' ? 'file' : isBrowse ? 'manual' : 'log',
                   label: `${action.tool}: ${action.expected || 'Verified tool result'}`,
                   passed: true,
                   output: outcome.result.output,
@@ -2702,7 +2707,7 @@ export class Gitu {
                 ledger.save();
                 evidenceNote += `\nEVIDENCE RECORDED: ${ev.id} [PASS]. ${action.tool === 'create_document' ? 'File structure verified; visual layout is not asserted.' : 'Tool result verified.'}`;
               }
-              if (action.tool === 'browse' && outcome.result.image) {
+              if (isBrowse && outcome.result.image) {
                 this.emit(`browseshot ${outcome.result.image}`);
               }
 
@@ -3758,7 +3763,7 @@ export class Gitu {
               const browserCalls: { call: (typeof action.calls)[number]; index: number }[] = [];
               const otherCalls: { call: (typeof action.calls)[number]; index: number }[] = [];
               action.calls.forEach((call, index) => {
-                (call.tool === 'browse' ? browserCalls : otherCalls).push({ call, index });
+                (call.tool === 'browse' || call.tool === 'browser' ? browserCalls : otherCalls).push({ call, index });
               });
               const outcomes: (Awaited<ReturnType<typeof executor.execute>> | undefined)[] = new Array(action.calls.length);
               const runOne = async (call: (typeof action.calls)[number], index: number): Promise<void> => {
@@ -3771,7 +3776,12 @@ export class Gitu {
                   reason: call.reason,
                   expected: call.expected,
                 });
-                if (call.tool === 'browse' && outcomes[index]?.result.ok && ['screenshot', 'evidence'].includes(String(call.params['action']))) {
+                const isBrowseCall = call.tool === 'browse' || call.tool === 'browser';
+                const browseAction = isBrowseCall
+                  ? String(call.params['action'] ?? (call.params['url'] ? 'navigate' : 'screenshot'))
+                  : '';
+                if (isBrowseCall && outcomes[index]?.result.ok && (browseAction === 'screenshot' || browseAction === 'evidence')) {
+                  invalidateWorkspaceFingerprint();
                   outcomes[index]!.record.verifiedWorkspaceFingerprint = await getWorkspaceFingerprint(guard.activeWritableRoot);
                   outcomes[index]!.record.verificationScope = await captureVerificationScope(call.params['verificationScope'], guard.activeWritableRoot);
                   ledger.save();

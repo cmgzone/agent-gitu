@@ -1,6 +1,6 @@
 use crate::models::{
-    GitStatus, ModelsCatalogResponse, Project, Run, RunCheckpoint, RunEvent, RunFile, RunFrame,
-    SpecialistDef,
+    BrowserActivitySummary, GitStatus, ModelsCatalogResponse, Project, Run, RunCheckpoint,
+    RunEvent, RunFile, RunFrame, SpecialistDef,
 };
 use crate::system::open_url;
 use crate::theme::{
@@ -16,13 +16,17 @@ use crate::ui::a2ui::{
 };
 use crate::ui::icons::{
     paint_arrow_left, paint_arrow_right, paint_check, paint_chevron_down, paint_close,
-    paint_code_brackets, paint_copy, paint_file_text, paint_pencil, paint_plus, paint_refresh,
-    paint_send_arrow, paint_sidebar_toggle, paint_sparkle, paint_stop_square, paint_wand,
+    paint_code_brackets, paint_comment, paint_copy, paint_eye, paint_file_text, paint_folder,
+    paint_globe, paint_monitor, paint_pause, paint_pencil, paint_plus, paint_refresh,
+    paint_search, paint_send_arrow, paint_shield_check, paint_sidebar_toggle, paint_sparkle,
+    paint_stop_square, paint_terminal, paint_wand,
+};
+use crate::ui::lang_icons::{
+    detect_lang_from_command, detect_lang_from_fence, detect_lang_from_path,
+    detect_lang_from_stack, paint_lang_icon, paint_lang_icon_mono, LangKind,
 };
 use crate::ui::markdown::{measure_markdown_width, render_rich_markdown, MarkdownStyle};
 use crate::ui::chat::{blend_color, collapse_long_prompt, paint_prompt_chevron};
-use crate::ui::mascots::paint_agent_avatar;
-use crate::ui::AvatarExpression;
 use base64::Engine as _;
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Pos2, Rect, Sense,
@@ -179,8 +183,18 @@ pub struct CodingState {
     pub expanded_groups: HashSet<usize>,
     pub expanded_thinking: HashSet<usize>,
     pub expanded_user_prompts: HashSet<usize>,
-    /// Turn disclosures the user opened (during streaming or after completion).
-    pub expanded_turns: HashSet<usize>,
+    /// Turn disclosures the user opened after completion (keyed by run_id + block_key).
+    pub expanded_turns: HashSet<(String, usize)>,
+    /// Live (or step-only) turns the user explicitly collapsed while working.
+    pub collapsed_live_turns: HashSet<(String, usize)>,
+    /// Run IDs whose collapsible Evidence card is expanded.
+    pub expanded_evidence_runs: HashSet<String>,
+    /// Expanded individual evidence check rows (`run_id:check_id`).
+    pub expanded_evidence_checks: HashSet<String>,
+    /// Run IDs whose historical (earlier attempt) evidence section is expanded.
+    pub expanded_evidence_history: HashSet<String>,
+    /// Changed file currently opened inline inside the Evidence card (`(run_id, path)`).
+    pub expanded_evidence_file: Option<(String, String)>,
     pub pin_to_bottom: bool,
     pub jump_to_bottom_now: bool,
     pub last_max_scroll_y: f32,
@@ -260,6 +274,11 @@ impl Default for CodingState {
             expanded_thinking: HashSet::new(),
             expanded_user_prompts: HashSet::new(),
             expanded_turns: HashSet::new(),
+            collapsed_live_turns: HashSet::new(),
+            expanded_evidence_runs: HashSet::new(),
+            expanded_evidence_checks: HashSet::new(),
+            expanded_evidence_history: HashSet::new(),
+            expanded_evidence_file: None,
             pin_to_bottom: true,
             jump_to_bottom_now: false,
             last_max_scroll_y: 0.0,
@@ -815,9 +834,17 @@ fn short_step_target(raw: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CodingActivityKind {
     Thinking,
+    Reviewing,
+    Testing,
+    Searching,
     Editing,
     Running,
     Reading,
+    Listing,
+    Browsing,
+    Computer,
+    Responding,
+    Waiting,
 }
 
 fn coding_activity_for(
@@ -831,39 +858,103 @@ fn coding_activity_for(
                 CodingActivityKind::Editing,
                 format!("Editing {}", short_step_target(&step.path_or_cmd)),
             ),
-            ToolStepKind::Shell | ToolStepKind::Test => (
+            ToolStepKind::Shell => (
                 CodingActivityKind::Running,
                 format!("Running {}", clip_chars(&step.path_or_cmd, 52)),
             ),
-            ToolStepKind::FileRead | ToolStepKind::Search => (
+            ToolStepKind::Test => (
+                CodingActivityKind::Testing,
+                format!("Testing {}", clip_chars(&step.path_or_cmd, 52)),
+            ),
+            ToolStepKind::FileRead => (
                 CodingActivityKind::Reading,
                 format!("Reading {}", short_step_target(&step.path_or_cmd)),
             ),
-            ToolStepKind::Browser | ToolStepKind::Computer => (
-                CodingActivityKind::Reading,
-                format!("Checking {}", clip_chars(&step.path_or_cmd, 52)),
+            ToolStepKind::Search => (
+                CodingActivityKind::Searching,
+                format!("Searching {}", short_step_target(&step.path_or_cmd)),
+            ),
+            ToolStepKind::Browser => (
+                CodingActivityKind::Browsing,
+                format!("Browsing {}", clip_chars(&step.path_or_cmd, 52)),
+            ),
+            ToolStepKind::Computer => (
+                CodingActivityKind::Computer,
+                format!("Operating {}", clip_chars(&step.path_or_cmd, 52)),
+            ),
+            ToolStepKind::Todo => (
+                CodingActivityKind::Thinking,
+                clip_chars(&step.summary, 52),
             ),
         };
     }
     let status = live_status.trim();
     let lower = status.to_ascii_lowercase();
-    if !status.is_empty() && (lower.starts_with("waiting") || lower.starts_with("thinking")) {
-        return (CodingActivityKind::Thinking, status.to_string());
-    }
-    if lower.starts_with("edit") {
-        return (CodingActivityKind::Editing, status.to_string());
-    }
-    if lower.starts_with("run") || lower.starts_with("shell") || lower.starts_with("test") {
-        return (CodingActivityKind::Running, status.to_string());
-    }
-    if lower.starts_with("read") || lower.starts_with("search") || lower.starts_with("list") {
-        return (CodingActivityKind::Reading, status.to_string());
-    }
-    if !status.is_empty() && lower != "working" && lower != "working…" {
-        return (CodingActivityKind::Thinking, status.to_string());
+    if !status.is_empty() {
+        if lower.starts_with("waiting") || lower.starts_with("paused") || lower.contains("approval") {
+            return (CodingActivityKind::Waiting, status.to_string());
+        }
+        if lower.starts_with("review")
+            || lower.starts_with("inspect")
+            || lower.starts_with("audit")
+            || lower.starts_with("diff")
+            || lower.contains("reviewing")
+        {
+            return (CodingActivityKind::Reviewing, status.to_string());
+        }
+        if lower.starts_with("test")
+            || lower.starts_with("verif")
+            || lower.starts_with("check")
+            || lower.starts_with("build")
+            || lower.starts_with("compil")
+            || lower.starts_with("lint")
+        {
+            return (CodingActivityKind::Testing, status.to_string());
+        }
+        if lower.starts_with("search")
+            || lower.starts_with("grep")
+            || lower.starts_with("find")
+            || lower.starts_with("scan")
+        {
+            return (CodingActivityKind::Searching, status.to_string());
+        }
+        if lower.starts_with("edit")
+            || lower.starts_with("patch")
+            || lower.starts_with("apply")
+            || lower.starts_with("fix")
+            || lower.starts_with("refactor")
+            || (lower.starts_with("writ") && !lower.contains("response") && !lower.contains("reply"))
+        {
+            return (CodingActivityKind::Editing, status.to_string());
+        }
+        if lower.starts_with("run") || lower.starts_with("shell") || lower.starts_with("exec") || lower.starts_with("install") {
+            return (CodingActivityKind::Running, status.to_string());
+        }
+        if lower.starts_with("list") || lower.starts_with("explor") {
+            return (CodingActivityKind::Listing, status.to_string());
+        }
+        if lower.starts_with("read") || lower.starts_with("open") || lower.starts_with("load") {
+            return (CodingActivityKind::Reading, status.to_string());
+        }
+        if lower.starts_with("brows") || lower.starts_with("fetch") || lower.starts_with("web") {
+            return (CodingActivityKind::Browsing, status.to_string());
+        }
+        if lower.contains("desktop") || lower.contains("screen") || lower.contains("computer") {
+            return (CodingActivityKind::Computer, status.to_string());
+        }
+        if lower.starts_with("respond")
+            || lower.starts_with("writing response")
+            || lower.starts_with("summariz")
+            || lower.starts_with("draft")
+        {
+            return (CodingActivityKind::Responding, status.to_string());
+        }
+        if lower != "working" && lower != "working…" {
+            return (CodingActivityKind::Thinking, status.to_string());
+        }
     }
     if !stream_text.trim().is_empty() {
-        return (CodingActivityKind::Thinking, "Writing response".to_string());
+        return (CodingActivityKind::Responding, "Writing response".to_string());
     }
     (CodingActivityKind::Thinking, "Thinking".to_string())
 }
@@ -879,7 +970,16 @@ fn shimmer_wave_color(base: Color32, mid: Color32, peak: Color32, distance: f32,
 
 fn paint_shimmer_line(painter: &egui::Painter, start: Pos2, end: Pos2, now: f64) {
     let len = (end.x - start.x).max(1.0);
-    painter.line_segment([start, end], Stroke::new(1.0, CODING_DIVIDER));
+    let (base, mid_col, peak_col) = if is_light_mode() {
+        (
+            BORDER_HAIRLINE(),
+            Color32::from_rgb(0x94, 0xA3, 0xB8),
+            Color32::from_rgb(0x33, 0x41, 0x55),
+        )
+    } else {
+        (CODING_DIVIDER, SHIMMER_LINE_MID, SHIMMER_LINE_PEAK)
+    };
+    painter.line_segment([start, end], Stroke::new(1.0, base));
     let cycle = 2.0_f64;
     let phase = ((now % cycle) / cycle) as f32;
     let band_w = (len * 0.32).clamp(72.0, 170.0);
@@ -893,7 +993,7 @@ fn paint_shimmer_line(painter: &egui::Painter, start: Pos2, end: Pos2, now: f64)
             continue;
         }
         let mid = (x0 + x1) * 0.5;
-        let col = shimmer_wave_color(CODING_DIVIDER, SHIMMER_LINE_MID, SHIMMER_LINE_PEAK, mid - center, band_w * 0.5);
+        let col = shimmer_wave_color(base, mid_col, peak_col, mid - center, band_w * 0.5);
         painter.rect_filled(
             Rect::from_min_max(pos2(x0, start.y - 0.6), pos2(x1 + 0.5, start.y + 0.6)),
             CornerRadius::ZERO,
@@ -902,25 +1002,48 @@ fn paint_shimmer_line(painter: &egui::Painter, start: Pos2, end: Pos2, now: f64)
     }
 }
 
+fn detect_lang_for_live_activity(steps: &[&ToolStepData], live_status: &str) -> Option<LangKind> {
+    if let Some(step) = steps.iter().rev().find(|s| s.status == ToolStepStatus::Running) {
+        let detected = match step.kind {
+            ToolStepKind::FileRead | ToolStepKind::FileEdit => {
+                detect_lang_from_path(&step.path_or_cmd)
+            }
+            ToolStepKind::Shell | ToolStepKind::Test => {
+                detect_lang_from_command(&step.path_or_cmd)
+            }
+            _ => detect_lang_from_path(&step.path_or_cmd)
+                .or_else(|| detect_lang_from_command(&step.path_or_cmd)),
+        };
+        if detected.is_some() {
+            return detected;
+        }
+    }
+    let trimmed = live_status.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    for tok in trimmed.split_whitespace() {
+        if let Some(lang) = detect_lang_from_path(tok) {
+            return Some(lang);
+        }
+    }
+    detect_lang_from_command(trimmed)
+}
+
 fn paint_phase_icon(painter: &egui::Painter, kind: CodingActivityKind, center: Pos2, size: f32, col: Color32) {
     match kind {
-        CodingActivityKind::Thinking => {
-            let st = Stroke::new(1.25, col);
-            painter.circle_stroke(pos2(center.x - size * 0.17, center.y - size * 0.08), size * 0.25, st);
-            painter.circle_stroke(pos2(center.x + size * 0.17, center.y - size * 0.08), size * 0.25, st);
-            painter.circle_stroke(pos2(center.x, center.y + size * 0.17), size * 0.27, st);
-        }
-        CodingActivityKind::Editing => paint_pencil(painter, center, size * 0.58, col),
-        CodingActivityKind::Running => {
-            let st = Stroke::new(1.3, col);
-            let rect = Rect::from_center_size(center, vec2(size * 0.8, size * 0.64));
-            painter.rect_stroke(rect, CornerRadius::same(2), st, StrokeKind::Inside);
-            let x0 = center.x - size * 0.14;
-            painter.line_segment([pos2(x0 - 3.0, center.y - 3.0), pos2(x0, center.y)], st);
-            painter.line_segment([pos2(x0, center.y), pos2(x0 - 3.0, center.y + 3.0)], st);
-            painter.line_segment([pos2(x0 + 2.5, center.y + 3.5), pos2(x0 + 8.0, center.y + 3.5)], st);
-        }
-        CodingActivityKind::Reading => paint_file_text(painter, center, size * 0.62, col),
+        CodingActivityKind::Thinking => paint_sparkle(painter, center, size * 0.85, col),
+        CodingActivityKind::Reviewing => paint_eye(painter, center, size * 0.92, col),
+        CodingActivityKind::Testing => paint_shield_check(painter, center, size * 0.88, col),
+        CodingActivityKind::Searching => paint_search(painter, center, size * 0.82, col),
+        CodingActivityKind::Editing => paint_pencil(painter, center, size * 0.82, col),
+        CodingActivityKind::Running => paint_terminal(painter, center, size * 0.92, col),
+        CodingActivityKind::Reading => paint_file_text(painter, center, size * 0.85, col),
+        CodingActivityKind::Listing => paint_folder(painter, center, size * 0.9, col),
+        CodingActivityKind::Browsing => paint_globe(painter, center, size * 0.9, col),
+        CodingActivityKind::Computer => paint_monitor(painter, center, size * 0.9, col),
+        CodingActivityKind::Responding => paint_comment(painter, center, size * 0.85, col),
+        CodingActivityKind::Waiting => paint_pause(painter, center, size * 0.78, col),
     }
 }
 
@@ -956,6 +1079,7 @@ pub enum ToolStepKind {
     Computer,
     Search,
     Test,
+    Todo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -974,6 +1098,7 @@ pub struct ToolStepData {
     pub summary: String,
     pub path_or_cmd: String,
     pub status: ToolStepStatus,
+    pub verified: Option<bool>,
     pub added: u32,
     pub removed: u32,
     pub exit_code: Option<i32>,
@@ -981,6 +1106,18 @@ pub struct ToolStepData {
     pub output: String,
     pub started_at: Option<f64>,
     pub duration_secs: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceCheckItem {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub passed: bool,
+    pub exit_code: Option<i32>,
+    pub command: Option<String>,
+    pub output_excerpt: Option<String>,
+    pub historical: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1017,6 +1154,7 @@ pub struct CodingFeed {
     pub items: Vec<CodingFeedItem>,
     pub stream_text: String,
     pub live_status: String,
+    pub evidence_checks: Vec<EvidenceCheckItem>,
 }
 
 fn classify_tool_step(body: &str) -> (ToolStepKind, &'static str, String) {
@@ -1188,7 +1326,7 @@ pub fn format_group_summary(steps: &[ToolStepData], total_secs: Option<f64>) -> 
             ToolStepKind::FileEdit => edits += 1,
             ToolStepKind::FileRead => reads += 1,
             ToolStepKind::Shell | ToolStepKind::Test => cmds += 1,
-            ToolStepKind::Browser | ToolStepKind::Computer | ToolStepKind::Search => others += 1,
+            ToolStepKind::Browser | ToolStepKind::Computer | ToolStepKind::Search | ToolStepKind::Todo => others += 1,
         }
     }
     let mut parts = Vec::new();
@@ -1214,6 +1352,1070 @@ pub fn format_group_summary(steps: &[ToolStepData], total_secs: Option<f64>) -> 
     }
 }
 
+fn parse_todo_event(body: &str) -> (String, ToolStepStatus, String) {
+    let trimmed = body.trim();
+    let mut parts = trimmed.splitn(3, char::is_whitespace);
+    let first = parts.next().unwrap_or("");
+    let second = parts.next().unwrap_or("").trim();
+    let rest = parts.next().unwrap_or("").trim();
+    if !first.is_empty()
+        && matches!(
+            second,
+            "✓" | "✔" | "[x]" | "[X]" | "x" | "done" | "·" | "•" | "○" | "[ ]" | "todo" | "-"
+        )
+    {
+        let done = matches!(second, "✓" | "✔" | "[x]" | "[X]" | "x" | "done");
+        let status = if done { ToolStepStatus::Done } else { ToolStepStatus::Running };
+        let text = if rest.is_empty() { first.to_string() } else { rest.to_string() };
+        (first.to_string(), status, text)
+    } else {
+        let done = trimmed.starts_with('✓')
+            || trimmed.starts_with('✔')
+            || trimmed.starts_with("[x]")
+            || trimmed.starts_with("[X]");
+        let status = if done { ToolStepStatus::Done } else { ToolStepStatus::Running };
+        let text = trimmed
+            .trim_start_matches(['✓', '✔', '·', '•', '○', ' '])
+            .trim_start_matches("[x]")
+            .trim_start_matches("[X]")
+            .trim_start_matches("[ ]")
+            .trim()
+            .to_string();
+        (String::new(), status, if text.is_empty() { trimmed.to_string() } else { text })
+    }
+}
+
+fn find_todo_step_mut<'a>(
+    items: &'a mut [CodingFeedItem],
+    key: &str,
+    summary: &str,
+) -> Option<&'a mut ToolStepData> {
+    let key_l = key.trim().to_ascii_lowercase();
+    let sum_l = summary.trim().to_ascii_lowercase();
+    for it in items.iter_mut().rev() {
+        if let CodingFeedItem::StepGroup { steps, .. } = it {
+            for s in steps.iter_mut().rev() {
+                if s.kind != ToolStepKind::Todo {
+                    continue;
+                }
+                if (!key_l.is_empty() && s.label.to_ascii_lowercase() == key_l)
+                    || (!sum_l.is_empty() && s.summary.to_ascii_lowercase() == sum_l)
+                {
+                    return Some(s);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_evidence_event(body: &str, typed: Option<&Value>, seq: usize) -> EvidenceCheckItem {
+    let trimmed = body.trim();
+    let passed = typed
+        .and_then(|t| t.get("passed"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| {
+            let up = trimmed.to_ascii_uppercase();
+            up.contains("PASS") && !up.contains("FAIL")
+        });
+    let mut id = typed
+        .and_then(|t| t.get("evidenceId"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let mut kind = typed
+        .and_then(|t| t.get("kind"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    // Parse legacy formats: `ev-1 PASS (test)`, `PASS [shell] cargo test`, `PASS unit tests`.
+    let mut label = trimmed.to_string();
+    if let Some(open) = trimmed.rfind('(') {
+        if trimmed.ends_with(')') && open + 1 < trimmed.len() - 1 {
+            if kind.is_empty() {
+                kind = trimmed[open + 1..trimmed.len() - 1].trim().to_string();
+            }
+            label = trimmed[..open].trim().to_string();
+        }
+    }
+    let parts: Vec<&str> = label.split_whitespace().collect();
+    if let Some(first) = parts.first() {
+        let f_up = first.to_ascii_uppercase();
+        if f_up != "PASS" && f_up != "FAIL" && parts.get(1).is_some_and(|s| s.eq_ignore_ascii_case("PASS") || s.eq_ignore_ascii_case("FAIL")) {
+            if id.is_empty() {
+                id = (*first).to_string();
+            }
+            label = parts[2..].join(" ");
+        } else if f_up == "PASS" || f_up == "FAIL" {
+            label = parts[1..].join(" ");
+        }
+    }
+    if label.starts_with('[') {
+        if let Some(close) = label.find(']') {
+            if kind.is_empty() {
+                kind = label[1..close].trim().to_string();
+            }
+            label = label[close + 1..].trim().to_string();
+        }
+    }
+    if id.is_empty() {
+        id = format!("ev-{seq}");
+    }
+    if kind.is_empty() {
+        kind = "check".to_string();
+    }
+    if label.trim().is_empty() {
+        label = format!("{} verification", kind);
+    }
+
+    EvidenceCheckItem {
+        id,
+        kind,
+        label,
+        passed,
+        exit_code: None,
+        command: None,
+        output_excerpt: None,
+        historical: false,
+    }
+}
+
+fn attach_evidence_to_latest_step(items: &mut [CodingFeedItem], ev: &mut EvidenceCheckItem) -> bool {
+    let mut target: Option<(usize, usize)> = None;
+    // Prefer the most recent Test/Shell/Browser step that hasn't been stamped yet.
+    'outer_unverified: for (gi, it) in items.iter().enumerate().rev() {
+        if let CodingFeedItem::StepGroup { steps, .. } = it {
+            for (si, s) in steps.iter().enumerate().rev() {
+                if s.verified.is_none()
+                    && matches!(s.kind, ToolStepKind::Test | ToolStepKind::Shell | ToolStepKind::Browser)
+                {
+                    target = Some((gi, si));
+                    break 'outer_unverified;
+                }
+            }
+        }
+    }
+    // Fallback to the latest step overall.
+    if target.is_none() {
+        'outer_any: for (gi, it) in items.iter().enumerate().rev() {
+            if let CodingFeedItem::StepGroup { steps, .. } = it {
+                if !steps.is_empty() {
+                    target = Some((gi, steps.len() - 1));
+                    break 'outer_any;
+                }
+            }
+        }
+    }
+    let Some((gi, si)) = target else {
+        return false;
+    };
+    let CodingFeedItem::StepGroup { steps, .. } = &mut items[gi] else {
+        return false;
+    };
+    let Some(step) = steps.get_mut(si) else {
+        return false;
+    };
+    step.verified = Some(ev.passed);
+    if !ev.passed && step.status == ToolStepStatus::Done {
+        step.status = ToolStepStatus::Error;
+    }
+    if ev.command.is_none() && !step.path_or_cmd.trim().is_empty() {
+        ev.command = Some(step.path_or_cmd.clone());
+    }
+    if ev.output_excerpt.is_none() && !step.output.trim().is_empty() {
+        ev.output_excerpt = Some(step.output.clone());
+    }
+    if ev.exit_code.is_none() {
+        ev.exit_code = step.exit_code;
+    }
+    if (ev.label.ends_with("verification") || ev.label.ends_with("check")) && !step.path_or_cmd.trim().is_empty() {
+        ev.label = clip_chars(&step.path_or_cmd, 110);
+    }
+    true
+}
+
+fn upsert_evidence_check(checks: &mut Vec<EvidenceCheckItem>, item: EvidenceCheckItem) {
+    if let Some(existing) = checks.iter_mut().find(|c| !item.id.is_empty() && c.id == item.id) {
+        existing.passed = item.passed;
+        if existing.command.is_none() {
+            existing.command = item.command;
+        }
+        if existing.output_excerpt.is_none() {
+            existing.output_excerpt = item.output_excerpt;
+        }
+        if existing.exit_code.is_none() {
+            existing.exit_code = item.exit_code;
+        }
+        if existing.label.ends_with("check") && !item.label.ends_with("check") {
+            existing.label = item.label;
+        }
+    } else {
+        checks.push(item);
+    }
+}
+
+fn parse_report_verification_line(raw: &str, idx: usize) -> EvidenceCheckItem {
+    let trimmed = raw.trim();
+    let up = trimmed.to_ascii_uppercase();
+    let passed = if up.starts_with("FAIL") {
+        false
+    } else if up.starts_with("PASS") {
+        true
+    } else {
+        !up.contains("FAIL")
+    };
+    let rest = trimmed
+        .strip_prefix("PASS")
+        .or_else(|| trimmed.strip_prefix("FAIL"))
+        .or_else(|| trimmed.strip_prefix("pass"))
+        .or_else(|| trimmed.strip_prefix("fail"))
+        .unwrap_or(trimmed)
+        .trim();
+    let (kind, label) = if let Some(after_open) = rest.strip_prefix('[') {
+        if let Some((k, l)) = after_open.split_once(']') {
+            (k.trim().to_string(), l.trim().to_string())
+        } else {
+            ("check".to_string(), rest.to_string())
+        }
+    } else {
+        ("check".to_string(), rest.to_string())
+    };
+    EvidenceCheckItem {
+        id: format!("rep-{idx}"),
+        kind: if kind.is_empty() { "check".into() } else { kind },
+        label: if label.is_empty() { "Verification recorded".into() } else { label },
+        passed,
+        exit_code: None,
+        command: None,
+        output_excerpt: None,
+        historical: false,
+    }
+}
+
+#[derive(Debug, Clone)]
+struct EvidenceFileItem {
+    path: String,
+    added: u32,
+    removed: u32,
+    diff_lines: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct EvidenceShotItem {
+    key: String,
+    label: String,
+    src: String,
+}
+
+#[derive(Debug, Default)]
+struct RunEvidenceSummary {
+    latest_checks: Vec<EvidenceCheckItem>,
+    historical_checks: Vec<EvidenceCheckItem>,
+    files: Vec<EvidenceFileItem>,
+    screenshots: Vec<EvidenceShotItem>,
+    browser_activity: Option<BrowserActivitySummary>,
+    remaining_risks: Vec<String>,
+    blockers: Vec<String>,
+}
+
+impl RunEvidenceSummary {
+    fn is_empty(&self) -> bool {
+        self.latest_checks.is_empty()
+            && self.historical_checks.is_empty()
+            && self.files.is_empty()
+            && self.screenshots.is_empty()
+            && self.browser_activity.as_ref().is_none_or(|b| b.total == 0)
+            && self.remaining_risks.is_empty()
+            && self.blockers.is_empty()
+    }
+}
+
+fn build_run_evidence_summary(run: &Run, feed: &CodingFeed) -> RunEvidenceSummary {
+    let mut out = RunEvidenceSummary::default();
+
+    // 1. Verification checks: prefer structured report.verification_details, then
+    // report.verification strings, then live feed evidence checks, then completed Test steps.
+    if let Some(report) = run.report.as_ref() {
+        if !report.verification_details.is_empty() {
+            for (idx, item) in report.verification_details.iter().enumerate() {
+                let historical = item.authority.as_deref() == Some("historical");
+                let check = EvidenceCheckItem {
+                    id: if item.id.trim().is_empty() {
+                        format!("vd-{idx}")
+                    } else {
+                        item.id.clone()
+                    },
+                    kind: if item.kind.trim().is_empty() {
+                        "check".into()
+                    } else {
+                        item.kind.clone()
+                    },
+                    label: if item.label.trim().is_empty() {
+                        item.command
+                            .as_deref()
+                            .filter(|c| !c.trim().is_empty())
+                            .map(|c| clip_chars(c, 110))
+                            .unwrap_or_else(|| "Verification check".into())
+                    } else {
+                        item.label.clone()
+                    },
+                    passed: item.passed,
+                    exit_code: item.exit_code,
+                    command: item.command.clone().filter(|s| !s.trim().is_empty()),
+                    output_excerpt: item.output_excerpt.clone().filter(|s| !s.trim().is_empty()),
+                    historical,
+                };
+                if historical {
+                    out.historical_checks.push(check);
+                } else {
+                    out.latest_checks.push(check);
+                }
+            }
+        } else if !report.verification.is_empty() {
+            for (idx, line) in report.verification.iter().enumerate() {
+                if !line.trim().is_empty() {
+                    out.latest_checks.push(parse_report_verification_line(line, idx + 1));
+                }
+            }
+        }
+
+        if let Some(ba) = report.browser_activity.clone() {
+            if ba.total > 0 {
+                out.browser_activity = Some(ba);
+            }
+        }
+        for r in &report.remaining_risks {
+            if !r.trim().is_empty() {
+                out.remaining_risks.push(r.trim().to_string());
+            }
+        }
+        if let Some(blockers) = &report.blockers {
+            for b in blockers {
+                if !b.trim().is_empty() {
+                    out.blockers.push(b.trim().to_string());
+                }
+            }
+        }
+    }
+
+    if out.latest_checks.is_empty() && out.historical_checks.is_empty() {
+        if !feed.evidence_checks.is_empty() {
+            out.latest_checks.extend(feed.evidence_checks.iter().cloned());
+        } else {
+            for it in &feed.items {
+                if let CodingFeedItem::StepGroup { steps, .. } = it {
+                    for s in steps {
+                        if s.kind == ToolStepKind::Test && s.status != ToolStepStatus::Running {
+                            out.latest_checks.push(EvidenceCheckItem {
+                                id: format!("step-{}", s.id),
+                                kind: "test".into(),
+                                label: clip_chars(&s.path_or_cmd, 110),
+                                passed: s.status == ToolStepStatus::Done,
+                                exit_code: s.exit_code,
+                                command: Some(s.path_or_cmd.clone()),
+                                output_excerpt: (!s.output.trim().is_empty()).then(|| s.output.clone()),
+                                historical: false,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Changed files (combining report.files_changed + FileEdit steps with line counts & diffs).
+    let mut step_edits: HashMap<String, (u32, u32, Vec<String>)> = HashMap::new();
+    let mut step_edit_order: Vec<String> = Vec::new();
+    for it in &feed.items {
+        if let CodingFeedItem::StepGroup { steps, .. } = it {
+            for s in steps {
+                if s.kind == ToolStepKind::FileEdit && !s.path_or_cmd.trim().is_empty() {
+                    let path = s.path_or_cmd.trim().to_string();
+                    let entry = step_edits.entry(path.clone()).or_insert_with(|| {
+                        step_edit_order.push(path.clone());
+                        (0, 0, Vec::new())
+                    });
+                    entry.0 = entry.0.saturating_add(s.added);
+                    entry.1 = entry.1.saturating_add(s.removed);
+                    if !s.diff_lines.is_empty() {
+                        entry.2 = s.diff_lines.clone();
+                    }
+                }
+            }
+        }
+    }
+
+    let mut seen_files: HashSet<String> = HashSet::new();
+    if let Some(report) = run.report.as_ref() {
+        for raw_path in &report.files_changed {
+            let p = raw_path.trim();
+            if p.is_empty() || !seen_files.insert(p.to_ascii_lowercase()) {
+                continue;
+            }
+            let (added, removed, diff_lines) = step_edits
+                .get(p)
+                .cloned()
+                .unwrap_or((0, 0, Vec::new()));
+            out.files.push(EvidenceFileItem {
+                path: p.to_string(),
+                added,
+                removed,
+                diff_lines,
+            });
+        }
+    }
+    for p in step_edit_order {
+        if !seen_files.insert(p.to_ascii_lowercase()) {
+            continue;
+        }
+        let (added, removed, diff_lines) = step_edits.remove(&p).unwrap_or((0, 0, Vec::new()));
+        out.files.push(EvidenceFileItem {
+            path: p,
+            added,
+            removed,
+            diff_lines,
+        });
+    }
+
+    // 3. Visual proof screenshots (from feed screenshots + image RunFiles).
+    let mut seen_shots: HashSet<String> = HashSet::new();
+    for it in &feed.items {
+        if let CodingFeedItem::Screenshot { key, label, src } = it {
+            if !src.trim().is_empty() && seen_shots.insert(src.clone()) {
+                out.screenshots.push(EvidenceShotItem {
+                    key: key.clone(),
+                    label: label.clone(),
+                    src: src.clone(),
+                });
+            }
+        }
+    }
+    for rf in &run.files {
+        if rf.mime.to_ascii_lowercase().starts_with("image/") {
+            let src = rf
+                .preview_url
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&rf.download_url);
+            if !src.trim().is_empty() && seen_shots.insert(src.to_string()) {
+                out.screenshots.push(EvidenceShotItem {
+                    key: src.to_string(),
+                    label: rf.name.clone(),
+                    src: src.to_string(),
+                });
+            }
+        }
+    }
+
+    out
+}
+
+fn paint_evidence_check_row(
+    ui: &mut egui::Ui,
+    state: &mut CodingState,
+    run_id: &str,
+    check: &EvidenceCheckItem,
+    width: f32,
+    muted: bool,
+    time: f64,
+) {
+    let check_key = format!("{run_id}:{}", check.id);
+    let expanded = state.expanded_evidence_checks.contains(&check_key);
+    let has_details = check.command.is_some() || check.output_excerpt.is_some();
+    let row_w = width.max(180.0);
+
+    let (row_r, row_resp) = ui.allocate_exact_size(
+        vec2(row_w, 25.0),
+        if has_details { Sense::click() } else { Sense::hover() },
+    );
+    if has_details && row_resp.hovered() {
+        ui.painter().rect_filled(row_r, CornerRadius::same(6), crate::theme::hover_tint());
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    // PASS / FAIL pill
+    let status_col = if check.passed { ACCENT_GREEN() } else { ACCENT_RED() };
+    let status_txt = if check.passed { "PASS" } else { "FAIL" };
+    let sg = ui.painter().layout_no_wrap(status_txt.to_string(), bold_font(8.8), status_col);
+    let pill_w = sg.rect.width() + 10.0;
+    let pill_r = Rect::from_min_size(pos2(row_r.min.x + 2.0, row_r.center().y - 8.5), vec2(pill_w, 17.0));
+    ui.painter().rect_filled(
+        pill_r,
+        CornerRadius::same(5),
+        with_alpha(status_col, if muted { 18 } else { 28 }),
+    );
+    ui.painter().rect_stroke(
+        pill_r,
+        CornerRadius::same(5),
+        Stroke::new(1.0, with_alpha(status_col, if muted { 55 } else { 95 })),
+        StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        pos2(pill_r.min.x + 5.0, pill_r.center().y - sg.rect.height() * 0.5),
+        sg,
+        status_col,
+    );
+
+    // Language / toolchain / browser icon
+    let ico_c = pos2(pill_r.max.x + 12.0, row_r.center().y);
+    let check_lang = check
+        .command
+        .as_deref()
+        .and_then(detect_lang_from_command)
+        .or_else(|| detect_lang_from_command(&check.label))
+        .or_else(|| detect_lang_from_path(&check.label));
+    if let Some(lk) = check_lang {
+        paint_lang_icon(ui.painter(), ico_c, 13.0, lk);
+    } else if check.kind.eq_ignore_ascii_case("browser") || check.label.to_ascii_lowercase().contains("browser") {
+        paint_globe(ui.painter(), ico_c, 12.0, TEXT_SECONDARY());
+    } else {
+        paint_shield_check(ui.painter(), ico_c, 11.5, if check.passed { ACCENT_GREEN() } else { ACCENT_RED() });
+    }
+
+    // Right metadata: chevron + exit code
+    let mut rx = row_r.max.x - 4.0;
+    if has_details {
+        paint_chevron(ui.painter(), pos2(rx - 4.0, row_r.center().y), 3.2, expanded, TEXT_FAINT());
+        rx -= 15.0;
+    }
+    if let Some(code) = check.exit_code {
+        let col = if code == 0 { ACCENT_GREEN() } else { ACCENT_RED() };
+        let eg = ui.painter().layout_no_wrap(format!("exit {code}"), mono_font(9.2), col);
+        let bw = eg.rect.width() + 9.0;
+        let br = Rect::from_min_size(pos2(rx - bw, row_r.center().y - 8.0), vec2(bw, 16.0));
+        ui.painter().rect_filled(br, CornerRadius::same(4), with_alpha(col, 22));
+        ui.painter().galley(pos2(br.min.x + 4.5, br.center().y - eg.rect.height() * 0.5), eg, col);
+        rx -= bw + 6.0;
+    }
+
+    // Check label
+    let text_x = ico_c.x + 11.0;
+    let label_col = if muted { TEXT_MUTED() } else { TEXT_PRIMARY() };
+    let lg = ui.painter().layout_no_wrap(check.label.clone(), regular_font(11.4), label_col);
+    let clip_r = Rect::from_min_max(pos2(text_x, row_r.min.y), pos2((rx - 4.0).max(text_x + 40.0), row_r.max.y));
+    ui.painter().with_clip_rect(clip_r).galley(
+        pos2(text_x, row_r.center().y - lg.rect.height() * 0.5),
+        lg,
+        label_col,
+    );
+
+    if has_details && row_resp.on_hover_text(if expanded { "Hide command & output" } else { "Click to inspect command & output" }).clicked() {
+        if expanded {
+            state.expanded_evidence_checks.remove(&check_key);
+        } else {
+            state.expanded_evidence_checks.insert(check_key.clone());
+        }
+    }
+
+    if expanded && has_details {
+        let mut body = String::new();
+        if let Some(cmd) = &check.command {
+            body.push_str(&format!("$ {cmd}"));
+        }
+        if let Some(out) = &check.output_excerpt {
+            if !body.is_empty() {
+                body.push_str("\n\n");
+            }
+            body.push_str(out.trim());
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            render_flat_code_block(
+                ui,
+                state,
+                format!("ev_chk_{check_key}"),
+                &check.kind,
+                &body,
+                (row_w - 14.0).max(160.0),
+                time,
+            );
+        });
+        ui.add_space(4.0);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_run_evidence_card(
+    ui: &mut egui::Ui,
+    state: &mut CodingState,
+    action: &mut CodingAction,
+    run: &Run,
+    feed: &CodingFeed,
+    proj_path: &str,
+    git_diff: &str,
+    content_w: f32,
+    left_pad: f32,
+    time: f64,
+) {
+    let summary = build_run_evidence_summary(run, feed);
+    if summary.is_empty() {
+        return;
+    }
+
+    let run_id = run.run_id.as_str();
+    let expanded = state.expanded_evidence_runs.contains(run_id);
+    let total_latest = summary.latest_checks.len();
+    let passed_latest = summary.latest_checks.iter().filter(|c| c.passed).count();
+    let failed_latest = total_latest.saturating_sub(passed_latest);
+    let shot_count = summary
+        .screenshots
+        .len()
+        .max(summary.browser_activity.as_ref().map_or(0, |b| b.screenshots as usize));
+    let risk_count = summary.remaining_risks.len() + summary.blockers.len();
+
+    let (status_col, status_label) = if total_latest > 0 && failed_latest == 0 {
+        (
+            ACCENT_GREEN(),
+            format!(
+                "Verified · {passed_latest}/{total_latest} check{} passed",
+                if total_latest == 1 { "" } else { "s" }
+            ),
+        )
+    } else if failed_latest > 0 {
+        (
+            if passed_latest > 0 { ACCENT_AMBER() } else { ACCENT_RED() },
+            format!("{passed_latest}/{total_latest} passed · {failed_latest} failed"),
+        )
+    } else if shot_count > 0 {
+        (ACCENT_BLUE(), "Visual proof".to_string())
+    } else if risk_count > 0 {
+        (ACCENT_AMBER(), "Run notes & evidence".to_string())
+    } else {
+        (TEXT_SECONDARY(), "Run evidence".to_string())
+    };
+
+    let border_col = if failed_latest > 0 {
+        with_alpha(status_col, 95)
+    } else if expanded {
+        BORDER_STRONG()
+    } else {
+        BORDER_HAIRLINE()
+    };
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(left_pad);
+        egui::Frame::NONE
+            .fill(BG_CARD())
+            .stroke(Stroke::new(1.0, border_col))
+            .corner_radius(CornerRadius::same(10))
+            .show(ui, |ui| {
+                ui.set_width(content_w);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+
+                    // Collapsed/expanded header strip
+                    let (hdr_r, hdr_resp) = ui.allocate_exact_size(vec2(content_w, 34.0), Sense::click());
+                    if hdr_resp.hovered() {
+                        ui.painter().rect_filled(
+                            hdr_r,
+                            if expanded {
+                                CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }
+                            } else {
+                                CornerRadius::same(10)
+                            },
+                            crate::theme::hover_tint(),
+                        );
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+
+                    let mut cx = hdr_r.min.x + 10.0;
+                    // Primary status pill
+                    let st_g = ui.painter().layout_no_wrap(status_label, medium_font(11.0), status_col);
+                    let st_w = st_g.rect.width() + 26.0;
+                    let st_r = Rect::from_min_size(pos2(cx, hdr_r.center().y - 10.0), vec2(st_w, 20.0));
+                    ui.painter().rect_filled(st_r, CornerRadius::same(10), with_alpha(status_col, 24));
+                    ui.painter().rect_stroke(st_r, CornerRadius::same(10), Stroke::new(1.0, with_alpha(status_col, 80)), StrokeKind::Inside);
+                    paint_shield_check(ui.painter(), pos2(st_r.min.x + 11.0, st_r.center().y), 10.5, status_col);
+                    ui.painter().galley(
+                        pos2(st_r.min.x + 20.0, st_r.center().y - st_g.rect.height() * 0.5),
+                        st_g,
+                        status_col,
+                    );
+                    cx = st_r.max.x + 8.0;
+
+                    let right_guard = hdr_r.max.x - 28.0;
+
+                    // Compact files badge with primary language icon
+                    if !summary.files.is_empty() && cx + 70.0 < right_guard {
+                        let first_lang = summary
+                            .files
+                            .iter()
+                            .find_map(|f| detect_lang_from_path(&f.path));
+                        let file_txt = format!(
+                            "{} file{}",
+                            summary.files.len(),
+                            if summary.files.len() == 1 { "" } else { "s" }
+                        );
+                        let fg = ui.painter().layout_no_wrap(file_txt, regular_font(10.8), TEXT_SECONDARY());
+                        let icon_w = if first_lang.is_some() { 16.0 } else { 14.0 };
+                        let pw = fg.rect.width() + 12.0 + icon_w;
+                        if cx + pw <= right_guard {
+                            let pr = Rect::from_min_size(pos2(cx, hdr_r.center().y - 9.5), vec2(pw, 19.0));
+                            ui.painter().rect_filled(pr, CornerRadius::same(6), BG_ELEVATED());
+                            ui.painter().rect_stroke(pr, CornerRadius::same(6), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
+                            let ic = pos2(pr.min.x + 10.5, pr.center().y);
+                            if let Some(lk) = first_lang {
+                                paint_lang_icon(ui.painter(), ic, 12.0, lk);
+                            } else {
+                                paint_file_text(ui.painter(), ic, 10.5, TEXT_MUTED());
+                            }
+                            ui.painter().galley(
+                                pos2(pr.min.x + 6.0 + icon_w, pr.center().y - fg.rect.height() * 0.5),
+                                fg,
+                                TEXT_SECONDARY(),
+                            );
+                            cx = pr.max.x + 6.0;
+                        }
+                    }
+
+                    // Compact screenshot badge
+                    if shot_count > 0 && cx + 64.0 < right_guard {
+                        let sh_txt = format!("{shot_count} shot{}", if shot_count == 1 { "" } else { "s" });
+                        let sh_g = ui.painter().layout_no_wrap(sh_txt, regular_font(10.6), TEXT_SECONDARY());
+                        let pw = sh_g.rect.width() + 14.0;
+                        if cx + pw <= right_guard {
+                            let pr = Rect::from_min_size(pos2(cx, hdr_r.center().y - 9.5), vec2(pw, 19.0));
+                            ui.painter().rect_filled(pr, CornerRadius::same(6), BG_ELEVATED());
+                            ui.painter().rect_stroke(pr, CornerRadius::same(6), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
+                            ui.painter().galley(
+                                pos2(pr.min.x + 7.0, pr.center().y - sh_g.rect.height() * 0.5),
+                                sh_g,
+                                TEXT_SECONDARY(),
+                            );
+                            cx = pr.max.x + 6.0;
+                        }
+                    }
+
+                    // Compact risk badge
+                    if risk_count > 0 && cx + 58.0 < right_guard {
+                        let rk_txt = format!("{risk_count} risk{}", if risk_count == 1 { "" } else { "s" });
+                        let rk_g = ui.painter().layout_no_wrap(rk_txt, regular_font(10.5), ACCENT_AMBER());
+                        let pw = rk_g.rect.width() + 14.0;
+                        if cx + pw <= right_guard {
+                            let pr = Rect::from_min_size(pos2(cx, hdr_r.center().y - 9.5), vec2(pw, 19.0));
+                            ui.painter().rect_filled(pr, CornerRadius::same(6), with_alpha(ACCENT_AMBER(), 22));
+                            ui.painter().rect_stroke(pr, CornerRadius::same(6), Stroke::new(1.0, with_alpha(ACCENT_AMBER(), 70)), StrokeKind::Inside);
+                            ui.painter().galley(
+                                pos2(pr.min.x + 7.0, pr.center().y - rk_g.rect.height() * 0.5),
+                                rk_g,
+                                ACCENT_AMBER(),
+                            );
+                        }
+                    }
+
+                    // Right chevron
+                    paint_chevron(
+                        ui.painter(),
+                        pos2(hdr_r.max.x - 14.0, hdr_r.center().y),
+                        3.5,
+                        expanded,
+                        if hdr_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() },
+                    );
+
+                    if hdr_resp.on_hover_text(if expanded { "Hide evidence details" } else { "Inspect verification checks, changed files, and proof" }).clicked() {
+                        if expanded {
+                            state.expanded_evidence_runs.remove(run_id);
+                        } else {
+                            state.expanded_evidence_runs.insert(run_id.to_string());
+                        }
+                        ui.ctx().request_repaint();
+                    }
+
+                    if expanded {
+                        ui.painter().line_segment(
+                            [pos2(hdr_r.min.x, hdr_r.max.y - 0.5), pos2(hdr_r.max.x, hdr_r.max.y - 0.5)],
+                            Stroke::new(1.0, BORDER_HAIRLINE()),
+                        );
+                        let inner_w = (content_w - 22.0).max(180.0);
+                        egui::Frame::NONE
+                            .inner_margin(egui::Margin::symmetric(11, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(inner_w);
+                                ui.spacing_mut().item_spacing.y = 6.0;
+
+                                // 1. Verification checks
+                                if !summary.latest_checks.is_empty() || !summary.historical_checks.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new("VERIFICATION CHECKS")
+                                            .font(bold_font(9.2))
+                                            .color(TEXT_FAINT()),
+                                    );
+                                    for check in &summary.latest_checks {
+                                        paint_evidence_check_row(ui, state, run_id, check, inner_w, false, time);
+                                    }
+                                    if !summary.historical_checks.is_empty() {
+                                        let hist_open = state.expanded_evidence_history.contains(run_id);
+                                        let (hr, hresp) = ui.allocate_exact_size(vec2(inner_w, 22.0), Sense::click());
+                                        if hresp.hovered() {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        let hcol = if hresp.hovered() { TEXT_SECONDARY() } else { TEXT_MUTED() };
+                                        paint_chevron(ui.painter(), pos2(hr.min.x + 6.0, hr.center().y), 3.0, hist_open, hcol);
+                                        let hlbl = format!(
+                                            "{} earlier attempt{} (historical)",
+                                            summary.historical_checks.len(),
+                                            if summary.historical_checks.len() == 1 { "" } else { "s" }
+                                        );
+                                        ui.painter().text(
+                                            pos2(hr.min.x + 17.0, hr.center().y),
+                                            Align2::LEFT_CENTER,
+                                            hlbl,
+                                            regular_font(10.8),
+                                            hcol,
+                                        );
+                                        if hresp.clicked() {
+                                            if hist_open {
+                                                state.expanded_evidence_history.remove(run_id);
+                                            } else {
+                                                state.expanded_evidence_history.insert(run_id.to_string());
+                                            }
+                                        }
+                                        if hist_open {
+                                            for check in &summary.historical_checks {
+                                                paint_evidence_check_row(ui, state, run_id, check, inner_w, true, time);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 2. Changed files (tap any file pill to view full diff)
+                                if !summary.files.is_empty() {
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        egui::RichText::new("CHANGED FILES · click a file to view diff")
+                                            .font(bold_font(9.2))
+                                            .color(TEXT_FAINT()),
+                                    );
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                                        for f in &summary.files {
+                                            let is_open = state
+                                                .expanded_evidence_file
+                                                .as_ref()
+                                                .is_some_and(|(rid, p)| rid == run_id && p == &f.path);
+                                            let flang = detect_lang_from_path(&f.path);
+                                            let leaf = short_step_target(&f.path);
+                                            let name_g = ui.painter().layout_no_wrap(leaf.clone(), mono_font(10.6), TEXT_PRIMARY());
+                                            let add_g = (f.added > 0).then(|| ui.painter().layout_no_wrap(format!("+{}", f.added), mono_font(10.0), ACCENT_GREEN()));
+                                            let rem_g = (f.removed > 0).then(|| ui.painter().layout_no_wrap(format!("-{}", f.removed), mono_font(10.0), ACCENT_RED()));
+                                            let mut pw = 24.0 + name_g.rect.width() + 8.0;
+                                            if let Some(g) = &add_g {
+                                                pw += g.rect.width() + 5.0;
+                                            }
+                                            if let Some(g) = &rem_g {
+                                                pw += g.rect.width() + 4.0;
+                                            }
+                                            let (fr, fresp) = ui.allocate_exact_size(vec2(pw.min(inner_w), 23.0), Sense::click());
+                                            if fresp.hovered() {
+                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                            }
+                                            let bcol = if is_open || fresp.hovered() {
+                                                flang
+                                                    .map(|l| with_alpha(l.brand_color(), 155))
+                                                    .unwrap_or_else(BORDER_STRONG)
+                                            } else {
+                                                BORDER_HAIRLINE()
+                                            };
+                                            ui.painter().rect_filled(fr, CornerRadius::same(6), if is_open { BG_ELEVATED() } else { BG_INPUT() });
+                                            ui.painter().rect_stroke(fr, CornerRadius::same(6), Stroke::new(1.0, bcol), StrokeKind::Inside);
+                                            let ic = pos2(fr.min.x + 12.0, fr.center().y);
+                                            if let Some(lk) = flang {
+                                                paint_lang_icon(ui.painter(), ic, 12.5, lk);
+                                            } else {
+                                                paint_file_text(ui.painter(), ic, 11.0, TEXT_MUTED());
+                                            }
+                                            let mut tx = fr.min.x + 22.0;
+                                            ui.painter().galley(pos2(tx, fr.center().y - name_g.rect.height() * 0.5), name_g.clone(), TEXT_PRIMARY());
+                                            tx += name_g.rect.width() + 5.0;
+                                            if let Some(g) = add_g {
+                                                ui.painter().galley(pos2(tx, fr.center().y - g.rect.height() * 0.5), g.clone(), ACCENT_GREEN());
+                                                tx += g.rect.width() + 4.0;
+                                            }
+                                            if let Some(g) = rem_g {
+                                                ui.painter().galley(pos2(tx, fr.center().y - g.rect.height() * 0.5), g, ACCENT_RED());
+                                            }
+                                            if fresp.on_hover_text(&f.path).clicked() {
+                                                if is_open {
+                                                    state.expanded_evidence_file = None;
+                                                } else {
+                                                    state.expanded_evidence_file = Some((run_id.to_string(), f.path.clone()));
+                                                    if f.diff_lines.is_empty() && !proj_path.is_empty() {
+                                                        state.selected_diff_file = Some(f.path.clone());
+                                                        action.request_diff = Some((proj_path.to_string(), Some(f.path.clone())));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    });
+
+                                    // Inline full diff preview for the tapped file inside Evidence
+                                    if let Some(open_path) = state
+                                        .expanded_evidence_file
+                                        .as_ref()
+                                        .filter(|(rid, _)| rid == run_id)
+                                        .map(|(_, p)| p.clone())
+                                    {
+                                        if let Some(f) = summary.files.iter().find(|f| f.path == open_path) {
+                                            let live_lines: Vec<String> = if f.diff_lines.is_empty()
+                                                && state.selected_diff_file.as_deref() == Some(f.path.as_str())
+                                                && !git_diff.trim().is_empty()
+                                            {
+                                                git_diff.lines().take(300).map(String::from).collect()
+                                            } else {
+                                                Vec::new()
+                                            };
+                                            let lines: &[String] = if !f.diff_lines.is_empty() {
+                                                &f.diff_lines
+                                            } else {
+                                                &live_lines
+                                            };
+                                            egui::Frame::NONE
+                                                .fill(BG_INPUT())
+                                                .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                                                .corner_radius(CornerRadius::same(7))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(inner_w);
+                                                    if !lines.is_empty() {
+                                                        egui::ScrollArea::vertical()
+                                                            .id_salt(("ev_file_diff", run_id, &f.path))
+                                                            .max_height(240.0)
+                                                            .show(ui, |ui| {
+                                                                ui.add_space(4.0);
+                                                                for dl in lines {
+                                                                    let (bg, fg) = if dl.starts_with('+') && !dl.starts_with("+++") {
+                                                                        (with_alpha(ACCENT_GREEN(), 20), ACCENT_GREEN())
+                                                                    } else if dl.starts_with('-') && !dl.starts_with("---") {
+                                                                        (with_alpha(ACCENT_RED(), 22), ACCENT_RED())
+                                                                    } else if dl.starts_with("@@") {
+                                                                        (Color32::TRANSPARENT, ACCENT_BLUE())
+                                                                    } else {
+                                                                        (Color32::TRANSPARENT, TEXT_MUTED())
+                                                                    };
+                                                                    let lr = Rect::from_min_size(ui.cursor().min, vec2(inner_w, 16.5));
+                                                                    let (_, _) = ui.allocate_exact_size(vec2(inner_w, 16.5), Sense::hover());
+                                                                    if bg != Color32::TRANSPARENT {
+                                                                        ui.painter().rect_filled(lr, CornerRadius::ZERO, bg);
+                                                                    }
+                                                                    let g = ui.painter().layout_no_wrap(dl.clone(), mono_font(10.3), fg);
+                                                                    ui.painter().with_clip_rect(lr.shrink2(vec2(8.0, 0.0))).galley(
+                                                                        pos2(lr.min.x + 8.0, lr.center().y - g.rect.height() * 0.5),
+                                                                        g,
+                                                                        fg,
+                                                                    );
+                                                                }
+                                                                ui.add_space(4.0);
+                                                            });
+                                                    } else {
+                                                        egui::Frame::NONE
+                                                            .inner_margin(egui::Margin::symmetric(10, 8))
+                                                            .show(ui, |ui| {
+                                                                let msg = if proj_path.is_empty() {
+                                                                    "No diff captured for this file."
+                                                                } else {
+                                                                    "Loading file diff…"
+                                                                };
+                                                                ui.label(egui::RichText::new(msg).font(regular_font(10.8)).color(TEXT_MUTED()));
+                                                            });
+                                                    }
+                                                });
+                                        }
+                                    }
+                                }
+
+                                // 3. Visual proof (browser activity + clickable screenshot thumbnails)
+                                if !summary.screenshots.is_empty() || summary.browser_activity.is_some() {
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        egui::RichText::new("VISUAL PROOF")
+                                            .font(bold_font(9.2))
+                                            .color(TEXT_FAINT()),
+                                    );
+                                    if let Some(ba) = &summary.browser_activity {
+                                        let note = format!(
+                                            "{}/{} browser action{} succeeded{}",
+                                            ba.successful,
+                                            ba.total,
+                                            if ba.total == 1 { "" } else { "s" },
+                                            if ba.screenshots > 0 {
+                                                format!(" · {} screenshot{}", ba.screenshots, if ba.screenshots == 1 { "" } else { "s" })
+                                            } else {
+                                                String::new()
+                                            }
+                                        );
+                                        ui.label(egui::RichText::new(note).font(regular_font(11.0)).color(TEXT_SECONDARY()));
+                                    }
+                                    if !summary.screenshots.is_empty() {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                                            for shot in &summary.screenshots {
+                                                let (tr, tresp) = ui.allocate_exact_size(vec2(104.0, 66.0), Sense::click());
+                                                ui.painter().rect_filled(tr, CornerRadius::same(7), BG_INPUT());
+                                                ui.painter().rect_stroke(
+                                                    tr,
+                                                    CornerRadius::same(7),
+                                                    Stroke::new(1.0, if tresp.hovered() { BORDER_STRONG() } else { BORDER_HAIRLINE() }),
+                                                    StrokeKind::Inside,
+                                                );
+                                                if tresp.hovered() {
+                                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                }
+                                                if let Some((tex, _)) = state.image_textures.get(&shot.key) {
+                                                    ui.painter().image(
+                                                        tex.id(),
+                                                        tr.shrink(2.0),
+                                                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                                        Color32::WHITE,
+                                                    );
+                                                } else if state.image_failed.contains(&shot.key) {
+                                                    ui.painter().text(tr.center(), Align2::CENTER_CENTER, "No preview", regular_font(9.5), TEXT_MUTED());
+                                                } else {
+                                                    request_coding_image(state, action, &shot.key, &shot.src);
+                                                    ui.painter().text(tr.center(), Align2::CENTER_CENTER, "Loading…", regular_font(9.5), TEXT_MUTED());
+                                                    ui.ctx().request_repaint();
+                                                }
+                                                if tresp.on_hover_text(format!("View {}", shot.label)).clicked() {
+                                                    state.lightbox = Some((shot.key.clone(), shot.label.clone()));
+                                                }
+                                            }
+                                        });
+                                    }
+                                }
+
+                                // 4. Remaining risks / blockers
+                                if !summary.remaining_risks.is_empty() || !summary.blockers.is_empty() {
+                                    ui.add_space(2.0);
+                                    egui::Frame::NONE
+                                        .fill(with_alpha(ACCENT_AMBER(), 18))
+                                        .stroke(Stroke::new(1.0, with_alpha(ACCENT_AMBER(), 75)))
+                                        .corner_radius(CornerRadius::same(7))
+                                        .inner_margin(egui::Margin::symmetric(9, 7))
+                                        .show(ui, |ui| {
+                                            ui.set_width((inner_w - 18.0).max(140.0));
+                                            ui.label(egui::RichText::new("REMAINING RISKS & NOTES").font(bold_font(9.0)).color(ACCENT_AMBER()));
+                                            for item in summary.blockers.iter().chain(summary.remaining_risks.iter()) {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(format!("• {item}"))
+                                                            .font(regular_font(11.0))
+                                                            .color(TEXT_SECONDARY()),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            }
+                                        });
+                                }
+                            });
+                    }
+                });
+            });
+    });
+    ui.add_space(6.0);
+}
+
 pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) -> CodingFeed {
     let mut feed = CodingFeed::default();
     let mut step_counter = 0usize;
@@ -1221,6 +2423,7 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
     let mut think_counter = 0usize;
     let mut think_started: HashMap<usize, f64> = HashMap::new();
     let mut last_output_step_id: Option<usize> = None;
+    let mut flushed_stream_text: Option<String> = None;
 
     for ev in events {
         let text = ev.text.as_str();
@@ -1313,6 +2516,7 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
             if feed.stream_text.is_empty() && (chunk.trim().is_empty() || chunk.trim_start().starts_with('{')) {
                 continue;
             }
+            flushed_stream_text = None;
             feed.stream_text.push_str(chunk);
             continue;
         }
@@ -1330,7 +2534,8 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
             let trimmed = prose.trim();
             feed.stream_text.clear();
             feed.live_status.clear();
-            if trimmed.is_empty() {
+            let dup_flushed = flushed_stream_text.take().as_deref() == Some(trimmed);
+            if trimmed.is_empty() || dup_flushed {
                 continue;
             }
             let is_dup = matches!(
@@ -1399,6 +2604,18 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
             }
             "run" => {
                 close_active_thinking(&mut feed.items, ts, &think_started);
+                if !feed.stream_text.trim().is_empty() {
+                    let flushed = feed.stream_text.trim().to_string();
+                    let is_dup = matches!(
+                        feed.items.last(),
+                        Some(CodingFeedItem::AssistantMessage(prev)) if prev.trim() == flushed
+                    );
+                    if !is_dup {
+                        feed.items.push(CodingFeedItem::AssistantMessage(flushed.clone()));
+                    }
+                    flushed_stream_text = Some(flushed);
+                    feed.stream_text.clear();
+                }
                 step_counter += 1;
                 let (kind, label, path_or_cmd) = classify_tool_step(body);
                 feed.live_status = format!("{label}…");
@@ -1413,6 +2630,7 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
                         summary: path_or_cmd.clone(),
                         path_or_cmd,
                         status: ToolStepStatus::Running,
+                        verified: None,
                         added: 0,
                         removed: 0,
                         exit_code: None,
@@ -1422,6 +2640,60 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
                         duration_secs: None,
                     },
                 );
+            }
+            "todo" => {
+                if !body.is_empty() {
+                    close_active_thinking(&mut feed.items, ts, &think_started);
+                    let (key, status, text) = parse_todo_event(body);
+                    if let Some(existing) = find_todo_step_mut(&mut feed.items, &key, &text) {
+                        existing.status = status;
+                        if !text.is_empty() {
+                            existing.summary = text.clone();
+                            existing.path_or_cmd = text;
+                        }
+                        if status == ToolStepStatus::Done && existing.duration_secs.is_none() {
+                            if let (Some(t0), Some(t1)) = (existing.started_at, ts) {
+                                if t1 >= t0 {
+                                    existing.duration_secs = Some((t1 - t0).max(0.2));
+                                }
+                            }
+                        }
+                    } else {
+                        if !feed.stream_text.trim().is_empty() {
+                            let flushed = feed.stream_text.trim().to_string();
+                            let is_dup = matches!(
+                                feed.items.last(),
+                                Some(CodingFeedItem::AssistantMessage(prev)) if prev.trim() == flushed
+                            );
+                            if !is_dup {
+                                feed.items.push(CodingFeedItem::AssistantMessage(flushed.clone()));
+                            }
+                            flushed_stream_text = Some(flushed);
+                            feed.stream_text.clear();
+                        }
+                        step_counter += 1;
+                        push_step_to_feed(
+                            &mut feed.items,
+                            &mut group_counter,
+                            ToolStepData {
+                                id: step_counter,
+                                kind: ToolStepKind::Todo,
+                                label: if key.is_empty() { "Todo".into() } else { key },
+                                summary: text.clone(),
+                                path_or_cmd: text,
+                                status,
+                                verified: None,
+                                added: 0,
+                                removed: 0,
+                                exit_code: None,
+                                diff_lines: Vec::new(),
+                                output: String::new(),
+                                started_at: ts,
+                                duration_secs: None,
+                            },
+                        );
+                    }
+                }
             }
             "ok" | "error" | "denied" | "blocked" => {
                 let next_status = match tag {
@@ -1475,13 +2747,10 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
                 }
             }
             "evidence" => {
-                let passed = ev
-                    .typed
-                    .as_ref()
-                    .and_then(|t| t.get("passed"))
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or_else(|| body.contains("PASS"));
-                if !passed {
+                let mut item = parse_evidence_event(body, ev.typed.as_ref(), feed.evidence_checks.len() + 1);
+                let attached = attach_evidence_to_latest_step(&mut feed.items, &mut item);
+                upsert_evidence_check(&mut feed.evidence_checks, item.clone());
+                if !item.passed && !attached {
                     feed.items.push(CodingFeedItem::Note {
                         label: "Check failed".into(),
                         text: body.to_string(),
@@ -1492,7 +2761,7 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
             "recover" | "replan" => {
                 feed.live_status = "Adjusting approach…".into();
             }
-            "plan" | "step" | "todo" | "decision" | "problem" | "resolved" | "checkpoint"
+            "plan" | "step" | "decision" | "problem" | "resolved" | "checkpoint"
             | "queued" | "steered" | "branch" | "approval" | "plan-review" | "ask-user"
             | "stopped" => {}
             _ => {}
@@ -1537,7 +2806,43 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
                 if let Some(step) = find_step_mut(&mut feed.items, cmd, true) {
                     let passed = tp.get("status").and_then(|v| v.as_str()) == Some("passed");
                     step.status = if passed { ToolStepStatus::Done } else { ToolStepStatus::Error };
+                    step.verified = Some(passed);
                 }
+            }
+            "evidence_recorded" => {
+                let passed = tp.get("passed").and_then(|v| v.as_bool()).unwrap_or(false);
+                let id = tp
+                    .get("evidenceId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let kind = tp
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("check")
+                    .trim()
+                    .to_string();
+                let mut item = EvidenceCheckItem {
+                    id: if id.is_empty() {
+                        format!("ev-{}", feed.evidence_checks.len() + 1)
+                    } else {
+                        id
+                    },
+                    label: if kind.is_empty() {
+                        "Verification check".into()
+                    } else {
+                        format!("{kind} check")
+                    },
+                    kind,
+                    passed,
+                    exit_code: None,
+                    command: None,
+                    output_excerpt: None,
+                    historical: false,
+                };
+                attach_evidence_to_latest_step(&mut feed.items, &mut item);
+                upsert_evidence_check(&mut feed.evidence_checks, item);
             }
             "file_read" => {
                 if let Some(path) = tp.get("path").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
@@ -1557,6 +2862,7 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
                                 summary: format!("read {path}"),
                                 path_or_cmd: path.to_string(),
                                 status: ToolStepStatus::Done,
+                                verified: None,
                                 added: 0,
                                 removed: 0,
                                 exit_code: None,
@@ -2122,16 +3428,59 @@ fn paint_down_arrow(painter: &egui::Painter, center: Pos2, size: f32, col: Color
     painter.line_segment([pos2(center.x + size * 0.72, center.y + size * 0.15), pos2(center.x, center.y + size * 0.92)], s);
 }
 
-fn paint_active_agent_dot(ctx: &egui::Context, painter: &egui::Painter, center: Pos2, size: f32, time: f64) {
-    let pulse = ((time * 3.8).sin() as f32) * 0.5 + 0.5;
-    painter.circle_stroke(
-        center,
-        size * 0.68 + pulse * 2.5,
-        Stroke::new(1.2, with_alpha(TEXT_SECONDARY(), (30.0 + pulse * 65.0) as u8)),
-    );
-    let r = Rect::from_center_size(center, vec2(size + 4.0, size + 4.0));
-    paint_agent_avatar(ctx, painter, r, None, AvatarExpression::Thinking, time, 0.0);
-    ctx.request_repaint();
+fn paint_todo_checkbox(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    center: Pos2,
+    status: ToolStepStatus,
+    time: f64,
+) {
+    let box_r = Rect::from_center_size(center, vec2(15.5, 15.5));
+    let rounding = CornerRadius::same(4);
+    match status {
+        ToolStepStatus::Running => {
+            let pulse = ((time * 3.4).sin() as f32) * 0.5 + 0.5;
+            let (base_col, peak_col, spin_col) = if is_light_mode() {
+                (
+                    Color32::from_rgb(0x94, 0xA3, 0xB8),
+                    Color32::from_rgb(0x47, 0x55, 0x69),
+                    Color32::from_rgb(0x1E, 0x29, 0x3B),
+                )
+            } else {
+                (
+                    Color32::from_rgb(0x52, 0x58, 0x66),
+                    SHIMMER_MID,
+                    SHIMMER_PEAK,
+                )
+            };
+            let border_col = blend_color(base_col, peak_col, pulse);
+            painter.rect_filled(box_r, rounding, with_alpha(peak_col, (14.0 + pulse * 22.0) as u8));
+            painter.rect_stroke(box_r, rounding, Stroke::new(1.2, border_col), StrokeKind::Inside);
+            paint_spinner(painter, center, 4.0, spin_col, time);
+            ctx.request_repaint();
+        }
+        ToolStepStatus::Done => {
+            let green = ACCENT_GREEN();
+            let fill = if is_light_mode() { green } else { with_alpha(green, 224) };
+            painter.rect_filled(box_r, rounding, fill);
+            painter.rect_stroke(box_r, rounding, Stroke::new(1.0, green), StrokeKind::Inside);
+            paint_check(painter, center, 9.6, auto_contrast_ink(green));
+        }
+        ToolStepStatus::Error => {
+            let red = ACCENT_RED();
+            painter.rect_filled(box_r, rounding, with_alpha(red, 34));
+            painter.rect_stroke(box_r, rounding, Stroke::new(1.2, red), StrokeKind::Inside);
+            paint_close(painter, center, 7.2, red);
+        }
+        ToolStepStatus::Blocked => {
+            let amber = ACCENT_AMBER();
+            painter.rect_filled(box_r, rounding, with_alpha(amber, 34));
+            painter.rect_stroke(box_r, rounding, Stroke::new(1.2, amber), StrokeKind::Inside);
+            let st = Stroke::new(1.5, amber);
+            painter.line_segment([pos2(center.x, center.y - 3.6), pos2(center.x, center.y + 0.8)], st);
+            painter.circle_filled(pos2(center.x, center.y + 3.2), 1.0, amber);
+        }
+    }
 }
 
 fn render_flat_code_block(
@@ -2165,8 +3514,20 @@ fn render_flat_code_block(
                     Stroke::new(1.0, BORDER_HAIRLINE()),
                 );
                 let title = if lang.trim().is_empty() { "code" } else { lang.trim() };
+                let lang_kind = detect_lang_from_fence(lang);
+                let title_x = if let Some(lk) = lang_kind {
+                    paint_lang_icon(
+                        ui.painter(),
+                        pos2(hdr.min.x + 16.0, hdr.center().y),
+                        13.5,
+                        lk,
+                    );
+                    hdr.min.x + 28.0
+                } else {
+                    hdr.min.x + 11.0
+                };
                 ui.painter().text(
-                    pos2(hdr.min.x + 11.0, hdr.center().y),
+                    pos2(title_x, hdr.center().y),
                     Align2::LEFT_CENTER,
                     title,
                     mono_font(10.5),
@@ -2290,63 +3651,100 @@ fn render_coding_prose_and_code(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_step_row(
     ui: &mut egui::Ui,
     state: &mut CodingState,
+    action: &mut CodingAction,
     step: &ToolStepData,
+    proj_path: &str,
+    git_diff: &str,
     max_w: f32,
     time: f64,
 ) {
     let expanded = state.expanded_steps.contains(&step.id);
     let has_diff = !step.diff_lines.is_empty();
     let has_output = !step.output.trim().is_empty();
-    let expandable = has_diff || has_output || step.kind == ToolStepKind::Shell || step.kind == ToolStepKind::Test;
-    let is_agent_step = matches!(step.kind, ToolStepKind::Computer | ToolStepKind::Browser | ToolStepKind::Search);
+    let is_edit = step.kind == ToolStepKind::FileEdit;
+    let expandable = has_diff
+        || has_output
+        || is_edit
+        || step.kind == ToolStepKind::Shell
+        || step.kind == ToolStepKind::Test;
+    let is_running = step.status == ToolStepStatus::Running;
 
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         let row_w = max_w.max(200.0);
-        let (row_r, row_resp) = ui.allocate_exact_size(vec2(row_w, 26.0), if expandable { Sense::click() } else { Sense::hover() });
+        let (row_r, row_resp) = ui.allocate_exact_size(
+            vec2(row_w, 26.0),
+            if expandable { Sense::click() } else { Sense::hover() },
+        );
         if expandable && row_resp.hovered() {
             ui.painter().rect_filled(row_r, CornerRadius::same(6), crate::theme::hover_tint());
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
 
-        // Left status icon (or pulsing agent icon for active Computer/Browser/Search step).
-        let icon_c = pos2(row_r.min.x + 11.0, row_r.center().y);
-        match step.status {
-            ToolStepStatus::Running => {
-                if is_agent_step {
-                    paint_active_agent_dot(ui.ctx(), ui.painter(), icon_c, 13.0, time);
-                } else {
-                    paint_spinner(ui.painter(), icon_c, 5.2, TEXT_SECONDARY(), time);
-                    ui.ctx().request_repaint();
-                }
-            }
-            ToolStepStatus::Done => paint_check(ui.painter(), icon_c, 10.5, ACCENT_GREEN()),
-            ToolStepStatus::Error => {
-                ui.painter().circle_filled(icon_c, 3.2, ACCENT_RED());
-            }
-            ToolStepStatus::Blocked => {
-                ui.painter().circle_filled(icon_c, 3.2, ACCENT_AMBER());
-            }
-        }
+        // Left todo-style checkbox: active spinning box while running -> green ticked box on completion.
+        let icon_c = pos2(row_r.min.x + 10.0, row_r.center().y);
+        paint_todo_checkbox(ui.ctx(), ui.painter(), icon_c, step.status, time);
 
-        // Middle: label + compact chip / monospace command
+        // Middle: verb + file pill with language icon (tap to reveal full edit) / command with toolchain icon
         let mut cursor_x = row_r.min.x + 26.0;
-        if step.kind == ToolStepKind::FileRead || step.kind == ToolStepKind::FileEdit {
-            let lbl_g = ui.painter().layout_no_wrap(step.label.clone(), regular_font(11.2), TEXT_MUTED());
-            ui.painter().galley(pos2(cursor_x, row_r.center().y - lbl_g.rect.height() * 0.5), lbl_g.clone(), TEXT_MUTED());
+        let text_col = if is_running { TEXT_PRIMARY() } else { TEXT_SECONDARY() };
+        let label_col = if is_running { TEXT_SECONDARY() } else { TEXT_MUTED() };
+        if step.kind == ToolStepKind::FileRead || is_edit {
+            let verb = if is_edit && is_running {
+                "Editing"
+            } else {
+                step.label.as_str()
+            };
+            let lbl_g = ui.painter().layout_no_wrap(verb.to_string(), regular_font(11.4), label_col);
+            ui.painter().galley(
+                pos2(cursor_x, row_r.center().y - lbl_g.rect.height() * 0.5),
+                lbl_g.clone(),
+                label_col,
+            );
             cursor_x += lbl_g.rect.width() + 7.0;
 
-            let path_short: String = step.path_or_cmd.chars().take(48).collect();
+            let file_lang = detect_lang_from_path(&step.path_or_cmd);
+            let path_short: String = step.path_or_cmd.chars().take(46).collect();
             let chip_g = ui.painter().layout_no_wrap(path_short, mono_font(10.8), TEXT_PRIMARY());
-            let chip_w = (chip_g.rect.width() + 12.0).min((row_r.max.x - cursor_x - 135.0).max(60.0));
-            let chip_r = Rect::from_min_size(pos2(cursor_x, row_r.center().y - 10.0), vec2(chip_w, 20.0));
-            ui.painter().rect_filled(chip_r, CornerRadius::same(5), BG_CARD());
-            ui.painter().rect_stroke(chip_r, CornerRadius::same(5), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
-            ui.painter().with_clip_rect(chip_r.shrink2(vec2(5.0, 0.0))).galley(
-                pos2(chip_r.min.x + 6.0, chip_r.center().y - chip_g.rect.height() * 0.5),
+            let icon_slot_w = 18.0_f32;
+            let chip_w = (chip_g.rect.width() + 12.0 + icon_slot_w)
+                .min((row_r.max.x - cursor_x - 135.0).max(76.0));
+            let chip_r = Rect::from_min_size(pos2(cursor_x, row_r.center().y - 10.5), vec2(chip_w, 21.0));
+            let chip_border = if expandable && row_resp.hovered() {
+                file_lang
+                    .map(|l| with_alpha(l.brand_color(), 155))
+                    .unwrap_or_else(BORDER_STRONG)
+            } else if expanded && is_edit {
+                file_lang
+                    .map(|l| with_alpha(l.brand_color(), 130))
+                    .unwrap_or_else(BORDER_STRONG)
+            } else {
+                BORDER_HAIRLINE()
+            };
+            ui.painter().rect_filled(chip_r, CornerRadius::same(6), BG_CARD());
+            ui.painter().rect_stroke(
+                chip_r,
+                CornerRadius::same(6),
+                Stroke::new(1.0, chip_border),
+                StrokeKind::Inside,
+            );
+            let lang_center = pos2(chip_r.min.x + 12.0, chip_r.center().y);
+            if let Some(lk) = file_lang {
+                paint_lang_icon(ui.painter(), lang_center, 13.0, lk);
+            } else {
+                paint_file_text(ui.painter(), lang_center, 11.5, TEXT_MUTED());
+            }
+            let text_left = chip_r.min.x + 22.0;
+            let text_clip = Rect::from_min_max(
+                pos2(text_left - 1.0, chip_r.min.y),
+                pos2((chip_r.max.x - 5.0).max(text_left), chip_r.max.y),
+            );
+            ui.painter().with_clip_rect(text_clip).galley(
+                pos2(text_left, chip_r.center().y - chip_g.rect.height() * 0.5),
                 chip_g,
                 TEXT_PRIMARY(),
             );
@@ -2361,30 +3759,51 @@ fn render_step_row(
                 ui.painter().galley(pos2(cursor_x, row_r.center().y - rg.rect.height() * 0.5), rg, ACCENT_RED());
             }
         } else if step.kind == ToolStepKind::Shell || step.kind == ToolStepKind::Test {
+            if let Some(cmd_lang) = detect_lang_from_command(&step.path_or_cmd) {
+                paint_lang_icon(
+                    ui.painter(),
+                    pos2(cursor_x + 7.0, row_r.center().y),
+                    13.0,
+                    cmd_lang,
+                );
+                cursor_x += 19.0;
+            }
             let cmd_text = format!("$ {}", step.path_or_cmd);
-            let cg = ui.painter().layout_no_wrap(cmd_text, mono_font(11.0), TEXT_SECONDARY());
+            let cg = ui.painter().layout_no_wrap(cmd_text, mono_font(11.0), text_col);
             let max_cw = (row_r.max.x - cursor_x - 130.0).max(60.0);
             ui.painter()
                 .with_clip_rect(Rect::from_min_size(pos2(cursor_x, row_r.min.y), vec2(max_cw, row_r.height())))
-                .galley(pos2(cursor_x, row_r.center().y - cg.rect.height() * 0.5), cg, TEXT_SECONDARY());
+                .galley(pos2(cursor_x, row_r.center().y - cg.rect.height() * 0.5), cg, text_col);
         } else {
-            let dg = ui.painter().layout_no_wrap(step.summary.clone(), regular_font(11.5), TEXT_SECONDARY());
+            let dg = ui.painter().layout_no_wrap(
+                step.summary.clone(),
+                if is_running { medium_font(11.8) } else { regular_font(11.6) },
+                text_col,
+            );
             let max_dw = (row_r.max.x - cursor_x - 86.0).max(60.0);
             ui.painter()
                 .with_clip_rect(Rect::from_min_size(pos2(cursor_x, row_r.min.y), vec2(max_dw, row_r.height())))
-                .galley(pos2(cursor_x, row_r.center().y - dg.rect.height() * 0.5), dg, TEXT_SECONDARY());
+                .galley(pos2(cursor_x, row_r.center().y - dg.rect.height() * 0.5), dg, text_col);
         }
 
-        // Right-aligned metadata: exit code badge + duration + chevron
+        // Right-aligned metadata: verified/FAIL evidence badge + exit code + duration + chevron
         let mut rx = row_r.max.x - 6.0;
         if expandable {
             paint_chevron(ui.painter(), pos2(rx - 4.0, row_r.center().y), 3.4, expanded, TEXT_FAINT());
             rx -= 16.0;
         }
-        if let Some(d) = step.duration_secs {
-            let dg = ui.painter().layout_no_wrap(format_duration_short(d), mono_font(10.0), TEXT_FAINT());
+        let shown_duration = step.duration_secs.or_else(|| {
+            if is_running {
+                step.started_at.map(|t0| (system_now_secs() - t0).max(0.0))
+            } else {
+                None
+            }
+        });
+        if let Some(d) = shown_duration {
+            let dur_col = if is_running { TEXT_MUTED() } else { TEXT_FAINT() };
+            let dg = ui.painter().layout_no_wrap(format_duration_short(d), mono_font(10.0), dur_col);
             rx -= dg.rect.width();
-            ui.painter().galley(pos2(rx, row_r.center().y - dg.rect.height() * 0.5), dg, TEXT_FAINT());
+            ui.painter().galley(pos2(rx, row_r.center().y - dg.rect.height() * 0.5), dg, dur_col);
             rx -= 8.0;
         }
         if let Some(code) = step.exit_code {
@@ -2396,51 +3815,214 @@ fn render_step_row(
             ui.painter().rect_filled(br, CornerRadius::same(5), with_alpha(col, 24));
             ui.painter().rect_stroke(br, CornerRadius::same(5), Stroke::new(1.0, with_alpha(col, 65)), StrokeKind::Inside);
             ui.painter().galley(pos2(br.min.x + 5.0, br.center().y - eg.rect.height() * 0.5), eg, col);
+            rx -= bw + 6.0;
         }
+        if let Some(passed) = step.verified {
+            let (col, txt, with_shield) = if passed {
+                (ACCENT_GREEN(), "Verified", true)
+            } else {
+                (ACCENT_RED(), "FAIL", false)
+            };
+            let vg = ui.painter().layout_no_wrap(
+                txt.to_string(),
+                if passed { medium_font(9.6) } else { bold_font(9.5) },
+                col,
+            );
+            let shield_w = if with_shield { 12.0 } else { 0.0 };
+            let bw = vg.rect.width() + 10.0 + shield_w;
+            let br = Rect::from_min_size(pos2(rx - bw, row_r.center().y - 8.5), vec2(bw, 17.0));
+            ui.painter().rect_filled(br, CornerRadius::same(8), with_alpha(col, 24));
+            ui.painter().rect_stroke(br, CornerRadius::same(8), Stroke::new(1.0, with_alpha(col, 85)), StrokeKind::Inside);
+            let text_x = if with_shield {
+                paint_shield_check(ui.painter(), pos2(br.min.x + 9.5, br.center().y), 9.0, col);
+                br.min.x + 17.0
+            } else {
+                br.min.x + 5.0
+            };
+            ui.painter().galley(pos2(text_x, br.center().y - vg.rect.height() * 0.5), vg, col);
+        }
+
+        let row_resp = if is_edit {
+            row_resp.on_hover_text(if expanded {
+                "Click to hide full edit"
+            } else {
+                "Click file to view full edit"
+            })
+        } else {
+            row_resp
+        };
 
         if expandable && row_resp.clicked() {
             if expanded {
                 state.expanded_steps.remove(&step.id);
             } else {
                 state.expanded_steps.insert(step.id);
+                if is_edit && !has_diff && !proj_path.is_empty() {
+                    state.selected_diff_file = Some(step.path_or_cmd.clone());
+                    action.request_diff = Some((proj_path.to_string(), Some(step.path_or_cmd.clone())));
+                }
             }
         }
 
-        // Expanded details: inline syntax-tinted diff OR terminal output with copy button.
+        // Expanded details: ONLY shown after user taps the file / step row.
         if expanded {
             ui.horizontal(|ui| {
                 ui.add_space(22.0);
                 let det_w = (row_w - 22.0).max(180.0);
-                if has_diff {
+                let live_git_diff_lines: Vec<String> = if !has_diff
+                    && is_edit
+                    && state.selected_diff_file.as_deref() == Some(step.path_or_cmd.as_str())
+                    && !git_diff.trim().is_empty()
+                {
+                    git_diff.lines().take(400).map(String::from).collect()
+                } else {
+                    Vec::new()
+                };
+                let effective_diff: &[String] = if has_diff {
+                    &step.diff_lines
+                } else {
+                    &live_git_diff_lines
+                };
+
+                if !effective_diff.is_empty() || is_edit {
+                    let file_lang = detect_lang_from_path(&step.path_or_cmd);
+                    let copy_key = format!("step_diff_{}", step.id);
+                    let copied = state
+                        .copied_hint
+                        .as_ref()
+                        .is_some_and(|(k, t)| k == &copy_key && time - t < 1.8);
                     egui::Frame::NONE
                         .fill(BG_INPUT())
                         .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
                         .corner_radius(CornerRadius::same(8))
-                        .inner_margin(egui::Margin::symmetric(0, 6))
                         .show(ui, |ui| {
                             ui.set_width(det_w);
-                            for dl in &step.diff_lines {
-                                let (bg, fg) = if dl.starts_with('+') && !dl.starts_with("+++") {
-                                    (with_alpha(ACCENT_GREEN(), 20), ACCENT_GREEN())
-                                } else if dl.starts_with('-') && !dl.starts_with("---") {
-                                    (with_alpha(ACCENT_RED(), 22), ACCENT_RED())
-                                } else if dl.starts_with("@@") {
-                                    (Color32::TRANSPARENT, ACCENT_BLUE())
-                                } else {
-                                    (Color32::TRANSPARENT, TEXT_MUTED())
-                                };
-                                let lr = Rect::from_min_size(ui.cursor().min, vec2(det_w, 17.0));
-                                let (_, _) = ui.allocate_exact_size(vec2(det_w, 17.0), Sense::hover());
-                                if bg != Color32::TRANSPARENT {
-                                    ui.painter().rect_filled(lr, CornerRadius::ZERO, bg);
-                                }
-                                let g = ui.painter().layout_no_wrap(dl.clone(), mono_font(10.5), fg);
-                                ui.painter().with_clip_rect(lr.shrink2(vec2(8.0, 0.0))).galley(
-                                    pos2(lr.min.x + 10.0, lr.center().y - g.rect.height() * 0.5),
-                                    g,
-                                    fg,
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                // Full-edit header with language icon + path + Copy button.
+                                let (hdr, _) = ui.allocate_exact_size(vec2(det_w, 26.0), Sense::empty());
+                                ui.painter().rect_filled(
+                                    hdr,
+                                    CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 },
+                                    BG_CARD(),
                                 );
-                            }
+                                ui.painter().line_segment(
+                                    [pos2(hdr.min.x, hdr.max.y - 0.5), pos2(hdr.max.x, hdr.max.y - 0.5)],
+                                    Stroke::new(1.0, BORDER_HAIRLINE()),
+                                );
+                                let lang_c = pos2(hdr.min.x + 14.0, hdr.center().y);
+                                if let Some(lk) = file_lang {
+                                    paint_lang_icon(ui.painter(), lang_c, 13.0, lk);
+                                } else {
+                                    paint_file_text(ui.painter(), lang_c, 11.5, TEXT_MUTED());
+                                }
+                                let path_g = ui.painter().layout_no_wrap(
+                                    step.path_or_cmd.clone(),
+                                    mono_font(10.4),
+                                    TEXT_PRIMARY(),
+                                );
+                                let path_clip = Rect::from_min_max(
+                                    pos2(hdr.min.x + 25.0, hdr.min.y),
+                                    pos2((hdr.max.x - 34.0).max(hdr.min.x + 40.0), hdr.max.y),
+                                );
+                                ui.painter().with_clip_rect(path_clip).galley(
+                                    pos2(hdr.min.x + 26.0, hdr.center().y - path_g.rect.height() * 0.5),
+                                    path_g,
+                                    TEXT_PRIMARY(),
+                                );
+                                if !effective_diff.is_empty() {
+                                    let cp_r = Rect::from_center_size(
+                                        pos2(hdr.max.x - 15.0, hdr.center().y),
+                                        vec2(20.0, 20.0),
+                                    );
+                                    let cp_resp = ui.interact(
+                                        cp_r,
+                                        Id::new(("step_diff_cp", step.id)),
+                                        Sense::click(),
+                                    );
+                                    if cp_resp.hovered() {
+                                        ui.painter().rect_filled(cp_r, CornerRadius::same(5), BG_ELEVATED());
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if copied {
+                                        paint_check(ui.painter(), cp_r.center(), 10.5, ACCENT_GREEN());
+                                    } else {
+                                        paint_copy(
+                                            ui.painter(),
+                                            cp_r.center(),
+                                            10.5,
+                                            if cp_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() },
+                                        );
+                                    }
+                                    if cp_resp.on_hover_text(if copied { "Copied" } else { "Copy diff" }).clicked() {
+                                        ui.ctx().copy_text(effective_diff.join("\n"));
+                                        state.copied_hint = Some((copy_key, time));
+                                    }
+                                }
+
+                                if !effective_diff.is_empty() {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt(("step_diff_scroll", step.id))
+                                        .max_height(320.0)
+                                        .show(ui, |ui| {
+                                            ui.add_space(4.0);
+                                            for dl in effective_diff {
+                                                let (bg, fg) = if dl.starts_with('+') && !dl.starts_with("+++") {
+                                                    (with_alpha(ACCENT_GREEN(), 20), ACCENT_GREEN())
+                                                } else if dl.starts_with('-') && !dl.starts_with("---") {
+                                                    (with_alpha(ACCENT_RED(), 22), ACCENT_RED())
+                                                } else if dl.starts_with("@@") {
+                                                    (Color32::TRANSPARENT, ACCENT_BLUE())
+                                                } else {
+                                                    (Color32::TRANSPARENT, TEXT_MUTED())
+                                                };
+                                                let lr = Rect::from_min_size(ui.cursor().min, vec2(det_w, 17.0));
+                                                let (_, _) = ui.allocate_exact_size(vec2(det_w, 17.0), Sense::hover());
+                                                if bg != Color32::TRANSPARENT {
+                                                    ui.painter().rect_filled(lr, CornerRadius::ZERO, bg);
+                                                }
+                                                let g = ui.painter().layout_no_wrap(dl.clone(), mono_font(10.5), fg);
+                                                ui.painter().with_clip_rect(lr.shrink2(vec2(8.0, 0.0))).galley(
+                                                    pos2(lr.min.x + 10.0, lr.center().y - g.rect.height() * 0.5),
+                                                    g,
+                                                    fg,
+                                                );
+                                            }
+                                            ui.add_space(4.0);
+                                        });
+                                } else if has_output {
+                                    egui::Frame::NONE
+                                        .inner_margin(egui::Margin::symmetric(10, 8))
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&step.output)
+                                                        .font(mono_font(10.6))
+                                                        .color(TEXT_SECONDARY()),
+                                                )
+                                                .selectable(true)
+                                                .wrap(),
+                                            );
+                                        });
+                                } else {
+                                    egui::Frame::NONE
+                                        .inner_margin(egui::Margin::symmetric(10, 8))
+                                        .show(ui, |ui| {
+                                            let note = if is_running {
+                                                "Editing file — full diff will appear once saved."
+                                            } else if !proj_path.is_empty() {
+                                                "Loading full edit diff…"
+                                            } else {
+                                                "No diff lines captured for this edit."
+                                            };
+                                            ui.label(
+                                                egui::RichText::new(note)
+                                                    .font(regular_font(11.0))
+                                                    .color(TEXT_MUTED()),
+                                            );
+                                        });
+                                }
+                            });
                         });
                 } else {
                     let body = if has_output {
@@ -2471,6 +4053,8 @@ fn paint_coding_feed_item(
     item: &CodingFeedItem,
     item_idx: usize,
     run_id: &str,
+    proj_path: &str,
+    git_diff: &str,
     md_style: &MarkdownStyle,
     content_w: f32,
     left_pad: f32,
@@ -2676,7 +4260,16 @@ fn paint_coding_feed_item(
                                     let blk = ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 2.0;
                                         for step in steps {
-                                            render_step_row(ui, state, step, (content_w - 14.0).max(180.0), time);
+                                            render_step_row(
+                                                ui,
+                                                state,
+                                                action,
+                                                step,
+                                                proj_path,
+                                                git_diff,
+                                                (content_w - 14.0).max(180.0),
+                                                time,
+                                            );
                                         }
                                     });
                                     let br = blk.response.rect;
@@ -2688,7 +4281,7 @@ fn paint_coding_feed_item(
                                 });
                             } else {
                                 for step in steps {
-                                    render_step_row(ui, state, step, content_w, time);
+                                    render_step_row(ui, state, action, step, proj_path, git_diff, content_w, time);
                                 }
                             }
                         }
@@ -2851,8 +4444,15 @@ fn paint_coding_feed_item(
                             ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
                                     let (br, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
-                                    ui.painter().rect_filled(br, CornerRadius::same(6), with_alpha(bcol, 24));
-                                    ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, bold_font(9.0), bcol);
+                                    if let Some(lk) = detect_lang_from_path(&rf.name) {
+                                        let lc = lk.brand_color();
+                                        ui.painter().rect_filled(br, CornerRadius::same(6), with_alpha(lc, 26));
+                                        ui.painter().rect_stroke(br, CornerRadius::same(6), Stroke::new(1.0, with_alpha(lc, 70)), StrokeKind::Inside);
+                                        paint_lang_icon(ui.painter(), br.center(), 17.0, lk);
+                                    } else {
+                                        ui.painter().rect_filled(br, CornerRadius::same(6), with_alpha(bcol, 24));
+                                        ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, bold_font(9.0), bcol);
+                                    }
                                     ui.vertical(|ui| {
                                         ui.label(egui::RichText::new(&rf.name).font(medium_font(11.8)).color(TEXT_PRIMARY()));
                                         if !size_str.is_empty() {
@@ -2914,7 +4514,11 @@ enum CodingTurnBlock<'a> {
         item: &'a CodingFeedItem,
     },
     Assistant {
-        items: Vec<(usize, &'a CodingFeedItem)>,
+        /// Every non-user item in exact chronological order (explanations,
+        /// todo step groups, thoughts, notes, screenshots, file cards).
+        timeline: Vec<(usize, &'a CodingFeedItem)>,
+        /// Flat list of all steps in this assistant turn (for counts,
+        /// progress ticks, elapsed time, and live activity status).
         steps: Vec<&'a ToolStepData>,
     },
 }
@@ -2934,34 +4538,96 @@ fn build_coding_turn_blocks<'a>(
             CodingFeedItem::ThinkingBlock { active: true, .. } => {}
             CodingFeedItem::StepGroup { steps, .. } => {
                 if !matches!(blocks.last(), Some(CodingTurnBlock::Assistant { .. })) {
-                    blocks.push(CodingTurnBlock::Assistant { items: Vec::new(), steps: Vec::new() });
+                    blocks.push(CodingTurnBlock::Assistant {
+                        timeline: Vec::new(),
+                        steps: Vec::new(),
+                    });
                 }
-                if let Some(CodingTurnBlock::Assistant { steps: all, .. }) = blocks.last_mut() {
+                if let Some(CodingTurnBlock::Assistant { timeline, steps: all }) = blocks.last_mut() {
+                    timeline.push((item_idx, item));
                     all.extend(steps.iter());
                 }
             }
             _ => {
                 if !matches!(blocks.last(), Some(CodingTurnBlock::Assistant { .. })) {
-                    blocks.push(CodingTurnBlock::Assistant { items: Vec::new(), steps: Vec::new() });
+                    blocks.push(CodingTurnBlock::Assistant {
+                        timeline: Vec::new(),
+                        steps: Vec::new(),
+                    });
                 }
-                if let Some(CodingTurnBlock::Assistant { items, .. }) = blocks.last_mut() {
-                    items.push((item_idx, item));
+                if let Some(CodingTurnBlock::Assistant { timeline, .. }) = blocks.last_mut() {
+                    timeline.push((item_idx, item));
                 }
             }
         }
     }
     if is_working && !matches!(blocks.last(), Some(CodingTurnBlock::Assistant { .. })) {
-        blocks.push(CodingTurnBlock::Assistant { items: Vec::new(), steps: Vec::new() });
+        blocks.push(CodingTurnBlock::Assistant {
+            timeline: Vec::new(),
+            steps: Vec::new(),
+        });
     }
     blocks
+}
+
+fn split_completed_turn_timeline<'a, 'b>(
+    timeline: &'b [(usize, &'a CodingFeedItem)],
+) -> (&'b [(usize, &'a CodingFeedItem)], &'b [(usize, &'a CodingFeedItem)]) {
+    match timeline
+        .iter()
+        .rposition(|(_, item)| matches!(item, CodingFeedItem::StepGroup { .. }))
+    {
+        Some(last_step_pos) => (&timeline[..=last_step_pos], &timeline[last_step_pos + 1..]),
+        None => (&[], timeline),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_work_trail_items(
+    ui: &mut egui::Ui,
+    state: &mut CodingState,
+    action: &mut CodingAction,
+    items: &[(usize, &CodingFeedItem)],
+    run_id: &str,
+    proj_path: &str,
+    git_diff: &str,
+    md_style: &MarkdownStyle,
+    content_w: f32,
+    left_pad: f32,
+    server_url: &str,
+    time: f64,
+) {
+    for (item_idx, item) in items {
+        match item {
+            CodingFeedItem::StepGroup { steps, .. } => {
+                ui.horizontal(|ui| {
+                    ui.add_space(left_pad);
+                    ui.vertical(|ui| {
+                        ui.set_width(content_w);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for step in steps {
+                            render_step_row(ui, state, action, step, proj_path, git_diff, content_w, time);
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+            }
+            _ => {
+                paint_coding_feed_item(
+                    ui, state, action, item, *item_idx, run_id, proj_path, git_diff, md_style,
+                    content_w, left_pad, server_url, time,
+                );
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn render_coding_work_header(
     ui: &mut egui::Ui,
-    state: &mut CodingState,
-    block_key: usize,
     steps: &[&ToolStepData],
+    has_work_trail: bool,
+    expanded: bool,
     live: bool,
     live_status: &str,
     stream_text: &str,
@@ -2993,13 +4659,25 @@ fn render_coding_work_header(
         }
     };
     let duration = format_duration_short(elapsed);
-    let has_steps = !steps.is_empty();
-    let mut expanded = state.expanded_turns.contains(&block_key);
-    let chevron = if !has_steps { "" } else if expanded { " ?" } else { " ?" };
-    let title = if live {
-        format!("Working for {duration}{chevron}")
+    let total_steps = steps.len();
+    let done_steps = steps.iter().filter(|s| s.status == ToolStepStatus::Done).count();
+    let failed_steps = steps
+        .iter()
+        .filter(|s| matches!(s.status, ToolStepStatus::Error | ToolStepStatus::Blocked))
+        .count();
+    let has_steps = total_steps > 0;
+    let clickable = has_work_trail;
+
+    let (divider_col, muted_col, prose_col, dim_col) = if is_light_mode() {
+        (BORDER_HAIRLINE(), TEXT_SECONDARY(), TEXT_PRIMARY(), TEXT_MUTED())
     } else {
-        format!("Worked for {duration}{chevron}")
+        (CODING_DIVIDER, CODING_MUTED, CODING_PROSE, CODING_DIM)
+    };
+
+    let title = if live {
+        format!("Working for {duration}")
+    } else {
+        format!("Worked for {duration}")
     };
     let stamp_epoch = if live { now } else { turn_finished_at.or(step_end).unwrap_or(now) };
     let stamp = format_clock(stamp_epoch);
@@ -3011,27 +4689,94 @@ fn render_coding_work_header(
             ui.set_width(content_w);
             let (row_rect, response) = ui.allocate_exact_size(
                 vec2(content_w, 26.0),
-                if has_steps { Sense::click() } else { Sense::hover() },
+                if clickable { Sense::click() } else { Sense::hover() },
             );
-            if response.hovered() && has_steps {
+            if response.hovered() && clickable {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            let hovered = response.hovered() && has_steps;
-            let title_col = if hovered && !live { CODING_PROSE } else { CODING_MUTED };
+            let hovered = response.hovered() && clickable;
+            let title_col = if hovered { prose_col } else { muted_col };
             let title_galley = ui.painter().layout_no_wrap(title, regular_font(13.0), title_col);
             ui.painter().galley(
                 pos2(row_rect.min.x, row_rect.center().y - title_galley.rect.height() * 0.5),
                 title_galley.clone(),
                 title_col,
             );
-            let stamp_galley = ui.painter().layout_no_wrap(stamp, mono_font(11.0), CODING_DIM);
+            let mut cursor_x = row_rect.min.x + title_galley.rect.width();
+
+            // Inline todo progress pill (`done/total`) that ticks green as steps complete.
+            if has_steps {
+                cursor_x += 8.0;
+                let all_ticked = done_steps == total_steps && failed_steps == 0;
+                let (pill_accent, show_check) = if all_ticked {
+                    (ACCENT_GREEN(), true)
+                } else if failed_steps > 0 {
+                    (ACCENT_RED(), false)
+                } else {
+                    (muted_col, false)
+                };
+                let count_txt = format!("{done_steps}/{total_steps}");
+                let count_col = if all_ticked || failed_steps > 0 { pill_accent } else { prose_col };
+                let count_g = ui.painter().layout_no_wrap(count_txt, mono_font(10.2), count_col);
+                let icon_pad = if show_check { 12.0 } else { 0.0 };
+                let pill_w = count_g.rect.width() + 12.0 + icon_pad;
+                let pill_r = Rect::from_min_size(
+                    pos2(cursor_x, row_rect.center().y - 9.0),
+                    vec2(pill_w, 18.0),
+                );
+                ui.painter().rect_filled(
+                    pill_r,
+                    CornerRadius::same(9),
+                    with_alpha(pill_accent, if all_ticked || failed_steps > 0 { 26 } else { 22 }),
+                );
+                ui.painter().rect_stroke(
+                    pill_r,
+                    CornerRadius::same(9),
+                    Stroke::new(
+                        1.0,
+                        with_alpha(pill_accent, if all_ticked || failed_steps > 0 { 95 } else { 65 }),
+                    ),
+                    StrokeKind::Inside,
+                );
+                let text_x = if show_check {
+                    paint_check(
+                        ui.painter(),
+                        pos2(pill_r.min.x + 9.5, pill_r.center().y),
+                        8.2,
+                        ACCENT_GREEN(),
+                    );
+                    pill_r.min.x + 17.5
+                } else {
+                    pill_r.min.x + 6.0
+                };
+                ui.painter().galley(
+                    pos2(text_x, pill_r.center().y - count_g.rect.height() * 0.5),
+                    count_g,
+                    count_col,
+                );
+                cursor_x = pill_r.max.x;
+            }
+
+            if clickable {
+                cursor_x += 9.0;
+                paint_chevron(
+                    ui.painter(),
+                    pos2(cursor_x, row_rect.center().y),
+                    3.3,
+                    expanded,
+                    title_col,
+                );
+                cursor_x += 5.0;
+            }
+
+            let stamp_galley = ui.painter().layout_no_wrap(stamp, mono_font(11.0), dim_col);
             let stamp_x = row_rect.max.x - stamp_galley.rect.width();
             ui.painter().galley(
                 pos2(stamp_x, row_rect.center().y - stamp_galley.rect.height() * 0.5),
                 stamp_galley.clone(),
-                CODING_DIM,
+                dim_col,
             );
-            let line_start = row_rect.min.x + title_galley.rect.width() + 12.0;
+            let line_start = cursor_x + 10.0;
             let line_end = stamp_x - 12.0;
             if line_end > line_start + 8.0 {
                 if live {
@@ -3044,55 +4789,79 @@ fn render_coding_work_header(
                 } else {
                     ui.painter().line_segment(
                         [pos2(line_start, row_rect.center().y), pos2(line_end, row_rect.center().y)],
-                        Stroke::new(1.0, CODING_DIVIDER),
+                        Stroke::new(1.0, divider_col),
                     );
                 }
             }
-            if response.clicked() && has_steps {
+            if response.clicked() && clickable {
                 toggled = true;
             }
         });
     });
-    if toggled {
-        if expanded {
-            state.expanded_turns.remove(&block_key);
-        } else {
-            state.expanded_turns.insert(block_key);
-        }
-        expanded = !expanded;
-    }
 
     if live {
         let (kind, status_text) = coding_activity_for(steps, live_status, stream_text);
+        let (s_base, s_mid, s_peak) = if is_light_mode() {
+            (
+                Color32::from_rgb(0x64, 0x74, 0x8B),
+                Color32::from_rgb(0x94, 0xA3, 0xB8),
+                Color32::from_rgb(0x1E, 0x29, 0x3B),
+            )
+        } else {
+            (SHIMMER_BASE, SHIMMER_MID, SHIMMER_PEAK)
+        };
         ui.horizontal(|ui| {
             ui.add_space(left_pad);
             ui.vertical(|ui| {
                 ui.set_width(content_w);
                 let (row_rect, _) = ui.allocate_exact_size(vec2(content_w, 24.0), Sense::hover());
-                let phase = ((time % 2.0) / 2.0) as f32;
-                let text_pos = pos2(row_rect.min.x + 21.0, row_rect.center().y);
+                let phase = ((time % 1.9) / 1.9) as f32;
                 let base_galley = ui
                     .painter()
-                    .layout_no_wrap(status_text.clone(), regular_font(13.0), SHIMMER_BASE);
+                    .layout_no_wrap(status_text.clone(), regular_font(13.0), s_base);
                 let text_w = base_galley.rect.width();
-                let band_w = (text_w * 0.5).clamp(72.0, 170.0);
-                let wave_center = row_rect.min.x - band_w * 0.5 + phase * (text_w + band_w);
-                let icon_center = pos2(row_rect.min.x + 7.0, row_rect.center().y);
+                let icon_box = Rect::from_center_size(
+                    pos2(row_rect.min.x + 10.0, row_rect.center().y),
+                    vec2(19.0, 19.0),
+                );
+                let text_pos = pos2(
+                    icon_box.max.x + 8.0,
+                    row_rect.center().y - base_galley.rect.height() * 0.5,
+                );
+                let span_w = (text_pos.x - row_rect.min.x) + text_w;
+                let band_w = (span_w * 0.5).clamp(72.0, 175.0);
+                let wave_center = row_rect.min.x - band_w * 0.5 + phase * (span_w + band_w);
                 let icon_col = shimmer_wave_color(
-                    SHIMMER_BASE,
-                    SHIMMER_MID,
-                    SHIMMER_PEAK,
-                    icon_center.x - wave_center,
+                    s_base,
+                    s_mid,
+                    s_peak,
+                    icon_box.center().x - wave_center,
                     band_w * 0.55,
                 );
-                paint_phase_icon(ui.painter(), kind, icon_center, 14.0, icon_col);
-                ui.painter().galley(text_pos, base_galley.clone(), SHIMMER_BASE);
+                let icon_t = (1.0 - ((icon_box.center().x - wave_center).abs() / (band_w * 0.55))).clamp(0.0, 1.0);
+                ui.painter().rect_filled(
+                    icon_box,
+                    CornerRadius::same(5),
+                    with_alpha(s_mid, (18.0 + icon_t * 36.0) as u8),
+                );
+                ui.painter().rect_stroke(
+                    icon_box,
+                    CornerRadius::same(5),
+                    Stroke::new(1.0, with_alpha(icon_col, (85.0 + icon_t * 120.0) as u8)),
+                    StrokeKind::Inside,
+                );
+                if let Some(lang) = detect_lang_for_live_activity(steps, live_status) {
+                    paint_lang_icon_mono(ui.painter(), icon_box.center(), 13.0, lang, icon_col);
+                } else {
+                    paint_phase_icon(ui.painter(), kind, icon_box.center(), 12.0, icon_col);
+                }
+                ui.painter().galley(text_pos, base_galley, s_base);
                 let mid_galley = ui
                     .painter()
-                    .layout_no_wrap(status_text.clone(), regular_font(13.0), SHIMMER_MID);
+                    .layout_no_wrap(status_text.clone(), regular_font(13.0), s_mid);
                 let peak_galley = ui
                     .painter()
-                    .layout_no_wrap(status_text.clone(), regular_font(13.0), SHIMMER_PEAK);
+                    .layout_no_wrap(status_text.clone(), regular_font(13.0), s_peak);
                 let mid_clip = Rect::from_min_max(
                     pos2((wave_center - band_w * 0.5).max(text_pos.x), row_rect.min.y),
                     pos2((wave_center + band_w * 0.5).min(text_pos.x + text_w), row_rect.max.y),
@@ -3100,9 +4869,9 @@ fn render_coding_work_header(
                 if mid_clip.width() > 1.0 {
                     ui.painter()
                         .with_clip_rect(mid_clip)
-                        .galley(text_pos, mid_galley, SHIMMER_MID);
+                        .galley(text_pos, mid_galley, s_mid);
                 }
-                let peak_w = band_w * 0.32;
+                let peak_w = band_w * 0.28;
                 let peak_clip = Rect::from_min_max(
                     pos2((wave_center - peak_w).max(text_pos.x), row_rect.min.y),
                     pos2((wave_center + peak_w).min(text_pos.x + text_w), row_rect.max.y),
@@ -3110,7 +4879,7 @@ fn render_coding_work_header(
                 if peak_clip.width() > 1.0 {
                     ui.painter()
                         .with_clip_rect(peak_clip)
-                        .galley(text_pos, peak_galley, SHIMMER_PEAK);
+                        .galley(text_pos, peak_galley, s_peak);
                 }
                 ui.ctx().request_repaint();
             });
@@ -3128,7 +4897,11 @@ fn render_coding_work_header(
                 _ => {}
             }
         }
-        let mut summary = format!("{} step{}", steps.len(), if steps.len() == 1 { "" } else { "s" });
+        let mut summary = if failed_steps > 0 {
+            format!("{done_steps}/{total_steps} completed · {failed_steps} issue{}", if failed_steps == 1 { "" } else { "s" })
+        } else {
+            format!("{done_steps}/{total_steps} step{} completed", if total_steps == 1 { "" } else { "s" })
+        };
         if edits > 0 {
             summary.push_str(&format!(" · Edited {edits} file{}", if edits == 1 { "" } else { "s" }));
         }
@@ -3142,17 +4915,17 @@ fn render_coding_work_header(
                 let (row_rect, _) = ui.allocate_exact_size(vec2(content_w, 24.0), Sense::hover());
                 let galley = ui
                     .painter()
-                    .layout_no_wrap(summary, regular_font(11.5), CODING_DIM);
+                    .layout_no_wrap(summary, regular_font(11.5), dim_col);
                 ui.painter().galley(
                     pos2(row_rect.min.x, row_rect.center().y - galley.rect.height() * 0.5),
                     galley,
-                    CODING_DIM,
+                    dim_col,
                 );
             });
         });
         ui.add_space(6.0);
     }
-    expanded
+    toggled
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3162,6 +4935,8 @@ fn paint_coding_feed_items(
     action: &mut CodingAction,
     feed: &CodingFeed,
     run_id: &str,
+    proj_path: &str,
+    git_diff: &str,
     md_style: &MarkdownStyle,
     content_w: f32,
     left_pad: f32,
@@ -3180,21 +4955,51 @@ fn paint_coding_feed_items(
         match block {
             CodingTurnBlock::User { item_idx, item } => {
                 paint_coding_feed_item(
-                    ui, state, action, item, *item_idx, run_id, md_style, content_w, left_pad, server_url, time,
+                    ui, state, action, item, *item_idx, run_id, proj_path, git_diff, md_style,
+                    content_w, left_pad, server_url, time,
                 );
             }
-            CodingTurnBlock::Assistant { items, steps } => {
+            CodingTurnBlock::Assistant { timeline, steps } => {
                 let live = is_working && block_idx == last_idx;
-                let block_key = item_base + block_idx;
+                let block_key = (run_id.to_string(), item_base + block_idx);
                 let block_start = if block_idx == last_idx { turn_started_at } else { None };
                 let block_end = if block_idx == last_idx { turn_finished_at } else { None };
-                let expanded = if live || !steps.is_empty() {
-                    render_coding_work_header(
+
+                if live {
+                    // While working, show chronological explanations + todo steps ABOVE the inline working line.
+                    let has_work_trail = !timeline.is_empty() || !stream_text.trim().is_empty();
+                    let expanded = !state.collapsed_live_turns.contains(&block_key);
+                    if expanded && has_work_trail {
+                        paint_work_trail_items(
+                            ui, state, action, timeline, run_id, proj_path, git_diff, md_style,
+                            content_w, left_pad, server_url, time,
+                        );
+                        if !stream_text.trim().is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(left_pad);
+                                ui.vertical(|ui| {
+                                    ui.set_width(content_w);
+                                    render_coding_prose_and_code(
+                                        ui,
+                                        state,
+                                        "live_stream",
+                                        stream_text,
+                                        md_style,
+                                        content_w,
+                                        true,
+                                        time,
+                                    );
+                                });
+                            });
+                            ui.add_space(6.0);
+                        }
+                    }
+                    let toggled = render_coding_work_header(
                         ui,
-                        state,
-                        block_key,
                         steps,
-                        live,
+                        has_work_trail,
+                        expanded,
+                        true,
                         live_status,
                         stream_text,
                         block_start,
@@ -3202,45 +5007,72 @@ fn paint_coding_feed_items(
                         content_w,
                         left_pad,
                         time,
-                    )
-                } else {
-                    false
-                };
-                if expanded && !steps.is_empty() {
-                    for step in steps {
-                        ui.horizontal(|ui| {
-                            ui.add_space(left_pad);
-                            ui.vertical(|ui| {
-                                ui.set_width(content_w);
-                                render_step_row(ui, state, step, content_w, time);
-                            });
-                        });
-                    }
-                    ui.add_space(4.0);
-                }
-                for (item_idx, item) in items {
-                    paint_coding_feed_item(
-                        ui, state, action, item, *item_idx, run_id, md_style, content_w, left_pad, server_url, time,
                     );
-                }
-                if live && !stream_text.trim().is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.add_space(left_pad);
-                        ui.vertical(|ui| {
-                            ui.set_width(content_w);
-                            render_coding_prose_and_code(
-                                ui,
-                                state,
-                                "live_stream",
-                                stream_text,
-                                md_style,
-                                content_w,
-                                true,
-                                time,
-                            );
-                        });
-                    });
-                    ui.add_space(6.0);
+                    if toggled {
+                        if expanded {
+                            state.collapsed_live_turns.insert(block_key);
+                        } else {
+                            state.collapsed_live_turns.remove(&block_key);
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                } else if !steps.is_empty() {
+                    // Completed turn with work steps: work trail expands ABOVE the settled line, final answer BELOW.
+                    let (work_items, final_items) = split_completed_turn_timeline(timeline);
+                    let has_work_trail = !work_items.is_empty();
+                    let default_expanded = final_items.is_empty();
+                    let expanded = if default_expanded {
+                        !state.collapsed_live_turns.contains(&block_key)
+                    } else {
+                        state.expanded_turns.contains(&block_key)
+                    };
+                    if expanded && has_work_trail {
+                        paint_work_trail_items(
+                            ui, state, action, work_items, run_id, proj_path, git_diff, md_style,
+                            content_w, left_pad, server_url, time,
+                        );
+                    }
+                    let toggled = render_coding_work_header(
+                        ui,
+                        steps,
+                        has_work_trail,
+                        expanded,
+                        false,
+                        live_status,
+                        stream_text,
+                        block_start,
+                        block_end,
+                        content_w,
+                        left_pad,
+                        time,
+                    );
+                    if toggled {
+                        if default_expanded {
+                            if expanded {
+                                state.collapsed_live_turns.insert(block_key);
+                            } else {
+                                state.collapsed_live_turns.remove(&block_key);
+                            }
+                        } else if expanded {
+                            state.expanded_turns.remove(&block_key);
+                        } else {
+                            state.expanded_turns.insert(block_key);
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                    for (item_idx, item) in final_items {
+                        paint_coding_feed_item(
+                            ui, state, action, item, *item_idx, run_id, proj_path, git_diff,
+                            md_style, content_w, left_pad, server_url, time,
+                        );
+                    }
+                } else {
+                    for (item_idx, item) in timeline {
+                        paint_coding_feed_item(
+                            ui, state, action, item, *item_idx, run_id, proj_path, git_diff,
+                            md_style, content_w, left_pad, server_url, time,
+                        );
+                    }
                 }
             }
         }
@@ -3598,22 +5430,36 @@ pub fn show_coding_view(
                             if resp.hovered() || del_resp.hovered() {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
-                            let dot_col = if sel {
-                                ACCENT_COBALT()
-                            } else if p.local_pc {
-                                if p.online.unwrap_or(true) { ACCENT_COBALT() } else { ACCENT_RED() }
+                            let stack_lang = p
+                                .stack_label
+                                .as_deref()
+                                .and_then(detect_lang_from_stack);
+                            if let Some(lk) = stack_lang {
+                                paint_lang_icon(
+                                    ui.painter(),
+                                    pos2(r.min.x + 14.0, r.center().y),
+                                    14.0,
+                                    lk,
+                                );
                             } else {
-                                TEXT_FAINT()
-                            };
-                            ui.painter().circle_filled(pos2(r.min.x + 12.0, r.center().y), 3.0, dot_col);
-                            let max_chars = ((main_r.width() - 28.0) / 6.5).max(10.0) as usize;
+                                let dot_col = if sel {
+                                    ACCENT_COBALT()
+                                } else if p.local_pc {
+                                    if p.online.unwrap_or(true) { ACCENT_COBALT() } else { ACCENT_RED() }
+                                } else {
+                                    TEXT_FAINT()
+                                };
+                                ui.painter().circle_filled(pos2(r.min.x + 12.0, r.center().y), 3.0, dot_col);
+                            }
+                            let text_x = if stack_lang.is_some() { r.min.x + 26.0 } else { r.min.x + 24.0 };
+                            let max_chars = ((main_r.width() - (text_x - r.min.x) - 4.0) / 6.5).max(10.0) as usize;
                             let clip: String = if label.chars().count() > max_chars {
                                 format!("{}…", label.chars().take(max_chars.saturating_sub(1)).collect::<String>())
                             } else {
                                 label.to_string()
                             };
                             ui.painter().text(
-                                pos2(r.min.x + 24.0, r.center().y),
+                                pos2(text_x, r.center().y),
                                 Align2::LEFT_CENTER,
                                 clip,
                                 if sel { medium_font(12.5) } else { regular_font(12.5) },
@@ -4009,6 +5855,8 @@ pub fn show_coding_view(
                                 &mut action,
                                 &job.feed,
                                 &run.run_id,
+                                &proj_path,
+                                git_diff,
                                 &md_style,
                                 content_w,
                                 left_pad,
@@ -4047,6 +5895,8 @@ pub fn show_coding_view(
                                 &mut action,
                                 &feed,
                                 &run.run_id,
+                                &proj_path,
+                                git_diff,
                                 &md_style,
                                 content_w,
                                 left_pad,
@@ -4059,6 +5909,20 @@ pub fn show_coding_view(
                                 started_at,
                                 finished_at,
                             );
+                            if !is_running {
+                                render_run_evidence_card(
+                                    ui,
+                                    state,
+                                    &mut action,
+                                    run,
+                                    &feed,
+                                    &proj_path,
+                                    git_diff,
+                                    content_w,
+                                    left_pad,
+                                    time,
+                                );
+                            }
                             if is_running {
                                 ctx.request_repaint();
                             }
@@ -4882,10 +6746,37 @@ pub fn show_coding_view(
                                                 "D" => ACCENT_RED(),
                                                 _ => ACCENT_AMBER(),
                                             };
-                                            if ui
-                                                .selectable_label(sel, egui::RichText::new(format!("{}  {}", f.status, f.path)).font(mono_font(11.0)).color(sc))
-                                                .clicked()
-                                            {
+                                            let row_w = ui.available_width().max(140.0);
+                                            let (fr, fresp) = ui.allocate_exact_size(vec2(row_w, 22.0), Sense::click());
+                                            if sel {
+                                                ui.painter().rect_filled(fr, CornerRadius::same(5), BG_ELEVATED());
+                                            } else if fresp.hovered() {
+                                                ui.painter().rect_filled(fr, CornerRadius::same(5), crate::theme::hover_tint());
+                                            }
+                                            if fresp.hovered() {
+                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                            }
+                                            let st_g = ui.painter().layout_no_wrap(f.status.clone(), mono_font(10.2), sc);
+                                            ui.painter().galley(
+                                                pos2(fr.min.x + 5.0, fr.center().y - st_g.rect.height() * 0.5),
+                                                st_g,
+                                                sc,
+                                            );
+                                            let ico_c = pos2(fr.min.x + 28.0, fr.center().y);
+                                            if let Some(lk) = detect_lang_from_path(&f.path) {
+                                                paint_lang_icon(ui.painter(), ico_c, 13.0, lk);
+                                            } else {
+                                                paint_file_text(ui.painter(), ico_c, 11.5, TEXT_MUTED());
+                                            }
+                                            let path_col = if sel { TEXT_PRIMARY() } else { TEXT_SECONDARY() };
+                                            let pg = ui.painter().layout_no_wrap(f.path.clone(), mono_font(10.8), path_col);
+                                            let pclip = Rect::from_min_max(pos2(fr.min.x + 39.0, fr.min.y), pos2(fr.max.x - 4.0, fr.max.y));
+                                            ui.painter().with_clip_rect(pclip).galley(
+                                                pos2(fr.min.x + 40.0, fr.center().y - pg.rect.height() * 0.5),
+                                                pg,
+                                                path_col,
+                                            );
+                                            if fresp.on_hover_text(&f.path).clicked() {
                                                 state.selected_diff_file = Some(f.path.clone());
                                                 action.request_diff = Some((proj_path.clone(), Some(f.path.clone())));
                                             }
@@ -5902,32 +7793,510 @@ mod tests {
         let blocks = build_coding_turn_blocks(&feed, 0, false);
         assert_eq!(blocks.len(), 1);
         match &blocks[0] {
-            CodingTurnBlock::Assistant { steps, items } => {
+            CodingTurnBlock::Assistant { steps, timeline } => {
                 assert_eq!(steps.len(), 2);
                 assert_eq!(steps[0].path_or_cmd, "index.html");
                 assert_eq!(steps[0].summary, "index.html");
                 assert!(steps.iter().all(|step| !step.summary.contains("supervised Gitu")));
-                assert_eq!(items.len(), 1);
+                let (work, final_items) = split_completed_turn_timeline(timeline);
+                assert_eq!(work.len(), 1);
+                assert_eq!(final_items.len(), 1);
             }
             CodingTurnBlock::User { .. } => panic!("expected an assistant turn"),
         }
     }
 
     #[test]
+    fn preserves_chronological_explanations_and_ticks_todo_steps_above_working_line() {
+        let run = Run {
+            run_id: "r-chrono".into(),
+            goal: "Fix auth".into(),
+            status: "running".into(),
+            project_path: Some("C:/api".into()),
+            ..Default::default()
+        };
+        let events = vec![
+            RunEvent {
+                i: 0,
+                t: "2026-12-29T10:00:00Z".into(),
+                text: "tdelta Inspecting src/auth.rs first.".into(),
+                typed: None,
+            },
+            RunEvent {
+                i: 1,
+                t: "2026-12-29T10:00:01Z".into(),
+                text: "run read src/auth.rs".into(),
+                typed: None,
+            },
+            RunEvent {
+                i: 2,
+                t: "2026-12-29T10:00:02Z".into(),
+                text: "ok src/auth.rs".into(),
+                typed: None,
+            },
+            RunEvent {
+                i: 3,
+                t: "2026-12-29T10:00:03Z".into(),
+                text: "say Found the expiry bug; patching now.".into(),
+                typed: None,
+            },
+            RunEvent {
+                i: 4,
+                t: "2026-12-29T10:00:04Z".into(),
+                text: "run edit src/auth.rs".into(),
+                typed: None,
+            },
+            RunEvent {
+                i: 5,
+                t: "2026-12-29T10:00:05Z".into(),
+                text: "todo s1[0] · Verify token validation".into(),
+                typed: None,
+            },
+            RunEvent {
+                i: 6,
+                t: "2026-12-29T10:00:06Z".into(),
+                text: "todo s1[0] ✓ Verify token validation".into(),
+                typed: None,
+            },
+        ];
+
+        let feed = build_coding_feed(&run, &events, &[]);
+        let blocks = build_coding_turn_blocks(&feed, 0, true);
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            CodingTurnBlock::Assistant { timeline, steps } => {
+                // Order: flushed explanation -> StepGroup(read) -> mid-turn explanation -> StepGroup(edit, todo)
+                assert_eq!(timeline.len(), 4);
+                assert!(matches!(timeline[0].1, CodingFeedItem::AssistantMessage(s) if s.contains("Inspecting src/auth.rs")));
+                assert!(matches!(timeline[1].1, CodingFeedItem::StepGroup { .. }));
+                assert!(matches!(timeline[2].1, CodingFeedItem::AssistantMessage(s) if s.contains("Found the expiry bug")));
+                assert!(matches!(timeline[3].1, CodingFeedItem::StepGroup { .. }));
+                assert_eq!(steps.len(), 3);
+                assert_eq!(steps[0].status, ToolStepStatus::Done);
+                assert_eq!(steps[1].status, ToolStepStatus::Running);
+                assert_eq!(steps[2].kind, ToolStepKind::Todo);
+                assert_eq!(steps[2].status, ToolStepStatus::Done);
+            }
+            CodingTurnBlock::User { .. } => panic!("expected an assistant turn"),
+        }
+
+        // Verify in headless egui that the explanations and steps render ABOVE the inline Working line.
+        let ctx = egui::Context::default();
+        crate::theme::configure_style_and_fonts(&ctx);
+        let mut state = CodingState::default();
+        state.selected_project_path = Some("C:/api".into());
+        state.active_run_id = Some("r-chrono".into());
+        let project = Project { name: "api".into(), path: "C:/api".into(), ..Default::default() };
+        let mut text_positions: Vec<(String, f32)> = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 900.0))),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                show_coding_view(
+                    ctx,
+                    &mut state,
+                    std::slice::from_ref(&project),
+                    std::slice::from_ref(&run),
+                    Some(&run),
+                    &events,
+                    &[],
+                    None,
+                    "",
+                    &[],
+                    None,
+                    &[],
+                    "",
+                    "local",
+                    1.0,
+                );
+            });
+            text_positions.clear();
+            for shape in output.shapes {
+                if let egui::Shape::Text(t) = shape.shape {
+                    text_positions.push((t.galley.job.text.clone(), t.pos.y));
+                }
+            }
+        }
+        let explain1_y = text_positions
+            .iter()
+            .find(|(s, _)| s.contains("Inspecting src/auth.rs"))
+            .map(|(_, y)| *y)
+            .expect("first explanation visible");
+        let explain2_y = text_positions
+            .iter()
+            .find(|(s, _)| s.contains("Found the expiry bug"))
+            .map(|(_, y)| *y)
+            .expect("second explanation visible");
+        let todo_y = text_positions
+            .iter()
+            .find(|(s, _)| s.contains("Verify token validation"))
+            .map(|(_, y)| *y)
+            .expect("todo step visible");
+        let working_y = text_positions
+            .iter()
+            .find(|(s, _)| s.starts_with("Working for "))
+            .map(|(_, y)| *y)
+            .expect("inline Working line visible");
+        let progress_visible = text_positions.iter().any(|(s, _)| s == "2/3");
+
+        assert!(explain1_y < explain2_y, "explanations should stay chronological: {explain1_y} < {explain2_y}");
+        assert!(explain2_y < todo_y, "mid-turn explanation should precede later steps: {explain2_y} < {todo_y}");
+        assert!(todo_y < working_y, "todo steps must appear ABOVE the inline Working line: {todo_y} < {working_y}");
+        assert!(progress_visible, "inline progress badge should show 2/3 ticked todos");
+    }
+
+    #[test]
+    fn editing_shows_file_with_language_icon_and_hides_full_diff_until_tapped() {
+        let run = Run {
+            run_id: "r-edit-tap".into(),
+            goal: "Patch auth.rs".into(),
+            status: "running".into(),
+            project_path: Some("C:/api".into()),
+            ..Default::default()
+        };
+        let events = vec![
+            RunEvent {
+                i: 0,
+                t: "2026-12-29T10:00:00Z".into(),
+                text: "run edit src/auth.rs".into(),
+                typed: None,
+            },
+        ];
+        let frames = vec![RunFrame {
+            seq: 1,
+            t: "2026-12-29T10:00:01Z".into(),
+            typed: Some(json!({
+                "type": "file_changed",
+                "path": "src/auth.rs",
+                "added": 4,
+                "removed": 1,
+                "diff": ["-let old_token_bug = true;", "+let fixed_token_check = true;"]
+            })),
+        }];
+
+        // Language detection for active editing & toolchains.
+        let feed = build_coding_feed(&run, &events, &frames);
+        let steps: Vec<&ToolStepData> = feed
+            .items
+            .iter()
+            .flat_map(|it| match it {
+                CodingFeedItem::StepGroup { steps, .. } => steps.iter().collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(detect_lang_for_live_activity(&steps, "Edit…"), Some(LangKind::Rust));
+        assert_eq!(detect_lang_for_live_activity(&[], "Testing cargo test"), Some(LangKind::Rust));
+        assert_eq!(detect_lang_for_live_activity(&[], "Thinking…"), None);
+
+        let ctx = egui::Context::default();
+        crate::theme::configure_style_and_fonts(&ctx);
+        let mut state = CodingState::default();
+        state.selected_project_path = Some("C:/api".into());
+        state.active_run_id = Some("r-edit-tap".into());
+        let project = Project {
+            name: "api".into(),
+            path: "C:/api".into(),
+            stack_label: Some("Rust".into()),
+            ..Default::default()
+        };
+
+        let collect_texts = |ctx: &egui::Context, state: &mut CodingState| -> Vec<(String, Rect)> {
+            let mut out = Vec::new();
+            for _ in 0..2 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 900.0))),
+                    ..Default::default()
+                };
+                let full = ctx.run(input, |ctx| {
+                    show_coding_view(
+                        ctx,
+                        state,
+                        std::slice::from_ref(&project),
+                        std::slice::from_ref(&run),
+                        Some(&run),
+                        &events,
+                        &frames,
+                        None,
+                        "",
+                        &[],
+                        None,
+                        &[],
+                        "",
+                        "local",
+                        1.0,
+                    );
+                });
+                out.clear();
+                for shape in full.shapes {
+                    if let egui::Shape::Text(t) = shape.shape {
+                        out.push((
+                            t.galley.job.text.clone(),
+                            Rect::from_min_size(t.pos, t.galley.size()),
+                        ));
+                    }
+                }
+            }
+            out
+        };
+
+        // Collapsed by default: file pill + Rust `R` glyph + diff stats visible, full diff hidden.
+        let collapsed = collect_texts(&ctx, &mut state);
+        assert!(collapsed.iter().any(|(s, _)| s == "src/auth.rs"));
+        assert!(collapsed.iter().any(|(s, _)| s == "R"), "Rust cog icon `R` should be drawn");
+        assert!(collapsed.iter().any(|(s, _)| s == "+4"));
+        assert!(
+            !collapsed.iter().any(|(s, _)| s.contains("fixed_token_check")),
+            "full edit diff must stay hidden until user taps the file"
+        );
+
+        // Simulate user tapping the file row -> expands full edit diff inline!
+        let file_rect = collapsed
+            .iter()
+            .find(|(s, _)| s == "src/auth.rs")
+            .map(|(_, r)| *r)
+            .expect("file chip rect");
+        let click_pos = file_rect.center();
+        for pressed in [true, false] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 900.0))),
+                events: vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                show_coding_view(
+                    ctx,
+                    &mut state,
+                    std::slice::from_ref(&project),
+                    std::slice::from_ref(&run),
+                    Some(&run),
+                    &events,
+                    &frames,
+                    None,
+                    "",
+                    &[],
+                    None,
+                    &[],
+                    "",
+                    "local",
+                    1.02,
+                );
+            });
+        }
+
+        let expanded = collect_texts(&ctx, &mut state);
+        assert!(
+            expanded.iter().any(|(s, _)| s.contains("fixed_token_check")),
+            "tapping the file should reveal the full edit diff"
+        );
+    }
+
+    #[test]
+    fn attaches_live_evidence_to_steps_and_expands_run_evidence_bar_on_tap() {
+        use crate::models::{BrowserActivitySummary, RunReport, VerificationReportItem};
+
+        let run = Run {
+            run_id: "r-ev".into(),
+            goal: "Verify auth fix".into(),
+            status: "completed".into(),
+            project_path: Some("C:/api".into()),
+            report: Some(RunReport {
+                summary: "Fixed auth token validation.".into(),
+                verification_details: vec![
+                    VerificationReportItem {
+                        id: "ev-old".into(),
+                        kind: "test".into(),
+                        label: "cargo test (before fix)".into(),
+                        passed: false,
+                        exit_code: Some(1),
+                        command: Some("cargo test".into()),
+                        output_excerpt: Some("1 failed".into()),
+                        authority: Some("historical".into()),
+                    },
+                    VerificationReportItem {
+                        id: "ev-1".into(),
+                        kind: "test".into(),
+                        label: "cargo test --release".into(),
+                        passed: true,
+                        exit_code: Some(0),
+                        command: Some("cargo test --release".into()),
+                        output_excerpt: Some("test result: ok. 12 passed".into()),
+                        authority: Some("latest".into()),
+                    },
+                    VerificationReportItem {
+                        id: "ev-2".into(),
+                        kind: "browser".into(),
+                        label: "Browser preview check".into(),
+                        passed: true,
+                        exit_code: None,
+                        command: None,
+                        output_excerpt: Some("Login flow rendered cleanly".into()),
+                        authority: Some("latest".into()),
+                    },
+                ],
+                files_changed: vec!["src/auth.rs".into()],
+                browser_activity: Some(BrowserActivitySummary {
+                    total: 3,
+                    successful: 3,
+                    screenshots: 1,
+                }),
+                remaining_risks: vec!["Rate limit edge case untested".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let events = vec![
+            RunEvent { i: 0, t: "2026-12-29T10:00:00Z".into(), text: "run edit src/auth.rs".into(), typed: None },
+            RunEvent { i: 1, t: "2026-12-29T10:00:01Z".into(), text: "ok src/auth.rs".into(), typed: None },
+            RunEvent { i: 2, t: "2026-12-29T10:00:02Z".into(), text: "run cargo test --release".into(), typed: None },
+            RunEvent { i: 3, t: "2026-12-29T10:00:04Z".into(), text: "ok cargo test --release".into(), typed: None },
+            RunEvent {
+                i: 4,
+                t: "2026-12-29T10:00:04Z".into(),
+                text: "evidence ev-1 PASS (test)".into(),
+                typed: Some(json!({ "type": "evidence_recorded", "evidenceId": "ev-1", "passed": true, "kind": "test" })),
+            },
+            RunEvent { i: 5, t: "2026-12-29T10:00:05Z".into(), text: "say Fixed auth token validation.".into(), typed: None },
+        ];
+        let frames = vec![RunFrame {
+            seq: 1,
+            t: "2026-12-29T10:00:01Z".into(),
+            typed: Some(json!({
+                "type": "file_changed",
+                "path": "src/auth.rs",
+                "added": 8,
+                "removed": 2,
+                "diff": ["-old()", "+new()"]
+            })),
+        }];
+
+        let feed = build_coding_feed(&run, &events, &frames);
+        // Live evidence attaches `verified = Some(true)` onto the test step.
+        let steps: Vec<&ToolStepData> = feed
+            .items
+            .iter()
+            .flat_map(|it| match it {
+                CodingFeedItem::StepGroup { steps, .. } => steps.iter().collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[1].verified, Some(true));
+        assert_eq!(feed.evidence_checks.len(), 1);
+        assert!(feed.evidence_checks[0].passed);
+
+        // Structured evidence summary separates latest vs historical and merges file diff metadata.
+        let summary = build_run_evidence_summary(&run, &feed);
+        assert_eq!(summary.latest_checks.len(), 2);
+        assert_eq!(summary.historical_checks.len(), 1);
+        assert_eq!(summary.files.len(), 1);
+        assert_eq!(summary.files[0].added, 8);
+        assert_eq!(summary.files[0].removed, 2);
+        assert_eq!(summary.remaining_risks.len(), 1);
+
+        // Headless egui render: collapsed Evidence bar shows summary pill, clicking expands details.
+        let ctx = egui::Context::default();
+        crate::theme::configure_style_and_fonts(&ctx);
+        let mut state = CodingState::default();
+        state.selected_project_path = Some("C:/api".into());
+        state.active_run_id = Some("r-ev".into());
+        let project = Project { name: "api".into(), path: "C:/api".into(), ..Default::default() };
+
+        let render_texts = |ctx: &egui::Context, state: &mut CodingState| -> Vec<(String, Rect)> {
+            let mut out = Vec::new();
+            for _ in 0..2 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 900.0))),
+                    ..Default::default()
+                };
+                let full = ctx.run(input, |ctx| {
+                    show_coding_view(
+                        ctx, state, std::slice::from_ref(&project), std::slice::from_ref(&run),
+                        Some(&run), &events, &frames, None, "", &[], None, &[], "", "local", 1.0,
+                    );
+                });
+                out.clear();
+                for shape in full.shapes {
+                    if let egui::Shape::Text(t) = shape.shape {
+                        out.push((t.galley.job.text.clone(), Rect::from_min_size(t.pos, t.galley.size())));
+                    }
+                }
+            }
+            out
+        };
+
+        let collapsed = render_texts(&ctx, &mut state);
+        assert!(collapsed.iter().any(|(s, _)| s == "Verified · 2/2 checks passed"));
+        assert!(collapsed.iter().any(|(s, _)| s == "1 file"));
+        assert!(!collapsed.iter().any(|(s, _)| s == "VERIFICATION CHECKS"));
+
+        // Click the Evidence bar to expand.
+        let pill_rect = collapsed
+            .iter()
+            .find(|(s, _)| s == "Verified · 2/2 checks passed")
+            .map(|(_, r)| *r)
+            .expect("evidence pill rect");
+        let click_pos = pill_rect.center();
+        for pressed in [true, false] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 900.0))),
+                events: vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                show_coding_view(
+                    ctx, &mut state, std::slice::from_ref(&project), std::slice::from_ref(&run),
+                    Some(&run), &events, &frames, None, "", &[], None, &[], "", "local", 1.02,
+                );
+            });
+        }
+
+        let expanded = render_texts(&ctx, &mut state);
+        assert!(expanded.iter().any(|(s, _)| s == "VERIFICATION CHECKS"));
+        assert!(expanded.iter().any(|(s, _)| s.contains("cargo test --release")));
+        assert!(expanded.iter().any(|(s, _)| s.contains("1 earlier attempt")));
+        assert!(expanded.iter().any(|(s, _)| s.contains("auth.rs")));
+    }
+
+    #[test]
     fn maps_live_activity_to_the_right_shimmer_icon() {
         let cases = [
             ("Thinking…", CodingActivityKind::Thinking, "Thinking…"),
+            ("Reviewing changes…", CodingActivityKind::Reviewing, "Reviewing changes…"),
+            ("Testing auth suite", CodingActivityKind::Testing, "Testing auth suite"),
+            ("Verifying build", CodingActivityKind::Testing, "Verifying build"),
+            ("Searching symbols", CodingActivityKind::Searching, "Searching symbols"),
             ("Edit…", CodingActivityKind::Editing, "Edit…"),
             ("Running npm test", CodingActivityKind::Running, "Running npm test"),
             ("Read README.md", CodingActivityKind::Reading, "Read README.md"),
+            ("Listing files", CodingActivityKind::Listing, "Listing files"),
+            ("Browsing docs", CodingActivityKind::Browsing, "Browsing docs"),
+            ("Waiting for approval", CodingActivityKind::Waiting, "Waiting for approval"),
         ];
         for (status, expected_kind, expected_text) in cases {
             let (kind, text) = coding_activity_for(&[], status, "");
-            assert_eq!(kind, expected_kind);
+            assert_eq!(kind, expected_kind, "status: {status}");
             assert_eq!(text, expected_text);
         }
         let (kind, text) = coding_activity_for(&[], "", "streaming");
-        assert_eq!(kind, CodingActivityKind::Thinking);
+        assert_eq!(kind, CodingActivityKind::Responding);
         assert_eq!(text, "Writing response");
         assert_eq!(
             shimmer_wave_color(SHIMMER_BASE, SHIMMER_MID, SHIMMER_PEAK, 0.0, 80.0),

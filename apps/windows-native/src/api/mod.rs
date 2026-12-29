@@ -294,6 +294,10 @@ pub enum AppEvent {
     ProactivityLoaded(Result<crate::models::CoworkProactivityResponse, String>),
     ProactivitySaved(Result<crate::models::CoworkProactivityResponse, String>),
     MissionCreated(Result<String, String>),
+    MissionActionResult {
+        label: String,
+        result: Result<(), String>,
+    },
     ConnectedAppsLoaded(Result<ConnectedAppsResponse, String>),
     ConnectedAppsPageLoaded {
         append: bool,

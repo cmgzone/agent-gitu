@@ -171,6 +171,13 @@ fn lookup_domain(key: &str) -> Option<&'static str> {
         "openai" => "openai.com",
         "anthropic" => "anthropic.com",
         "pikpam" => "pikpam.com",
+        "rust" | "cargo" => "rust-lang.org",
+        "python" | "pypi" => "python.org",
+        "typescript" => "typescriptlang.org",
+        "nodejs" | "node" | "npm" => "nodejs.org",
+        "kotlin" => "kotlinlang.org",
+        "golang" => "go.dev",
+        "flutter" => "flutter.dev",
         _ => return None,
     };
     Some(d)
@@ -409,6 +416,76 @@ impl AppLogoCache {
             TEXT_PRIMARY(),
         );
         let _ = BORDER_HAIRLINE();
+    }
+
+    /// Paints a compact silver-rimmed badge with a real decoded website favicon
+    /// or connected app / MCP logo inside `rect`, queuing an async fetch if needed.
+    /// Returns `true` when the real icon texture was drawn, or `false` so the
+    /// caller can paint a crisp silver-shimmering vector tool icon while loading.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_shimmer_brand_icon(
+        &mut self,
+        painter: &egui::Painter,
+        rect: Rect,
+        slug: &str,
+        explicit_logo: Option<&str>,
+        fallback_domain: Option<&str>,
+        shimmer_strength: f32,
+        rim_color: Color32,
+        fetch_queue: &mut Vec<String>,
+    ) -> bool {
+        let Some(url) = self.resolve_logo_url(slug, explicit_logo, fallback_domain) else {
+            return false;
+        };
+        if let Some((tex, size)) = self.textures.get(&url) {
+            let rounding = CornerRadius::same(((rect.width() * 0.26).round() as u8).clamp(4, 7));
+            let s = shimmer_strength.clamp(0.0, 1.0);
+            // Frosted silver-white pill backdrop keeps dark brand marks (GitHub, Notion, X) sharp.
+            let backdrop_alpha = (228.0 + s * 27.0).round() as u8;
+            painter.rect_filled(
+                rect,
+                rounding,
+                Color32::from_rgba_unmultiplied(244, 247, 252, backdrop_alpha),
+            );
+            let pad = (rect.width() * 0.14).max(2.0);
+            let inner = rect.shrink(pad);
+            let iw = (size[0].max(1)) as f32;
+            let ih = (size[1].max(1)) as f32;
+            let scale = (inner.width() / iw).min(inner.height() / ih);
+            let draw_rect = Rect::from_center_size(inner.center(), egui::vec2(iw * scale, ih * scale));
+            painter.image(
+                tex.id(),
+                draw_rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            // Subtle passing silver shimmer sheen across the icon badge.
+            if s > 0.05 {
+                let sheen_w = (rect.width() * 0.42).max(4.0);
+                let sheen_x = rect.min.x + (rect.width() - sheen_w) * s;
+                let sheen_rect = Rect::from_min_max(
+                    pos2(sheen_x, rect.min.y),
+                    pos2((sheen_x + sheen_w).min(rect.max.x), rect.max.y),
+                );
+                painter.with_clip_rect(rect).rect_filled(
+                    sheen_rect,
+                    CornerRadius::same(2),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, (s * 92.0) as u8),
+                );
+            }
+            painter.rect_stroke(
+                rect,
+                rounding,
+                Stroke::new(1.15, rim_color),
+                StrokeKind::Inside,
+            );
+            return true;
+        }
+        if !self.loading.contains(&url) && !self.failed.contains(&url) {
+            self.loading.insert(url.clone());
+            fetch_queue.push(url);
+        }
+        false
     }
 
     /// Returns true if a real decoded logo texture is ready for this service.

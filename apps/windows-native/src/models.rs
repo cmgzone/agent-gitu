@@ -734,6 +734,36 @@ pub struct SaveWidgetResponse {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct TeamMissionBudget {
+    pub max_cost_usd: f64,
+    pub reserve_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TeamMission {
+    pub id: String,
+    pub conversation_id: String,
+    pub agent_id: String,
+    pub goal: String,
+    pub criteria: Vec<String>,
+    pub criteria_met: Vec<bool>,
+    pub status: String,
+    pub progress: String,
+    pub result: Option<String>,
+    pub blockers: Option<String>,
+    pub guidance: Vec<String>,
+    pub turns: i64,
+    pub max_turns: i64,
+    pub budget: Option<TeamMissionBudget>,
+    pub budget_spent_usd: Option<f64>,
+    pub stopped_for_budget: bool,
+    pub created_at: String,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct TeamView {
     pub messages: Vec<TeamMessage>,
     pub threads: Vec<TeamThread>,
@@ -746,6 +776,7 @@ pub struct TeamView {
     pub progress: Option<TeamProgress>,
     pub progresses: Vec<TeamProgress>,
     pub work_history: Vec<TeamWorkItem>,
+    pub missions: Vec<TeamMission>,
     pub requests: Vec<TeamRequest>,
     pub artifacts: Vec<TeamArtifact>,
     pub deleted: bool,
@@ -769,6 +800,7 @@ pub struct TeamStreamFrame {
     pub progress: Option<TeamProgress>,
     pub progresses: Vec<TeamProgress>,
     pub work_history: Vec<TeamWorkItem>,
+    pub missions: Vec<TeamMission>,
     pub requests: Vec<TeamRequest>,
     pub artifacts: Vec<TeamArtifact>,
     pub deleted: bool,
@@ -1578,15 +1610,40 @@ pub struct PendingConnection {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct VerificationReportItem {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub passed: bool,
+    pub exit_code: Option<i32>,
+    pub command: Option<String>,
+    pub output_excerpt: Option<String>,
+    pub authority: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BrowserActivitySummary {
+    pub total: u32,
+    pub successful: u32,
+    pub screenshots: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct RunReport {
     pub summary: String,
     pub verification: Vec<String>,
+    pub verification_details: Vec<VerificationReportItem>,
+    pub browser_activity: Option<BrowserActivitySummary>,
     pub files_changed: Vec<String>,
     pub blockers: Option<Vec<String>>,
     pub status: Option<String>,
     pub changes: Vec<String>,
+    pub evidence: Vec<String>,
     pub remaining_risks: Vec<String>,
     pub follow_ups: Vec<String>,
+    pub execution_report_only: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

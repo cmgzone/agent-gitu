@@ -1,7 +1,7 @@
 use crate::models::{
     AgentComputerStatus, ConnectedAppsResponse, ModelsCatalogResponse, SkillItem, TeamArtifact,
-    TeamConversation, TeamFolder, TeamMessage, TeamProgress, TeamRequest, TeamThread, TeamWidget,
-    TeamWorkItem, Teammate,
+    TeamConversation, TeamFolder, TeamMessage, TeamMission, TeamProgress, TeamRequest, TeamThread,
+    TeamWidget, TeamWorkItem, Teammate,
 };
 use crate::theme::{
     auto_contrast_ink, bold_font, highlight_text_bg, is_light_mode, medium_font, mono_font, paint_curved_canvas,
@@ -16,11 +16,17 @@ use crate::ui::a2ui::{
     doc_badge_for_name, format_bytes_short, parse_cowork_rich_blocks, show_image_preview_card,
     show_rich_block, A2uiRuntimeState, PreviewAction,
 };
+use crate::ui::app_logos::{extract_host_domain, AppLogoCache};
 use crate::ui::computer::{show_computer_panel, ComputerPanelAction, ComputerPanelState};
 use crate::ui::cowork_cards::{show_cowork_request_card, CardAction, CardInteractionState};
 use crate::ui::icons::{
-    paint_check, paint_chevron_down, paint_close, paint_mic, paint_plus,
-    paint_send_arrow, paint_sparkle, paint_stop_square, paint_wand, paint_waveform,
+    paint_check, paint_chevron_down, paint_close, paint_code_brackets, paint_eye, paint_folder,
+    paint_globe, paint_key, paint_mail, paint_mic, paint_monitor, paint_pencil, paint_plug,
+    paint_plus, paint_search, paint_send_arrow, paint_sparkle, paint_stop_square, paint_terminal,
+    paint_user, paint_wand, paint_waveform,
+};
+use crate::ui::lang_icons::{
+    detect_lang_from_command, detect_lang_from_path, paint_lang_icon_mono, LangKind,
 };
 use crate::ui::markdown::{
     measure_markdown_width, render_rich_markdown, strip_protocol_noise, MarkdownStyle,
@@ -70,12 +76,19 @@ pub struct ChatState {
     pub image_failed: HashSet<String>,
     pub lightbox: Option<(String, String)>,       // (url, title)
     pub snippet_modal: Option<(String, String)>,  // (title, content)
+    pub mission_modal_open: bool,
+    pub mission_goal_draft: String,
+    pub mission_criteria_draft: String,
+    pub mission_turns_draft: String,
+    pub mission_budget_draft: String,
+    pub mission_banner_expanded: bool,
 }
 
 impl ChatState {
     pub fn new() -> Self {
         Self {
             selected_effort: "Medium".to_string(),
+            mission_turns_draft: "12".to_string(),
             ..Default::default()
         }
     }
@@ -88,6 +101,11 @@ pub struct ChatAction {
     pub send_message: Option<(String, Vec<(String, String, String)>, Vec<String>)>, // (text, files, referenced_msg_ids)
     pub refine_prompt: Option<String>,
     pub start_mission: Option<String>,
+    pub start_mission_full: Option<(String, Vec<String>, u32, Option<f64>)>,
+    pub pause_mission: Option<String>,
+    pub resume_mission: Option<(String, Option<String>)>,
+    pub cancel_mission: Option<String>,
+    pub raise_mission_budget: Option<(String, f64)>,
     pub run_slash_nav: Option<String>, // "schedule" | "connect" | "profile" | "clear"
     pub stop_generation: bool,
     pub card_action: Option<CardAction>,
@@ -109,6 +127,7 @@ pub struct ChatAction {
     pub open_url: Option<String>,
     pub open_html_preview: Option<(String, String)>, // (title, html)
     pub fetch_image_urls: Vec<String>,
+    pub fetch_logo_urls: Vec<String>,
     pub save_model: Option<(String, String)>,
     pub toggle_dictation: bool,
     pub toggle_voice_mode: bool,
@@ -303,7 +322,11 @@ fn dispatch_chat_composer(
         match cmd.as_str() {
             "/mission" => {
                 if rest.is_empty() {
-                    state.composer_text = "/mission ".to_string();
+                    state.mission_modal_open = true;
+                    if state.mission_turns_draft.trim().is_empty() {
+                        state.mission_turns_draft = "12".to_string();
+                    }
+                    state.composer_text.clear();
                     return;
                 }
                 action.start_mission = Some(rest.to_string());
@@ -458,6 +481,7 @@ pub fn show_chat(
     _active_thread_id: &str,
     messages: &[TeamMessage],
     requests: &[TeamRequest],
+    missions: &[TeamMission],
     progresses: &[TeamProgress],
     work_history: &[TeamWorkItem],
     folders: &[TeamFolder],
@@ -468,6 +492,7 @@ pub fn show_chat(
     models: Option<&ModelsCatalogResponse>,
     skills: &[SkillItem],
     connected_apps: Option<&ConnectedAppsResponse>,
+    app_logos: &mut AppLogoCache,
     pending_auth_links: &HashMap<String, String>,
     dismissed_request_ids: &HashSet<String>,
     ssh_fingerprints: &HashMap<String, (String, Result<String, String>)>,
@@ -598,7 +623,279 @@ pub fn show_chat(
                 + if voice_h > 0.0 { voice_h + 8.0 } else { 0.0 };
             model_btn_anchor = pos2(chat_col.center().x - composer_col_w * 0.5 + 48.0, chat_col.max.y - 60.0);
             let composer_rect = Rect::from_min_max(pos2(chat_col.min.x, chat_col.max.y - composer_h), chat_col.max);
-            let timeline_rect = Rect::from_min_max(chat_col.min, pos2(chat_col.max.x, composer_rect.min.y));
+
+            let active_mission = missions
+                .iter()
+                .find(|m| m.status == "blocked")
+                .or_else(|| missions.iter().find(|m| m.status == "running"))
+                .or_else(|| missions.iter().find(|m| m.status == "paused"))
+                .or_else(|| missions.iter().find(|m| m.status == "failed" && m.stopped_for_budget));
+            let blocked_mission_id = missions
+                .iter()
+                .find(|m| m.status == "blocked")
+                .map(|m| m.id.as_str());
+            let mission_banner_h = if let Some(m) = active_mission {
+                let extra = if state.mission_banner_expanded && !m.criteria.is_empty() {
+                    (m.criteria.len().min(6) as f32 * 18.0) + 10.0
+                } else {
+                    0.0
+                };
+                66.0 + extra
+            } else {
+                0.0
+            };
+            let banner_rect = Rect::from_min_max(chat_col.min, pos2(chat_col.max.x, chat_col.min.y + mission_banner_h));
+            let timeline_rect = Rect::from_min_max(pos2(chat_col.min.x, banner_rect.max.y), pos2(chat_col.max.x, composer_rect.min.y));
+
+            if let Some(m) = active_mission {
+                let b_row_w = (banner_rect.width() - 32.0).clamp(260.0, 800.0);
+                let b_pad = ((banner_rect.width() - b_row_w) * 0.5).max(16.0);
+                let (status_label, status_col) = match m.status.as_str() {
+                    "running" => ("Running", ACCENT_GREEN()),
+                    "blocked" => ("Needs input", ACCENT_AMBER()),
+                    "paused" => ("Paused", ACCENT_BLUE()),
+                    _ => ("Budget reached", ACCENT_RED()),
+                };
+                let criteria_total = m.criteria.len();
+                let criteria_done = m.criteria_met.iter().filter(|&&v| v).count();
+                let mut meta = format!("Session {}/{}", m.turns, m.max_turns.max(1));
+                if criteria_total > 0 {
+                    meta.push_str(&format!(" · {criteria_done}/{criteria_total} criteria"));
+                }
+                if let Some(spent) = m.budget_spent_usd {
+                    if let Some(b) = &m.budget {
+                        meta.push_str(&format!(" · ${spent:.2} / ${:.2}", b.max_cost_usd));
+                    } else {
+                        meta.push_str(&format!(" · ${spent:.2}"));
+                    }
+                }
+                let detail = if m.status == "blocked" {
+                    m.blockers.as_deref().unwrap_or(&m.progress)
+                } else if m.status == "failed" {
+                    m.result.as_deref().unwrap_or(&m.progress)
+                } else if !m.progress.trim().is_empty() {
+                    m.progress.as_str()
+                } else {
+                    "Working autonomously toward this goal…"
+                };
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(banner_rect), |ui| {
+                    ui.set_clip_rect(banner_rect);
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(b_pad);
+                        egui::Frame::NONE
+                            .fill(BG_CARD())
+                            .stroke(Stroke::new(1.0, with_alpha(status_col, 115)))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(egui::Margin::symmetric(12, 8))
+                            .show(ui, |ui| {
+                                ui.set_width((b_row_w - 24.0).max(220.0));
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        let (dr, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                                        ui.painter().circle_filled(dr.center(), 3.5, status_col);
+                                        ui.label(egui::RichText::new(status_label).font(bold_font(11.5)).color(status_col));
+                                        let goal_preview = if m.goal.chars().count() > 54 {
+                                            format!("{}…", m.goal.chars().take(53).collect::<String>())
+                                        } else {
+                                            m.goal.clone()
+                                        };
+                                        ui.label(egui::RichText::new(goal_preview).font(bold_font(12.0)).color(TEXT_PRIMARY()));
+                                        ui.label(egui::RichText::new(&meta).font(mono_font(10.5)).color(TEXT_MUTED()));
+                                        if criteria_total > 0 {
+                                            let toggle_lbl = if state.mission_banner_expanded { "Hide" } else { "Criteria" };
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(egui::RichText::new(toggle_lbl).font(medium_font(10.5)).color(COWORK_LINK()))
+                                                        .fill(Color32::TRANSPARENT)
+                                                        .frame(false),
+                                                )
+                                                .clicked()
+                                            {
+                                                state.mission_banner_expanded = !state.mission_banner_expanded;
+                                            }
+                                        }
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            if matches!(m.status.as_str(), "running" | "paused" | "blocked") {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(egui::RichText::new("Cancel").font(medium_font(11.0)).color(ACCENT_RED()))
+                                                            .fill(with_alpha(ACCENT_RED(), 18))
+                                                            .stroke(Stroke::new(1.0, with_alpha(ACCENT_RED(), 70)))
+                                                            .corner_radius(CornerRadius::same(7)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action.cancel_mission = Some(m.id.clone());
+                                                }
+                                            }
+                                            if m.status == "running" {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(egui::RichText::new("Pause").font(medium_font(11.0)).color(TEXT_PRIMARY()))
+                                                            .fill(BG_ELEVATED())
+                                                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                                            .corner_radius(CornerRadius::same(7)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action.pause_mission = Some(m.id.clone());
+                                                }
+                                            } else if m.status == "paused" || m.status == "blocked" {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(egui::RichText::new("Resume").font(medium_font(11.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                                                            .fill(ACCENT_WHITE_BTN())
+                                                            .corner_radius(CornerRadius::same(7)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action.resume_mission = Some((m.id.clone(), None));
+                                                }
+                                            } else if m.status == "failed" && m.stopped_for_budget {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(egui::RichText::new("+$5 & Resume").font(medium_font(11.0)).color(ACCENT_WHITE_BTN_TEXT()))
+                                                            .fill(ACCENT_WHITE_BTN())
+                                                            .corner_radius(CornerRadius::same(7)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    let base = m.budget.as_ref().map(|b| b.max_cost_usd).unwrap_or(0.0).max(m.budget_spent_usd.unwrap_or(0.0));
+                                                    action.raise_mission_budget = Some((m.id.clone(), ((base + 5.0) * 100.0).round() / 100.0));
+                                                }
+                                            }
+                                        });
+                                    });
+                                    let detail_line = detail.lines().next().unwrap_or(detail).trim();
+                                    let detail_short = if detail_line.chars().count() > 110 {
+                                        format!("{}…", detail_line.chars().take(109).collect::<String>())
+                                    } else {
+                                        detail_line.to_string()
+                                    };
+                                    ui.add_space(2.0);
+                                    ui.label(egui::RichText::new(detail_short).font(regular_font(11.0)).color(TEXT_MUTED()));
+                                    if state.mission_banner_expanded && !m.criteria.is_empty() {
+                                        ui.add_space(4.0);
+                                        for (i, crit) in m.criteria.iter().take(6).enumerate() {
+                                            let met = m.criteria_met.get(i).copied().unwrap_or(false);
+                                            let mark = if met { "✓" } else { "○" };
+                                            let col = if met { ACCENT_GREEN() } else { TEXT_MUTED() };
+                                            ui.label(egui::RichText::new(format!("{mark} {crit}")).font(regular_font(11.0)).color(col));
+                                        }
+                                    }
+                                });
+                            });
+                    });
+                });
+            }
+
+            if state.mission_modal_open {
+                let mut close_mm = ctx.input(|i| i.key_pressed(Key::Escape));
+                let mut submit_mm = false;
+                egui::Window::new("new_mission_modal")
+                    .title_bar(false)
+                    .collapsible(false)
+                    .resizable(false)
+                    .order(egui::Order::Foreground)
+                    .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(BG_CARD())
+                            .stroke(Stroke::new(1.0, BORDER_STRONG()))
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(egui::Margin::same(16))
+                            .shadow(egui::epaint::Shadow {
+                                offset: [0, 14],
+                                blur: 34,
+                                spread: 0,
+                                color: crate::theme::popover_shadow().color,
+                            }),
+                    )
+                    .show(ctx, |ui| {
+                        ui.set_width(400.0);
+                        ui.label(egui::RichText::new("New Autonomous Mission").font(bold_font(14.5)).color(TEXT_PRIMARY()));
+                        ui.label(
+                            egui::RichText::new("The teammate works across bounded sessions until every criterion is met, paused, or out of budget.")
+                                .font(regular_font(11.0))
+                                .color(TEXT_MUTED()),
+                        );
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new("Goal").font(medium_font(11.5)).color(TEXT_SECONDARY()));
+                        ui.add(
+                            TextEdit::multiline(&mut state.mission_goal_draft)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Describe what done looks like…"),
+                        );
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new("Acceptance criteria (optional, one per line)").font(medium_font(11.5)).color(TEXT_SECONDARY()));
+                        ui.add(
+                            TextEdit::multiline(&mut state.mission_criteria_draft)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Build succeeds\nAll tests pass"),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new("Max sessions").font(medium_font(11.0)).color(TEXT_SECONDARY()));
+                                ui.add(TextEdit::singleline(&mut state.mission_turns_draft).desired_width(110.0).hint_text("12"));
+                            });
+                            ui.add_space(12.0);
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new("Spend cap USD (optional)").font(medium_font(11.0)).color(TEXT_SECONDARY()));
+                                ui.add(TextEdit::singleline(&mut state.mission_budget_draft).desired_width(150.0).hint_text("5.00"));
+                            });
+                        });
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let can_start = !state.mission_goal_draft.trim().is_empty();
+                                if ui
+                                    .add_enabled(
+                                        can_start,
+                                        egui::Button::new(egui::RichText::new("Start mission").font(bold_font(11.5)).color(ACCENT_WHITE_BTN_TEXT()))
+                                            .fill(if can_start { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                            .corner_radius(CornerRadius::same(8)),
+                                    )
+                                    .clicked()
+                                {
+                                    submit_mm = true;
+                                }
+                                if ui.add(egui::Button::new("Cancel").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(8))).clicked() {
+                                    close_mm = true;
+                                }
+                            });
+                        });
+                    });
+                if submit_mm && !state.mission_goal_draft.trim().is_empty() {
+                    let criteria: Vec<String> = state
+                        .mission_criteria_draft
+                        .lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect();
+                    let max_turns = state.mission_turns_draft.trim().parse::<u32>().ok().filter(|&n| n >= 1).unwrap_or(12);
+                    let budget = state
+                        .mission_budget_draft
+                        .trim()
+                        .trim_start_matches('$')
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|b| b.is_finite() && *b > 0.0);
+                    action.start_mission_full = Some((state.mission_goal_draft.trim().to_string(), criteria, max_turns, budget));
+                    state.mission_goal_draft.clear();
+                    state.mission_criteria_draft.clear();
+                    state.mission_turns_draft = "12".to_string();
+                    state.mission_budget_draft.clear();
+                    state.mission_modal_open = false;
+                } else if close_mm {
+                    state.mission_modal_open = false;
+                }
+            }
 
             if state.new_thread_open {
                 let mut close_th = ctx.input(|i| i.key_pressed(Key::Escape));
@@ -689,7 +986,16 @@ pub fn show_chat(
                                 let is_latest = last_visible_id.as_deref() == Some(msg.id.as_str());
                                 ui.horizontal(|ui| {
                                     ui.add_space(row_pad);
-                                    show_system_event_row(ui, state, msg, artifacts, is_latest, row_w, &mut action);
+                                    show_system_event_row(
+                                        ui,
+                                        state,
+                                        msg,
+                                        artifacts,
+                                        is_latest,
+                                        if open_req_count == 0 { blocked_mission_id } else { None },
+                                        row_w,
+                                        &mut action,
+                                    );
                                 });
                                 ui.add_space(10.0);
                                 continue;
@@ -788,22 +1094,12 @@ pub fn show_chat(
                                     || cleaned_prog.trim().eq_ignore_ascii_case("working…")
                                     || cleaned_prog.trim().starts_with("Continuing automatically (checkpoint");
                                 let has_streaming_prose = !is_status_placeholder && prog.tool.is_none();
-                                let status_label = if let Some(tool) = prog.tool.as_deref().filter(|s| !s.trim().is_empty()) {
-                                    if let Some(det) = prog.detail.as_deref().filter(|s| !s.trim().is_empty()) {
-                                        format!("Running {tool} · {det}")
-                                    } else {
-                                        format!("Running {tool}")
-                                    }
-                                } else if has_streaming_prose {
-                                    "Responding".to_string()
-                                } else {
-                                    match prog.phase.as_deref() {
-                                        Some("reasoning") | Some("thinking") => "Thinking".to_string(),
-                                        Some("responding") => "Responding".to_string(),
-                                        _ if !is_status_placeholder => cleaned_prog.trim().to_string(),
-                                        _ => "Working".to_string(),
-                                    }
-                                };
+                                let (activity_icon, status_label) = resolve_live_activity(
+                                    prog,
+                                    &cleaned_prog,
+                                    is_status_placeholder,
+                                    has_streaming_prose,
+                                );
                                 let expr = if has_streaming_prose {
                                     AvatarExpression::Speaking
                                 } else {
@@ -816,29 +1112,37 @@ pub fn show_chat(
                                     let (ar, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
                                     let pulse = ((time * 3.0).sin() as f32) * 0.5 + 0.5;
                                     let halo_r = 15.0 + pulse * 3.5;
-                                    let halo_alpha = (28.0 + pulse * 48.0) as u8;
+                                    let halo_alpha = (36.0 + pulse * 62.0) as u8;
+                                    let silver_halo = if is_light_mode() {
+                                        Color32::from_rgb(0x94, 0xA3, 0xB8)
+                                    } else {
+                                        Color32::from_rgb(0xD8, 0xDF, 0xEC)
+                                    };
                                     ui.painter().circle_stroke(
                                         ar.center(),
                                         halo_r,
-                                        Stroke::new(1.5, with_alpha(TEXT_SECONDARY(), halo_alpha)),
+                                        Stroke::new(1.5, with_alpha(silver_halo, halo_alpha)),
                                     );
                                     let av_r = Rect::from_center_size(ar.center(), vec2(26.0, 26.0));
                                     paint_agent_avatar(ui.ctx(), ui.painter(), av_r, p_agent, expr, time, if has_streaming_prose { 0.45 } else { 0.3 });
                                     ui.add_space(10.0);
                                     ui.vertical(|ui| {
-                                        ui.add_space(5.0);
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 6.0;
-                                            if !prog.agent_name.trim().is_empty() && active_list.len() > 1 {
-                                                ui.label(egui::RichText::new(&prog.agent_name).font(medium_font(12.0)).color(COWORK_MUTED()));
-                                            }
-                                            ui.label(egui::RichText::new(&status_label).font(medium_font(12.5)).color(COWORK_TEXT()));
-                                            let dot_idx = ((time * 2.6) as usize) % 4;
-                                            let dots = ".".repeat(dot_idx);
-                                            if !dots.is_empty() {
-                                                ui.label(egui::RichText::new(dots).font(medium_font(12.5)).color(COWORK_MUTED()));
-                                            }
-                                        });
+                                        ui.add_space(4.0);
+                                        let prefix_name = if !prog.agent_name.trim().is_empty() && active_list.len() > 1 {
+                                            Some(prog.agent_name.as_str())
+                                        } else {
+                                            None
+                                        };
+                                        paint_silver_shimmer_activity_row(
+                                            ui,
+                                            app_logos,
+                                            &activity_icon,
+                                            prefix_name,
+                                            &status_label,
+                                            (content_max - 54.0).max(180.0),
+                                            time,
+                                            &mut action.fetch_logo_urls,
+                                        );
 
                                         // Live streaming text inside the SAME soft faded colorless bubble.
                                         if has_streaming_prose {
@@ -1216,6 +1520,8 @@ pub fn show_chat(
                 );
                 let hint = if open_req_count > 0 {
                     "Type your answer".to_string()
+                } else if blocked_mission_id.is_some() {
+                    "Reply with guidance to unblock the mission…".to_string()
                 } else {
                     format!("Message {agent_name}, / for commands & missions")
                 };
@@ -1707,8 +2013,10 @@ pub fn show_chat(
                 ui.painter().text(pos2(mr.max.x - 10.0, mr.min.y + 13.0), Align2::RIGHT_CENTER, "/mission", mono_font(10.5), ACCENT_COBALT());
                 ui.painter().text(pos2(mr.min.x + 10.0, mr.min.y + 27.0), Align2::LEFT_CENTER, "Autonomous multi-step mission", regular_font(10.0), TEXT_MUTED());
                 if mresp.clicked() {
-                    state.composer_text = "/mission ".to_string();
-                    ctx.memory_mut(|m| m.request_focus(Id::new("chat_composer_input")));
+                    state.mission_modal_open = true;
+                    if state.mission_turns_draft.trim().is_empty() {
+                        state.mission_turns_draft = "12".to_string();
+                    }
                     close_now = true;
                 }
 
@@ -2981,12 +3289,14 @@ fn summarize_system_message(text: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_system_event_row(
     ui: &mut egui::Ui,
     state: &mut ChatState,
     msg: &TeamMessage,
     artifacts: &[TeamArtifact],
     is_latest: bool,
+    blocked_mission_id: Option<&str>,
     row_w: f32,
     action: &mut ChatAction,
 ) {
@@ -3021,7 +3331,7 @@ fn show_system_event_row(
         }
 
         if let Some((title, accent)) = mission_notice_kind(trimmed) {
-            show_mission_notice_card(ui, state, msg, trimmed, title, accent, artifacts, is_latest, max_pill_w, action);
+            show_mission_notice_card(ui, state, msg, trimmed, title, accent, artifacts, is_latest, blocked_mission_id, max_pill_w, action);
             return;
         }
 
@@ -3093,21 +3403,30 @@ fn show_system_event_row(
 
 fn mission_notice_kind(text: &str) -> Option<(&'static str, Color32)> {
     let t = text.trim_start();
-    if t.starts_with("Mission paused") {
+    if t.starts_with("Mission started") {
+        Some(("Mission started", ACCENT_COBALT()))
+    } else if t.starts_with("Mission paused") {
         Some(("Mission paused", ACCENT_AMBER()))
     } else if t.starts_with("Mission complete") {
         Some(("Mission complete", ACCENT_GREEN()))
     } else if t.starts_with("Mission stopped") {
         Some(("Mission stopped", ACCENT_RED()))
+    } else if t.starts_with("Mission cancelled") {
+        Some(("Mission cancelled", ACCENT_RED()))
     } else if t.starts_with("Mission unblocked") || t.starts_with("Mission resumed") {
-        Some(("Mission unblocked", ACCENT_BLUE()))
+        Some(("Mission resumed", ACCENT_BLUE()))
     } else {
         None
     }
 }
 
 fn mission_notice_body<'a>(text: &'a str, title: &str) -> &'a str {
-    let rest = text.trim_start().strip_prefix(title).unwrap_or(text).trim_start();
+    let t = text.trim_start();
+    let rest = t
+        .strip_prefix(title)
+        .or_else(|| t.strip_prefix("Mission unblocked"))
+        .unwrap_or(text)
+        .trim_start();
     rest.trim_start_matches(|c: char| matches!(c, '—' | '–' | '-' | ':') || c.is_whitespace())
 }
 
@@ -3121,6 +3440,7 @@ fn show_mission_notice_card(
     accent: Color32,
     artifacts: &[TeamArtifact],
     is_latest: bool,
+    blocked_mission_id: Option<&str>,
     max_w: f32,
     action: &mut ChatAction,
 ) {
@@ -3173,18 +3493,20 @@ fn show_mission_notice_card(
                     );
                 }
                 if title == "Mission paused" && is_latest {
-                    ui.add_space(10.0);
-                    let approve = ui.add(
-                        egui::Button::new(
-                            egui::RichText::new("Approve and continue")
-                                .font(medium_font(12.0))
-                                .color(ACCENT_WHITE_BTN_TEXT()),
-                        )
-                        .fill(ACCENT_WHITE_BTN())
-                        .corner_radius(CornerRadius::same(8)),
-                    );
-                    if approve.clicked() {
-                        action.send_message = Some(("Approved. Continue with the mission.".to_string(), Vec::new(), Vec::new()));
+                    if let Some(mid) = blocked_mission_id {
+                        ui.add_space(10.0);
+                        let approve = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new("Approve and continue")
+                                    .font(medium_font(12.0))
+                                    .color(ACCENT_WHITE_BTN_TEXT()),
+                            )
+                            .fill(ACCENT_WHITE_BTN())
+                            .corner_radius(CornerRadius::same(8)),
+                        );
+                        if approve.clicked() {
+                            action.resume_mission = Some((mid.to_string(), Some("Approved. Continue with the mission.".to_string())));
+                        }
                     }
                 }
             });
@@ -3855,4 +4177,730 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn resolves_live_activity_icons_for_websites_apps_and_tools() {
+        let web_prog = super::TeamProgress {
+            agent_name: "Scout".into(),
+            tool: Some("browse".into()),
+            web_url: Some("https://docs.stripe.com/api".into()),
+            ..Default::default()
+        };
+        let (icon, label) = super::resolve_live_activity(&web_prog, "", true, false);
+        assert_eq!(
+            icon,
+            super::LiveToolIcon::Website { host: Some("docs.stripe.com".into()) }
+        );
+        assert_eq!(label, "Browsing docs.stripe.com");
+
+        let detail_url_prog = super::TeamProgress {
+            agent_name: "Scout".into(),
+            tool: Some("web_fetch".into()),
+            detail: Some("fetch https://www.github.com/openai/codex".into()),
+            ..Default::default()
+        };
+        let (icon2, label2) = super::resolve_live_activity(&detail_url_prog, "", true, false);
+        assert_eq!(
+            icon2,
+            super::LiveToolIcon::Website { host: Some("github.com".into()) }
+        );
+        assert_eq!(label2, "Fetching github.com");
+
+        let app_prog = super::TeamProgress {
+            agent_name: "PA".into(),
+            tool: Some("connected_apps".into()),
+            app_service: Some("gmail".into()),
+            detail: Some("app gmail · gmail_list_messages".into()),
+            ..Default::default()
+        };
+        let (icon3, label3) = super::resolve_live_activity(&app_prog, "", true, false);
+        assert_eq!(
+            icon3,
+            super::LiveToolIcon::BrandApp {
+                slug: "gmail".into(),
+                host: None,
+                fallback_mail: true,
+            }
+        );
+        assert!(label3.starts_with("Using Gmail"));
+
+        let mcp_prog = super::TeamProgress {
+            agent_name: "Dev".into(),
+            tool: Some("mcp_call".into()),
+            mcp_server: Some("linear".into()),
+            detail: Some("mcp linear_create_issue".into()),
+            ..Default::default()
+        };
+        let (icon4, label4) = super::resolve_live_activity(&mcp_prog, "", true, false);
+        assert_eq!(
+            icon4,
+            super::LiveToolIcon::BrandApp {
+                slug: "linear".into(),
+                host: None,
+                fallback_mail: false,
+            }
+        );
+        assert!(label4.starts_with("Using Linear"));
+
+        let cmd_prog = super::TeamProgress {
+            agent_name: "Dev".into(),
+            tool: Some("run_command".into()),
+            detail: Some("$ cargo test".into()),
+            ..Default::default()
+        };
+        let (icon5, label5) = super::resolve_live_activity(&cmd_prog, "", true, false);
+        assert_eq!(icon5, super::LiveToolIcon::Language(super::LangKind::Rust));
+        assert_eq!(label5, "Running · cargo test");
+
+        let plain_cmd_prog = super::TeamProgress {
+            agent_name: "Dev".into(),
+            tool: Some("run_command".into()),
+            detail: Some("$ echo hello".into()),
+            ..Default::default()
+        };
+        let (icon5b, label5b) = super::resolve_live_activity(&plain_cmd_prog, "", true, false);
+        assert_eq!(icon5b, super::LiveToolIcon::Terminal);
+        assert_eq!(label5b, "Running · echo hello");
+
+        let edit_prog = super::TeamProgress {
+            agent_name: "Dev".into(),
+            tool: Some("apply_edit".into()),
+            detail: Some("edit src/ui/chat.rs".into()),
+            ..Default::default()
+        };
+        let (icon6, label6) = super::resolve_live_activity(&edit_prog, "", true, false);
+        assert_eq!(icon6, super::LiveToolIcon::Language(super::LangKind::Rust));
+        assert_eq!(label6, "Editing src/ui/chat.rs");
+
+        let plain_edit_prog = super::TeamProgress {
+            agent_name: "Dev".into(),
+            tool: Some("apply_edit".into()),
+            detail: Some("edit notes.txt".into()),
+            ..Default::default()
+        };
+        let (icon6b, label6b) = super::resolve_live_activity(&plain_edit_prog, "", true, false);
+        assert_eq!(icon6b, super::LiveToolIcon::FileEdit);
+        assert_eq!(label6b, "Editing notes.txt");
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LiveToolIcon {
+    Website { host: Option<String> },
+    BrandApp { slug: String, host: Option<String>, fallback_mail: bool },
+    Language(LangKind),
+    Terminal,
+    Desktop,
+    FileRead,
+    FileEdit,
+    Folder,
+    Search,
+    Code,
+    Vault,
+    Checklist,
+    Mail,
+    Team,
+    Sparkle,
+}
+
+fn extract_url_host_from_text(raw: &str) -> Option<String> {
+    if let Some(h) = extract_host_domain(raw) {
+        return Some(h);
+    }
+    for token in raw.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';'));
+        if cleaned.starts_with("https://") || cleaned.starts_with("http://") {
+            if let Some(h) = extract_host_domain(cleaned) {
+                return Some(h);
+            }
+        }
+    }
+    None
+}
+
+fn pretty_service_name(raw: &str) -> String {
+    let key = raw.trim();
+    if key.is_empty() {
+        return String::new();
+    }
+    let low: String = key
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '_' | '-'))
+        .collect();
+    let known = match low.as_str() {
+        "gmail" | "googlemail" => Some("Gmail"),
+        "mail" => Some("Mail"),
+        "github" => Some("GitHub"),
+        "gitlab" => Some("GitLab"),
+        "bitbucket" => Some("Bitbucket"),
+        "youtube" => Some("YouTube"),
+        "hubspot" => Some("HubSpot"),
+        "openai" => Some("OpenAI"),
+        "whatsapp" => Some("WhatsApp"),
+        "googlecalendar" | "gcalendar" => Some("Google Calendar"),
+        "googledrive" | "gdrive" => Some("Google Drive"),
+        "googledocs" => Some("Google Docs"),
+        "googlesheets" => Some("Google Sheets"),
+        "googleslides" => Some("Google Slides"),
+        "googlemeet" => Some("Google Meet"),
+        "microsoftteams" | "teams" => Some("Microsoft Teams"),
+        "linkedin" => Some("LinkedIn"),
+        "sendgrid" => Some("SendGrid"),
+        "cloudflare" => Some("Cloudflare"),
+        "notion" => Some("Notion"),
+        "slack" => Some("Slack"),
+        "linear" => Some("Linear"),
+        "jira" => Some("Jira"),
+        "figma" => Some("Figma"),
+        "stripe" => Some("Stripe"),
+        "shopify" => Some("Shopify"),
+        "dropbox" => Some("Dropbox"),
+        "outlook" => Some("Outlook"),
+        "resend" => Some("Resend"),
+        "vercel" => Some("Vercel"),
+        "netlify" => Some("Netlify"),
+        "supabase" => Some("Supabase"),
+        "airtable" => Some("Airtable"),
+        "zoom" => Some("Zoom"),
+        "discord" => Some("Discord"),
+        "telegram" => Some("Telegram"),
+        "coolify" => Some("Coolify"),
+        "mcp" => Some("MCP"),
+        _ => None,
+    };
+    if let Some(name) = known {
+        return name.to_string();
+    }
+    key.replace(['_', '-'], " ")
+        .split_whitespace()
+        .map(|w| {
+            let mut chs = w.chars();
+            match chs.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chs.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn short_activity_target(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let parts: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() > 2 {
+        let tail = format!("…/{}/{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+        if tail.chars().count() <= max_chars {
+            return tail;
+        }
+    }
+    let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn pretty_action_words(raw_op: &str, raw_svc: &str) -> String {
+    let mut op = raw_op.trim();
+    if op.is_empty() {
+        return String::new();
+    }
+    if let Some(rest) = op.strip_prefix("mcp:") {
+        let segs: Vec<&str> = rest.split(':').collect();
+        if segs.len() >= 2 {
+            op = segs.last().copied().unwrap_or(op);
+        }
+    }
+    let svc_low = raw_svc.trim().to_ascii_lowercase();
+    let tokens: Vec<String> = op
+        .split(|c: char| matches!(c, '_' | ':' | '-' | ' '))
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let trimmed_tokens: &[String] = if !svc_low.is_empty() && tokens.len() > 1 && tokens[0] == svc_low {
+        &tokens[1..]
+    } else {
+        &tokens[..]
+    };
+    let joined = trimmed_tokens.join(" ");
+    let mut chs = joined.chars();
+    match chs.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chs.as_str()),
+        None => String::new(),
+    }
+}
+
+fn resolve_live_activity(
+    prog: &TeamProgress,
+    cleaned_prog: &str,
+    is_status_placeholder: bool,
+    has_streaming_prose: bool,
+) -> (LiveToolIcon, String) {
+    let tool = prog.tool.as_deref().map(str::trim).unwrap_or("");
+    let detail = prog.detail.as_deref().map(str::trim).unwrap_or("");
+    let service = prog.app_service.as_deref().map(str::trim).unwrap_or("");
+    let mcp = prog.mcp_server.as_deref().map(str::trim).unwrap_or("");
+    let host = prog
+        .web_url
+        .as_deref()
+        .and_then(extract_url_host_from_text)
+        .or_else(|| extract_url_host_from_text(detail));
+
+    // 1. Connected apps & custom service integrations (real app logo / favicon)
+    if !service.is_empty() || matches!(tool, "connected_apps" | "query_connection") {
+        let svc_name = if !service.is_empty() {
+            pretty_service_name(service)
+        } else if let Some(h) = host.as_deref() {
+            h.to_string()
+        } else {
+            "connected app".to_string()
+        };
+        let raw_act = detail
+            .strip_prefix("app ")
+            .or_else(|| detail.strip_prefix("conn "))
+            .and_then(|s| s.split('·').nth(1))
+            .unwrap_or("");
+        let act = pretty_action_words(raw_act, service);
+        let label = if act.is_empty() {
+            format!("Using {svc_name}")
+        } else {
+            format!("Using {svc_name} · {}", short_activity_target(&act, 36))
+        };
+        let is_mail = matches!(
+            service.to_ascii_lowercase().as_str(),
+            "mail" | "gmail" | "googlemail" | "outlook" | "imap" | "smtp"
+        );
+        return (
+            LiveToolIcon::BrandApp {
+                slug: service.to_ascii_lowercase(),
+                host,
+                fallback_mail: is_mail,
+            },
+            label,
+        );
+    }
+
+    // 2. MCP server tools (real server brand logo / favicon)
+    if !mcp.is_empty() || tool == "mcp_call" {
+        let srv_name = if !mcp.is_empty() {
+            pretty_service_name(mcp)
+        } else {
+            "MCP".to_string()
+        };
+        let raw_op = detail.strip_prefix("mcp ").unwrap_or("");
+        let act = pretty_action_words(raw_op, mcp);
+        let label = if act.is_empty() {
+            format!("Using {srv_name}")
+        } else {
+            format!("Using {srv_name} · {}", short_activity_target(&act, 36))
+        };
+        return (
+            LiveToolIcon::BrandApp {
+                slug: mcp.to_ascii_lowercase(),
+                host,
+                fallback_mail: false,
+            },
+            label,
+        );
+    }
+
+    // 3. Websites & web browsing (real website favicon)
+    if matches!(tool, "browse" | "browser" | "web_fetch" | "request_browser_auth") || (host.is_some() && !matches!(tool, "run_command" | "ssh_exec")) {
+        let label = if let Some(h) = host.as_deref() {
+            if tool == "web_fetch" {
+                format!("Fetching {h}")
+            } else if tool == "request_browser_auth" {
+                format!("Signing in to {h}")
+            } else if tool.starts_with("connection_") {
+                format!("Connecting to {h}")
+            } else {
+                format!("Browsing {h}")
+            }
+        } else if tool == "web_fetch" {
+            "Fetching web page".to_string()
+        } else {
+            "Browsing the web".to_string()
+        };
+        return (LiveToolIcon::Website { host }, label);
+    }
+
+    // 4. Native tools with real tool icons
+    if !tool.is_empty() {
+        let (icon, label) = match tool {
+            "search_web" | "web_search" => {
+                let q = detail.strip_prefix("search web ").unwrap_or("").trim();
+                let lbl = if q.is_empty() {
+                    "Searching the web".to_string()
+                } else {
+                    format!("Searching web · {}", short_activity_target(q, 42))
+                };
+                (LiveToolIcon::Search, lbl)
+            }
+            "read_file" | "lsp_diagnostics" | "lsp_definition" | "lsp_references" | "lsp_hover"
+            | "lsp_symbols" | "inspect_connection_response" => {
+                let target = detail.strip_prefix("read ").unwrap_or(detail).trim();
+                let lbl = if !target.is_empty() && tool == "read_file" {
+                    format!("Reading {}", short_activity_target(target, 42))
+                } else if tool == "inspect_connection_response" {
+                    "Inspecting response".to_string()
+                } else {
+                    "Inspecting files".to_string()
+                };
+                let icon = detect_lang_from_path(target)
+                    .map(LiveToolIcon::Language)
+                    .unwrap_or(LiveToolIcon::FileRead);
+                (icon, lbl)
+            }
+            "write_file" | "apply_edit" | "edit_file" | "create_document" => {
+                let target = detail
+                    .strip_prefix("write ")
+                    .or_else(|| detail.strip_prefix("edit "))
+                    .or_else(|| detail.strip_prefix("create "))
+                    .unwrap_or("")
+                    .trim();
+                let verb = if tool == "write_file" {
+                    "Writing"
+                } else if tool == "create_document" {
+                    "Preparing"
+                } else {
+                    "Editing"
+                };
+                let lbl = if target.is_empty() {
+                    format!("{verb} file")
+                } else {
+                    format!("{verb} {}", short_activity_target(target, 42))
+                };
+                let icon = detect_lang_from_path(target)
+                    .map(LiveToolIcon::Language)
+                    .unwrap_or(LiveToolIcon::FileEdit);
+                (icon, lbl)
+            }
+            "list_files" | "folder_manage" => {
+                let target = detail.strip_prefix("list ").unwrap_or("").trim();
+                let lbl = if target.is_empty() {
+                    "Listing files".to_string()
+                } else {
+                    format!("Listing {}", short_activity_target(target, 40))
+                };
+                (LiveToolIcon::Folder, lbl)
+            }
+            "search_files" | "search_history" | "agent_memory" => {
+                let target = detail.strip_prefix("search ").unwrap_or("").trim();
+                let lbl = if tool == "agent_memory" {
+                    "Checking memory".to_string()
+                } else if target.is_empty() {
+                    "Searching files".to_string()
+                } else {
+                    format!("Searching {}", short_activity_target(target, 40))
+                };
+                (LiveToolIcon::Search, lbl)
+            }
+            "run_command" | "computer_process" | "computer_status" | "ssh_exec" => {
+                let cmd = detail.strip_prefix("$ ").unwrap_or(detail).trim();
+                let lbl = if tool == "ssh_exec" {
+                    if cmd.is_empty() {
+                        "Running on server".to_string()
+                    } else {
+                        format!("SSH · {}", short_activity_target(cmd, 42))
+                    }
+                } else if cmd.is_empty() {
+                    "Running command".to_string()
+                } else {
+                    format!("Running · {}", short_activity_target(cmd, 42))
+                };
+                let icon = detect_lang_from_command(cmd)
+                    .map(LiveToolIcon::Language)
+                    .unwrap_or(LiveToolIcon::Terminal);
+                (icon, lbl)
+            }
+            "desktop_screenshot" | "desktop_input" | "computer_handoff" | "switch_computer" | "local_pc" => {
+                let lbl = match tool {
+                    "local_pc" => "Working on your PC".to_string(),
+                    "desktop_screenshot" => "Viewing desktop screen".to_string(),
+                    "switch_computer" => "Switching computer".to_string(),
+                    _ => "Operating desktop".to_string(),
+                };
+                (LiveToolIcon::Desktop, lbl)
+            }
+            "gitu_task" | "create_skill" | "update_skill" | "use_skill" | "list_skills" | "widget_manage" => {
+                let lbl = if tool == "gitu_task" {
+                    let g = detail.strip_prefix("gitu ").unwrap_or("").trim();
+                    if g.is_empty() {
+                        "Running coding task".to_string()
+                    } else {
+                        format!("Coding · {}", short_activity_target(g, 42))
+                    }
+                } else if tool == "widget_manage" {
+                    "Updating widget".to_string()
+                } else {
+                    "Using skill".to_string()
+                };
+                (LiveToolIcon::Code, lbl)
+            }
+            "vault_list" | "vault_fill" | "request_credential" | "request_permission" => {
+                let lbl = match tool {
+                    "vault_list" => "Checking Vault".to_string(),
+                    "vault_fill" => "Autofilling from Vault".to_string(),
+                    "request_permission" => "Requesting approval".to_string(),
+                    _ => "Connecting account".to_string(),
+                };
+                (LiveToolIcon::Vault, lbl)
+            }
+            "todo_manage" => (LiveToolIcon::Checklist, "Updating checklist".to_string()),
+            "spawn_sub_agent" | "spawn_subagent" | "message_teammate" | "user_profile" | "team_manage" => {
+                let lbl = match tool {
+                    "message_teammate" => "Messaging teammate".to_string(),
+                    "user_profile" => "Updating profile".to_string(),
+                    _ => "Coordinating teammate".to_string(),
+                };
+                (LiveToolIcon::Team, lbl)
+            }
+            t if t.starts_with("mail_") => (LiveToolIcon::Mail, "Working with mail".to_string()),
+            t if t.starts_with("connection_") || t == "update_connection" => {
+                (LiveToolIcon::BrandApp { slug: String::new(), host: None, fallback_mail: false }, "Using connection".to_string())
+            }
+            other => {
+                let nice = pretty_action_words(other, "");
+                let lbl = if nice.is_empty() {
+                    "Working".to_string()
+                } else {
+                    nice
+                };
+                (LiveToolIcon::Sparkle, lbl)
+            }
+        };
+        return (icon, label);
+    }
+
+    // 5. Phase-based status when no tool is currently running
+    let phase_label = if has_streaming_prose {
+        "Responding".to_string()
+    } else {
+        match prog.phase.as_deref() {
+            Some("reasoning") => "Reasoning".to_string(),
+            Some("thinking") => "Thinking".to_string(),
+            Some("responding") => "Responding".to_string(),
+            _ if !is_status_placeholder => short_activity_target(cleaned_prog.trim(), 56),
+            _ => "Working".to_string(),
+        }
+    };
+    (LiveToolIcon::Sparkle, phase_label)
+}
+
+fn blend_silver(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let lerp = |x: u8, y: u8| -> u8 { (x as f32 + (y as f32 - x as f32) * t).round() as u8 };
+    Color32::from_rgba_unmultiplied(
+        lerp(a.r(), b.r()),
+        lerp(a.g(), b.g()),
+        lerp(a.b(), b.b()),
+        lerp(a.a(), b.a()),
+    )
+}
+
+fn silver_shimmer_palette() -> (Color32, Color32, Color32) {
+    if is_light_mode() {
+        (
+            Color32::from_rgb(0x64, 0x74, 0x8B), // cool slate-silver base
+            Color32::from_rgb(0x94, 0xA3, 0xB8), // metallic mid silver
+            Color32::from_rgb(0x1E, 0x29, 0x3B), // crisp specular ink peak
+        )
+    } else {
+        (
+            Color32::from_rgb(0x78, 0x81, 0x90), // brushed gunmetal silver
+            Color32::from_rgb(0xC6, 0xCF, 0xDC), // bright sterling silver
+            Color32::from_rgb(0xF8, 0xFA, 0xFD), // specular white-silver highlight
+        )
+    }
+}
+
+fn silver_shimmer_wave(base: Color32, mid: Color32, peak: Color32, dist: f32, half_band: f32) -> (Color32, f32) {
+    let t = (1.0 - (dist.abs() / half_band.max(1.0))).clamp(0.0, 1.0);
+    let col = if t > 0.62 {
+        blend_silver(mid, peak, (t - 0.62) / 0.38)
+    } else {
+        blend_silver(base, mid, t / 0.62)
+    };
+    (col, t)
+}
+
+fn paint_vector_tool_icon(painter: &egui::Painter, icon: &LiveToolIcon, center: egui::Pos2, size: f32, col: Color32) {
+    match icon {
+        LiveToolIcon::Website { .. } => paint_globe(painter, center, size, col),
+        LiveToolIcon::BrandApp { fallback_mail: true, .. } | LiveToolIcon::Mail => {
+            paint_mail(painter, center, size, col)
+        }
+        LiveToolIcon::BrandApp { .. } => paint_plug(painter, center, size, col),
+        LiveToolIcon::Language(lang) => paint_lang_icon_mono(painter, center, size * 1.05, *lang, col),
+        LiveToolIcon::Terminal => paint_terminal(painter, center, size, col),
+        LiveToolIcon::Desktop => paint_monitor(painter, center, size, col),
+        LiveToolIcon::FileRead => paint_eye(painter, center, size, col),
+        LiveToolIcon::FileEdit => paint_pencil(painter, center, size * 0.85, col),
+        LiveToolIcon::Folder => paint_folder(painter, center, size, col),
+        LiveToolIcon::Search => paint_search(painter, center, size * 0.85, col),
+        LiveToolIcon::Code => paint_code_brackets(painter, center, size * 0.9, col),
+        LiveToolIcon::Vault => paint_key(painter, center, size * 0.9, col),
+        LiveToolIcon::Checklist => paint_check(painter, center, size * 0.85, col),
+        LiveToolIcon::Team => paint_user(painter, center, size * 0.9, col),
+        LiveToolIcon::Sparkle => paint_sparkle(painter, center, size * 0.85, col),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_silver_shimmer_activity_row(
+    ui: &mut egui::Ui,
+    app_logos: &mut AppLogoCache,
+    icon: &LiveToolIcon,
+    agent_prefix: Option<&str>,
+    label: &str,
+    max_width: f32,
+    time: f64,
+    fetch_logo_urls: &mut Vec<String>,
+) {
+    let (shimmer_base, shimmer_mid, shimmer_peak) = silver_shimmer_palette();
+    let full_text = match agent_prefix {
+        Some(name) => format!("{name} · {label}"),
+        None => label.to_string(),
+    };
+    let font = medium_font(12.5);
+    let avail_text_w = (max_width - 34.0).max(100.0);
+    // Clip text neatly so it never overflows the timeline column.
+    let mut display_text = full_text.clone();
+    let mut base_galley = ui
+        .painter()
+        .layout_no_wrap(display_text.clone(), font.clone(), shimmer_base);
+    if base_galley.rect.width() > avail_text_w {
+        let mut clipped = String::new();
+        for ch in full_text.chars() {
+            let mut next = clipped.clone();
+            next.push(ch);
+            next.push('…');
+            let w = ui
+                .painter()
+                .layout_no_wrap(next, font.clone(), shimmer_base)
+                .rect
+                .width();
+            if w > avail_text_w {
+                break;
+            }
+            clipped.push(ch);
+        }
+        display_text = if clipped.is_empty() {
+            "…".to_string()
+        } else {
+            format!("{clipped}…")
+        };
+        base_galley = ui
+            .painter()
+            .layout_no_wrap(display_text.clone(), font.clone(), shimmer_base);
+    }
+
+    let text_w = base_galley.rect.width();
+    let icon_box_sz = 20.0_f32;
+    let gap = 8.0_f32;
+    let total_w = (icon_box_sz + gap + text_w + 6.0).min(max_width);
+    let (row_rect, _) = ui.allocate_exact_size(vec2(total_w, 24.0), Sense::hover());
+
+    // Continuous brushed-silver shimmer wave sweeping left-to-right across icon + label.
+    let cycle = 1.9_f64;
+    let phase = ((time % cycle) / cycle) as f32;
+    let band_w = (total_w * 0.52).clamp(76.0, 180.0);
+    let wave_center = row_rect.min.x - band_w * 0.5 + phase * (total_w + band_w);
+
+    let icon_rect = Rect::from_center_size(
+        pos2(row_rect.min.x + icon_box_sz * 0.5, row_rect.center().y),
+        vec2(icon_box_sz, icon_box_sz),
+    );
+    let (icon_col, icon_shimmer_t) = silver_shimmer_wave(
+        shimmer_base,
+        shimmer_mid,
+        shimmer_peak,
+        icon_rect.center().x - wave_center,
+        band_w * 0.52,
+    );
+
+    // Paint real website favicon or connected app / MCP brand logo when available;
+    // otherwise paint a silver-shimmering native tool icon badge.
+    let painted_brand = match icon {
+        LiveToolIcon::Website { host: Some(h) } => app_logos.paint_shimmer_brand_icon(
+            ui.painter(),
+            icon_rect,
+            "",
+            None,
+            Some(h.as_str()),
+            icon_shimmer_t,
+            icon_col,
+            fetch_logo_urls,
+        ),
+        LiveToolIcon::BrandApp { slug, host, .. } if !slug.is_empty() || host.is_some() => {
+            app_logos.paint_shimmer_brand_icon(
+                ui.painter(),
+                icon_rect,
+                slug.as_str(),
+                None,
+                host.as_deref(),
+                icon_shimmer_t,
+                icon_col,
+                fetch_logo_urls,
+            )
+        }
+        _ => false,
+    };
+
+    if !painted_brand {
+        let badge_fill = if is_light_mode() {
+            with_alpha(shimmer_mid, (28.0 + icon_shimmer_t * 36.0) as u8)
+        } else {
+            with_alpha(shimmer_mid, (20.0 + icon_shimmer_t * 42.0) as u8)
+        };
+        let badge_stroke = with_alpha(icon_col, (95.0 + icon_shimmer_t * 125.0) as u8);
+        ui.painter()
+            .rect_filled(icon_rect, CornerRadius::same(6), badge_fill);
+        ui.painter().rect_stroke(
+            icon_rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, badge_stroke),
+            StrokeKind::Inside,
+        );
+        paint_vector_tool_icon(ui.painter(), icon, icon_rect.center(), 12.5, icon_col);
+    }
+
+    // Paint silver-shimmering label text (base + mid wave + bright specular peak).
+    let text_pos = pos2(
+        icon_rect.max.x + gap,
+        row_rect.center().y - base_galley.rect.height() * 0.5,
+    );
+    ui.painter().galley(text_pos, base_galley, shimmer_base);
+
+    let mid_clip = Rect::from_min_max(
+        pos2((wave_center - band_w * 0.5).max(text_pos.x), row_rect.min.y),
+        pos2((wave_center + band_w * 0.5).min(text_pos.x + text_w), row_rect.max.y),
+    );
+    if mid_clip.width() > 1.0 {
+        let mid_galley = ui
+            .painter()
+            .layout_no_wrap(display_text.clone(), font.clone(), shimmer_mid);
+        ui.painter()
+            .with_clip_rect(mid_clip)
+            .galley(text_pos, mid_galley, shimmer_mid);
+    }
+
+    let peak_half = band_w * 0.24;
+    let peak_clip = Rect::from_min_max(
+        pos2((wave_center - peak_half).max(text_pos.x), row_rect.min.y),
+        pos2((wave_center + peak_half).min(text_pos.x + text_w), row_rect.max.y),
+    );
+    if peak_clip.width() > 1.0 {
+        let peak_galley = ui
+            .painter()
+            .layout_no_wrap(display_text, font, shimmer_peak);
+        ui.painter()
+            .with_clip_rect(peak_clip)
+            .galley(text_pos, peak_galley, shimmer_peak);
+    }
+
+    ui.ctx().request_repaint();
 }

@@ -8,6 +8,7 @@ use crate::theme::{
 };
 use crate::ui::a2ui::doc_badge_for_name;
 use crate::ui::icons::{paint_arrow_left, paint_check, paint_close, paint_code_brackets};
+use crate::ui::lang_icons::{detect_lang_from_path, paint_lang_icon};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, Sense, Stroke, TextEdit,
 };
@@ -621,9 +622,13 @@ pub fn show_tag_picker_modal(
                                             }
                                         } else {
                                             let (badge, bcol) = doc_badge_for_name("", &entry.name);
-                                            let (ir, _) = ui.allocate_exact_size(vec2(32.0, 20.0), Sense::hover());
-                                            ui.painter().rect_filled(ir, CornerRadius::same(5), with_alpha(bcol, 32));
-                                            ui.painter().text(ir.center(), Align2::CENTER_CENTER, badge, bold_font(8.5), bcol);
+                                            let (ir, _) = ui.allocate_exact_size(vec2(26.0, 20.0), Sense::hover());
+                                            ui.painter().rect_filled(ir, CornerRadius::same(5), with_alpha(bcol, 28));
+                                            if let Some(lk) = detect_lang_from_path(&entry.name) {
+                                                paint_lang_icon(ui.painter(), ir.center(), 13.5, lk);
+                                            } else {
+                                                ui.painter().text(ir.center(), Align2::CENTER_CENTER, badge, bold_font(8.5), bcol);
+                                            }
                                             ui.label(
                                                 egui::RichText::new(&entry.name)
                                                     .font(regular_font(12.5))

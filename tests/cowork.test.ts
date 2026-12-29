@@ -2343,4 +2343,113 @@ describe('cowork server routes', () => {
     expect(saved.nextWakeAt).toBeUndefined();
     expect(view.messages.some((message) => message.text === 'Mission cancelled by the user.')).toBe(true);
   });
+
+  it('keeps nativeTask mission working across sessions and preserves conversation context', async () => {
+    const store = new CoworkStore(path.join(tempHome('mission-native-ctx'), 'cowork.json'));
+    const memory = new CoworkMemory(path.join(tempHome('mission-native-mem'), 'memory'));
+    const agent = store.saveAgent(makeAgentInput('native-mission-worker'));
+    const conv = store.saveConversation({ kind: 'dm', memberIds: [agent.id] });
+    const taggedDir = tempHome('mission-tagged-folder');
+    store.addFolder({ conversationId: conv.id, path: taggedDir, label: 'ClientRepo' });
+    store.addTodo({ conversationId: conv.id, agentId: agent.id, text: 'Verify API contract' });
+    const mission = store.createMission({ conversationId: conv.id, agentId: agent.id, goal: 'Build API integration', criteria: ['schema valid', 'tests green'] });
+
+    let capturedInstructions = '';
+    const nativeClient: LlmClient = {
+      name: 'native-mission-mock',
+      complete: async () => { throw new Error('should use nativeTask'); },
+      nativeTask: {
+        runTurn: async (turnInput) => {
+          capturedInstructions = turnInput.instructions ?? '';
+          await turnInput.onThread?.('thr-mission-1');
+          await turnInput.onTurn?.('turn-1');
+          await turnInput.onEvent?.('item/completed', {
+            item: {
+              type: 'agentMessage',
+              id: 'msg-1',
+              text: 'Schema validated. {"status":"working","progress":"validated schema, next run tests","criteriaMet":[true,false]}',
+            },
+          });
+          return { status: 'completed', threadId: 'thr-mission-1', turnId: 'turn-1' };
+        },
+      },
+    };
+    const result = await runMissionSession({
+      mission,
+      agent,
+      deps: {
+        agents: [agent],
+        store,
+        memory,
+        resolveLlm: () => nativeClient,
+        toolContext: () => ({ guard: { activeWritableRoot: taggedDir } }) as unknown as ToolContext,
+        autoLearn: false,
+      },
+      append: (m) => store.appendMessage(conv.id, m),
+    });
+
+    expect(result.status).toBe('working');
+    expect(result.criteriaMet).toEqual([true, false]);
+    expect(capturedInstructions).toContain('ClientRepo');
+    expect(capturedInstructions).toContain('Verify API contract');
+    expect(capturedInstructions).toContain('MUST end your final reply with the exact single-line JSON status object');
+  });
+
+  it('pauses and resumes missions over HTTP, unblocks via request card, and avoids double replies', async () => {
+    let llmCalls = 0;
+    const llm = new ScriptedMockLlm([
+      () => {
+        llmCalls++;
+        return 'Need permission first. <tool>{"name":"ask_user","params":{"question":"Deploy to staging or prod?","options":["staging","prod"]}}</tool>';
+      },
+      () => {
+        llmCalls++;
+        return 'Finished after guidance. {"status":"done","progress":"deployed to staging","criteriaMet":[true],"result":"Deployed to staging."}';
+      },
+    ]);
+    const base = await startServer(llm);
+    const agent = (await post(base, '/api/cowork/agents', makeAgentInput('mission-card-worker'))).json['agent'] as { id: string };
+    const conv = (await post(base, '/api/cowork/conversations', { kind: 'dm', memberIds: [agent.id] })).json['conversation'] as { id: string };
+    const created = (await post(base, `/api/cowork/conversations/${conv.id}/missions`, { goal: 'Deploy service', criteria: ['deployed'] })).json['mission'] as { id: string; status: string };
+    expect(created.status).toBe('running');
+
+    // Pause and resume over HTTP.
+    const paused = await post(base, `/api/cowork/missions/${created.id}/pause`, {});
+    expect(paused.status).toBe(200);
+    expect((paused.json['mission'] as { status: string }).status).toBe('paused');
+
+    const resumed = await post(base, `/api/cowork/missions/${created.id}/resume`, { guidance: 'prefer staging' });
+    expect(resumed.status).toBe(200);
+    expect((resumed.json['mission'] as { status: string; guidance: string[] }).status).toBe('running');
+    expect((resumed.json['mission'] as { guidance: string[] }).guidance).toContain('prefer staging');
+
+    // Run session 1 -> posts ask_user card and pauses mission as blocked.
+    const runSession = (id: string): Promise<void> =>
+      (serverInstance as unknown as { executeMissionSession: (id: string) => Promise<void> }).executeMissionSession(id);
+    await runSession(created.id);
+    await missionIdle(base, conv.id);
+    let view = (await fetch(`${base}/api/cowork/conversations/${conv.id}/messages`).then((r) => r.json())) as {
+      missions: { id: string; status: string; guidance: string[] }[];
+      requests: { id: string; kind: string; status: string }[];
+    };
+    expect(view.missions.find((m) => m.id === created.id)!.status).toBe('blocked');
+    const card = view.requests.find((r) => r.kind === 'question' && r.status === 'open')!;
+    expect(card).toBeTruthy();
+
+    // Resolving the card unblocks the mission directly without triggering a normal chat turn.
+    const callsBeforeResolve = llmCalls;
+    const resolved = await post(base, `/api/cowork/requests/${card.id}`, { action: 'answer', response: 'staging' });
+    expect(resolved.status).toBe(200);
+    view = (await fetch(`${base}/api/cowork/conversations/${conv.id}/messages`).then((r) => r.json())) as typeof view;
+    const afterResolve = view.missions.find((m) => m.id === created.id)!;
+    expect(afterResolve.status).toBe('running');
+    expect(afterResolve.guidance.some((g) => g.includes('staging'))).toBe(true);
+    expect(llmCalls).toBe(callsBeforeResolve);
+
+    // Next session completes the mission cleanly.
+    await runSession(created.id);
+    await missionIdle(base, conv.id);
+    view = (await fetch(`${base}/api/cowork/conversations/${conv.id}/messages`).then((r) => r.json())) as typeof view;
+    expect(view.missions.find((m) => m.id === created.id)!.status).toBe('done');
+  });
 });

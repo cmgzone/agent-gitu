@@ -7,7 +7,7 @@ const strings = { type: 'array', items: text };
 type Fields = Record<string, Record<string, unknown>>;
 const schemas: Record<string, { fields: Fields; required?: string[] }> = {
   app_manage:{fields:{action:{type:'string',enum:['read_settings','list_repositories','record_coding_review','set_model','set_project','set_settings','list_models','list_tasks','get_task','stop_task','send_task','delete_task','list_checkpoints','rollback_task','list_conversations','send_message','delete_conversation','list_agents','delete_agent','set_agent_model']},provider:text,model:text,projectPath:text,runId:text,checkpointId:text,reviewStatus:text,evidence:strings,conversationId:text,agentId:text,text,input:object},required:['action']},
-  mission_manage: { fields: { action: text, id: text, goal: text, agentId: text, criteria: strings, maxSessions: number }, required: ['action'] },
+  mission_manage: { fields: { action: text, id: text, goal: text, agentId: text, criteria: strings, maxTurns: number, maxSessions: number, budgetUsd: number }, required: ['action'] },
   connection_execute: { fields: { connectionId: text, operationId: text, args: object, query: object, body: object }, required: ['connectionId', 'operationId'] },
   computer_status: { fields: {} },
   computer_handoff: { fields: { reason: text }, required: ['reason'] },

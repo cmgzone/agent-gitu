@@ -801,6 +801,7 @@ class GituApiClient(
         conversationId: String,
         goal: String,
         agentId: String? = null,
+        criteria: List<String> = emptyList(),
         maxTurns: Int = 12,
         budgetUsd: Double? = null,
     ): JsonElement = request(
@@ -808,9 +809,24 @@ class GituApiClient(
         method = "POST",
         body = buildJsonObject {
             put("goal", goal.trim())
+            put("criteria", buildJsonArray { criteria.forEach { add(it) } })
             if (!agentId.isNullOrBlank()) put("agentId", agentId)
             put("maxTurns", maxTurns.coerceAtLeast(1))
             if (budgetUsd != null && budgetUsd > 0) put("budgetUsd", budgetUsd)
+        },
+    )
+
+    suspend fun pauseMission(missionId: String): JsonElement = request(
+        "/api/cowork/missions/${encodeQuery(missionId)}/pause",
+        method = "POST",
+        body = buildJsonObject {},
+    )
+
+    suspend fun resumeMission(missionId: String, guidance: String? = null): JsonElement = request(
+        "/api/cowork/missions/${encodeQuery(missionId)}/resume",
+        method = "POST",
+        body = buildJsonObject {
+            if (!guidance.isNullOrBlank()) put("guidance", guidance.trim())
         },
     )
 

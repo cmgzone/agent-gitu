@@ -288,6 +288,7 @@ export const COWORK_WORKBENCH_CSS = String.raw`
 
 export const COWORK_WORKBENCH_JS = String.raw`
   var CW_SLASH_COMMANDS = [
+    { cmd: '/mission', label: 'Start Mission', desc: 'Launch an autonomous multi-step mission' },
     { cmd: '/workbench', label: 'Open Workbench', desc: 'Open side-by-side live draft & code workbench' },
     { cmd: '/pulse', label: 'Pulse Digest', desc: 'Open Morning Brief and status overview' },
     { cmd: '/compact', label: 'Compact Context', desc: 'Summarize and trim older context to save tokens' },
@@ -393,7 +394,10 @@ export const COWORK_WORKBENCH_JS = String.raw`
       var mItem = missions[mIdx];
       if (!mItem) continue;
       if (typeof mItem.budgetSpentUsd === 'number') missionSpendUsd += mItem.budgetSpentUsd;
-      if (typeof mItem.budgetMaxCostUsd === 'number') missionMaxBudgetUsd += mItem.budgetMaxCostUsd;
+      var mBudgetCap = (mItem.budget && typeof mItem.budget.maxCostUsd === 'number')
+        ? mItem.budget.maxCostUsd
+        : (typeof mItem.budgetMaxCostUsd === 'number' ? mItem.budgetMaxCostUsd : 0);
+      if (mBudgetCap > 0) missionMaxBudgetUsd += mBudgetCap;
     }
 
     var inputTokens = serverUsage && typeof serverUsage.inputTokens === 'number'
@@ -1986,11 +1990,18 @@ export const COWORK_WORKBENCH_JS = String.raw`
       }
     });
     (cw.missions || []).forEach(function (m) {
-      var st = m.status === 'running' ? 'In Progress' : (m.status === 'completed' || m.status === 'done') ? 'Completed' : m.status === 'failed' ? 'Failed' : 'Pending';
+      var st = m.status === 'running' ? 'In Progress'
+        : m.status === 'blocked' ? 'Blocked'
+        : m.status === 'paused' ? 'Pending'
+        : (m.status === 'completed' || m.status === 'done') ? 'Completed'
+        : m.status === 'failed' ? 'Failed'
+        : 'Pending';
       items.push({
         status: st,
-        title: m.title || m.goal || 'Mission',
-        detail: m.summary || ('Mission status: ' + st)
+        title: m.goal || m.title || 'Mission',
+        detail: (m.status === 'blocked' && m.blockers)
+          ? m.blockers
+          : (m.result || m.progress || m.summary || ('Session ' + (m.turns || 0) + '/' + (m.maxTurns || 12)))
       });
     });
     (cw.todos || []).forEach(function (t) {
@@ -2087,6 +2098,32 @@ export const COWORK_WORKBENCH_JS = String.raw`
     var menu = $('cwSlashMenu');
     if (menu) menu.hidden = true;
     var clean = String(cmd || '').trim().split(/\s+/)[0].toLowerCase();
+    if (clean === '/mission') {
+      var goalText = String(cmd || '').trim().replace(/^\/mission\b/i, '').trim();
+      var conv = typeof cwConvById === 'function' ? cwConvById(cw.active) : null;
+      if (!conv) { toast('Open a chat first', true); return true; }
+      if (!goalText) {
+        if (input && input.value.trim().toLowerCase() === '/mission') input.value = '';
+        if (typeof cwMissionModal === 'function') cwMissionModal(conv);
+        return true;
+      }
+      if (input) { input.value = ''; if (typeof cwSaveDraft === 'function') cwSaveDraft(); }
+      var payload = { goal: goalText, criteria: [], maxTurns: 12 };
+      if (conv.kind === 'group' && conv.memberIds && conv.memberIds.length) payload.agentId = conv.chiefId || conv.memberIds[0];
+      api('/api/cowork/conversations/' + encodeURIComponent(conv.id) + '/missions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).then(function (d) {
+        if (d && d.mission) {
+          cwEnsure().missions = (cwEnsure().missions || []).filter(function (m) { return m.id !== d.mission.id; }).concat([d.mission]);
+        }
+        toast('Mission started — working in autonomous sessions');
+        if (typeof cwRenderMissionBadge === 'function') cwRenderMissionBadge();
+        if (typeof cwRenderInfo === 'function') cwRenderInfo();
+      }).catch(function (e) { toast(e.message, true); });
+      return true;
+    }
     if (clean === '/workbench') {
       if (input && input.value.trim() === '/workbench') input.value = '';
       cwOpenWorkbench();

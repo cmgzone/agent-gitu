@@ -173,6 +173,8 @@ export interface CoworkToolScope {
   isSubAgent?: boolean;
   /** Member IDs of the active group chat, when this turn runs in a multi-agent group. */
   groupMemberIds?: string[];
+  /** Host notification when mission_manage mutates a mission. */
+  onMissionChanged?: (missionId: string, action: 'create' | 'pause' | 'resume' | 'cancel') => void;
   /** Summon a fellow group member right inside the active group chat instead of a private DM inbox. */
   summonInGroup?: (agentId: string, brief: string) => void;
   /** Teammates hired during the current conversation turn. */
@@ -1505,28 +1507,37 @@ async function dispatchHostTool(ctx: ToolContext, tool: string, params: Record<s
           const target = scope.store.getAgent(String(params['agentId'] ?? scope.agent.id));
           if (!target) throw new Error('Choose a teammate from this workspace.');
           const goal = String(params['goal'] ?? '').trim();
-          const existing = scope.store.missions().find((m) => m.agentId === target.id && m.goal === goal && ['running', 'blocked'].includes(m.status));
+          const existing = scope.store.missions().find((m) => m.agentId === target.id && m.goal === goal && ['running', 'paused', 'blocked'].includes(m.status));
           if (existing) return { ok: true, output: JSON.stringify(existing) };
           const cap = ctx.missionSessionLimit?.() ?? Number.MAX_SAFE_INTEGER,
-            requested = Number(params['maxSessions'] ?? cap);
+            requested = Number(params['maxTurns'] ?? params['maxSessions'] ?? cap);
           if (!Number.isInteger(requested) || requested < 1) throw new Error('Choose a positive mission session count.');
+          const budgetUsd = params['budgetUsd'] !== undefined ? Number(params['budgetUsd']) : undefined;
           const mission = scope.store.createMission({
             conversationId: scope.conversationId,
             agentId: target.id,
             goal,
             criteria: Array.isArray(params['criteria']) ? params['criteria'].map(String) : [],
             maxTurns: Math.min(cap, requested),
+            ...(budgetUsd !== undefined && Number.isFinite(budgetUsd) && budgetUsd > 0 ? { budgetUsd } : {}),
           });
+          scope.onMissionChanged?.(mission.id, 'create');
           return { ok: true, output: JSON.stringify(mission) };
         }
         const mission = scope.store.getMission(String(params['id']));
         if (!mission) throw new Error('Mission not found.');
         if (!['pause', 'resume', 'cancel'].includes(action)) throw new Error('Choose list, create, pause, resume or cancel.');
         if (['done', 'cancelled'].includes(mission.status)) throw new Error('This mission is already ' + mission.status + '. Create a new task instead.');
-        scope.store.updateMission(mission.id, {
-          status: action === 'pause' ? 'blocked' : action === 'cancel' ? 'cancelled' : 'running',
-          nextWakeAt: action === 'resume' ? new Date().toISOString() : undefined,
-        });
+        if (action === 'pause') {
+          scope.store.pauseMission(mission.id);
+          scope.onMissionChanged?.(mission.id, 'pause');
+        } else if (action === 'resume') {
+          scope.store.resumeMission(mission.id);
+          scope.onMissionChanged?.(mission.id, 'resume');
+        } else {
+          scope.store.cancelMission(mission.id);
+          scope.onMissionChanged?.(mission.id, 'cancel');
+        }
         return { ok: true, output: 'Mission ' + action + ' completed.' };
       }
       case 'connection_execute': {

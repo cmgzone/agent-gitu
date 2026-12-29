@@ -765,3 +765,45 @@ pub fn paint_wand(p: &Painter, c: Pos2, s: f32, col: Color32) {
     paint_sparkle(p, pos2(c.x - s * 0.20, c.y - s * 0.22), s * 0.30, col);
     paint_sparkle(p, pos2(c.x + s * 0.28, c.y + s * 0.16), s * 0.22, col);
 }
+
+pub fn paint_terminal(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let st = Stroke::new(1.3, col);
+    let r = Rect::from_center_size(c, vec2(s * 0.88, s * 0.72));
+    p.rect_stroke(r, CornerRadius::same(2), st, StrokeKind::Inside);
+    let px = c.x - s * 0.22;
+    let py = c.y - s * 0.02;
+    p.line_segment([pos2(px, py - s * 0.14), pos2(px + s * 0.16, py)], st);
+    p.line_segment([pos2(px + s * 0.16, py), pos2(px, py + s * 0.14)], st);
+    p.line_segment([pos2(c.x + s * 0.02, c.y + s * 0.14), pos2(c.x + s * 0.26, c.y + s * 0.14)], st);
+}
+
+pub fn paint_folder(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let st = Stroke::new(1.3, col);
+    let w = s * 0.86;
+    let h = s * 0.66;
+    let left = c.x - w * 0.5;
+    let right = c.x + w * 0.5;
+    let top = c.y - h * 0.5;
+    let bottom = c.y + h * 0.5;
+    let tab_x = left + w * 0.36;
+    let notch_y = top + h * 0.24;
+    p.add(eframe::egui::Shape::closed_line(
+        vec![
+            pos2(left, top),
+            pos2(tab_x, top),
+            pos2(tab_x + w * 0.10, notch_y),
+            pos2(right, notch_y),
+            pos2(right, bottom),
+            pos2(left, bottom),
+        ],
+        st,
+    ));
+}
+
+pub fn paint_mail(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let st = Stroke::new(1.3, col);
+    let r = Rect::from_center_size(c, vec2(s * 0.88, s * 0.64));
+    p.rect_stroke(r, CornerRadius::same(2), st, StrokeKind::Inside);
+    p.line_segment([pos2(r.min.x + 1.0, r.min.y + 1.5), pos2(c.x, c.y + s * 0.04)], st);
+    p.line_segment([pos2(c.x, c.y + s * 0.04), pos2(r.max.x - 1.0, r.min.y + 1.5)], st);
+}

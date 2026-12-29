@@ -1844,7 +1844,7 @@ private fun CoworkChatScreen(
 
             // Floating Topic Threads, Workbench & Tagged Folders Pills
             val taggedFolders = view?.folders.orEmpty()
-            val workbenchCount = (view?.missions?.count { it.status == "running" || it.status == "blocked" } ?: 0) +
+            val workbenchCount = (view?.missions?.count { it.status == "running" || it.status == "blocked" || it.status == "paused" } ?: 0) +
                 (view?.widgets?.count { !it.isArchived } ?: 0) +
                 (view?.codingTasks?.count { it.status == "running" || it.needsAttention } ?: 0)
             Row(
@@ -1869,6 +1869,35 @@ private fun CoworkChatScreen(
                             text = if (workbenchCount > 0) "Workbench ($workbenchCount)" else "Workbench",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                             color = s.primary,
+                        )
+                    }
+                }
+                val activeMission = view?.missions?.firstOrNull { it.status == "blocked" }
+                    ?: view?.missions?.firstOrNull { it.status == "running" }
+                    ?: view?.missions?.firstOrNull { it.status == "paused" }
+                if (activeMission != null) {
+                    val mColor = when (activeMission.status) {
+                        "blocked" -> s.error
+                        "running" -> s.primary
+                        else -> s.onSurfaceVariant
+                    }
+                    val mLabel = when (activeMission.status) {
+                        "blocked" -> "Mission needs input"
+                        "paused" -> "Mission paused"
+                        else -> "Mission ${activeMission.turns}/${activeMission.maxTurns}"
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = s.surfaceContainerLowest.copy(alpha = 0.92f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, mColor),
+                        shadowElevation = 3.dp,
+                        modifier = Modifier.stitchPressBounce(pressedScale = 0.93f) { showWorkbenchDialog = true },
+                    ) {
+                        Text(
+                            text = mLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = mColor,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                         )
                     }
                 }
@@ -2376,8 +2405,13 @@ private fun CoworkChatScreen(
                                         if (stopping) {
                                             vm.stopTeamChat()
                                         } else if (canSend) {
-                                            vm.sendTeamMessage(composer, if (view?.busy == true) delivery else null)
-                                            composer = ""
+                                            if (composer.trim().equals("/mission", ignoreCase = true)) {
+                                                composer = ""
+                                                showWorkbenchDialog = true
+                                            } else {
+                                                vm.sendTeamMessage(composer, if (view?.busy == true) delivery else null)
+                                                composer = ""
+                                            }
                                         }
                                     },
                                 )

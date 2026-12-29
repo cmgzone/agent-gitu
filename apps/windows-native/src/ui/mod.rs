@@ -10,6 +10,7 @@ pub mod connections;
 pub mod cowork_cards;
 pub mod icons;
 pub mod inbox;
+pub mod lang_icons;
 pub mod mail;
 pub mod markdown;
 pub mod mascots;

@@ -6,6 +6,7 @@ use crate::theme::{
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::icons::{paint_check, paint_copy, paint_external_link};
+use crate::ui::lang_icons::{detect_lang_from_fence, detect_lang_from_path, paint_lang_icon};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Rect, Sense, Stroke,
     StrokeKind, TextEdit, TextureHandle,
@@ -2127,6 +2128,10 @@ pub fn show_rich_block(
                     ui.set_width((card_w - 24.0).max(160.0));
                     ui.horizontal(|ui| {
                         let lbl = if lang.is_empty() { "code" } else { lang.as_str() };
+                        if let Some(lk) = detect_lang_from_fence(lang) {
+                            let (ir, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                            paint_lang_icon(ui.painter(), ir.center(), 13.5, lk);
+                        }
                         ui.label(egui::RichText::new(lbl).font(mono_font(10.5)).color(TEXT_MUTED()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (br, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::empty());
@@ -2161,6 +2166,13 @@ pub fn show_rich_block(
                 .show(ui, |ui| {
                     ui.set_width((card_w - 24.0).max(160.0));
                     ui.horizontal(|ui| {
+                        if let Some(lk) = detect_lang_from_fence(lang) {
+                            let lc = lk.brand_color();
+                            let (br, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                            ui.painter().rect_filled(br, CornerRadius::same(7), with_alpha(lc, 24));
+                            ui.painter().rect_stroke(br, CornerRadius::same(7), Stroke::new(1.0, with_alpha(lc, 70)), StrokeKind::Inside);
+                            paint_lang_icon(ui.painter(), br.center(), 16.0, lk);
+                        }
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.label(
@@ -3050,6 +3062,8 @@ pub fn doc_badge_for_name(mime: &str, name: &str) -> (&'static str, Color32) {
         ("ZIP", ACCENT_AMBER())
     } else if m.contains("markdown") || n.ends_with(".md") {
         ("MD", TEXT_SECONDARY())
+    } else if let Some(lk) = detect_lang_from_path(name) {
+        (lk.short_badge(), lk.brand_color())
     } else {
         ("FILE", TEXT_MUTED())
     }
@@ -3063,6 +3077,7 @@ fn show_docs_block(ui: &mut egui::Ui, title: Option<&str>, items: &[DocPreviewIt
     let inner_w = (max_w - 4.0).max(180.0);
     for d in items {
         let (badge, bcol) = doc_badge_for_name(&d.mime, &d.name);
+        let lang_kind = detect_lang_from_path(&d.name);
         egui::Frame::NONE
             .fill(BG_CARD())
             .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
@@ -3074,7 +3089,11 @@ fn show_docs_block(ui: &mut egui::Ui, title: Option<&str>, items: &[DocPreviewIt
                     let (br, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
                     ui.painter().rect_filled(br, CornerRadius::same(7), with_alpha(bcol, 28));
                     ui.painter().rect_stroke(br, CornerRadius::same(7), Stroke::new(1.0, with_alpha(bcol, 70)), StrokeKind::Inside);
-                    ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, bold_font(9.5), bcol);
+                    if let Some(lk) = lang_kind {
+                        paint_lang_icon(ui.painter(), br.center(), 18.0, lk);
+                    } else {
+                        ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, bold_font(9.5), bcol);
+                    }
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.label(egui::RichText::new(&d.name).font(medium_font(12.0)).color(TEXT_PRIMARY()));

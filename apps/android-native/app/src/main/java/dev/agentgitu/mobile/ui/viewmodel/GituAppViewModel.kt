@@ -67,6 +67,13 @@ data class LiveSurfaceRequest(
     val isServerBrowser: Boolean = false,
 )
 
+data class OfferCelebrationEvent(
+    val id: Long,
+    val title: String,
+    val rewardLabel: String,
+    val subtitle: String,
+)
+
 data class AppUiState(
     val initialized: Boolean = false,
     val connected: Boolean = false,
@@ -106,6 +113,7 @@ data class AppUiState(
     val offersError: String? = null,
     val claimingOfferIds: Set<String> = emptySet(),
     val showOffersScreen: Boolean = false,
+    val offerCelebration: OfferCelebrationEvent? = null,
     val themePreference: ThemePreference = ThemePreference.DARK,
     val deviceId: String = "",
     val activeTab: MainTab = MainTab.COWORK,
@@ -1086,6 +1094,18 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 } else {
                     "Claimed $title · ${details.joinToString(" · ")}"
                 }
+                val rewardLabel = when {
+                    claim != null && claim.creditsAwarded > 0.0 -> "+${formatOfferCredits(claim.creditsAwarded)} credits"
+                    !claim?.claimCode.isNullOrBlank() -> "Code ${claim?.claimCode?.trim()}"
+                    !claim?.rewardCode.isNullOrBlank() -> "Code ${claim?.rewardCode?.trim()}"
+                    else -> "Reward unlocked"
+                }
+                val celebration = OfferCelebrationEvent(
+                    id = System.currentTimeMillis(),
+                    title = title,
+                    rewardLabel = rewardLabel,
+                    subtitle = details.joinToString(" · "),
+                )
                 _uiState.update { state ->
                     val nextOffers = if (updated != null) {
                         if (state.offers.any { it.id == updated.id }) {
@@ -1100,6 +1120,7 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                         claimingOfferIds = state.claimingOfferIds - id,
                         offers = nextOffers,
                         bannerMessage = message,
+                        offerCelebration = celebration,
                     )
                 }
                 runCatching {
@@ -1121,6 +1142,10 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+    }
+
+    fun clearOfferCelebration() {
+        _uiState.update { it.copy(offerCelebration = null) }
     }
 
     private fun formatOfferCredits(value: Double): String {
@@ -2287,6 +2312,15 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         val cleanText = text.trim().ifBlank { "Attached ${attachments.joinToString(", ") { it.name }}" }
+        if (attachments.isEmpty() && cleanText.startsWith("/mission", ignoreCase = true)) {
+            val rest = cleanText.substring("/mission".length).trim()
+            if (rest.isNotBlank()) {
+                val conv = _uiState.value.conversations.firstOrNull { it.id == convId }
+                val defaultAgent = conv?.chiefId?.takeIf { it.isNotBlank() } ?: conv?.memberIds?.firstOrNull()
+                createMission(convId, rest, defaultAgent)
+                return
+            }
+        }
         _uiState.update { it.copy(pendingAttachments = emptyList(), referencedMessageIds = emptyList()) }
         viewModelScope.launch {
             val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
@@ -5216,13 +5250,44 @@ class GituAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun createMission(conversationId: String, goal: String, agentId: String? = null, maxTurns: Int = 12, budgetUsd: Double? = null) {
+    fun createMission(
+        conversationId: String,
+        goal: String,
+        agentId: String? = null,
+        criteria: List<String> = emptyList(),
+        maxTurns: Int = 12,
+        budgetUsd: Double? = null,
+    ) {
         val client = api ?: return
         if (goal.isBlank()) return
         viewModelScope.launch {
-            runCatching { client.createMission(conversationId, goal, agentId, maxTurns, budgetUsd) }
+            runCatching { client.createMission(conversationId, goal, agentId, criteria, maxTurns, budgetUsd) }
                 .onSuccess {
                     _uiState.update { it.copy(bannerMessage = "Autonomous mission started.") }
+                    refreshActiveConversationOnce()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun pauseMission(missionId: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.pauseMission(missionId) }
+                .onSuccess {
+                    _uiState.update { it.copy(bannerMessage = "Mission paused.") }
+                    refreshActiveConversationOnce()
+                }
+                .onFailure { handleApiError(it) }
+        }
+    }
+
+    fun resumeMission(missionId: String, guidance: String? = null) {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.resumeMission(missionId, guidance) }
+                .onSuccess {
+                    _uiState.update { it.copy(bannerMessage = "Mission resuming.") }
                     refreshActiveConversationOnce()
                 }
                 .onFailure { handleApiError(it) }

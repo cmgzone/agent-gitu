@@ -13,9 +13,10 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tokio::sync::watch;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
@@ -24,13 +25,31 @@ const LOCAL_LINK_PROTOCOL: u32 = 1;
 const MAX_LOCAL_LINK_FILE_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_COMMAND_OUTPUT_CHARS: usize = 32_768;
 const RECONNECT_DELAYS_MS: [u64; 5] = [1_000, 2_000, 5_000, 10_000, 30_000];
+const KEEP_AWAKE_INTERVAL_SECS: u64 = 25;
+const KEEP_AWAKE_TAIL_SECS: u64 = 120;
 
-type WsSink = futures_util::stream::SplitSink<
-    tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
-    Message,
->;
+/// Reset the OS system-sleep and display-off idle timers without setting
+/// `ES_CONTINUOUS`, so it is safe to call from any Tokio worker thread and
+/// automatically yields back to Windows power settings once activity stops.
+#[cfg(target_os = "windows")]
+fn pulse_keep_awake(include_display: bool) {
+    const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+    const ES_DISPLAY_REQUIRED: u32 = 0x0000_0002;
+    extern "system" {
+        fn SetThreadExecutionState(es_flags: u32) -> u32;
+    }
+    let flags = if include_display {
+        ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+    } else {
+        ES_SYSTEM_REQUIRED
+    };
+    unsafe {
+        let _ = SetThreadExecutionState(flags);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pulse_keep_awake(_include_display: bool) {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -476,7 +495,7 @@ impl NativeLocalLink {
         save_config(&self.config_path, &snapshot);
     }
 
-    async fn send_hello(&self, write: &mut WsSink) -> Result<(), String> {
+    fn build_hello_frame(&self) -> Value {
         let (policy, device_name) = {
             let guard = self.shared.lock().unwrap();
             match &guard.config {
@@ -485,7 +504,7 @@ impl NativeLocalLink {
             }
         };
         let shared_folders = compute_shared_folders(&policy);
-        let frame = json!({
+        json!({
             "type": "hello",
             "protocol": LOCAL_LINK_PROTOCOL,
             "deviceName": device_name,
@@ -495,8 +514,15 @@ impl NativeLocalLink {
             "sharedFolders": shared_folders,
             "agents": [],
             "screenControlSupported": cfg!(target_os = "windows"),
-        });
-        send_json(write, &frame).await
+        })
+    }
+
+    fn screen_control_enabled(&self) -> bool {
+        let guard = self.shared.lock().unwrap();
+        guard
+            .config
+            .as_ref()
+            .is_some_and(|cfg| cfg.enabled && cfg.policy.allow_screen_control)
     }
 
     async fn handle_request(&self, id: &str, action: &str, params: &Value) -> Value {
@@ -584,19 +610,44 @@ impl NativeLocalLink {
             }
         };
         let (mut write, mut read) = stream.split();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
+        let writer_task = tokio::spawn(async move {
+            while let Some(msg) = out_rx.recv().await {
+                if write.send(msg).await.is_err() {
+                    break;
+                }
+            }
+            let _ = write.close().await;
+        });
+
         {
             let mut guard = self.shared.lock().unwrap();
             guard.connected = true;
             guard.last_error = None;
         }
-        if let Err(err) = self.send_hello(&mut write).await {
-            let mut guard = self.shared.lock().unwrap();
-            guard.last_error = Some(err);
+        let _ = send_json_tx(&out_tx, &self.build_hello_frame());
+        if self.screen_control_enabled() {
+            pulse_keep_awake(true);
         }
+
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let last_activity = Arc::new(Mutex::new(None::<Instant>));
+        let mut keep_awake_tick = tokio::time::interval(Duration::from_secs(KEEP_AWAKE_INTERVAL_SECS));
+        keep_awake_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         let mut revoked = false;
         loop {
             tokio::select! {
+                _ = keep_awake_tick.tick() => {
+                    let active_reqs = in_flight.load(Ordering::Relaxed) > 0;
+                    let recent_activity = last_activity
+                        .lock()
+                        .unwrap()
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(KEEP_AWAKE_TAIL_SECS));
+                    if active_reqs || recent_activity || self.screen_control_enabled() {
+                        pulse_keep_awake(true);
+                    }
+                }
                 changed = rx.changed() => {
                     if changed.is_err() {
                         break;
@@ -616,10 +667,17 @@ impl NativeLocalLink {
                     if identity_changed {
                         break;
                     }
-                    let _ = self.send_hello(&mut write).await;
+                    if send_json_tx(&out_tx, &self.build_hello_frame()).is_err() {
+                        break;
+                    }
                 }
                 incoming = read.next() => {
                     match incoming {
+                        Some(Ok(Message::Ping(payload))) => {
+                            if out_tx.send(Message::Pong(payload)).is_err() {
+                                break;
+                            }
+                        }
                         Some(Ok(Message::Text(text))) => {
                             let raw: String = text.to_string();
                             let Ok(frame) = serde_json::from_str::<Value>(&raw) else { continue };
@@ -628,19 +686,38 @@ impl NativeLocalLink {
                                 "welcome" => {}
                                 "ping" => {
                                     let ts = frame.get("ts").cloned().unwrap_or(Value::Null);
-                                    let _ = send_json(&mut write, &json!({ "type": "pong", "ts": ts })).await;
-                                    let _ = self.send_hello(&mut write).await;
+                                    if send_json_tx(&out_tx, &json!({ "type": "pong", "ts": ts })).is_err() {
+                                        break;
+                                    }
+                                    if send_json_tx(&out_tx, &self.build_hello_frame()).is_err() {
+                                        break;
+                                    }
                                 }
                                 "policy_update" => {
                                     self.apply_policy_update(&frame);
-                                    let _ = self.send_hello(&mut write).await;
+                                    if send_json_tx(&out_tx, &self.build_hello_frame()).is_err() {
+                                        break;
+                                    }
                                 }
                                 "request" => {
                                     let id = frame.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                                     let action = frame.get("action").and_then(Value::as_str).unwrap_or("").to_string();
                                     let params = frame.get("params").cloned().unwrap_or_else(|| json!({}));
-                                    let result = self.handle_request(&id, &action, &params).await;
-                                    let _ = send_json(&mut write, &result).await;
+                                    // Spawn concurrently so long commands/screenshots never block
+                                    // WebSocket pings, heartbeats, or concurrent desktop frames.
+                                    let link = self.clone();
+                                    let tx = out_tx.clone();
+                                    let in_flight_c = in_flight.clone();
+                                    let last_activity_c = last_activity.clone();
+                                    in_flight_c.fetch_add(1, Ordering::Relaxed);
+                                    *last_activity_c.lock().unwrap() = Some(Instant::now());
+                                    pulse_keep_awake(true);
+                                    tokio::spawn(async move {
+                                        let result = link.handle_request(&id, &action, &params).await;
+                                        *last_activity_c.lock().unwrap() = Some(Instant::now());
+                                        in_flight_c.fetch_sub(1, Ordering::Relaxed);
+                                        let _ = send_json_tx(&tx, &result);
+                                    });
                                 }
                                 _ => {}
                             }
@@ -664,6 +741,8 @@ impl NativeLocalLink {
                 }
             }
         }
+        drop(out_tx);
+        writer_task.abort();
         {
             let mut guard = self.shared.lock().unwrap();
             guard.connected = false;
@@ -733,10 +812,8 @@ impl NativeLocalLink {
     }
 }
 
-async fn send_json(write: &mut WsSink, frame: &Value) -> Result<(), String> {
-    write
-        .send(Message::Text(frame.to_string().into()))
-        .await
+fn send_json_tx(tx: &mpsc::UnboundedSender<Message>, frame: &Value) -> Result<(), String> {
+    tx.send(Message::Text(frame.to_string().into()))
         .map_err(|e| e.to_string())
 }
 
@@ -2302,6 +2379,64 @@ mod tests {
             assert_eq!(failed["id"], "req-3");
             assert_eq!(failed["ok"], false);
             assert!(failed["error"].as_str().unwrap_or("").contains("Unsupported local-link action"));
+
+            // 7. WebSocket Ping receives Pong and slow requests do not block concurrent pings
+            write
+                .send(Message::Text(
+                    json!({ "type": "policy_update", "patch": { "allowCommands": true } }).to_string().into(),
+                ))
+                .await
+                .unwrap();
+            let _ = read_json(&mut read).await; // hello after policy_update
+
+            let slow_cmd = if cfg!(windows) { "ping -n 3 127.0.0.1 >nul" } else { "sleep 1" };
+            write
+                .send(Message::Text(
+                    json!({
+                        "type": "request",
+                        "id": "req-slow",
+                        "action": "run_command",
+                        "params": { "command": slow_cmd, "cwd": expected_project, "timeoutMs": 10_000 },
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+            write.send(Message::Ping(vec![1, 2, 3].into())).await.unwrap();
+            write
+                .send(Message::Text(json!({ "type": "ping", "ts": 999 }).to_string().into()))
+                .await
+                .unwrap();
+
+            let mut saw_ws_pong = false;
+            let mut saw_json_pong = false;
+            let mut saw_slow_result = false;
+            while !(saw_ws_pong && saw_json_pong && saw_slow_result) {
+                let msg = tokio::time::timeout(Duration::from_secs(10), read.next())
+                    .await
+                    .expect("timed out waiting for concurrent pong/result")
+                    .unwrap()
+                    .unwrap();
+                match msg {
+                    Message::Pong(p) => {
+                        assert_eq!(p.as_ref(), &[1, 2, 3]);
+                        saw_ws_pong = true;
+                    }
+                    Message::Text(txt) => {
+                        let v: Value = serde_json::from_str(txt.as_ref()).unwrap();
+                        if v["type"] == "pong" && v["ts"] == 999 {
+                            // Must arrive before or independently of the slow command
+                            assert!(!saw_slow_result, "pong was blocked behind slow command");
+                            saw_json_pong = true;
+                        } else if v["type"] == "result" && v["id"] == "req-slow" {
+                            assert_eq!(v["ok"], true);
+                            saw_slow_result = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
         });
 
         let link = load_from(root.join("local-link-client.json"));

@@ -2708,15 +2708,20 @@ impl GituApiClient {
         conv_id: &str,
         goal: &str,
         agent_id: Option<&str>,
+        criteria: &[String],
         max_turns: Option<u32>,
+        budget_usd: Option<f64>,
     ) -> Result<Value, String> {
         let cid = urlencoding_component(conv_id);
         let mut obj = serde_json::Map::new();
         obj.insert("goal".into(), json!(goal.trim()));
-        obj.insert("criteria".into(), json!([]));
+        obj.insert("criteria".into(), json!(criteria));
         obj.insert("maxTurns".into(), json!(max_turns.unwrap_or(12)));
         if let Some(aid) = agent_id.filter(|s| !s.is_empty()) {
             obj.insert("agentId".into(), json!(aid));
+        }
+        if let Some(budget) = budget_usd.filter(|b| b.is_finite() && *b > 0.0) {
+            obj.insert("budgetUsd".into(), json!(budget));
         }
         self.request(
             Method::POST,
@@ -2724,6 +2729,36 @@ impl GituApiClient {
             Some(&Value::Object(obj)),
         )
         .await
+    }
+
+    pub async fn pause_mission(&self, mission_id: &str) -> Result<Value, String> {
+        let mid = urlencoding_component(mission_id);
+        self.request(Method::POST, &format!("/api/cowork/missions/{mid}/pause"), Some(&json!({}))).await
+    }
+
+    pub async fn resume_mission(&self, mission_id: &str, guidance: Option<&str>) -> Result<Value, String> {
+        let mid = urlencoding_component(mission_id);
+        let body = match guidance.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(g) => json!({ "guidance": g }),
+            None => json!({}),
+        };
+        self.request(Method::POST, &format!("/api/cowork/missions/{mid}/resume"), Some(&body)).await
+    }
+
+    pub async fn raise_mission_budget(&self, mission_id: &str, budget_usd: f64) -> Result<Value, String> {
+        let mid = urlencoding_component(mission_id);
+        self.request(
+            Method::POST,
+            &format!("/api/cowork/missions/{mid}/budget"),
+            Some(&json!({ "budgetUsd": budget_usd })),
+        )
+        .await
+    }
+
+    pub async fn cancel_mission(&self, mission_id: &str) -> Result<(), String> {
+        let mid = urlencoding_component(mission_id);
+        self.execute_raw(Method::DELETE, &format!("/api/cowork/missions/{mid}"), None).await?;
+        Ok(())
     }
 
     pub async fn save_skill(&self, name: &str, description: &str, instructions: &str) -> Result<(), String> {

@@ -287,7 +287,8 @@ export interface CoworkMission {
   agentId: string;
   goal: string;
   criteria: string[];
-  status: 'running' | 'done' | 'blocked' | 'failed' | 'cancelled';
+  criteriaMet?: boolean[];
+  status: 'running' | 'paused' | 'done' | 'blocked' | 'failed' | 'cancelled';
   progress: string;
   result?: string;
   blockers?: string;
@@ -1645,12 +1646,14 @@ export class CoworkStore {
     if (!data.agents.some((a) => a.id === input.agentId)) throw new Error('Unknown agent for mission');
     const goal = input.goal.trim();
     if (!goal) throw new Error('Mission goal is required');
+    const criteria = Array.isArray(input.criteria) ? input.criteria.map((c) => String(c).trim()).filter(Boolean) : [];
     const mission: CoworkMission = {
       id: `cm-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
       conversationId: input.conversationId,
       agentId: input.agentId,
       goal: goal,
-      criteria: (Array.isArray(input.criteria) ? input.criteria.map((c) => String(c).trim()).filter(Boolean) : []),
+      criteria,
+      ...(criteria.length > 0 ? { criteriaMet: criteria.map(() => false) } : {}),
       status: 'running',
       progress: '',
       guidance: [],
@@ -1684,10 +1687,30 @@ export class CoworkStore {
     return mission;
   }
 
+  /** Pause an active or blocked mission until the user explicitly resumes it. */
+  pauseMission(id: string): CoworkMission | undefined {
+    const mission = this.getMission(id);
+    if (!mission || (mission.status !== 'running' && mission.status !== 'blocked')) return undefined;
+    return this.updateMission(id, { status: 'paused', nextWakeAt: undefined });
+  }
+
+  /** Resume a paused or blocked mission, optionally attaching new user guidance. */
+  resumeMission(id: string, guidance?: string): CoworkMission | undefined {
+    const mission = this.getMission(id);
+    if (!mission || (mission.status !== 'paused' && mission.status !== 'blocked')) return undefined;
+    const clean = guidance?.trim();
+    return this.updateMission(id, {
+      status: 'running',
+      blockers: undefined,
+      guidance: clean ? [...mission.guidance, clean] : mission.guidance,
+      nextWakeAt: new Date().toISOString(),
+    });
+  }
+
   /** Cancel = terminal; finished missions stay for the transcript/history. */
   cancelMission(id: string): boolean {
     const mission = this.getMission(id);
-    if (!mission || (mission.status !== 'running' && mission.status !== 'blocked')) return false;
+    if (!mission || (mission.status !== 'running' && mission.status !== 'paused' && mission.status !== 'blocked')) return false;
     this.updateMission(id, { status: 'cancelled', finishedAt: new Date().toISOString(), nextWakeAt: undefined });
     return true;
   }

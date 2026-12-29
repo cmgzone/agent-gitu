@@ -133,6 +133,16 @@ namespace GituHostDesktop {
     [DllImport("kernel32.dll")]
     static extern uint GetCurrentThreadId();
 
+    [DllImport("kernel32.dll")]
+    static extern uint SetThreadExecutionState(uint esFlags);
+
+    const uint ES_SYSTEM_REQUIRED = 0x00000001;
+    const uint ES_DISPLAY_REQUIRED = 0x00000002;
+
+    public static void KeepAwake() {
+      try { SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED); } catch { }
+    }
+
     [DllImport("user32.dll")]
     static extern short GetAsyncKeyState(int vKey);
 
@@ -1304,6 +1314,10 @@ while ($running) {
     $reqId = [string]$req.id
     $cmd = [string]$req.cmd
     $p = $req.params
+
+    if ($cmd -ne 'cursor') {
+      [GituHostDesktop.NativeHelper]::KeepAwake()
+    }
 
     switch ($cmd) {
       'ping' {

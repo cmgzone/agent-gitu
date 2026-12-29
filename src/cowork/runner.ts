@@ -189,6 +189,8 @@ export interface CoworkRunnerDeps {
   localPcProjects?: () => Array<{ name: string; path: string; deviceName?: string; online?: boolean }>;
   /** Discover and switch between available computers (host, private, cloud, local_pc) mid-task. */
   computerSwitch?: CoworkComputerSwitchBridge | ((agent: CoworkAgent) => CoworkComputerSwitchBridge);
+  /** Host notification when a teammate creates, pauses, resumes, or cancels a mission via mission_manage. */
+  onMissionChanged?: (missionId: string, action: 'create' | 'pause' | 'resume' | 'cancel') => void;
 }
 
 export interface CoworkProgress {
@@ -438,7 +440,7 @@ function systemPrompt(agent: CoworkAgent, conversation: CoworkConversation, memb
       `AUTONOMOUS MISSION ${mission.id} — you are working on your own toward:`,
       `GOAL: ${mission.goal}`,
       mission.criteria.length > 0
-        ? `ACCEPTANCE CRITERIA (every one must be met before you report done):\n${mission.criteria.map((c, i) => `- [${i + 1}] ${c}`).join('\n')}`
+        ? `ACCEPTANCE CRITERIA (every one must be met before you report done):\n${mission.criteria.map((c, i) => `- [${mission.criteriaMet?.[i] ? 'x' : ' '}] [${i + 1}] ${c}`).join('\n')}`
         : '(no explicit criteria — decide yourself when the goal is achieved)',
       `PROGRESS SO FAR: ${mission.progress || '(none yet — this is session 1)'}`,
       `TURNS USED: ${mission.turns} / ${mission.maxTurns}`,
@@ -812,6 +814,7 @@ async function agentTurn(input: {
           ...(deps.dispatchGroupTurn ? { dispatchGroupTurn: deps.dispatchGroupTurn } : {}),
           ...(deps.localLink ? { localLink: deps.localLink } : {}),
           ...(deps.computerSwitch ? { computerSwitch: typeof deps.computerSwitch === 'function' ? deps.computerSwitch(agent) : deps.computerSwitch } : {}),
+          ...(deps.onMissionChanged ? { onMissionChanged: deps.onMissionChanged } : {}),
           ...(isGroup
             ? {
                 groupMemberIds: members.map((m) => m.id),
@@ -1620,7 +1623,7 @@ export async function runMissionSession(input: {
     const missionConversation = deps.store?.getConversation(mission.conversationId);
     const delegateOnly = missionConversation ? delegatesWorkOnly(agent, currentMembers(missionConversation, deps)) : false;
     const scope: CoworkToolScope | undefined =
-      deps.store && deps.memory ? { store: deps.store, agent, memory: deps.memory, recall: deps.recall, conversationId: mission.conversationId, missionId: mission.id, computerFor: deps.computerFor, delegation: deps.delegation, signal: deps.signal, taggedFolders, artifactIds, acquireHostBrowser: deps.acquireHostBrowser, subAgents: subAgentBridgeFor(agent, mission.conversationId, mission.id, deps), ...(deps.localLink ? { localLink: deps.localLink } : {}), ...(deps.computerSwitch ? { computerSwitch: typeof deps.computerSwitch === 'function' ? deps.computerSwitch(agent) : deps.computerSwitch } : {}) } : undefined;
+      deps.store && deps.memory ? { store: deps.store, agent, memory: deps.memory, recall: deps.recall, conversationId: mission.conversationId, missionId: mission.id, computerFor: deps.computerFor, delegation: deps.delegation, signal: deps.signal, taggedFolders, artifactIds, acquireHostBrowser: deps.acquireHostBrowser, subAgents: subAgentBridgeFor(agent, mission.conversationId, mission.id, deps), ...(deps.localLink ? { localLink: deps.localLink } : {}), ...(deps.computerSwitch ? { computerSwitch: typeof deps.computerSwitch === 'function' ? deps.computerSwitch(agent) : deps.computerSwitch } : {}), ...(deps.onMissionChanged ? { onMissionChanged: deps.onMissionChanged } : {}) } : undefined;
     let ctx: ToolContext | undefined;
     if (scope) {
       scope.onComputerChanged = (updatedAgent, active) => {
@@ -1636,10 +1639,13 @@ export async function runMissionSession(input: {
         });
       };
     }
+    const promptConversation: CoworkConversation = missionConversation
+      ? { ...missionConversation, kind: 'dm', memberIds: [agent.id] }
+      : { id: mission.conversationId, kind: 'dm', title: 'mission', memberIds: [agent.id], createdAt: mission.createdAt, updatedAt: mission.createdAt };
     const messages: LlmMessage[] = [
       // The transcript is deliberately not included: missions run in their own
       // sessions, and the briefing + progress line carry the state.
-      { role: 'system', content: systemPrompt(agent, { ...mission, kind: 'dm', title: `mission`, memberIds: [agent.id], updatedAt: mission.createdAt } as CoworkConversation, [agent], deps, mission) },
+      { role: 'system', content: systemPrompt(agent, promptConversation, [agent], { ...deps, omitToolDocs: Boolean(client.nativeTask) }, mission) },
       {
         role: 'user',
         content: `WORK SESSION ${mission.turns + 1}/${mission.maxTurns}. Do the next concrete chunk of work toward the mission with your tools (write code and files where relevant, verify with commands). ${MISSION_STATUS_PROTOCOL}`,
@@ -1676,7 +1682,12 @@ export async function runMissionSession(input: {
       const native = await runNativeCoworkTurn({ client, ctx, agent, conversationId: mission.conversationId, purpose: 'mission:' + mission.id, messages,
         tools: coworkNativeTools(agent, Boolean(deps.browser), { includeLocalLink }), perms: { allowShell: agent.allowShell, allowWrites: agent.allowWrites, allowConfig: agent.allowConfig, chief: agent.chiefOfStaff, delegateOnly, browser: Boolean(deps.browser) }, scope, store: deps.store, signal: deps.signal,
         onProgress: (text, tool, ok, detail, nativeReasoning, args) => { reasoning = nativeReasoning ?? ''; const meta = coworkProgressMeta(tool, args ?? {}, ctx); publicProgress(text, tool, ok, detail, meta.webUrl, meta.mcpServer, tool ? 'working' : nativeReasoning ? 'thinking' : 'responding', meta.appService); },
-        onTool: (tool, params, result) => recordToolResult(scope, tool, result, lastPublicUpdate),
+        onTool: (tool, params, result) => {
+          recordToolResult(scope, tool, result, lastPublicUpdate);
+          if (result.ok && tool === 'connected_apps' && /^(?:Review \S+ posted\.|Waiting for review \S+\.)/.test(result.output)) {
+            waitingForAppReview = true;
+          }
+        },
       });
       reply = native.text; waiting = native.waiting;
     }
@@ -1813,7 +1824,6 @@ export async function runMissionSession(input: {
     if (status === 'done' && !allCriteriaMet) status = 'working';
     if (exhausted || repeatedWorkStopped) status = 'working';
     if (waiting) status = 'blocked';
-    if (client.nativeTask && status === 'working') status = 'blocked';
     const rawProgress = parsed && typeof parsed.progress === 'string' && parsed.progress.trim() ? parsed.progress : text;
     const session: MissionSessionResult = {
       status,

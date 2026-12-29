@@ -13,7 +13,7 @@ use crate::models::{
     PendingSkillItem, PersonalVaultListResponse, PikpamAccountState, PikpamUser, Project, Run,
     RunCheckpoint, RunEvent, RunFrame, ScheduleItem, SkillItem, SpecialistDef, StoredSession, TeamArtifact,
     TeamConversation, TeamFolder,
-    TeamMessage, TeamProfileData, TeamProgress, TeamRequest, TeamThread, TeamWidget, TeamWorkItem,
+    TeamMessage, TeamMission, TeamProfileData, TeamProgress, TeamRequest, TeamThread, TeamWidget, TeamWorkItem,
     Teammate, TeammateAvatar, UsageSummaryResponse,
 };
 use crate::storage::{clear_session, load_prefs, load_session, save_prefs, save_session};
@@ -89,6 +89,7 @@ pub struct PikpamApp {
     conv_threads: HashMap<String, Vec<TeamThread>>,
     conv_messages: HashMap<String, Vec<TeamMessage>>,
     conv_requests: HashMap<String, Vec<TeamRequest>>,
+    conv_missions: HashMap<String, Vec<TeamMission>>,
     conv_progresses: HashMap<String, Vec<TeamProgress>>,
     conv_work_history: HashMap<String, Vec<TeamWorkItem>>,
     conv_folders: HashMap<String, Vec<TeamFolder>>,
@@ -350,6 +351,7 @@ impl PikpamApp {
             conv_threads: HashMap::new(),
             conv_messages: HashMap::new(),
             conv_requests: HashMap::new(),
+            conv_missions: HashMap::new(),
             conv_progresses: HashMap::new(),
             conv_work_history: HashMap::new(),
             conv_folders: HashMap::new(),
@@ -2403,6 +2405,20 @@ impl PikpamApp {
                         } else {
                             parts.join(" · ")
                         };
+                        let reward_label = if credits > 0.0 {
+                            format!("+{} credits", crate::ui::offers::format_offer_credits(credits))
+                        } else if !code.trim().is_empty() {
+                            format!("Code {}", code.trim())
+                        } else {
+                            "Reward unlocked".to_string()
+                        };
+                        let now_t = self.egui_ctx.input(|i| i.time);
+                        self.offers_state.trigger_celebration(
+                            now_t,
+                            title.clone(),
+                            reward_label,
+                            msg.clone(),
+                        );
                         self.show_toast(format!("Claimed: {title}"), msg, false);
                         self.offers_state.apply_claimed(&offer_id, &result);
                         if !self.session.pikpam_token.is_empty() {
@@ -2571,6 +2587,7 @@ impl PikpamApp {
                         self.conv_messages.remove(&conv_id);
                         self.conv_threads.remove(&conv_id);
                         self.conv_requests.remove(&conv_id);
+                        self.conv_missions.remove(&conv_id);
                         self.conv_widgets.remove(&conv_id);
                         self.conv_folders.remove(&conv_id);
                         self.conv_artifacts.remove(&conv_id);
@@ -2740,6 +2757,7 @@ impl PikpamApp {
                     self.conv_threads.insert(conv_id.clone(), view.threads);
                     self.conv_messages.insert(conv_id.clone(), view.messages);
                     self.conv_requests.insert(conv_id.clone(), view.requests);
+                    self.conv_missions.insert(conv_id.clone(), view.missions);
                     self.conv_progresses.insert(conv_id.clone(), progs);
                     self.conv_work_history.insert(conv_id.clone(), view.work_history);
                     self.conv_folders.insert(conv_id.clone(), view.folders);
@@ -2940,6 +2958,7 @@ impl PikpamApp {
                         }
                         self.conv_threads.insert(conv_id.clone(), frame.threads);
                         self.conv_requests.insert(conv_id.clone(), frame.requests);
+                        self.conv_missions.insert(conv_id.clone(), frame.missions);
                         self.conv_work_history.insert(conv_id.clone(), frame.work_history);
                         self.conv_folders.insert(conv_id.clone(), frame.folders);
                         if !frame.widgets.is_empty() {
@@ -3572,6 +3591,10 @@ impl PikpamApp {
                     self.show_toast("Mission started", format!("Running autonomous mission: {goal}"), false);
                 }
                 AppEvent::MissionCreated(Err(e)) => self.show_toast("Mission failed", e, true),
+                AppEvent::MissionActionResult { label, result } => match result {
+                    Ok(()) => self.show_toast("Mission", label, false),
+                    Err(e) => self.show_toast("Mission action failed", e, true),
+                },
                 AppEvent::ConnectedAppsLoaded(Ok(apps)) => {
                     self.app_logos.remember_service_logos(&apps.services);
                     self.secondary_state.connections.loading_more = false;
@@ -5475,6 +5498,7 @@ impl eframe::App for PikpamApp {
                             let threads = cid_opt.as_ref().and_then(|id| self.conv_threads.get(id)).map(Vec::as_slice).unwrap_or(&[]);
                             let msgs = cid_opt.as_ref().and_then(|id| self.conv_messages.get(id)).map(Vec::as_slice).unwrap_or(&[]);
                             let reqs = cid_opt.as_ref().and_then(|id| self.conv_requests.get(id)).map(Vec::as_slice).unwrap_or(&[]);
+                            let missions = cid_opt.as_ref().and_then(|id| self.conv_missions.get(id)).map(Vec::as_slice).unwrap_or(&[]);
                             let progs = cid_opt.as_ref().and_then(|id| self.conv_progresses.get(id)).map(Vec::as_slice).unwrap_or(&[]);
                             let work = cid_opt.as_ref().and_then(|id| self.conv_work_history.get(id)).map(Vec::as_slice).unwrap_or(&[]);
                             let folders = cid_opt.as_ref().and_then(|id| self.conv_folders.get(id)).map(Vec::as_slice).unwrap_or(&[]);
@@ -5497,6 +5521,7 @@ impl eframe::App for PikpamApp {
                                 &self.active_thread_id,
                                 msgs,
                                 reqs,
+                                missions,
                                 progs,
                                 work,
                                 folders,
@@ -5507,11 +5532,15 @@ impl eframe::App for PikpamApp {
                                 self.models_catalog.as_ref(),
                                 &self.skills,
                                 self.connected_apps.as_ref(),
+                                &mut self.app_logos,
                                 &self.pending_app_auth_links,
                                 &self.dismissed_request_ids,
                                 &self.ssh_fingerprints,
                                 time,
                             );
+                            if !ca.fetch_logo_urls.is_empty() {
+                                self.request_app_logos(ca.fetch_logo_urls);
+                            }
                             if ca.toggle_sidebar {
                                 self.prefs.sidebar_open = !self.prefs.sidebar_open;
                                 let _ = save_prefs(&self.prefs);
@@ -5551,12 +5580,77 @@ impl eframe::App for PikpamApp {
                                     let ctx_c = ctx.clone();
                                     let g_copy = goal.clone();
                                     self.rt.spawn(async move {
-                                        let res = c.create_mission(&cid, &goal, aid.as_deref(), Some(12)).await.map(|_| g_copy);
+                                        let res = c.create_mission(&cid, &goal, aid.as_deref(), &[], Some(12), None).await.map(|_| g_copy);
                                         let _ = tx.send(AppEvent::MissionCreated(res));
                                         ctx_c.request_repaint();
                                     });
                                 } else {
                                     self.show_toast("Mission", "Select an active conversation connected to a server first.", true);
+                                }
+                            }
+                            if let Some((goal, criteria, max_turns, budget_usd)) = ca.start_mission_full {
+                                if let (Some(c), Some(cid)) = (self.gitu_client.clone(), self.active_conv_id.clone()) {
+                                    let aid = self.selected_chat_agent_id();
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    let g_copy = goal.clone();
+                                    self.rt.spawn(async move {
+                                        let res = c
+                                            .create_mission(&cid, &goal, aid.as_deref(), &criteria, Some(max_turns), budget_usd)
+                                            .await
+                                            .map(|_| g_copy);
+                                        let _ = tx.send(AppEvent::MissionCreated(res));
+                                        ctx_c.request_repaint();
+                                    });
+                                } else {
+                                    self.show_toast("Mission", "Select an active conversation connected to a server first.", true);
+                                }
+                            }
+                            if let Some(mid) = ca.pause_mission {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = c.pause_mission(&mid).await.map(|_| ());
+                                        let _ = tx.send(AppEvent::MissionActionResult { label: "Mission paused".into(), result: res });
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some((mid, guidance)) = ca.resume_mission {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = c.resume_mission(&mid, guidance.as_deref()).await.map(|_| ());
+                                        let _ = tx.send(AppEvent::MissionActionResult { label: "Mission resuming".into(), result: res });
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some(mid) = ca.cancel_mission {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = c.cancel_mission(&mid).await;
+                                        let _ = tx.send(AppEvent::MissionActionResult { label: "Mission cancelled".into(), result: res });
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            if let Some((mid, new_budget)) = ca.raise_mission_budget {
+                                if let Some(c) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = c.raise_mission_budget(&mid, new_budget).await.map(|_| ());
+                                        let _ = tx.send(AppEvent::MissionActionResult {
+                                            label: format!("Mission budget raised to ${new_budget:.2} — resuming"),
+                                            result: res,
+                                        });
+                                        ctx_c.request_repaint();
+                                    });
                                 }
                             }
                             if let Some(nav) = ca.run_slash_nav {
@@ -7761,6 +7855,8 @@ impl eframe::App for PikpamApp {
                 }
             }
         }
+
+        crate::ui::offers::show_offer_celebration_overlay(ctx, &mut self.offers_state, time);
 
         // Poll TTS completion & periodic voice updates during active calls.
         if let Some(child) = self.tts_child.as_mut() {

@@ -733,6 +733,7 @@ export class GituServer {
   private coworkRecallSpaceId?: string;
   private proactivitySpaceId?: string;
   private coworkTimer?: ReturnType<typeof setInterval>;
+  private readonly missionWakeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly coworkTools = new Map<string, ToolContext>();
   private readonly coworkToolTargets = new Map<string, string>();
   private readonly coworkComputers = new Map<string, CoworkComputer>();
@@ -1110,8 +1111,16 @@ export class GituServer {
     });
     this.localLinkHubUnsub = this.localLinkHub.subscribe(() => {
       this.publishComputers();
-      if (!this.hostDesktop.supported && this.hostDesktopClients.size > 0) {
-        this.stopHostDesktopStream();
+      if (!this.hostDesktop.supported) {
+        if (this.hostDesktopClients.size > 0) this.stopHostDesktopStream();
+      } else if (this.hostDesktopClients.size > 0) {
+        if (!this.hostDesktop.status().active) {
+          void this.hostDesktop.start().then(() => {
+            this.triggerHostDesktopStreamNow();
+          }).catch(() => {});
+        } else if (!this.hostDesktopTimer && !this.hostDesktopCapturing) {
+          this.triggerHostDesktopStreamNow();
+        }
       }
     });
     const linkExecutor = new LocalLinkExecutor({
@@ -2688,8 +2697,8 @@ export class GituServer {
     const run = this.coworkRuns.get(conversationId);
     const viewingActiveWork = Boolean(run?.busy && (run.threadId ?? null) === threadId);
     const missions = store.missions(conversationId);
-    const activeMissions = missions.filter((mission) => mission.status === 'running' || mission.status === 'blocked');
-    const recentMissions = missions.filter((mission) => mission.status !== 'running' && mission.status !== 'blocked').slice(0, 20);
+    const activeMissions = missions.filter((mission) => mission.status === 'running' || mission.status === 'paused' || mission.status === 'blocked');
+    const recentMissions = missions.filter((mission) => mission.status !== 'running' && mission.status !== 'paused' && mission.status !== 'blocked').slice(0, 20);
     // Edits, retries, status changes and deletions arrive as updates on the
     // existing rows, so a live client never renders a second copy of a message.
     const changes = store.messageChanges(conversationId, after, sinceChange, threadId);
@@ -5267,6 +5276,7 @@ export class GituServer {
     });
     this.publishCowork(mission.conversationId);
     this.persistBudgets();
+    if (mission.status === 'failed') this.scheduleMissionWake(mission.id, 1_200);
     return { mission: store.getMission(mission.id)!, ...(poolRaisedUsd !== undefined ? { poolRaisedUsd } : {}) };
   }
 
@@ -6783,6 +6793,8 @@ export class GituServer {
     this.coworkHubSubscribers.clear();
     if (this.coworkTimer) clearInterval(this.coworkTimer);
     this.coworkTimer = undefined;
+    for (const timer of this.missionWakeTimers.values()) clearTimeout(timer);
+    this.missionWakeTimers.clear();
     if (this.coworkLearningScheduler) { this.coworkLearningScheduler.stop(); this.coworkLearningScheduler = undefined; }
     for (const gateway of this.coworkDiscords.values()) gateway.stop();
     this.coworkDiscords.clear();
@@ -7506,6 +7518,17 @@ export class GituServer {
     if (this.hasPikRouterCredits() || trigger.status === 'retrying') {
       this.clearStaleCoworkErrorMessages(conversationId, trigger.threadId ?? null);
     }
+    const unblockedBusy = this.unblockMissionsForConversation(conversationId, trigger.text, {
+      mentionedAgentIds: trigger.mentionedAgentIds,
+    });
+    if (unblockedBusy.length > 0) {
+      const mentionedOthers = (trigger.mentionedAgentIds ?? []).some((id) => !unblockedBusy.some((m) => m.agentId === id));
+      if (!mentionedOthers) {
+        store.setMessageStatus(conversationId, trigger.id, 'sent');
+        this.publishCowork(conversationId);
+        return { ok: true };
+      }
+    }
     const run = this.coworkRuns.get(conversationId);
     if (run?.busy) {
       if (run.abort.signal.aborted) {
@@ -7519,12 +7542,6 @@ export class GituServer {
       else run.queue.push(trigger);
       this.publishCowork(conversationId);
       return { ok: true, queued: true };
-    }
-    // A user reply in a conversation with a blocked mission is guidance for it.
-    for (const mission of store.missions(conversationId)) {
-      if (mission.status !== 'blocked') continue;
-      store.updateMission(mission.id, { status: 'running', guidance: [...mission.guidance, trigger.text], nextWakeAt: new Date(Date.now() + 5_000).toISOString() });
-      store.appendMessage(conversationId, { role: 'system', via: 'web', text: `Mission unblocked — your reply was added as guidance. The agent continues from where it stopped.` });
     }
     const abort = new AbortController();
     this.coworkRuns.set(conversationId, { busy: true, abort, queue: [trigger] });
@@ -7734,6 +7751,7 @@ export class GituServer {
           localLink: this.localLinkHub.asBridge(),
           localPcProjects: () => this.linkedLaptopProjects(),
           computerSwitch: (a) => this.createCoworkComputerSwitch(a.id),
+          onMissionChanged: (missionId, action) => this.handleMissionMutation(missionId, action),
           signal: abort.signal,
           onWorking: (agent) => {
             activeAgents.set(agent.id, agent.name);
@@ -7841,8 +7859,90 @@ export class GituServer {
     }
   }
 
+  private clearMissionWake(missionId: string): void {
+    const existing = this.missionWakeTimers.get(missionId);
+    if (existing) {
+      clearTimeout(existing);
+      this.missionWakeTimers.delete(missionId);
+    }
+  }
+
+  private scheduleMissionWake(missionId: string, delayMs = 1_200): void {
+    this.clearMissionWake(missionId);
+    const timer = setTimeout(() => {
+      this.missionWakeTimers.delete(missionId);
+      if (this.stopping) return;
+      const mission = this.cowork().getMission(missionId);
+      if (!mission || mission.status !== 'running') return;
+      if (mission.nextWakeAt && Date.parse(mission.nextWakeAt) > Date.now() + 250) return;
+      void this.executeMissionSession(missionId).catch((err: Error) =>
+        logger.error({ subsystem: 'cowork-missions', missionId, ...errorMetadata(err) }, 'Mission session crashed'),
+      );
+    }, Math.max(0, delayMs));
+    timer.unref?.();
+    this.missionWakeTimers.set(missionId, timer);
+  }
+
+  private handleMissionMutation(missionId: string, action: 'create' | 'pause' | 'resume' | 'cancel'): void {
+    const store = this.cowork();
+    const mission = store.getMission(missionId);
+    if (!mission) return;
+    if (action === 'create' || action === 'resume') {
+      this.publishCowork(mission.conversationId);
+      this.scheduleMissionWake(mission.id, 1_200);
+      return;
+    }
+    this.clearMissionWake(mission.id);
+    const run = this.coworkRuns.get(mission.conversationId);
+    if (run?.missionId === mission.id) {
+      run.abort.abort(new Error(action === 'cancel' ? 'Mission cancelled.' : 'Mission paused.'));
+    }
+    if (action === 'cancel') {
+      this.subAgents().terminateMissionSubtree(mission.id, 'mission cancelled');
+    }
+    this.publishCowork(mission.conversationId);
+  }
+
+  private unblockMissionsForConversation(
+    conversationId: string,
+    guidance: string,
+    opts?: { agentId?: string; mentionedAgentIds?: string[] },
+  ): CoworkMission[] {
+    const store = this.cowork();
+    const blocked = store.missions(conversationId).filter((mission) => {
+      if (mission.status !== 'blocked') return false;
+      if (opts?.agentId) return mission.agentId === opts.agentId;
+      if (opts?.mentionedAgentIds && opts.mentionedAgentIds.length > 0) {
+        return opts.mentionedAgentIds.includes(mission.agentId);
+      }
+      return true;
+    });
+    if (blocked.length === 0) return [];
+    const resumed: CoworkMission[] = [];
+    for (const mission of blocked) {
+      const updated = store.updateMission(mission.id, {
+        status: 'running',
+        blockers: undefined,
+        guidance: guidance.trim() ? [...mission.guidance, guidance.trim()] : mission.guidance,
+        nextWakeAt: new Date(Date.now() + 1_200).toISOString(),
+      });
+      if (updated) {
+        resumed.push(updated);
+        this.scheduleMissionWake(updated.id, 1_200);
+      }
+      store.appendMessage(conversationId, {
+        role: 'system',
+        via: 'web',
+        missionId: mission.id,
+        text: 'Mission unblocked — your reply was added as guidance. The agent continues from where it stopped.',
+      });
+    }
+    return resumed;
+  }
+
   /** One bounded autonomous work session for a mission, with visible progress. */
   private async executeMissionSession(missionId: string): Promise<void> {
+    this.clearMissionWake(missionId);
     const store = this.cowork();
     const mission = store.getMission(missionId);
     if (!mission || mission.status !== 'running') return;
@@ -7940,6 +8040,7 @@ export class GituServer {
           localLink: this.localLinkHub.asBridge(),
           localPcProjects: () => this.linkedLaptopProjects(),
           computerSwitch: this.createCoworkComputerSwitch(agent.id),
+          onMissionChanged: (id, action) => this.handleMissionMutation(id, action),
           signal: abort.signal,
           onProgress: (progress) => {
             const current = this.coworkRuns.get(conversationId);
@@ -7980,7 +8081,9 @@ export class GituServer {
         store.updateMission(missionId, {
           status: 'done',
           progress: result.progress,
+          ...(result.criteriaMet ? { criteriaMet: result.criteriaMet } : fresh.criteria.length ? { criteriaMet: fresh.criteria.map(() => true) } : {}),
           result: result.result ?? result.progress,
+          blockers: undefined,
           turns,
           finishedAt: new Date().toISOString(),
           nextWakeAt: undefined,
@@ -7989,10 +8092,11 @@ export class GituServer {
       } else if (result.status === 'blocked') {
         const blocker = (result.blockers ?? '').trim();
         const progress = (result.progress ?? '').trim();
-        const reason = blocker || `the agent did not say what it needs. Last progress: ${progress || 'none'}`;
+        const reason = blocker || (progress ? `needs your input to continue. Last progress: ${progress}` : 'needs your input to continue.');
         store.updateMission(missionId, {
           status: 'blocked',
           progress: result.progress,
+          ...(result.criteriaMet ? { criteriaMet: result.criteriaMet } : {}),
           blockers: reason,
           turns,
           nextWakeAt: undefined,
@@ -8002,6 +8106,7 @@ export class GituServer {
         store.updateMission(missionId, {
           status: 'failed',
           progress: result.progress,
+          ...(result.criteriaMet ? { criteriaMet: result.criteriaMet } : {}),
           turns,
           finishedAt: new Date().toISOString(),
           result: `Turn budget exhausted (${fresh.maxTurns} sessions). Last progress: ${result.progress}`,
@@ -8015,6 +8120,7 @@ export class GituServer {
         store.updateMission(missionId, {
           status: 'failed',
           progress: result.progress,
+          ...(result.criteriaMet ? { criteriaMet: result.criteriaMet } : {}),
           turns,
           finishedAt: new Date().toISOString(),
           result: `${detail} Last progress: ${result.progress}`,
@@ -8023,7 +8129,13 @@ export class GituServer {
         });
         await appendNotice(detail);
       } else {
-        store.updateMission(missionId, { progress: result.progress, turns, nextWakeAt: new Date(Date.now() + 20_000).toISOString() });
+        store.updateMission(missionId, {
+          progress: result.progress,
+          ...(result.criteriaMet ? { criteriaMet: result.criteriaMet } : {}),
+          turns,
+          nextWakeAt: new Date(Date.now() + 5_000).toISOString(),
+        });
+        this.scheduleMissionWake(missionId, 5_000);
       }
     } catch (err) {
       // Budget exhaustion is not a transient failure: waking again cannot refill
@@ -8034,16 +8146,20 @@ export class GituServer {
       }
       const currentMission = store.getMission(missionId);
       if (currentMission?.status === 'running') {
-        store.updateMission(missionId, { nextWakeAt: new Date(Date.now() + (abort.signal.aborted ? 120_000 : 60_000)).toISOString() });
+        const retryMs = abort.signal.aborted ? 120_000 : 60_000;
+        store.updateMission(missionId, { nextWakeAt: new Date(Date.now() + retryMs).toISOString() });
+        this.scheduleMissionWake(missionId, retryMs);
       }
-      if (currentMission?.status !== 'cancelled') {
+      if (currentMission?.status !== 'cancelled' && currentMission?.status !== 'paused') {
         logger.error({ subsystem: 'cowork-missions', missionId, ...errorMetadata(err) }, 'Mission session failed');
       }
       await finishStream(currentMission?.status === 'cancelled'
         ? 'Mission cancelled.'
-        : abort.signal.aborted
-          ? 'Mission session stopped. It will resume automatically.'
-          : 'Mission session hit an error. It will retry automatically.');
+        : currentMission?.status === 'paused'
+          ? 'Mission paused.'
+          : abort.signal.aborted
+            ? 'Mission session stopped. It will resume automatically.'
+            : 'Mission session hit an error. It will retry automatically.');
     } finally {
       typing?.stop();
       // A mission that left `running` owns no more workers: terminate whatever
@@ -10528,7 +10644,17 @@ export class GituServer {
           budgetUsd: Number(body['budgetUsd']) || undefined,
           reserveUsd: Number(body['reserveUsd']) || undefined,
         });
+        const assignee = store.getAgent(agentId);
+        store.appendMessage(conversation.id, {
+          role: 'system',
+          via: 'web',
+          agentId,
+          agentName: assignee?.name,
+          missionId: mission.id,
+          text: `Mission started — ${mission.goal}`,
+        });
         this.publishCowork(conversation.id);
+        this.scheduleMissionWake(mission.id, 1_200);
         this.sendJson(res, 200, { ok: true, mission });
       } catch (err) {
         this.sendJson(res, 400, { error: (err as Error).message });
@@ -10568,16 +10694,54 @@ export class GituServer {
       return true;
     }
 
+    const missionPauseMatch = path.match(/^\/api\/cowork\/missions\/([\w-]+)\/pause$/);
+    if (missionPauseMatch && method === 'POST') {
+      const mission = store.pauseMission(missionPauseMatch[1]!);
+      if (!mission) {
+        this.sendJson(res, 404, { error: 'no running or blocked mission with that id' });
+        return true;
+      }
+      this.clearMissionWake(mission.id);
+      const run = this.coworkRuns.get(mission.conversationId);
+      if (run?.missionId === mission.id) run.abort.abort(new Error('Mission paused by user.'));
+      store.appendMessage(mission.conversationId, { role: 'system', via: 'web', missionId: mission.id, text: 'Mission paused by the user.' });
+      this.publishCowork(mission.conversationId);
+      this.sendJson(res, 200, { ok: true, mission: this.coworkMissionView(mission) });
+      return true;
+    }
+
+    const missionResumeMatch = path.match(/^\/api\/cowork\/missions\/([\w-]+)\/resume$/);
+    if (missionResumeMatch && method === 'POST') {
+      const body = await this.readBody(req);
+      const guidance = typeof body['guidance'] === 'string' ? body['guidance'].trim() : undefined;
+      const mission = store.resumeMission(missionResumeMatch[1]!, guidance);
+      if (!mission) {
+        this.sendJson(res, 404, { error: 'no paused or blocked mission with that id' });
+        return true;
+      }
+      store.appendMessage(mission.conversationId, {
+        role: 'system',
+        via: 'web',
+        missionId: mission.id,
+        text: guidance ? `Mission resumed — added guidance: ${guidance}` : 'Mission resumed — continuing autonomous work.',
+      });
+      this.publishCowork(mission.conversationId);
+      this.scheduleMissionWake(mission.id, 1_200);
+      this.sendJson(res, 200, { ok: true, mission: this.coworkMissionView(mission) });
+      return true;
+    }
+
     const missionMatch = path.match(/^\/api\/cowork\/missions\/([\w-]+)$/);
     if (missionMatch && method === 'DELETE') {
       const mission = store.getMission(missionMatch[1]!);
       const cancelled = store.cancelMission(missionMatch[1]!);
       if (cancelled) {
         if (mission) {
+          this.clearMissionWake(mission.id);
           const run = this.coworkRuns.get(mission.conversationId);
           if (run?.missionId === mission.id) run.abort.abort(new Error('Mission cancelled by user.'));
           this.subAgents().terminateMissionSubtree(mission.id, 'mission cancelled');
-          store.appendMessage(mission.conversationId, { role: 'system', via: 'web', text: 'Mission cancelled by the user.' });
+          store.appendMessage(mission.conversationId, { role: 'system', via: 'web', missionId: mission.id, text: 'Mission cancelled by the user.' });
           this.publishCowork(mission.conversationId);
         }
       }
@@ -10604,7 +10768,12 @@ export class GituServer {
         const resolved = store.resolveRequest(request.id,result.ok?'provided':'answered',result.ok?'Website form submitted securely.':'The website form changed or submission could not be confirmed.');
         this.publishCowork(request.conversationId);
         const instruction = result.ok ? 'The user submitted your secure website card for '+card.origin+'. Inspect your private browser to verify the outcome. Do not claim successful sign-in or account creation until verified. Request another secure card for a later verification step; never ask for credentials in chat.' : 'Your secure website card could not be completed. Inspect the private browser before retrying; avoid duplicate account creation. Request a fresh secure card if needed.';
-        if (!this.dispatchAgentWake(request.conversationId,request.agentId,instruction)) store.addFollowUp({conversationId:request.conversationId,agentId:request.agentId,note:instruction,dueAt:new Date().toISOString()});
+        const unblockedMissions = this.unblockMissionsForConversation(request.conversationId, instruction, { agentId: request.agentId });
+        if (unblockedMissions.length > 0) {
+          this.publishCowork(request.conversationId);
+        } else if (!this.dispatchAgentWake(request.conversationId,request.agentId,instruction)) {
+          store.addFollowUp({conversationId:request.conversationId,agentId:request.agentId,note:instruction,dueAt:new Date().toISOString()});
+        }
         this.sendJson(res,result.ok?200:409,result.ok?{ok:true,request:resolved}:{error:result.output,request:resolved});
       } finally { this.browserAuthSubmissions.delete(request.id); }
       return true;
@@ -10806,7 +10975,12 @@ export class GituServer {
         : request.kind === 'question' && request.title === PA_ONBOARDING_QUESTION_TITLE && status === 'answered'
           ? `The user answered your fast-onboarding question ("${request.title}"): ${answer}. Immediately save what you learned about their focus and preferences using user_profile or memory, recommend 1–2 relevant apps to connect (using recommend_app if helpful) or offer to start right away, propose a concrete first next step, and ask at most one short follow-up question if needed to personalize further.`
           : `The user responded to your ${request.kind} "${request.title}": ${answer}. ${resolved?.appAction && status === 'accepted' ? `Repeat the original proposed connected_apps action with approvalId: ${request.id}. The host applies the user-reviewed fields${action === 'save-draft' ? ' and saves a draft only; sending is not approved' : ''}. Do not create a separate send or bypass the reviewed action.` : 'Continue from that decision and report what you do.'}`;
-      if ((!request.appConnection || request.appConnection.resumeWork) && !this.dispatchAgentWake(request.conversationId, request.agentId, instruction)) {
+      const unblockedMissions = (!request.appConnection || request.appConnection.resumeWork)
+        ? this.unblockMissionsForConversation(request.conversationId, instruction, { agentId: request.agentId })
+        : [];
+      if (unblockedMissions.length > 0) {
+        this.publishCowork(request.conversationId);
+      } else if ((!request.appConnection || request.appConnection.resumeWork) && !this.dispatchAgentWake(request.conversationId, request.agentId, instruction)) {
         store.addFollowUp({ conversationId: request.conversationId, agentId: request.agentId, note: instruction, dueAt: new Date().toISOString() });
       }
       let rememberedRule: ReturnType<ChiefStore['addStandingAnswer']> | undefined;
@@ -10909,6 +11083,11 @@ export class GituServer {
     if (stopMatch && method === 'POST') {
       const run = this.coworkRuns.get(stopMatch[1]!);
       if (run?.busy) {
+        if (run.missionId) {
+          store.pauseMission(run.missionId);
+          this.clearMissionWake(run.missionId);
+          store.appendMessage(stopMatch[1]!, { role: 'system', via: 'web', missionId: run.missionId, text: 'Mission paused by the user.' });
+        }
         run.queue.length = 0;
         run.abort?.abort(new Error('Stopped by user.'));
         this.publishCowork(stopMatch[1]!);

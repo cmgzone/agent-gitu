@@ -367,12 +367,13 @@ pub fn show_sidebar(
                                         ui.painter().circle_filled(bc, 7.0, ACCENT_AMBER());
                                         ui.painter().text(bc, Align2::CENTER_CENTER, waiting.min(9).to_string(), bold_font(9.0), Color32::from_rgb(0x18, 0x18, 0x1B));
                                     }
-                                    let name_clip: String = ag.name.chars().take(8).collect();
+                                    let name_font = if is_sel { bold_font(10.5) } else { regular_font(10.5) };
+                                    let name_clip = truncate_sidebar_text(ui, &ag.name, name_font.clone(), rect.width() - 6.0);
                                     ui.painter().text(
                                         pos2(rect.center().x, rect.max.y - 10.0),
                                         Align2::CENTER_CENTER,
                                         name_clip,
-                                        if is_sel { bold_font(10.5) } else { regular_font(10.5) },
+                                        name_font,
                                         if is_sel { TEXT_PRIMARY() } else { TEXT_MUTED() },
                                     );
                                     if resp.clicked() {
@@ -638,44 +639,68 @@ pub fn show_sidebar(
                     ui.painter().rect_filled(card_rect, CornerRadius::same(12), BG_CARD());
                     ui.painter().rect_stroke(card_rect, CornerRadius::same(12), Stroke::new(1.0, COWORK_DIVIDER()), egui::StrokeKind::Inside);
 
-                    let gc = pos2(card_rect.min.x + 34.0, card_rect.min.y + 42.0);
-                    ui.painter().circle_stroke(gc, 20.0, Stroke::new(4.2, Color32::from_rgb(0x32, 0x32, 0x38)));
+                    // Dismiss button.
+                    let xr = Rect::from_center_size(pos2(card_rect.max.x - 16.0, card_rect.min.y + 16.0), vec2(18.0, 18.0));
+                    let xresp = ui.interact(xr, Id::new("storage_close"), Sense::click());
+                    paint_close(ui.painter(), xr.center(), 9.0, if xresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
+                    if xresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if xresp.clicked() {
+                        action.dismiss_storage_card = true;
+                    }
+
+                    // Header title spans the top row safely left of the dismiss X button.
+                    let title_left = card_rect.min.x + 12.0;
+                    let title_max_w = (xr.min.x - 6.0 - title_left).max(24.0);
+                    let title_text = truncate_sidebar_text(ui, "Storage almost full", bold_font(11.5), title_max_w);
+                    ui.painter().text(
+                        pos2(title_left, card_rect.min.y + 16.0),
+                        Align2::LEFT_CENTER,
+                        title_text,
+                        bold_font(11.5),
+                        TEXT_PRIMARY(),
+                    );
+
+                    // Gauge + usage detail row cleanly positioned between header and button.
+                    let gauge_r = 17.5;
+                    let gc = pos2(card_rect.min.x + 30.0, card_rect.min.y + 56.0);
+                    ui.painter().circle_stroke(gc, gauge_r, Stroke::new(3.8, Color32::from_rgb(0x32, 0x32, 0x38)));
                     let sweep = (d.percent / 100.0).clamp(0.05, 1.0) * std::f32::consts::TAU;
                     let steps = 32;
                     let pts: Vec<Pos2> = (0..=steps)
                         .map(|i| {
                             let a = -std::f32::consts::FRAC_PI_2 + (i as f32 / steps as f32) * sweep;
-                            pos2(gc.x + a.cos() * 20.0, gc.y + a.sin() * 20.0)
+                            pos2(gc.x + a.cos() * gauge_r, gc.y + a.sin() * gauge_r)
                         })
                         .collect();
                     for w in pts.windows(2) {
-                        ui.painter().line_segment([w[0], w[1]], Stroke::new(4.2, ACCENT_AMBER()));
+                        ui.painter().line_segment([w[0], w[1]], Stroke::new(3.8, ACCENT_AMBER()));
                     }
-                    ui.painter().text(gc, Align2::CENTER_CENTER, format!("{}%", d.percent.round() as u32), bold_font(10.5), TEXT_PRIMARY());
+                    ui.painter().text(gc, Align2::CENTER_CENTER, format!("{}%", d.percent.round() as u32), bold_font(10.0), TEXT_PRIMARY());
 
-                    // Dismiss button.
-                    let xr = Rect::from_center_size(pos2(card_rect.max.x - 16.0, card_rect.min.y + 16.0), vec2(18.0, 18.0));
-                    let xresp = ui.interact(xr, Id::new("storage_close"), Sense::click());
-                    paint_close(ui.painter(), xr.center(), 9.0, if xresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
-                    if xresp.clicked() {
-                        action.dismiss_storage_card = true;
-                    }
-
-                    ui.painter().text(pos2(card_rect.min.x + 66.0, card_rect.min.y + 24.0), Align2::LEFT_CENTER, "Storage almost full", bold_font(12.0), TEXT_PRIMARY());
-                    let txt_rect = Rect::from_min_max(pos2(card_rect.min.x + 66.0, card_rect.min.y + 36.0), pos2(card_rect.max.x - 12.0, card_rect.min.y + 72.0));
+                    let txt_rect = Rect::from_min_max(
+                        pos2(card_rect.min.x + 56.0, card_rect.min.y + 36.0),
+                        pos2(card_rect.max.x - 12.0, card_rect.max.y - 42.0),
+                    );
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(txt_rect), |ui| {
-                        ui.label(
-                            egui::RichText::new(format!("{:.1} GB of {:.1} GB used on this computer.", d.used_gb, d.total_gb))
-                                .font(regular_font(10.5))
-                                .color(TEXT_MUTED()),
+                        ui.set_clip_rect(txt_rect);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("{:.1} / {:.1} GB used on this PC.", d.used_gb, d.total_gb))
+                                    .font(regular_font(10.5))
+                                    .color(TEXT_MUTED()),
+                            )
+                            .wrap(),
                         );
                     });
 
-                    let btn_rect = Rect::from_min_max(pos2(card_rect.min.x + 12.0, card_rect.max.y - 38.0), pos2(card_rect.max.x - 12.0, card_rect.max.y - 10.0));
+                    let btn_rect = Rect::from_min_max(pos2(card_rect.min.x + 12.0, card_rect.max.y - 36.0), pos2(card_rect.max.x - 12.0, card_rect.max.y - 10.0));
                     let bresp = ui.interact(btn_rect, Id::new("storage_free_btn"), Sense::click());
                     ui.painter().rect_filled(btn_rect, CornerRadius::same(8), if bresp.hovered() { Color32::from_rgb(0x2E, 0x2E, 0x34) } else { BG_ELEVATED() });
                     ui.painter().rect_stroke(btn_rect, CornerRadius::same(8), Stroke::new(1.0, COWORK_DIVIDER()), egui::StrokeKind::Inside);
-                    ui.painter().text(btn_rect.center(), Align2::CENTER_CENTER, "Free up space", bold_font(11.5), TEXT_PRIMARY());
+                    let btn_lbl = truncate_sidebar_text(ui, "Free up space", bold_font(11.5), (btn_rect.width() - 12.0).max(20.0));
+                    ui.painter().text(btn_rect.center(), Align2::CENTER_CENTER, btn_lbl, bold_font(11.5), TEXT_PRIMARY());
                     if bresp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
@@ -703,10 +728,16 @@ pub fn show_sidebar(
                 let mascot_r = Rect::from_min_size(pos2(card_rect.min.x + 12.0, card_rect.min.y + 14.0), vec2(card_rect.width() - 24.0, 74.0));
                 paint_mobile_promo_mascots(ui.ctx(), ui.painter(), mascot_r, time);
 
+                let mobile_title = truncate_sidebar_text(
+                    ui,
+                    "Your agents, in your pocket",
+                    bold_font(12.0),
+                    (card_rect.width() - 20.0).max(40.0),
+                );
                 ui.painter().text(
                     pos2(card_rect.center().x, card_rect.max.y - 54.0),
                     Align2::CENTER_CENTER,
-                    "Your agents, in your pocket",
+                    mobile_title,
                     bold_font(12.0),
                     TEXT_PRIMARY(),
                 );

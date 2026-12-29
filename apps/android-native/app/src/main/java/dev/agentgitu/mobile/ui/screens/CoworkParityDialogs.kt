@@ -343,6 +343,9 @@ fun CoworkWorkspaceInspectorDialog(
     val view = state.activeTeamView
     var section by remember { mutableStateOf(if (initialWidgetId != null) "widgets" else "missions") } // "missions" | "widgets" | "coding" | "history"
     var missionGoal by remember { mutableStateOf("") }
+    var missionCriteriaText by remember { mutableStateOf("") }
+    var missionMaxTurnsText by remember { mutableStateOf("12") }
+    var missionBudgetText by remember { mutableStateOf("") }
     var missionAgentId by remember { mutableStateOf(members.firstOrNull()?.id.orEmpty()) }
     var openedWidgetId by remember { mutableStateOf(initialWidgetId) }
 
@@ -394,8 +397,34 @@ fun CoworkWorkspaceInspectorDialog(
                                 value = missionGoal,
                                 onValueChange = { missionGoal = it },
                                 label = "New autonomous mission",
-                                placeholder = "Monitor PRs and post summary every hour…",
+                                placeholder = "Build the landing page and verify all tests pass…",
                             )
+                            StitchInputField(
+                                value = missionCriteriaText,
+                                onValueChange = { missionCriteriaText = it },
+                                label = "Acceptance criteria (optional, one per line)",
+                                placeholder = "Tests pass\nPreview renders cleanly",
+                                singleLine = false,
+                                maxLines = 3,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    StitchInputField(
+                                        value = missionMaxTurnsText,
+                                        onValueChange = { missionMaxTurnsText = it.filter(Char::isDigit) },
+                                        label = "Max sessions",
+                                        placeholder = "12",
+                                    )
+                                }
+                                Box(modifier = Modifier.weight(1f)) {
+                                    StitchInputField(
+                                        value = missionBudgetText,
+                                        onValueChange = { missionBudgetText = it },
+                                        label = "Budget USD (opt)",
+                                        placeholder = "5.00",
+                                    )
+                                }
+                            }
                             if (members.size > 1) {
                                 Row(
                                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -422,12 +451,44 @@ fun CoworkWorkspaceInspectorDialog(
                                 text = "Launch mission",
                                 enabled = missionGoal.isNotBlank(),
                                 onClick = {
-                                    vm.createMission(conversationId, missionGoal, missionAgentId.ifBlank { null })
+                                    val criteria = missionCriteriaText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                                    val maxTurns = missionMaxTurnsText.toIntOrNull()?.coerceAtLeast(1) ?: 12
+                                    val budget = missionBudgetText.trim().removePrefix("$").toDoubleOrNull()?.takeIf { it > 0.0 }
+                                    vm.createMission(
+                                        conversationId = conversationId,
+                                        goal = missionGoal,
+                                        agentId = missionAgentId.ifBlank { null },
+                                        criteria = criteria,
+                                        maxTurns = maxTurns,
+                                        budgetUsd = budget,
+                                    )
                                     missionGoal = ""
+                                    missionCriteriaText = ""
+                                    missionMaxTurnsText = "12"
+                                    missionBudgetText = ""
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             view?.missions.orEmpty().forEach { m ->
+                                val tone = when (m.status) {
+                                    "running", "done" -> BadgeTone.SUCCESS
+                                    "blocked" -> BadgeTone.WARNING
+                                    "paused" -> BadgeTone.PRIMARY
+                                    "failed" -> BadgeTone.ERROR
+                                    else -> BadgeTone.NEUTRAL
+                                }
+                                val statusLabel = when (m.status) {
+                                    "blocked" -> "NEEDS INPUT"
+                                    else -> m.status.uppercase()
+                                }
+                                val budgetText = buildString {
+                                    if (m.budgetSpentUsd != null) {
+                                        append(" · $${"%.2f".format(m.budgetSpentUsd)}")
+                                        if (m.budget != null && m.budget.maxCostUsd > 0) {
+                                            append("/$${"%.2f".format(m.budget.maxCostUsd)}")
+                                        }
+                                    }
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = s.surfaceContainerLow,
@@ -438,23 +499,58 @@ fun CoworkWorkspaceInspectorDialog(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                         ) {
-                                            StitchBadge(
-                                                text = m.status.uppercase(),
-                                                tone = if (m.status == "running") BadgeTone.SUCCESS else BadgeTone.NEUTRAL,
-                                            )
+                                            StitchBadge(text = statusLabel, tone = tone)
                                             Text(
-                                                text = "${m.turns}/${m.maxTurns} turns" + (m.budgetSpentUsd?.let { " · $${"%.2f".format(it)}" } ?: ""),
+                                                text = "Session ${m.turns}/${m.maxTurns}$budgetText",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = s.onSurfaceVariant,
                                             )
                                         }
                                         Text(m.goal, style = MaterialTheme.typography.bodySmall, color = s.onSurface)
+                                        if (m.criteria.isNotEmpty()) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                m.criteria.forEachIndexed { idx, crit ->
+                                                    val met = m.criteriaMet.getOrNull(idx) == true
+                                                    Text(
+                                                        text = "${if (met) "✓" else "○"} $crit",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (met) s.primary else s.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        val detail = when {
+                                            m.status == "blocked" && !m.blockers.isNullOrBlank() -> m.blockers
+                                            !m.result.isNullOrBlank() -> m.result
+                                            m.progress.isNotBlank() -> m.progress
+                                            else -> null
+                                        }
+                                        if (!detail.isNullOrBlank()) {
+                                            Text(
+                                                text = detail,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (m.status == "blocked") s.error else s.onSurfaceVariant,
+                                                maxLines = 3,
+                                            )
+                                        }
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            TextButton(onClick = {
-                                                val base = m.budgetSpentUsd ?: 0.0
-                                                vm.raiseMissionBudget(m.id, base + 5.0)
-                                            }) { Text("+$5 budget", color = s.primary) }
-                                            if (m.status == "running" || m.status == "blocked") {
+                                            if (m.status == "running") {
+                                                TextButton(onClick = { vm.pauseMission(m.id) }) {
+                                                    Text("Pause", color = s.primary)
+                                                }
+                                            }
+                                            if (m.status == "paused" || m.status == "blocked") {
+                                                TextButton(onClick = { vm.resumeMission(m.id) }) {
+                                                    Text("Resume", color = s.primary)
+                                                }
+                                            }
+                                            if (m.status == "failed" && m.stoppedForBudget) {
+                                                TextButton(onClick = {
+                                                    val base = maxOf(m.budget?.maxCostUsd ?: 0.0, m.budgetSpentUsd ?: 0.0)
+                                                    vm.raiseMissionBudget(m.id, ((base + 5.0) * 100.0).toInt() / 100.0)
+                                                }) { Text("+$5 & resume", color = s.primary) }
+                                            }
+                                            if (m.status == "running" || m.status == "paused" || m.status == "blocked") {
                                                 TextButton(onClick = { vm.cancelMission(m.id) }) {
                                                     Text("Cancel", color = s.error)
                                                 }

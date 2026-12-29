@@ -603,7 +603,19 @@ export const COWORK_CSS = String.raw`
   .cw-mission .p { font-size: 11.5px; color: var(--muted); margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .cw-mission .p.ok { color: var(--ok); }
   .cw-mission .p.warn { color: var(--evidence); }
-  .cw-mission button { margin-top: 8px; padding: 3px 10px; font-size: 11.5px; }
+  .cw-mission .cw-mcriteria { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted); }
+  .cw-mission .cw-mcriteria .met { color: var(--ok); }
+  .cw-mission .cw-mactions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .cw-mission button { margin-top: 0; padding: 3px 10px; font-size: 11.5px; }
+  .cw-mission-banner { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--card2); font-size: 12px; flex-wrap: wrap; }
+  .cw-mission-banner[hidden] { display: none; }
+  .cw-mission-banner .mb-body { flex: 1; min-width: 180px; }
+  .cw-mission-banner .mb-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .cw-mission-banner .mb-goal { font-weight: 600; color: var(--text); }
+  .cw-mission-banner .mb-meta { font-size: 11px; color: var(--muted); }
+  .cw-mission-banner .mb-detail { font-size: 11.5px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 680px; }
+  .cw-mission-banner .mb-actions { display: flex; align-items: center; gap: 6px; }
+  .cw-mission-banner .btn { padding: 3px 9px; font-size: 11.5px; }
   /* Sub-agent execution tree: who a teammate spawned, live spend against its
      grant, the evidence gate's verdict, and why anything is blocked. */
   .cw-tree { margin-top: 8px; border-top: 1px dashed var(--border); padding-top: 8px; }
@@ -2284,6 +2296,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         '</div>' +
       '</div>' +
       '<nav class="cw-teammate-switcher" id="cwTeammateSwitcher" aria-label="Switch teammate" hidden></nav>' +
+      '<div class="cw-mission-banner" id="cwMissionBanner" hidden aria-live="polite"></div>' +
       '<div class="cw-msgs" id="cwMsgs"></div>' +
       '<div class="cw-composer-wrap" id="cwComposerWrap">' +
         '<div class="cw-slash-menu" id="cwSlashMenu" role="listbox" aria-label="Slash commands" hidden></div>' +
@@ -2431,6 +2444,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
       });
     }
     cwRenderMembers();
+    cwRenderMissionBadge();
     cwRenderMsgs();
     cwRenderWork();
     cwRenderFolders();
@@ -2499,11 +2513,87 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     }
   }
 
+  function cwMissionAction(id, action, body) {
+    var path = action === 'cancel'
+      ? '/api/cowork/missions/' + encodeURIComponent(id)
+      : '/api/cowork/missions/' + encodeURIComponent(id) + '/' + action;
+    var opts = action === 'cancel'
+      ? { method: 'DELETE' }
+      : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) };
+    return api(path, opts).then(function () {
+      if (action === 'pause') toast('Mission paused');
+      else if (action === 'resume') toast('Mission resuming');
+      else if (action === 'budget') toast('Budget raised — the mission is resuming');
+      else if (action === 'cancel') toast('Mission cancelled');
+      cwPoll();
+    }).catch(function (e) { toast(e.message, true); });
+  }
+
   function cwRenderMissionBadge() {
     var cw = cwEnsure();
+    var active = (cw.missions || []).filter(function (mission) {
+      return mission.conversationId === cw.active && (mission.status === 'running' || mission.status === 'blocked' || mission.status === 'paused' || (mission.status === 'failed' && mission.stoppedForBudget));
+    });
+    var primary = active.find(function (m) { return m.status === 'blocked'; })
+      || active.find(function (m) { return m.status === 'running'; })
+      || active.find(function (m) { return m.status === 'paused'; })
+      || active[0];
     var badge = $('cwMissionBadge');
-    if (!badge) return;
-    badge.hidden = !(cw.missions || []).some(function (mission) { return mission.conversationId === cw.active && mission.status === 'running'; });
+    if (badge) {
+      badge.hidden = !primary || primary.status === 'failed';
+      if (primary) {
+        badge.textContent = primary.status === 'blocked' ? 'Mission needs input' : primary.status === 'paused' ? 'Mission paused' : 'Mission running';
+      }
+    }
+    var banner = $('cwMissionBanner');
+    if (!banner) return;
+    if (!primary) {
+      banner.hidden = true;
+      banner.innerHTML = '';
+      return;
+    }
+    banner.hidden = false;
+    var chip = primary.status === 'running' ? '<span class="chip ok">Running</span>'
+      : primary.status === 'blocked' ? '<span class="chip" style="color:var(--evidence)">Needs input</span>'
+      : primary.status === 'paused' ? '<span class="chip">Paused</span>'
+      : '<span class="chip bad">Budget reached</span>';
+    var criteriaTotal = Array.isArray(primary.criteria) ? primary.criteria.length : 0;
+    var criteriaDone = Array.isArray(primary.criteriaMet) ? primary.criteriaMet.filter(Boolean).length : 0;
+    var meta = 'Session ' + (primary.turns || 0) + '/' + (primary.maxTurns || 12) +
+      (criteriaTotal > 0 ? ' · ' + criteriaDone + '/' + criteriaTotal + ' criteria' : '') +
+      (primary.budgetSpentUsd !== undefined ? ' · $' + Number(primary.budgetSpentUsd).toFixed(2) + (primary.budget ? ' / $' + Number(primary.budget.maxCostUsd).toFixed(2) : '') : '');
+    var detail = primary.status === 'blocked' && primary.blockers
+      ? primary.blockers
+      : primary.status === 'failed' && primary.result
+        ? primary.result
+        : (primary.progress || 'Working autonomously toward this goal…');
+    var btns = '';
+    if (primary.status === 'running') {
+      btns += '<button type="button" class="btn ghost" data-mbpause="' + esc(primary.id) + '">Pause</button>';
+      btns += '<button type="button" class="btn ghost" data-mbcancel="' + esc(primary.id) + '">Cancel</button>';
+    } else if (primary.status === 'paused' || primary.status === 'blocked') {
+      btns += '<button type="button" class="btn dark" data-mbresume="' + esc(primary.id) + '">Resume</button>';
+      btns += '<button type="button" class="btn ghost" data-mbcancel="' + esc(primary.id) + '">Cancel</button>';
+    } else if (primary.status === 'failed' && primary.stoppedForBudget) {
+      btns += '<button type="button" class="btn dark" data-mbraise="' + esc(primary.id) + '">+$5 &amp; resume</button>';
+    }
+    banner.innerHTML =
+      '<div class="mb-body">' +
+        '<div class="mb-top">' + chip + '<span class="mb-goal">' + esc(primary.goal) + '</span><span class="mb-meta">' + esc(meta) + '</span></div>' +
+        '<div class="mb-detail" title="' + esc(detail) + '">' + esc(detail) + '</div>' +
+      '</div>' +
+      '<div class="mb-actions">' + btns + '</div>';
+    var pb = banner.querySelector('[data-mbpause]');
+    if (pb) pb.onclick = function () { cwMissionAction(pb.getAttribute('data-mbpause'), 'pause'); };
+    var rb = banner.querySelector('[data-mbresume]');
+    if (rb) rb.onclick = function () { cwMissionAction(rb.getAttribute('data-mbresume'), 'resume'); };
+    var cb = banner.querySelector('[data-mbcancel]');
+    if (cb) cb.onclick = function () { if (confirm('Cancel this mission? Its progress is kept in the transcript.')) cwMissionAction(cb.getAttribute('data-mbcancel'), 'cancel'); };
+    var bb = banner.querySelector('[data-mbraise]');
+    if (bb) bb.onclick = function () {
+      var from = Math.max(Number(primary.budget ? primary.budget.maxCostUsd : 0) || 0, Number(primary.budgetSpentUsd) || 0);
+      cwMissionAction(bb.getAttribute('data-mbraise'), 'budget', { budgetUsd: Math.round((from + 5) * 100) / 100 });
+    };
   }
 
   function cwArtifact(id) {
@@ -4608,23 +4698,35 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var missions = (cw.missions || []).filter(function (m) { return m.conversationId === conv.id; });
     var rows = missions.map(function (m) {
       var statusChip = m.status === 'running' ? '<span class="chip ok">running</span>'
-        : m.status === 'blocked' ? '<span class="chip" style="color:var(--evidence)">blocked</span>'
+        : m.status === 'blocked' ? '<span class="chip" style="color:var(--evidence)">needs input</span>'
+        : m.status === 'paused' ? '<span class="chip">paused</span>'
         : m.status === 'done' ? '<span class="chip ok">done</span>'
         : m.status === 'failed' ? '<span class="chip bad">failed</span>'
         : '<span class="chip">cancelled</span>';
       var agent = cwAgentById(m.agentId);
       var tree = cwSubAgentTreeHtml(conv, m.id);
+      var criteriaHtml = Array.isArray(m.criteria) && m.criteria.length
+        ? '<div class="cw-mcriteria">' + m.criteria.map(function (c, i) {
+            var met = Array.isArray(m.criteriaMet) && m.criteriaMet[i] === true;
+            return '<div class="' + (met ? 'met' : '') + '">' + (met ? '✓ ' : '○ ') + esc(c) + '</div>';
+          }).join('') + '</div>'
+        : '';
+      var actions = '';
+      if (m.status === 'running') actions += '<button class="btn ghost" data-pausemission="' + esc(m.id) + '">Pause</button>';
+      if (m.status === 'paused' || m.status === 'blocked') actions += '<button class="btn ghost" data-resumemission="' + esc(m.id) + '">Resume</button>';
+      if (m.status === 'running' || m.status === 'paused' || m.status === 'blocked') actions += '<button class="btn ghost" data-cancelmission="' + esc(m.id) + '">Cancel</button>';
+      if (m.status === 'failed' && m.stoppedForBudget) actions += '<button class="btn ghost" data-raisemission="' + esc(m.id) + '">Add $5 and resume</button>';
       return '<div class="cw-mission" data-mission="' + esc(m.id) + '">' +
         '<div class="t">' + esc(m.goal) + '</div>' +
         '<div class="d">' + statusChip + ' <span class="tg">' + (agent ? '@' + esc(agent.name) : '') + ' · session ' + m.turns + '/' + m.maxTurns + '</span>' +
         (m.budgetSpentUsd === undefined ? '' : ' <span class="tg">· $' + Number(m.budgetSpentUsd).toFixed(2) + (m.budget ? ' of $' + Number(m.budget.maxCostUsd).toFixed(2) : '') + ' spent</span>') +
         '</div>' +
+        criteriaHtml +
         (m.progress ? '<div class="p">' + esc(m.progress.slice(0, 220)) + '</div>' : '') +
         (m.result ? '<div class="p ok">' + esc(m.result.slice(0, 300)) + '</div>' : '') +
         (m.blockers ? '<div class="p warn">' + esc(m.blockers.slice(0, 220)) + '</div>' : '') +
         (tree ? '<div class="cw-tree"><div class="cw-tree-title">' + cwIcon('target') + 'Worker tree</div>' + tree + '</div>' : '') +
-        (m.status === 'running' || m.status === 'blocked' ? '<button class="btn ghost" data-cancelmission="' + esc(m.id) + '">Cancel mission</button>' : '') +
-        (m.status === 'failed' && m.stoppedForBudget ? '<button class="btn ghost" data-raisemission="' + esc(m.id) + '">Add $5 and resume</button>' : '') +
+        (actions ? '<div class="cw-mactions">' + actions + '</div>' : '') +
         '</div>';
     }).join('');
     // Workers spawned outside any mission still render — as their own card.
@@ -4638,10 +4740,16 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
   function cwBindMissions(el, conv) {
     var btn = el.querySelector('#cwNewMission');
     if (btn) btn.onclick = function () { cwMissionModal(conv); };
+    el.querySelectorAll('[data-pausemission]').forEach(function (b) {
+      b.onclick = function () { cwMissionAction(b.getAttribute('data-pausemission'), 'pause'); };
+    });
+    el.querySelectorAll('[data-resumemission]').forEach(function (b) {
+      b.onclick = function () { cwMissionAction(b.getAttribute('data-resumemission'), 'resume'); };
+    });
     el.querySelectorAll('[data-cancelmission]').forEach(function (b) {
       b.onclick = function () {
         if (!confirm('Cancel this mission? Its progress is kept in the transcript.')) return;
-        api('/api/cowork/missions/' + encodeURIComponent(b.getAttribute('data-cancelmission')), { method: 'DELETE' }).catch(function (e) { toast(e.message, true); });
+        cwMissionAction(b.getAttribute('data-cancelmission'), 'cancel');
       };
     });
     el.querySelectorAll('[data-raisemission]').forEach(function (b) {
@@ -4649,16 +4757,8 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
         var id = b.getAttribute('data-raisemission');
         var mission = null;
         (cwEnsure().missions || []).forEach(function (m) { if (m.id === id) mission = m; });
-        // The API takes a total, not an increment, so +$5 on whatever it was
-        // granted — or on what it already spent when it had no ceiling.
-        var from = Number(mission && mission.budget ? mission.budget.maxCostUsd : 0) || Number(mission && mission.budgetSpentUsd) || 0;
-        api('/api/cowork/missions/' + encodeURIComponent(id) + '/budget', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ budgetUsd: Math.round((from + 5) * 100) / 100 }),
-        })
-          .then(function () { toast('Budget raised — the mission is resuming'); })
-          .catch(function (e) { toast(e.message, true); });
+        var from = Math.max(Number(mission && mission.budget ? mission.budget.maxCostUsd : 0) || 0, Number(mission && mission.budgetSpentUsd) || 0);
+        cwMissionAction(id, 'budget', { budgetUsd: Math.round((from + 5) * 100) / 100 });
       };
     });
   }
@@ -5662,7 +5762,7 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
     var cw = cwEnsure(), input = $('cwInput');
     if (!input) return;
     var text = input.value.trim(), files = (cw.pendingFiles || []).slice();
-    if (!files.length && /^\/(workbench|pulse|compact|handoff|compare|connect|model)\b/i.test(text) && typeof cwRunSlashCommand === 'function') {
+    if (!files.length && /^\/(mission|workbench|pulse|compact|handoff|compare|connect|model)\b/i.test(text) && typeof cwRunSlashCommand === 'function') {
       if (cwRunSlashCommand(text)) return Promise.resolve();
     }
     if (files.some(function (file) { return file.loading||file.error; })) { toast('Finish or retry the attachments before sending'); return; }

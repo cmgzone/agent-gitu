@@ -682,14 +682,28 @@ data class TeamWorkItem(
 )
 
 @Serializable
+data class TeamMissionBudget(
+    val maxCostUsd: Double = 0.0,
+    val reserveUsd: Double? = null,
+)
+
+@Serializable
 data class TeamMission(
     val id: String = "",
+    val conversationId: String = "",
     val agentId: String = "",
     val goal: String = "",
+    val criteria: List<String> = emptyList(),
+    val criteriaMet: List<Boolean> = emptyList(),
     val status: String = "",
+    val progress: String = "",
+    val result: String? = null,
+    val blockers: String? = null,
     val turns: Int = 0,
     val maxTurns: Int = 12,
+    val budget: TeamMissionBudget? = null,
     val budgetSpentUsd: Double? = null,
+    val stoppedForBudget: Boolean = false,
 )
 
 @Serializable

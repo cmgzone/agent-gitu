@@ -22,6 +22,9 @@ import { readSearchText } from './search-text.js';
 import { isGeneratedIndexDirectory } from '../context/generated-directory.js';
 import { readRuntimeSelection } from '../workspace/runtime-selection.js';
 import { getVault } from '../vault/vault.js';
+import { formatSessionSearchResult, SessionSearchIndex, type SessionSearchSource } from '../memory/session-search.js';
+import { formatExecuteCodeResult, runExecuteCode, type ExecuteCodeOptions } from './code-execution.js';
+import type { CoworkStore } from '../cowork/store.js';
 import {
   getPersonalVault,
   isSafeFillUrl,
@@ -111,6 +114,8 @@ export const KNOWN_TOOL_NAMES = new Set([
   'use_skill',
   'use_skill_reference',
   'run_command',
+  'execute_code',
+  'session_search',
   'lsp_diagnostics',
   'lsp_definition',
   'lsp_references',
@@ -662,7 +667,20 @@ export function validateToolParams(tool: string, params: unknown): ToolValidatio
     case 'list_mcp':
     case 'list_connections':
     case 'vault_list':
+    case 'session_search':
       return { valid: true };
+    case 'execute_code': {
+      const codeErr = checkNonEmptyString('code');
+      if (codeErr) {
+        return {
+          valid: false,
+          error: codeErr,
+          schema: `execute_code({ code: string, timeoutMs?: number, maxToolCalls?: number })`,
+          correction: 'Provide a non-empty async JavaScript snippet using `await gitu.read_file(...)` etc.',
+        };
+      }
+      return { valid: true };
+    }
     case 'vault_fill': {
       const idErr = checkNonEmptyString('itemId');
       if (idErr) {
@@ -2828,6 +2846,75 @@ export function toolAgentStatus(ctx: ToolContext, params: Record<string, unknown
       })
       .join('\n\n'),
   };
+}
+
+export function toolSessionSearch(
+  params: Record<string, unknown>,
+  opts: { coworkStore?: CoworkStore; index?: SessionSearchIndex } = {},
+): ToolResult {
+  const index = opts.index ?? SessionSearchIndex.forHome({ coworkStore: opts.coworkStore });
+  const ownsIndex = !opts.index;
+  try {
+    const rawSource = typeof params['source'] === 'string' ? params['source'].trim().toLowerCase() : 'all';
+    const source: SessionSearchSource =
+      rawSource === 'coding' || rawSource === 'cowork' ? rawSource : 'all';
+    const result = index.search({
+      ...(typeof params['query'] === 'string' ? { query: params['query'] } : {}),
+      ...(typeof params['sessionId'] === 'string' ? { sessionId: params['sessionId'] } : {}),
+      source,
+      ...(typeof params['aroundSeq'] === 'number' && Number.isFinite(params['aroundSeq'])
+        ? { aroundSeq: params['aroundSeq'] }
+        : {}),
+      ...(typeof params['window'] === 'number' && Number.isFinite(params['window'])
+        ? { window: params['window'] }
+        : {}),
+      ...(typeof params['since'] === 'string' ? { since: params['since'] } : {}),
+      ...(typeof params['limit'] === 'number' && Number.isFinite(params['limit'])
+        ? { limit: params['limit'] }
+        : {}),
+    });
+    return {
+      ok: true,
+      output: formatSessionSearchResult(result),
+      payload: result,
+    };
+  } catch (err) {
+    return fail(`session_search failed: ${(err as Error).message}`);
+  } finally {
+    if (ownsIndex) index.close();
+  }
+}
+
+export async function toolExecuteCode(
+  ctx: ToolContext,
+  params: Record<string, unknown>,
+  opts: {
+    allowedTools: Iterable<string>;
+    dispatchTool: ExecuteCodeOptions['dispatchTool'];
+    spillDir?: string;
+  },
+): Promise<ToolResult> {
+  const code = typeof params['code'] === 'string' ? params['code'] : '';
+  if (!code.trim()) return fail('execute_code: "code" must be a non-empty JavaScript string.');
+  const timeoutMs =
+    typeof params['timeoutMs'] === 'number' && Number.isFinite(params['timeoutMs'])
+      ? params['timeoutMs']
+      : undefined;
+  const maxToolCalls =
+    typeof params['maxToolCalls'] === 'number' && Number.isFinite(params['maxToolCalls'])
+      ? params['maxToolCalls']
+      : undefined;
+  const outcome = await runExecuteCode({
+    code,
+    cwd: ctx.guard.activeWritableRoot,
+    allowedTools: opts.allowedTools,
+    dispatchTool: opts.dispatchTool,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(maxToolCalls !== undefined ? { maxToolCalls } : {}),
+    signal: ctx.signal,
+    ...(opts.spillDir ? { spillDir: opts.spillDir } : {}),
+  });
+  return formatExecuteCodeResult(outcome);
 }
 
 export const TOOL_NAMES = [

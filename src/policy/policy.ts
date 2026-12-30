@@ -219,6 +219,7 @@ export class PolicyEngine {
       case 'inspect_connection_response':
       case 'vault_list':
       case 'use_skill':
+      case 'session_search':
       case 'lsp_diagnostics':
       case 'lsp_definition':
       case 'lsp_references':
@@ -235,11 +236,17 @@ export class PolicyEngine {
       case 'update_skill':
       case 'update_connection':
       case 'delegate':
+      case 'execute_code':
       case 'memory':
         // memory reads are visibility-filtered and writes are store-guarded
         // (promotion requires evidence); no workspace/filesystem effect.
         tier = 'moderate';
-        why = tool === 'memory' ? 'memory state change' : 'workspace or agent state change';
+        why =
+          tool === 'memory'
+            ? 'memory state change'
+            : tool === 'execute_code'
+              ? 'programmatic tool script execution'
+              : 'workspace or agent state change';
         break;
       case 'vault_fill':
         tier = 'moderate';

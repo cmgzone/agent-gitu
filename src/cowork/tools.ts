@@ -25,6 +25,8 @@ import {
   toolReadFile,
   toolRunCommand,
   toolSearchFiles,
+  toolSessionSearch,
+  toolExecuteCode,
   toolUpdateConnection,
   toolUpdateSkill,
   toolUseSkill,
@@ -300,6 +302,14 @@ export const COWORK_TOOLS: CoworkToolDoc[] = [
   {
     name: 'run_command',
     doc: 'Run a shell command in your computer. params: {"command":"npm test","cwd":"optional working directory (e.g. project repository folder)"}. A command never blocks the turn on output: the call answers with a STATUS — "exited" with an exit code, or "running" with a job id the runtime keeps tracking. waitMs (default 60000) is how long it waits for a terminal state before answering RUNNING; timeoutMs is the hard kill deadline (0 = unlimited, respected without a 600-second cap) and Stop cancels the process tree. While a result says RUNNING, check it with {"action":"status","id":"cmd-3"} (waits up to waitMs, default 10000, for the terminal state) and stop it with {"action":"stop","id":"cmd-3"}. On the private computer, background:true starts a server; inspect/stop its id with computer_process.',
+  },
+  {
+    name: 'execute_code',
+    doc: 'Run async JS in an env-scrubbed sandbox with RPC to permitted `gitu.*` tools (`read_file`, `search_files`, `list_files`, `web_fetch`, `session_search`, etc.). Collapses multi-step loops into one turn. params: {"code":"...","timeoutMs":60000}',
+  },
+  {
+    name: 'session_search',
+    doc: 'Search past Coding and Cowork transcripts (SQLite FTS5, demotes cron). params: {} | {"query":"...","since":"7d"} | {"sessionId":"...","aroundSeq":12,"window":4}',
   },
   {
     name: 'gitu_task',
@@ -1685,6 +1695,26 @@ async function dispatchHostTool(ctx: ToolContext, tool: string, params: Record<s
         // shell permission.
         if (action !== 'status' && action !== 'stop' && !perms.allowShell) return blocked(tool);
         return await toolRunCommand({ ...ctx, signal: scope?.signal ?? ctx.signal }, params);
+      }
+      case 'session_search':
+        return toolSessionSearch(params, { coworkStore: scope?.store });
+      case 'execute_code': {
+        if (!perms.allowShell) return blocked(tool);
+        const allowedTools = [
+          'read_file',
+          'list_files',
+          'search_files',
+          'web_search',
+          'web_fetch',
+          'session_search',
+          ...(perms.allowWrites ? ['write_file', 'apply_edit'] : []),
+          ...(perms.allowShell ? ['run_command'] : []),
+        ];
+        return await toolExecuteCode({ ...ctx, signal: scope?.signal ?? ctx.signal }, params, {
+          allowedTools,
+          dispatchTool: async (nestedTool, nestedParams) =>
+            await executeCoworkTool(ctx, nestedTool, nestedParams, perms, scope),
+        });
       }
       case 'browse':
         if (!perms.browser) return blocked(tool);

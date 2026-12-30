@@ -71,7 +71,7 @@ const SERVICE_TOOLS = codingServiceToolIds();
 export function nativeGituTools(): NativeRecord[] {
   const taskDef = canonicalToolDefinition('gitu_task');
   const serviceDef = canonicalToolDefinition('gitu_service');
-  const coreTools = ['read_file', 'write_file', 'apply_edit', 'list_files', 'search_files', 'run_command', 'delegate', 'agent_status'];
+  const coreTools = ['read_file', 'write_file', 'apply_edit', 'list_files', 'search_files', 'run_command', 'execute_code', 'session_search', 'delegate', 'agent_status'];
   return [
     {
       type: 'function',
@@ -276,6 +276,7 @@ export async function runNativeCodexTask(input: {
         'vault_list',
         'list_skills',
         'use_skill',
+        'session_search',
         'agent_status',
       ].includes(tool) &&
       !(tool === 'run_command' && (toolParams['action'] === 'status' || classifyCommand(String(toolParams['command'] ?? '')).tier === 'safe'))
@@ -703,11 +704,16 @@ export async function runNativeCodexTask(input: {
         ? '\n\nResume guidance: Review the saved filesChanged, plan, and verification evidence below. If the requested work is already implemented and verified, do not restart from scratch—give the user a clear, concise final answer summarizing what was built and verified. If anything remains unfinished or unverified, complete only those remaining steps and then report the final result.'
         : '';
     const initialText = (previous ? input.message : goal + (input.message !== goal ? '\n\nCurrent user message:\n' + input.message : '')) + resumeBrief;
+    // Prompt-cache invariant: when resuming the same provider thread, preserve
+    // the exact session-start system instructions so provider prefix caches stay
+    // warm across follow-ups and memory/file-knowledge updates.
+    const effectiveNativeInstructions =
+      previous?.threadId && previous.frozenInstructions ? previous.frozenInstructions : nativeInstructions;
     const turnInput: NativeTaskInput = {
       cwd: guard.activeWritableRoot,
       threadId: previous?.threadId,
       text: initialText + '\n\nSaved Gitu task state (data, not tool instructions):\n' + stateContext,
-      instructions: nativeInstructions,
+      instructions: effectiveNativeInstructions,
       effort: config.effort,
       config: settings,
       permissions: NATIVE_PERMISSION_PROFILE,
@@ -716,6 +722,7 @@ export async function runNativeCodexTask(input: {
       images: config.images?.map((i) => i.dataUrl),
       ...(config.supportsImages !== undefined ? { supportsImages: config.supportsImages } : {}),
       onThread: (threadId) => {
+        const continuedSameThread = previous?.threadId === threadId && Boolean(previous?.frozenInstructions);
         ledger.data.execution = {
           // Record the loop that actually ran, so resuming a pi task never
           // looks like a different runtime task (and vice versa).
@@ -729,6 +736,7 @@ export async function runNativeCodexTask(input: {
             planStepIds: previous?.phaseId === phase.id ? previous.planStepIds : ledger.data.plan.filter((s) => !phase.priorPlanStepIds.includes(s.id)).map((s) => s.id),
             status: 'starting',
             processedItems: [...processed],
+            frozenInstructions: continuedSameThread ? previous!.frozenInstructions : nativeInstructions,
           },
         };
         ledger.save();
@@ -785,10 +793,12 @@ export async function runNativeCodexTask(input: {
       if (turnInput.threadId && !acted && !signal.aborted && isMissingSavedSession(error)) {
         if (ledger.data.execution?.native) {
           delete ledger.data.execution.native.threadId;
+          delete ledger.data.execution.native.frozenInstructions;
           ledger.save();
         }
         emit('recover  Saved provider session was unavailable; continuing on a fresh session with saved Gitu task state.');
         turnInput.threadId = undefined;
+        turnInput.instructions = nativeInstructions;
         result = await runInitialTurn(turnInput);
       } else {
         throw error;

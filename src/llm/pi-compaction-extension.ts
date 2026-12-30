@@ -181,15 +181,216 @@ export function extractCumulativeFileOps(
   };
 }
 
+/** Summary of deterministic pre-compaction pruning applied before calling the summarizer LLM. */
+export interface CompactionPruneStats {
+  mediaPruned: number;
+  toolOutputsPruned: number;
+  thinkingPruned: number;
+  charsSaved: number;
+}
+
+export interface CompactionPruneOptions {
+  /** Max characters kept verbatim in historical tool results before head+tail elision. */
+  maxToolResultChars?: number;
+  /** Head characters kept when eliding oversized tool results. */
+  toolResultHeadChars?: number;
+  /** Tail characters kept when eliding oversized tool results. */
+  toolResultTailChars?: number;
+  /** Max characters kept verbatim in historical thinking/reasoning blocks. */
+  maxThinkingChars?: number;
+}
+
+const DEFAULT_PRUNE_OPTIONS: Required<CompactionPruneOptions> = {
+  maxToolResultChars: 3_000,
+  toolResultHeadChars: 1_200,
+  toolResultTailChars: 1_200,
+  maxThinkingChars: 1_500,
+};
+
+function elideHeadTail(text: string, headChars: number, tailChars: number, label: string): { text: string; saved: number } {
+  const keepTotal = headChars + tailChars;
+  if (text.length <= keepTotal) return { text, saved: 0 };
+  const omitted = text.length - keepTotal;
+  const marker = `\n\n[... ${omitted.toLocaleString()} chars ${label} ...]\n\n`;
+  if (marker.length >= omitted) return { text, saved: 0 };
+  const next = `${text.slice(0, headChars)}${marker}${text.slice(-tailChars)}`;
+  return { text: next, saved: Math.max(0, text.length - next.length) };
+}
+
+function estimateMediaKb(part: Record<string, unknown>): number | undefined {
+  const raw =
+    typeof part['data'] === 'string'
+      ? part['data']
+      : typeof (part['image_url'] as { url?: unknown } | undefined)?.url === 'string'
+        ? String((part['image_url'] as { url: string }).url)
+        : undefined;
+  if (!raw) return undefined;
+  const bytes = Math.floor((raw.length * 3) / 4);
+  return Math.max(1, Math.round(bytes / 1024));
+}
+
+function pruneMessageForCompaction(
+  msg: unknown,
+  opts: Required<CompactionPruneOptions>,
+  stats: CompactionPruneStats,
+): unknown {
+  if (!msg || typeof msg !== 'object') return msg;
+  const record = msg as Record<string, unknown>;
+  const role = String(record['role'] ?? '');
+  const isToolResult = role === 'toolResult' || role === 'tool';
+  const content = record['content'];
+
+  if (typeof content === 'string') {
+    if (isToolResult && content.length > opts.maxToolResultChars) {
+      const elided = elideHeadTail(content, opts.toolResultHeadChars, opts.toolResultTailChars, 'pruned before compaction');
+      if (elided.saved > 0) {
+        stats.toolOutputsPruned += 1;
+        stats.charsSaved += elided.saved;
+        return { ...record, content: elided.text };
+      }
+    }
+    return msg;
+  }
+
+  if (!Array.isArray(content)) return msg;
+
+  let changed = false;
+  const nextContent = content.map((part) => {
+    if (!part || typeof part !== 'object') return part;
+    const block = part as Record<string, unknown>;
+    const type = String(block['type'] ?? '');
+
+    // Strip historical images/audio/video so compaction never burns vision
+    // tokens or breaks non-vision auxiliary summarizer models.
+    if (type === 'image' || type === 'image_url' || type === 'audio' || type === 'input_audio' || type === 'video') {
+      const mime =
+        typeof block['mimeType'] === 'string'
+          ? block['mimeType']
+          : type.includes('audio')
+            ? 'audio'
+            : type === 'video'
+              ? 'video'
+              : 'image';
+      const kb = estimateMediaKb(block);
+      const placeholder = `[Historical ${type.includes('audio') ? 'audio' : type === 'video' ? 'video' : 'image'} omitted during compaction (${mime}${kb ? `, ~${kb} KB` : ''})]`;
+      const rawLen = typeof block['data'] === 'string' ? block['data'].length : JSON.stringify(block).length;
+      stats.mediaPruned += 1;
+      stats.charsSaved += Math.max(0, rawLen - placeholder.length);
+      changed = true;
+      return { type: 'text', text: placeholder };
+    }
+
+    // Prune oversized historical tool results with head+tail preservation so
+    // command headers and trailing verdicts/errors remain visible.
+    if (isToolResult && type === 'text' && typeof block['text'] === 'string' && block['text'].length > opts.maxToolResultChars) {
+      const elided = elideHeadTail(block['text'], opts.toolResultHeadChars, opts.toolResultTailChars, 'pruned before compaction');
+      if (elided.saved > 0) {
+        stats.toolOutputsPruned += 1;
+        stats.charsSaved += elided.saved;
+        changed = true;
+        return { ...block, text: elided.text };
+      }
+    }
+
+    // Trim bulky historical thinking/reasoning blocks (and strip opaque
+    // encrypted thinking signatures) so the compactor focuses on actions/results.
+    if (type === 'thinking' || type === 'reasoning') {
+      const textField = typeof block['thinking'] === 'string' ? 'thinking' : typeof block['text'] === 'string' ? 'text' : undefined;
+      const rawText = textField ? String(block[textField]) : '';
+      const hasOpaqueSig = typeof block['thinkingSignature'] === 'string' && block['thinkingSignature'].length > 256;
+      if (rawText.length > opts.maxThinkingChars || hasOpaqueSig) {
+        const nextBlock: Record<string, unknown> = { ...block };
+        if (hasOpaqueSig) {
+          stats.charsSaved += String(block['thinkingSignature']).length;
+          delete nextBlock['thinkingSignature'];
+        }
+        if (textField && rawText.length > opts.maxThinkingChars) {
+          const half = Math.max(200, Math.floor(opts.maxThinkingChars / 2));
+          const elided = elideHeadTail(rawText, half, half, 'reasoning pruned before compaction');
+          nextBlock[textField] = elided.text;
+          stats.charsSaved += elided.saved;
+        }
+        stats.thinkingPruned += 1;
+        changed = true;
+        return nextBlock;
+      }
+    }
+
+    return part;
+  });
+
+  return changed ? { ...record, content: nextContent } : msg;
+}
+
+/**
+ * Pure pre-compaction pruner: strips historical base64 media, head+tail elides
+ * oversized tool results, and trims huge thinking blocks in a cloned
+ * `CompactionPreparation` without mutating Pi's live session messages.
+ */
+export function pruneMessagesForCompaction(
+  preparation: CompactionPreparation,
+  options?: CompactionPruneOptions,
+): { preparation: CompactionPreparation; stats: CompactionPruneStats } {
+  const opts: Required<CompactionPruneOptions> = {
+    maxToolResultChars: options?.maxToolResultChars ?? DEFAULT_PRUNE_OPTIONS.maxToolResultChars,
+    toolResultHeadChars: options?.toolResultHeadChars ?? DEFAULT_PRUNE_OPTIONS.toolResultHeadChars,
+    toolResultTailChars: options?.toolResultTailChars ?? DEFAULT_PRUNE_OPTIONS.toolResultTailChars,
+    maxThinkingChars: options?.maxThinkingChars ?? DEFAULT_PRUNE_OPTIONS.maxThinkingChars,
+  };
+  const stats: CompactionPruneStats = {
+    mediaPruned: 0,
+    toolOutputsPruned: 0,
+    thinkingPruned: 0,
+    charsSaved: 0,
+  };
+  const messagesToSummarize = Array.isArray(preparation.messagesToSummarize)
+    ? (preparation.messagesToSummarize.map((m) => pruneMessageForCompaction(m, opts, stats)) as CompactionPreparation['messagesToSummarize'])
+    : preparation.messagesToSummarize;
+  const turnPrefixMessages = Array.isArray(preparation.turnPrefixMessages)
+    ? (preparation.turnPrefixMessages.map((m) => pruneMessageForCompaction(m, opts, stats)) as CompactionPreparation['turnPrefixMessages'])
+    : preparation.turnPrefixMessages;
+
+  return {
+    preparation: {
+      ...preparation,
+      messagesToSummarize,
+      turnPrefixMessages,
+    },
+    stats,
+  };
+}
+
+export interface AuxCompactionTarget {
+  model: unknown;
+  apiKey?: string;
+  headers?: Record<string, string>;
+  baseUrl?: string;
+  env?: Record<string, string>;
+}
+
 export interface PiCompactionExtensionOptions {
   /** Supplier for Gitu task context when compaction triggers. */
   getContext?: (reason: string) => GituCompactionContext | undefined;
   /** Notification callback when a compaction cycle completes successfully. */
-  onCompacted?: (result: { reason: string; tokensBefore: number; summary: string }) => void;
+  onCompacted?: (result: {
+    reason: string;
+    tokensBefore: number;
+    summary: string;
+    pruneStats?: CompactionPruneStats;
+    usedAuxModel?: boolean;
+  }) => void;
   /** Injected compactor function, e.g. for unit tests or custom models. */
   compactFn?: typeof CompactFn;
   /** Optional policy hook to cancel compaction early. */
   shouldCancel?: (event: { reason: string; willRetry: boolean }) => boolean;
+  /** Optional pre-compaction pruning tuning (enabled by default). */
+  pruneOptions?: CompactionPruneOptions | false;
+  /** Optional fast/cheap auxiliary model resolver for summarization (falls back
+   *  to the active model automatically if unset or if summarization fails). */
+  resolveAuxCompactionModel?: (ctx: {
+    activeModel: unknown;
+    reason: string;
+  }) => Promise<AuxCompactionTarget | undefined>;
 }
 
 interface PiCompactionAuthResult {
@@ -248,7 +449,15 @@ export function piCompactionExtension(options: PiCompactionExtensionOptions = {}
 
       const ctxInfo = options.getContext?.(reason);
       const customInstructions = buildGituCompactionInstructions(ctxInfo);
+      // Extract cumulative file operations BEFORE pruning so every touched file
+      // path is preserved verbatim.
       const fileMetadata = extractCumulativeFileOps(preparation, ctxInfo);
+      const pruned =
+        options.pruneOptions === false
+          ? { preparation, stats: { mediaPruned: 0, toolOutputsPruned: 0, thinkingPruned: 0, charsSaved: 0 } }
+          : pruneMessagesForCompaction(preparation, options.pruneOptions);
+      const effectivePreparation = pruned.preparation;
+      const pruneStats = pruned.stats;
 
       const enrichResult = (raw: CompactionResult): CompactionResult => {
         let summary = raw.summary;
@@ -267,6 +476,7 @@ export function piCompactionExtension(options: PiCompactionExtensionOptions = {}
             ...existingDetails,
             readFiles: fileMetadata.readFiles,
             modifiedFiles: fileMetadata.modifiedFiles,
+            pruneStats,
           },
         };
       };
@@ -280,28 +490,69 @@ export function piCompactionExtension(options: PiCompactionExtensionOptions = {}
         }
       };
 
+      const resolveAux = async (): Promise<AuxCompactionTarget | undefined> => {
+        if (!options.resolveAuxCompactionModel) return undefined;
+        try {
+          return await options.resolveAuxCompactionModel({ activeModel, reason });
+        } catch {
+          return undefined;
+        }
+      };
+
+      const signal = event['signal'] as AbortSignal | undefined;
+
+      const runWithCompactor = async (
+        compactor: typeof CompactFn,
+        target: AuxCompactionTarget,
+      ): Promise<CompactionResult> => {
+        const effectiveModel =
+          target.baseUrl && target.model && typeof target.model === 'object'
+            ? { ...(target.model as Record<string, unknown>), baseUrl: target.baseUrl }
+            : target.model;
+        return await compactor(
+          effectivePreparation,
+          effectiveModel as Parameters<typeof CompactFn>[1],
+          target.apiKey,
+          target.headers,
+          customInstructions,
+          signal as AbortSignal,
+          thinkingLevel as Parameters<typeof CompactFn>[6],
+          undefined,
+          target.env,
+        );
+      };
+
       // If a custom compactFn is supplied (tests or specialized runner), use it.
       if (options.compactFn) {
         const compactor = options.compactFn;
-        const auth = (await resolveAuth()) ?? {};
-        const effectiveModel =
-          auth.baseUrl && activeModel && typeof activeModel === 'object'
-            ? { ...(activeModel as Record<string, unknown>), baseUrl: auth.baseUrl }
-            : activeModel;
-        const rawResult = await compactor(
-          preparation,
-          effectiveModel as Parameters<typeof CompactFn>[1],
-          auth.apiKey,
-          auth.headers,
-          customInstructions,
-          event['signal'] as AbortSignal,
-          thinkingLevel as Parameters<typeof CompactFn>[6],
-        );
+        const aux = await resolveAux();
+        let rawResult: CompactionResult | undefined;
+        let usedAuxModel = false;
+        if (aux) {
+          try {
+            rawResult = await runWithCompactor(compactor, aux);
+            usedAuxModel = true;
+          } catch (err) {
+            if (signal?.aborted) throw err;
+          }
+        }
+        if (!rawResult) {
+          const auth = (await resolveAuth()) ?? {};
+          rawResult = await runWithCompactor(compactor, {
+            model: activeModel,
+            apiKey: auth.apiKey,
+            headers: auth.headers,
+            baseUrl: auth.baseUrl,
+            env: auth.env,
+          });
+        }
         const enriched = enrichResult(rawResult);
         options.onCompacted?.({
           reason,
           tokensBefore: preparation.tokensBefore,
           summary: enriched.summary,
+          ...(pruneStats.charsSaved > 0 ? { pruneStats } : {}),
+          ...(options.resolveAuxCompactionModel ? { usedAuxModel } : {}),
         });
         return { compaction: enriched };
       }
@@ -310,33 +561,40 @@ export function piCompactionExtension(options: PiCompactionExtensionOptions = {}
       // We invoke Pi's lower-level exported `compact()` summarization function (pure function).
       // We NEVER invoke `AgentSession.compact()` recursively.
       if (activeModel && modelRegistry) {
-        const [{ compact }, auth] = await Promise.all([
+        const [{ compact }, aux] = await Promise.all([
           import('@earendil-works/pi-coding-agent'),
-          resolveAuth(),
+          resolveAux(),
         ]);
-        if (!auth || auth.ok === false) {
-          return undefined;
+        let rawResult: CompactionResult | undefined;
+        let usedAuxModel = false;
+        if (aux) {
+          try {
+            rawResult = await runWithCompactor(compact, aux);
+            usedAuxModel = true;
+          } catch (err) {
+            if (signal?.aborted) throw err;
+          }
         }
-        const effectiveModel =
-          auth.baseUrl && typeof activeModel === 'object'
-            ? { ...(activeModel as Record<string, unknown>), baseUrl: auth.baseUrl }
-            : activeModel;
-        const rawResult = await compact(
-          preparation,
-          effectiveModel as Parameters<typeof CompactFn>[1],
-          auth.apiKey,
-          auth.headers,
-          customInstructions,
-          event['signal'] as AbortSignal,
-          thinkingLevel as Parameters<typeof CompactFn>[6],
-          undefined,
-          auth.env,
-        );
+        if (!rawResult) {
+          const auth = await resolveAuth();
+          if (!auth || auth.ok === false) {
+            return undefined;
+          }
+          rawResult = await runWithCompactor(compact, {
+            model: activeModel,
+            apiKey: auth.apiKey,
+            headers: auth.headers,
+            baseUrl: auth.baseUrl,
+            env: auth.env,
+          });
+        }
         const enriched = enrichResult(rawResult);
         options.onCompacted?.({
           reason,
           tokensBefore: preparation.tokensBefore,
           summary: enriched.summary,
+          ...(pruneStats.charsSaved > 0 ? { pruneStats } : {}),
+          ...(options.resolveAuxCompactionModel ? { usedAuxModel } : {}),
         });
         return { compaction: enriched };
       }

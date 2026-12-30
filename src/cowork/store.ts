@@ -733,6 +733,15 @@ export interface CoworkNativeSession {
   turnId?: string;
   historyKeys: string[];
   admittedCalls: string[];
+  /** System instructions frozen at session start so mid-session memory/state
+   *  writes never mutate the prompt prefix and bust provider prompt caches. */
+  frozenInstructions?: string;
+  /** Hash of the agent's authored profile (name/tagline/systemPrompt) when
+   *  `frozenInstructions` was captured; an explicit profile edit refreshes it. */
+  frozenProfileHash?: string;
+  /** Tool names active when `frozenInstructions` was captured, used to emit a
+   *  concise user-turn delta if permissions expand mid-session. */
+  frozenPermittedTools?: string[];
 }
 
 export const EMPTY_COWORK_DATA: CoworkData = { agents: [], conversations: [], messages: {}, messageTombstones: {}, missions: [], subAgents: [], followUps: [], inbox: [], artifacts: [], todos: [], requests: [], workLog: [], widgets: [] };

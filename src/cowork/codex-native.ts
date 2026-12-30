@@ -201,11 +201,37 @@ export async function runNativeCoworkTurn(input: {
       goal: input.purpose ?? input.agent.name,
       customFocus: `Cowork teammate: ${input.agent.name}`,
     };
+    const currentToolNames = [...tools.keys()];
+    const profileHash = sha256(
+      `${input.agent.name}\0${input.agent.tagline ?? ''}\0${input.agent.systemPrompt ?? ''}`,
+    );
+    // Prompt-cache invariant: reuse the session-start instructions verbatim on
+    // appended turns of the same provider thread so mid-session memory/todo/work-log
+    // updates hit disk without invalidating the provider's cached system prefix.
+    const canReuseFrozen = Boolean(
+      !isMission &&
+      isAppend &&
+      savedSession?.threadId &&
+      savedSession.frozenInstructions &&
+      (!savedSession.frozenProfileHash || savedSession.frozenProfileHash === profileHash),
+    );
+    const effectiveInstructions = canReuseFrozen ? savedSession!.frozenInstructions! : instructions;
+    const newlyPermittedTools =
+      canReuseFrozen && Array.isArray(savedSession?.frozenPermittedTools)
+        ? currentToolNames.filter((name) => !savedSession!.frozenPermittedTools!.includes(name))
+        : [];
+    const permissionDeltaNote =
+      newlyPermittedTools.length > 0
+        ? `[Session update — newly permitted tools callable via gitu_cowork: ${newlyPermittedTools.join(', ')}]\n\n`
+        : '';
     const turnInput: NativeTaskInput = {
       cwd,
       threadId: session?.threadId,
-      text: (savedSession && !isAppend ? 'Updated conversation context (earlier messages were edited; do not replay completed tools):\n' : '') + transcript,
-      instructions,
+      text:
+        permissionDeltaNote +
+        (savedSession && !isAppend ? 'Updated conversation context (earlier messages were edited; do not replay completed tools):\n' : '') +
+        transcript,
+      instructions: effectiveInstructions,
       config,
       permissions: NATIVE_PERMISSION_PROFILE,
       signal,
@@ -218,7 +244,20 @@ export async function runNativeCoworkTurn(input: {
         // exceeding the prompt ceiling) cannot be appended to: the next turn
         // must resend the visible history instead of only the delta.
         const continued = session?.threadId === threadId;
-        session = { conversationId: input.conversationId, agentId: input.agent.id, threadId, cwd, historyKeys: continued ? savedSession?.historyKeys ?? [] : [], admittedCalls: [...admitted] };
+        session = {
+          conversationId: input.conversationId,
+          agentId: input.agent.id,
+          threadId,
+          cwd,
+          historyKeys: continued ? savedSession?.historyKeys ?? [] : [],
+          admittedCalls: [...admitted],
+          frozenInstructions: continued && canReuseFrozen ? effectiveInstructions : instructions,
+          frozenProfileHash: profileHash,
+          frozenPermittedTools:
+            continued && canReuseFrozen && savedSession?.frozenPermittedTools
+              ? savedSession.frozenPermittedTools
+              : currentToolNames,
+        };
         persist();
       },
       onTurn: (turnId) => {

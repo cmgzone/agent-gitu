@@ -19,7 +19,7 @@ import { buildSubAgentEvidenceReport } from './subagents.js';
 import type { SubAgentInstance } from './store.js';
 import { extractLastJsonObject, findXmlCallStart, compactDialectMarkers, requestLlmTurn, LlmError } from '../llm/llm.js';
 import { sanitizeVisibleReasoning } from '../llm/reasoning-sanitize.js';
-import { compactHistory } from '../agent/compaction.js';
+import { COMPACT_CHAR_BUDGET, compactHistory } from '../agent/compaction.js';
 import { estimateTokens, messageTextChars } from '../agent/telemetry.js';
 import { formatLineCounts } from '../tools/diff.js';
 import { parseReplyAction } from '../agent/action-parser.js';
@@ -680,7 +680,7 @@ function mediaMessage(media: CoworkTriggerMedia[] | undefined, supportsImages: b
 }
 
 function recordToolResult(scope: CoworkToolScope | undefined, tool: string, result: ToolResult, publicUpdate?: string): void {
-  if (!scope?.conversationId || ['conversation_history', 'search_history', 'todo_manage', 'use_skill', 'list_skills'].includes(tool)) return;
+  if (!scope?.conversationId || ['conversation_history', 'search_history', 'session_search', 'todo_manage', 'use_skill', 'list_skills'].includes(tool)) return;
   scope.store.recordWork({ conversationId: scope.conversationId, agentId: scope.agent.id, threadId: scope.threadId, tool, ok: result.ok, output: result.output, publicUpdate: publicUpdate?.slice(0, 1200) });
 }
 
@@ -1003,9 +1003,11 @@ async function agentTurn(input: {
     schedulePostTurnLearning(saved, reply, nativeReflectionMessages, llm);
     return;
   }
+  const systemPromptChars = typeof messages[0]?.content === 'string' ? messages[0].content.length : 0;
+  const coworkCompactBudget = Math.max(COMPACT_CHAR_BUDGET, systemPromptChars + 40_000);
   for (let segmentRounds = 0; ; ) {
     deps.signal?.throwIfAborted();
-    compactHistory(messages, undefined, { keepRecent: 8, snapshot: taskContext + latestWorkCheckpoint });
+    compactHistory(messages, undefined, { charBudget: coworkCompactBudget, keepRecent: 8, snapshot: taskContext + latestWorkCheckpoint });
     if (segmentRounds >= TOOL_ROUNDS_PER_CHAT_SEGMENT) {
       segmentNumber += 1;
       progress('Summarizing this stage of the work…');
@@ -1021,7 +1023,7 @@ async function agentTurn(input: {
       checkpointActions = [];
       checkpointTodos = new Map(todos.map(todo => [todo.id, todo.status]));
       progress(`Continuing automatically (checkpoint ${segmentNumber})…`);
-      compactHistory(messages, undefined, { keepRecent: 8, snapshot: taskContext + latestWorkCheckpoint });
+      compactHistory(messages, undefined, { charBudget: coworkCompactBudget, keepRecent: 8, snapshot: taskContext + latestWorkCheckpoint });
       messages.push({ role: 'user', content: `CONTINUE (checkpoint ${segmentNumber}): continue the current task from saved results. Do not repeat completed actions.` });
       segmentRounds = 0;
     }
@@ -1212,7 +1214,7 @@ async function agentTurn(input: {
 
     const NON_NATIVE_PARALLEL_READ_TOOLS = new Set([
       'read_file', 'list_files', 'search_files', 'web_search', 'web_fetch',
-      'list_skills', 'list_mcp', 'list_connections', 'vault_list', 'search_history',
+      'list_skills', 'list_mcp', 'list_connections', 'vault_list', 'search_history', 'session_search',
       'connection_read', 'inspect_connection_response', 'conversation_history',
       'computer_status', 'use_skill', 'use_skill_reference',
     ]);

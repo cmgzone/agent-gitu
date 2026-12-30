@@ -2,6 +2,12 @@ import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { builtinSkills } from './builtin.js';
+import {
+  formatSkillScanReport,
+  scanSkillContent,
+  shouldAllowSkillInstall,
+  type SkillScanResult,
+} from './skills-guard.js';
 import { ensureGituHome } from '../workspace/home.js';
 
 export type SkillScope = 'global' | 'project' | 'builtin';
@@ -574,10 +580,19 @@ export class SkillStore {
 
   identity(name: string): SkillIdentity | undefined { const skill = this.get(name); return skill ? skillIdentity(skill) : undefined; }
 
-  create(input: { name: string; description: string; instructions: string; createdBy?: 'user' | 'agent'; aliases?: string[]; keywords?: string[]; specialists?: string[]; requires?: SkillManifest['requires']; risk?: SkillRisk; version?: string | number; scope?: 'global' | 'project' }): Skill {
+  create(input: { name: string; description: string; instructions: string; createdBy?: 'user' | 'agent'; aliases?: string[]; keywords?: string[]; specialists?: string[]; requires?: SkillManifest['requires']; risk?: SkillRisk; version?: string | number; scope?: 'global' | 'project'; allowUnsafe?: boolean }): Skill {
     const name = normalizeName(input.name);
     if (!name) throw new Error('Skill name is required');
     if (!input.instructions.trim()) throw new Error('Skill instructions are required');
+    const scan = scanSkillContent({
+      name,
+      description: input.description,
+      instructions: input.instructions,
+      trustLevel: input.createdBy === 'user' ? 'user' : 'agent',
+    });
+    if (shouldAllowSkillInstall(scan, { force: input.allowUnsafe }) === 'block') {
+      throw new Error(formatSkillScanReport(scan));
+    }
     const manifest = normalizeManifest({ name, description: input.description, version: input.version ?? '1', aliases: input.aliases, keywords: input.keywords, specialists: input.specialists, requires: input.requires, risk: input.risk, createdBy: input.createdBy ?? 'agent', createdAt: new Date().toISOString() }, this.limits);
     if (!manifest) throw new Error('Skill name and description are required');
     const skill = skillFromManifest(manifest, { scope: input.scope ?? 'project', format: 'json', instructions: input.instructions.trim(), loaded: true });
@@ -588,11 +603,22 @@ export class SkillStore {
     return legacy;
   }
 
-  update(name: string, patch: { description?: string; instructions?: string; aliases?: string[]; keywords?: string[] }): Skill {
+  update(name: string, patch: { description?: string; instructions?: string; aliases?: string[]; keywords?: string[]; allowUnsafe?: boolean }): Skill {
     const existing = this.get(name);
     if (!existing) throw new Error(`Unknown skill: ${name}`);
     if (patch.instructions !== undefined && !patch.instructions.trim()) throw new Error('Skill instructions are required');
-    const skill: Skill = { ...existing, description: (patch.description ?? existing.description).trim().slice(0, 500), instructions: (patch.instructions ?? existing.instructions).trim(), aliases: patch.aliases !== undefined ? normalizeStrings(patch.aliases, this.limits.maxAliases) : existing.aliases, keywords: patch.keywords !== undefined ? normalizeStrings(patch.keywords, this.limits.maxKeywords) : existing.keywords, loaded: true };
+    const nextDescription = (patch.description ?? existing.description).trim().slice(0, 500);
+    const nextInstructions = (patch.instructions ?? existing.instructions).trim();
+    const scan = scanSkillContent({
+      name: existing.name,
+      description: nextDescription,
+      instructions: nextInstructions,
+      trustLevel: existing.createdBy === 'user' ? 'user' : 'agent',
+    });
+    if (shouldAllowSkillInstall(scan, { force: patch.allowUnsafe }) === 'block') {
+      throw new Error(formatSkillScanReport(scan));
+    }
+    const skill: Skill = { ...existing, description: nextDescription, instructions: nextInstructions, aliases: patch.aliases !== undefined ? normalizeStrings(patch.aliases, this.limits.maxAliases) : existing.aliases, keywords: patch.keywords !== undefined ? normalizeStrings(patch.keywords, this.limits.maxKeywords) : existing.keywords, loaded: true };
     skill.contentHash = contentHashFor(skill);
     const target = existing.sourcePath ?? path.join(existing.scope === 'global' ? (this.globalDir ?? this.dir) : this.dir, `${existing.name}.json`);
     mkdirSync(path.dirname(target), { recursive: true });
@@ -624,10 +650,14 @@ export class SkillStore {
 
   /** agentskills.io-compatible import: source is a directory containing
    *  SKILL.md (the standard layout) or a direct SKILL.md path. The skill is
-   *  copied into the store as <skillsDir>/<name>/SKILL.md, where discovery
-   *  already knows how to read it. Same-name skills are replaced. */
-  importSkillDir(source: string, opts: { scope?: 'global' | 'project' } = {}): { name: string; target: string } {
-    const mdPath = statSync(source).isDirectory() ? path.join(source, 'SKILL.md') : source;
+   *  scanned with skills_guard (trustLevel='external') before being copied into
+   *  `<skillsDir>/<name>/SKILL.md`. Same-name skills are replaced. */
+  importSkillDir(
+    source: string,
+    opts: { scope?: 'global' | 'project'; force?: boolean } = {},
+  ): { name: string; target: string; scan: SkillScanResult } {
+    const isDir = statSync(source).isDirectory();
+    const mdPath = isDir ? path.join(source, 'SKILL.md') : source;
     if (!existsSync(mdPath)) throw new Error(`No SKILL.md found at ${source}`);
     const raw = readFileSync(mdPath, 'utf8');
     const frontmatter = frontmatterFromPrefix(raw);
@@ -636,12 +666,41 @@ export class SkillStore {
     if (!manifest) throw new Error('SKILL.md frontmatter requires at least name and description.');
     const body = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').slice(frontmatter.bodyOffset).trim();
     if (!body) throw new Error('SKILL.md has frontmatter but no instructions body.');
+    const references: Array<{ file: string; content: string }> = [];
+    const refDir = isDir ? path.join(source, 'references') : path.join(path.dirname(mdPath), 'references');
+    if (existsSync(refDir)) {
+      try {
+        for (const entry of readdirSync(refDir)) {
+          const full = path.join(refDir, entry);
+          if (!TEXT_REFERENCE_EXTENSIONS.has(path.extname(entry).toLowerCase())) continue;
+          try {
+            if (statSync(full).size <= this.limits.maxReferenceBytes) {
+              references.push({ file: `references/${entry}`, content: readFileSync(full, 'utf8') });
+            }
+          } catch {
+            /* skip unreadable reference */
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    const scan = scanSkillContent({
+      name: manifest.name,
+      description: manifest.description,
+      instructions: body,
+      references,
+      trustLevel: 'external',
+    });
+    if (shouldAllowSkillInstall(scan, { force: opts.force }) === 'block') {
+      throw new Error(formatSkillScanReport(scan));
+    }
     const targetDir = opts.scope === 'global' ? (this.globalDir ?? SkillStore.globalSkillsDir()) : this.dir;
     const dir = path.join(targetDir, manifest.name);
     mkdirSync(dir, { recursive: true });
     const target = path.join(dir, 'SKILL.md');
     writeFileSync(target, raw.replace(/^\uFEFF/, ''));
-    return { name: manifest.name, target };
+    return { name: manifest.name, target, scan };
   }
 
 
@@ -671,7 +730,7 @@ export class SkillStore {
    * layout rather than `create()` (which writes legacy JSON and therefore
    * cannot carry references).
    */
-  installStagedDir(stagedPath: string, opts: { scope?: 'global' | 'project' } = {}): Skill {
+  installStagedDir(stagedPath: string, opts: { scope?: 'global' | 'project'; force?: boolean } = {}): Skill {
     const mdPath = path.join(stagedPath, 'SKILL.md');
     if (!existsSync(mdPath)) throw new Error('Staged skill has no SKILL.md.');
     const raw = readFileSync(mdPath, 'utf8');
@@ -681,11 +740,35 @@ export class SkillStore {
     if (!manifest) throw new Error('Staged SKILL.md is missing name or description.');
     const body = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').slice(frontmatter.bodyOffset).trim();
     if (!body) throw new Error('Staged SKILL.md has no instructions body.');
+    const sourceRoot = path.join(stagedPath, 'references');
+    const references: Array<{ file: string; content: string }> = [];
+    if (existsSync(sourceRoot)) {
+      for (const file of readdirSync(sourceRoot)) {
+        if (!TEXT_REFERENCE_EXTENSIONS.has(path.extname(file).toLowerCase())) continue;
+        try {
+          const full = path.join(sourceRoot, file);
+          if (statSync(full).size <= this.limits.maxReferenceBytes) {
+            references.push({ file: `references/${file}`, content: readFileSync(full, 'utf8') });
+          }
+        } catch {
+          /* skip unreadable */
+        }
+      }
+    }
+    const scan = scanSkillContent({
+      name: manifest.name,
+      description: manifest.description,
+      instructions: body,
+      references,
+      trustLevel: 'agent',
+    });
+    if (shouldAllowSkillInstall(scan, { force: opts.force }) === 'block') {
+      throw new Error(formatSkillScanReport(scan));
+    }
     const targetDir = opts.scope === 'global' ? (this.globalDir ?? SkillStore.globalSkillsDir()) : this.dir;
     const dir = path.join(targetDir, manifest.name);
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, 'SKILL.md'), raw.replace(/^\uFEFF/, ''));
-    const sourceRoot = path.join(stagedPath, 'references');
     if (existsSync(sourceRoot)) {
       mkdirSync(path.join(dir, 'references'), { recursive: true });
       for (const file of readdirSync(sourceRoot)) {

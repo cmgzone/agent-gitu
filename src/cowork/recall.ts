@@ -16,6 +16,7 @@ import path from 'node:path';
 import type { CoworkStore } from './store.js';
 import { ensureGituHome } from '../workspace/home.js';
 import { cosineSimilarity, decodeVector, type Embedder } from '../context/embeddings.js';
+import { isAutomatedSessionMessage } from '../memory/session-search.js';
 
 export interface RecallHit {
   conversationId: string;
@@ -240,7 +241,12 @@ export class CoworkRecall {
       if (!doc) continue;
       const lexical = signals.lexical > 0;
       const semantic = signals.semantic > 0;
-      const score = lexical && semantic ? 0.65 * signals.lexical + 0.35 * signals.semantic : semantic ? signals.semantic : signals.lexical;
+      const rawScore = lexical && semantic ? 0.65 * signals.lexical + 0.35 * signals.semantic : semantic ? signals.semantic : signals.lexical;
+      // Demote automated/cron/background messages below interactive chats so
+      // recurring scheduled runs never drown out human decisions, while still
+      // staying reachable when they are the only match.
+      const automated = doc.kind === 'message' && isAutomatedSessionMessage({ role: doc.role, text: doc.text, title: doc.title });
+      const score = automated ? rawScore * 0.35 : rawScore;
       // Memory rows surface as their own "conversation" so the reader can tell
       // durable knowledge from raw transcript.
       const parts = key.split(':');

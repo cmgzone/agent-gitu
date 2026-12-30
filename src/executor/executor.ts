@@ -50,6 +50,8 @@ import {
   toolReadFile,
   toolRunCommand,
   toolSearchFiles,
+  toolSessionSearch,
+  toolExecuteCode,
   toolUpdateConnection,
   toolUpdateSkill,
   toolUseSkill,
@@ -738,6 +740,34 @@ export class Executor {
           break;
         case 'run_command':
           result = await toolRunCommand({ ...ctx, signal: this.signal?.() }, req.params);
+          break;
+        case 'session_search':
+          result = toolSessionSearch(req.params);
+          break;
+        case 'execute_code':
+          result = await toolExecuteCode({ ...ctx, signal: this.signal?.() }, req.params, {
+            allowedTools: [
+              'read_file',
+              'list_files',
+              'search_files',
+              'write_file',
+              'apply_edit',
+              'web_search',
+              'web_fetch',
+              'session_search',
+              'run_command',
+            ],
+            dispatchTool: async (nestedTool, nestedParams) => {
+              const nested = await this.execute({
+                tool: nestedTool,
+                params: nestedParams,
+                reason: `execute_code RPC call (${nestedTool})`,
+                expected: 'Observe guarded tool result inside execute_code.',
+                stepId,
+              });
+              return nested.result;
+            },
+          });
           break;
         case 'create_document':
           result = await toolCreateDocument({ ...ctx, signal: this.signal?.() }, req.params);

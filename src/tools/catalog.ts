@@ -185,6 +185,44 @@ const TOOLS: ToolDescriptor[] = [
     routes: { coding: coding(), cowork: cowork('shell') },
   },
   {
+    id: 'execute_code',
+    description:
+      'Run an async JavaScript script in an env-scrubbed sandbox with RPC access to guarded Gitu tools (`await gitu.read_file`, `gitu.search_files`, `gitu.list_files`, `gitu.web_fetch`, `gitu.session_search`, plus permitted write/shell tools). Collapses multi-step loops into one inference turn; only distilled stdout returns.',
+    schema: {
+      type: 'object',
+      properties: {
+        code: {
+          type: 'string',
+          description: 'Async JavaScript body. Call `await gitu.read_file(...)`, `await gitu.search_files(...)`, etc., and print or return distilled output.',
+        },
+        timeoutMs: { type: 'number', description: 'Optional timeout in milliseconds (default 60000, max 300000).' },
+        maxToolCalls: { type: 'number', description: 'Optional cap on nested RPC tool calls (default 50, max 100).' },
+      },
+      required: ['code'],
+      additionalProperties: false,
+    },
+    routes: { coding: coding(), cowork: cowork('shell') },
+  },
+  {
+    id: 'session_search',
+    description:
+      'Zero-LLM SQLite FTS5 search over past Coding and Cowork session transcripts (with cron/automated demotion). Omit all params to browse recent sessions; pass `query` to discover sessions; pass `sessionId` + `aroundSeq` to scroll bounded context around a match.',
+    schema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Keyword search query across transcripts.' },
+        sessionId: { type: 'string', description: 'Inspect or search within one specific session ID.' },
+        source: { type: 'string', enum: ['all', 'coding', 'cowork'], description: 'Filter by session source.' },
+        aroundSeq: { type: 'number', description: 'Message sequence anchor for bounded scroll window.' },
+        window: { type: 'number', description: 'Half-window size around aroundSeq (default 4, max 10).' },
+        since: { type: 'string', description: 'Relative or ISO time bound (e.g. "24h", "7d", "2w").' },
+        limit: { type: 'number', description: 'Maximum results to return (default 12, max 40).' },
+      },
+      additionalProperties: false,
+    },
+    routes: { coding: coding(), cowork: cowork() },
+  },
+  {
     id: 'browse',
     description: 'Drive the automated browser: navigate/evidence/screenshot/click/fill/select/press/type/scroll/wait.',
     schema: {

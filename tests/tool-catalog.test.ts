@@ -44,6 +44,7 @@ const HISTORICAL_GATES: Record<string, 'shell' | 'writes' | 'config' | 'chief' |
   create_skill: 'config',
   desktop_input: 'shell',
   desktop_screenshot: 'browser',
+  execute_code: 'shell',
   gitu_task: 'writes',
   mission_manage: 'chief',
   receive_file: 'writes',

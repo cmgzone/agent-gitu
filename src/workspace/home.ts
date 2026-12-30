@@ -159,6 +159,10 @@ export interface WorkspaceSettings {
    *  a run fails on billing (HTTP 401 / no credits). User-configured — never
    *  hardcoded. */
   fallbackModels?: string[];
+  /** Optional fast/cheap auxiliary model dedicated to context compaction
+   *  summarization (falls back to the active model automatically if unset or
+   *  unavailable). Can also be set via AGENT_GITU_COMPACTION_MODEL=provider/model. */
+  compactionModel?: { provider: string; model: string };
   /** User-owned OpenAI-compatible endpoints. Credentials stay in keys.json under keyEnvVar. */
   customProviders?: CustomProviderProfile[];
   /**

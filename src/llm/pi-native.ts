@@ -34,7 +34,8 @@ import {
   type PiSdk,
   type PiThinkingLevel,
 } from './pi/sdk.js';
-import { peekCachedLiveModels, pickLiveDefaultModel, PROVIDERS } from './providers.js';
+import { peekCachedLiveModelInfo, peekCachedLiveModels, pickLiveDefaultModel, providerKey, PROVIDERS, providerSpec } from './providers.js';
+import { loadWorkspaceSettings } from '../workspace/home.js';
 
 function record(value: unknown): NativeRecord {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as NativeRecord) : {};
@@ -425,8 +426,70 @@ export interface PiRuntimeOptions {
   onCompacted?: (result: { reason: string; tokensBefore: number; summary: string }) => void;
   /** Custom compactor injected for tests. */
   compactFn?: PiCompactionExtensionOptions['compactFn'];
+  /** Optional auxiliary model resolver for fast/cheap compaction summaries. */
+  resolveAuxCompactionModel?: PiCompactionExtensionOptions['resolveAuxCompactionModel'];
   /** Optional probe checking whether Pi's Photon image resizer can load. */
   probeImageResizer?: () => Promise<boolean>;
+}
+
+function parseCompactionModelSpec(raw: string | undefined): { provider: string; model: string } | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  const sep = trimmed.includes('::') ? '::' : trimmed.includes('/') ? '/' : '';
+  if (!sep) return undefined;
+  const idx = trimmed.indexOf(sep);
+  const provider = trimmed.slice(0, idx).trim();
+  const model = trimmed.slice(idx + sep.length).trim();
+  return provider && model ? { provider, model } : undefined;
+}
+
+/**
+ * Resolves a configured auxiliary compaction model (`AGENT_GITU_COMPACTION_MODEL`
+ * or `settings.compactionModel`). Returns undefined whenever unset, identical to
+ * the active model, or missing credentials — so compaction safely falls back to
+ * the active model.
+ */
+function resolveConfiguredAuxCompactionModel(
+  modelRuntime: { registerProvider: (id: string, cfg: PiProviderConfig) => void; getModel: (provider: string, id: string) => unknown },
+  activeProviderId: string,
+  activeModelId: string,
+): { model: unknown; apiKey?: string; headers?: Record<string, string> } | undefined {
+  try {
+    const configured =
+      parseCompactionModelSpec(process.env['AGENT_GITU_COMPACTION_MODEL']) ??
+      loadWorkspaceSettings().compactionModel;
+    if (!configured?.provider || !configured?.model) return undefined;
+    const provider = configured.provider.trim();
+    const modelId = configured.model.trim();
+    if (userFacingProviderId(activeProviderId) === provider && activeModelId === modelId) {
+      return undefined;
+    }
+    const spec = providerSpec(provider);
+    if (!spec || !spec.baseUrl) return undefined;
+    const key = providerKey(spec)?.key;
+    if (!key) return undefined;
+    const live = peekCachedLiveModelInfo(spec, modelId);
+    const auxProviderId = `gitu-aux-${spec.id}`;
+    const cfg = piProviderConfig({
+      providerId: auxProviderId,
+      label: `${spec.label} (Compaction)`,
+      baseUrl: spec.baseUrl,
+      apiKey: key,
+      modelId,
+      vision: false,
+      reasoning: live?.reasoning ?? false,
+      supportsReasoningEffort: live?.supportsReasoningEffort,
+      contextWindow: live?.contextWindow,
+      maxPromptChars: live?.maxPromptChars,
+      maxTokens: 8_192,
+    });
+    modelRuntime.registerProvider(auxProviderId, cfg);
+    const model = modelRuntime.getModel(auxProviderId, modelId);
+    if (!model) return undefined;
+    return { model, apiKey: key };
+  } catch {
+    return undefined;
+  }
 }
 
 let cachedPhotonAvailable: Promise<boolean> | undefined;
@@ -462,6 +525,9 @@ const PARALLEL_SAFE_TOOLS: ReadonlySet<string> = new Set([
   'gitu_lsp_diagnostics',
   'spawn_sub_agent',
   'conversation_history',
+  'search_history',
+  'session_search',
+  'gitu_session_search',
   'computer_status',
   'use_skill',
   'web_search',
@@ -701,6 +767,14 @@ export class PiNativeRuntime implements NativeTaskRuntime {
             emit('compaction/completed', result);
           },
           compactFn: this.options.compactFn,
+          resolveAuxCompactionModel:
+            this.options.resolveAuxCompactionModel ??
+            (async () =>
+              resolveConfiguredAuxCompactionModel(
+                modelRuntime,
+                this.options.target.providerId,
+                this.options.target.modelId,
+              )),
         });
 
         const resourceLoader = new sdk.DefaultResourceLoader({

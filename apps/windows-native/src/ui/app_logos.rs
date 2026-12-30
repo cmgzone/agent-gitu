@@ -2,9 +2,64 @@ use crate::models::ConnectedServiceItem;
 use crate::theme::{bold_font, with_alpha, BORDER_HAIRLINE, TEXT_PRIMARY};
 use eframe::egui::{self, pos2, Align2, Color32, CornerRadius, Rect, SizeHint, Stroke, StrokeKind, TextureHandle, TextureOptions};
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+const FAILED_LOGO_RETRY_TTL: Duration = Duration::from_secs(15);
+const MODELS_DEV_SPARKLE_PLACEHOLDER: &str = "M9.8132 15.9038L9 18.75";
+
+fn brand_tint_for_icon_url(url: &str) -> &'static str {
+    let slug = url
+        .rsplit('/')
+        .next()
+        .and_then(|file| file.strip_suffix(".svg"))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match slug.as_str() {
+        "anthropic" | "claude" => "#D97757",
+        "deepseek" => "#4D6BFE",
+        "alibaba" | "qwen" => "#FF6A00",
+        "google" | "gemini" => "#4285F4",
+        "nvidia" => "#76B900",
+        "meta" => "#0668E1",
+        "mistral" => "#FA520F",
+        "zai" => "#3B5BFF",
+        "minimax" => "#E11D48",
+        "cohere" => "#39594D",
+        _ => "#111318",
+    }
+}
+
+fn ensure_svg_dimensions(svg: &str) -> String {
+    let Some(start) = svg.find("<svg") else {
+        return svg.to_string();
+    };
+    let Some(rel_end) = svg[start..].find('>') else {
+        return svg.to_string();
+    };
+    let tag_end = start + rel_end;
+    let open_tag = &svg[start..tag_end];
+    let has_w = open_tag.contains("width=");
+    let has_h = open_tag.contains("height=");
+    if has_w && has_h {
+        return svg.to_string();
+    }
+    let mut injected = String::new();
+    if !has_w {
+        injected.push_str(" width=\"24\"");
+    }
+    if !has_h {
+        injected.push_str(" height=\"24\"");
+    }
+    format!("{}<svg{}{}", &svg[..start], injected, &svg[start + 4..])
+}
 
 /// Decodes SVG, PNG, JPEG, WebP, GIF, or ICO bytes into an egui `ColorImage`.
 pub fn decode_image_or_svg(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+    decode_image_or_svg_with_tint(bytes, "#111318")
+}
+
+/// Decodes SVG or raster bytes, normalizing `currentColor` in monochrome SVGs to `tint_hex`.
+pub fn decode_image_or_svg_with_tint(bytes: &[u8], tint_hex: &str) -> Result<egui::ColorImage, String> {
     if bytes.is_empty() {
         return Err("Empty image payload.".to_string());
     }
@@ -16,16 +71,20 @@ pub fn decode_image_or_svg(bytes: &[u8]) -> Result<egui::ColorImage, String> {
         || head.contains("<svg");
 
     if looks_svg {
-        // Normalize `currentColor` in monochrome brand SVGs (such as models.dev logos)
-        // to crisp obsidian ink so resvg renders them vividly inside frosted icon wells.
         let svg_owned: Vec<u8>;
         let svg_bytes: &[u8] = if let Ok(raw_str) = std::str::from_utf8(bytes) {
-            if raw_str.contains("currentColor") {
-                svg_owned = raw_str.replace("currentColor", "#111318").into_bytes();
-                &svg_owned
-            } else {
-                bytes
+            // Reject models.dev's generic 3-sparkle fallback placeholder so real vector fallbacks stay visible.
+            if raw_str.contains(MODELS_DEV_SPARKLE_PLACEHOLDER) {
+                return Err("Generic placeholder SVG rejected.".to_string());
             }
+            let tinted = if raw_str.contains("currentColor") {
+                raw_str.replace("currentColor", tint_hex)
+            } else {
+                raw_str.to_string()
+            };
+            let sized = ensure_svg_dimensions(&tinted);
+            svg_owned = sized.into_bytes();
+            &svg_owned
         } else {
             bytes
         };
@@ -261,13 +320,29 @@ fn monogram_accent(seed: &str) -> Color32 {
 pub struct AppLogoCache {
     textures: HashMap<String, (TextureHandle, [usize; 2])>,
     loading: HashSet<String>,
-    failed: HashSet<String>,
+    failed: HashMap<String, Instant>,
     slug_urls: HashMap<String, String>,
 }
 
 impl AppLogoCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn is_recently_failed(&self, url: &str) -> bool {
+        self.failed
+            .get(url)
+            .is_some_and(|at| at.elapsed() < FAILED_LOGO_RETRY_TTL)
+    }
+
+    /// Clears transient failure backoff (e.g. after reconnecting or refreshing models).
+    pub fn clear_failed(&mut self) {
+        self.failed.clear();
+    }
+
+    /// Drops an in-flight marker without penalizing retries (used when offline).
+    pub fn clear_loading(&mut self, url: &str) {
+        self.loading.remove(url);
     }
 
     /// Caches real HTTPS logo URLs returned by the connected-apps catalog.
@@ -326,7 +401,7 @@ impl AppLogoCache {
         None
     }
 
-    /// Registers fetched logo bytes (or records failure so it is not retried endlessly).
+    /// Registers fetched logo bytes (or records transient failure with TTL backoff).
     pub fn ingest_bytes(
         &mut self,
         ctx: &egui::Context,
@@ -334,8 +409,9 @@ impl AppLogoCache {
         result: Result<Vec<u8>, String>,
     ) {
         self.loading.remove(&url);
+        let tint = brand_tint_for_icon_url(&url);
         match result {
-            Ok(bytes) => match decode_image_or_svg(&bytes) {
+            Ok(bytes) => match decode_image_or_svg_with_tint(&bytes, tint) {
                 Ok(color_img) => {
                     let size = color_img.size;
                     let tex = ctx.load_texture(
@@ -343,22 +419,24 @@ impl AppLogoCache {
                         color_img,
                         TextureOptions::LINEAR,
                     );
+                    self.failed.remove(&url);
                     self.textures.insert(url, (tex, size));
                 }
                 Err(_) => {
-                    self.failed.insert(url);
+                    self.failed.insert(url, Instant::now());
                 }
             },
             Err(_) => {
-                self.failed.insert(url);
+                self.failed.insert(url, Instant::now());
             }
         }
     }
 
-    /// Marks a URL as failed without retrying (used when offline).
+    /// Marks a URL as temporarily failed with TTL backoff.
+    #[allow(dead_code)]
     pub fn mark_failed(&mut self, url: &str) {
         self.loading.remove(url);
-        self.failed.insert(url.to_string());
+        self.failed.insert(url.to_string(), Instant::now());
     }
 
     /// Paints a rounded app logo tile inside `rect`, queuing an async fetch if needed.
@@ -398,7 +476,7 @@ impl AppLogoCache {
                 );
                 return;
             }
-            if !self.loading.contains(&url) && !self.failed.contains(&url) {
+            if !self.loading.contains(&url) && !self.is_recently_failed(&url) {
                 self.loading.insert(url.clone());
                 fetch_queue.push(url);
             }
@@ -494,7 +572,7 @@ impl AppLogoCache {
             );
             return true;
         }
-        if !self.loading.contains(&url) && !self.failed.contains(&url) {
+        if !self.loading.contains(&url) && !self.is_recently_failed(&url) {
             self.loading.insert(url.clone());
             fetch_queue.push(url);
         }
@@ -524,7 +602,7 @@ impl AppLogoCache {
         }
         if (key.starts_with("/api/") || key.starts_with("https://"))
             && !self.loading.contains(key)
-            && !self.failed.contains(key)
+            && !self.is_recently_failed(key)
         {
             self.loading.insert(key.to_string());
             fetch_queue.push(key.to_string());
@@ -549,7 +627,8 @@ impl AppLogoCache {
 
         if !key.is_empty() {
             if let Some((tex, size)) = self.textures.get(key) {
-                let is_full_bleed = brand_lc == "pikrouter" || brand_lc == "pikpam";
+                let is_full_bleed = key.ends_with("/pikrouter.svg")
+                    && (brand_lc == "pikrouter" || brand_lc == "pikpam");
                 if !is_full_bleed {
                     painter.rect_filled(rect, rounding, Color32::from_rgb(248, 249, 252));
                     painter.rect_stroke(
@@ -575,7 +654,7 @@ impl AppLogoCache {
             }
             if (key.starts_with("/api/") || key.starts_with("https://"))
                 && !self.loading.contains(key)
-                && !self.failed.contains(key)
+                && !self.is_recently_failed(key)
             {
                 self.loading.insert(key.to_string());
                 fetch_queue.push(key.to_string());
@@ -704,6 +783,20 @@ mod tests {
         let cy = img.size[1] / 2;
         let p = img[(cx, cy)];
         assert!(p.r() > 200 && p.a() > 200);
+    }
+
+    #[test]
+    fn decodes_viewbox_only_currentcolor_svgs_and_rejects_generic_sparkle() {
+        let subq = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="currentColor"><rect width="16" height="16"/><rect x="16" y="16" width="16" height="16"/></svg>"##;
+        let img = decode_image_or_svg_with_tint(subq, "#4D6BFE").expect("viewBox-only SVG should decode");
+        assert!(img.pixels.iter().any(|px| px.a() > 100 && px.b() > 180));
+
+        let opencode = br##"<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M15.6 6.6H8.4V17.4H15.6V6.6ZM19.2 21H4.8V3H19.2V21Z" fill="currentColor"/></svg>"##;
+        let oc_img = decode_image_or_svg_with_tint(opencode, "#111318").expect("opencode SVG should decode");
+        assert!(oc_img.pixels.iter().any(|px| px.a() > 100));
+
+        let sparkle = br##"<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9.8132 15.9038L9 18.75" stroke="currentColor"/></svg>"##;
+        assert!(decode_image_or_svg(sparkle).is_err());
     }
 
     #[test]

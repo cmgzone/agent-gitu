@@ -4,10 +4,17 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { piProviderConfig } from '../src/llm/pi-native.js';
 import {
+  CLI_HARNESS_DEFINITIONS,
+  CliHarnessClient,
   cliHarnessInfo,
   configureCliHarnesses,
   discoverCodexCliModelsFromDisk,
+  parseCliHarnessOutput,
+  type ExecOptions,
 } from '../src/llm/cli-harnesses.js';
+import { LlmError } from '../src/llm/llm.js';
+import { isTransientLlmError } from '../src/llm/resilient.js';
+import { PROVIDERS } from '../src/llm/providers.js';
 import { modelBrandFor, providerBrandFor } from '../src/llm/model-brand.js';
 import { modelIcon } from '../src/server/model-icons.js';
 import {
@@ -58,7 +65,7 @@ describe('Max reasoning effort provider compatibility', () => {
     const model = cfg.models[0]!;
     expect(model.reasoning).toBe(false);
     expect(model.maxTokens).toBe(4096);
-    expect(model.contextWindow).toBe(400_000); // clamped to pi's MAX_CONTEXT_WINDOW
+    expect(model.contextWindow).toBe(4_000_000); // preserves real advertised context window
     expect(model.compat?.supportsReasoningEffort).toBe(false);
     expect(model.thinkingLevelMap?.max).toBe('high');
   });
@@ -191,10 +198,12 @@ describe('Universal OAuth code submission, Pi native subscriptions & CLI harness
         id,
         available: id === 'opencode-cli',
         signedIn: id === 'opencode-cli',
+        live: id === 'opencode-cli',
         cliCommand: id.replace('-cli', ''),
         cliInstallable: true,
         cliInstallLabel: `Install ${id}`,
-        models: [{ id: `${id}-default`, vision: true, effortLevels: ['low', 'high'], isDefault: true }],
+        models: id === 'opencode-cli' ? [{ id: `${id}/discovered`, vision: true, effortLevels: ['low', 'high'], isDefault: true }] : [],
+        ...(id === 'opencode-cli' ? {} : { error: 'Not installed' }),
       }),
     });
 
@@ -206,9 +215,14 @@ describe('Universal OAuth code submission, Pi native subscriptions & CLI harness
     expect(byId.get('antigravity')?.cliInstalled).toBe(false);
     expect(byId.get('opencode-cli')?.cliInstallable).toBe(true);
     expect(byId.get('opencode-cli')?.usable).toBe(true);
-    expect(byId.get('gemini-cli')?.cliInstallable).toBe(true);
+    expect(byId.get('opencode-cli')?.live).toBe(true);
     expect(byId.get('codex-cli')?.cliInstallable).toBe(true);
-    expect(byId.get('claude-cli')?.cliInstallable).toBe(true);
+    expect(byId.get('codex-cli')?.usable).toBe(false);
+    expect(byId.get('codex-cli')?.live).toBe(false);
+    expect(byId.get('codex-cli')?.models).toEqual([]);
+    // Duplicate CLI harnesses removed.
+    expect(byId.has('claude-cli')).toBe(false);
+    expect(byId.has('gemini-cli')).toBe(false);
   });
 });
 
@@ -308,52 +322,209 @@ describe('Chief of Staff delegation tracking, live dispatch & oversight tools', 
 });
 
 describe('Dynamic CLI model discovery & true lab/provider brand icons', () => {
-  it('discovers all models dynamically from opencode models without an 80-model cap', async () => {
-    const many = Array.from({ length: 120 }, (_, i) => `opencode/claude-sonnet-${i + 1}`).concat([
-      'opencode/gpt-5-codex',
-      'opencode/gemini-4-neon',
-      'opencode/deepseek-v4-pro',
-    ]);
-    configureCliHarnesses({
-      findBinary: () => '/usr/local/bin/opencode',
-      execBinary: async () => ({ exitCode: 0, stdout: many.join('\n'), stderr: '' }),
-    });
-    const info = await cliHarnessInfo('opencode-cli', true);
-    expect(info.available).toBe(true);
-    expect(info.models.length).toBe(123);
-    expect(info.models.find((m) => m.id === 'opencode/gpt-5-codex')?.displayName).toContain('GPT');
+  it('has zero hardcoded model lists for CLI harnesses in PROVIDERS or CLI_HARNESS_DEFINITIONS', () => {
+    expect(Object.keys(CLI_HARNESS_DEFINITIONS).sort()).toEqual(['codex-cli', 'opencode-cli']);
+    expect(PROVIDERS['opencode-cli']?.models).toEqual([]);
+    expect(PROVIDERS['opencode-cli']?.defaultModel).toBe('');
+    expect(PROVIDERS['codex-cli']?.models).toEqual([]);
+    expect(PROVIDERS['codex-cli']?.defaultModel).toBe('');
+    expect('claude-cli' in PROVIDERS).toBe(false);
+    expect('gemini-cli' in PROVIDERS).toBe(false);
   });
 
-  it('discovers Codex CLI models dynamically from ~/.codex/models_cache.json and config.toml', () => {
-    const fakeHome = makeTempDir('gitu-codex-cache-');
+  it('discovers all models dynamically from opencode models, supports --refresh, preserves exact prefixes, and deduplicates concurrent runs', async () => {
+    const many = Array.from({ length: 120 }, (_, i) => `opencode/model-${i + 1}`).concat([
+      'alibaba/qwen3.8-max',
+      'openrouter/~anthropic/claude-sonnet-latest',
+      'openrouter/z-ai/glm-5.3:free',
+    ]);
+    const calls: string[][] = [];
+    configureCliHarnesses({
+      findBinary: () => '/usr/local/bin/opencode',
+      execBinary: async (_bin, args) => {
+        calls.push(args);
+        await new Promise((r) => setTimeout(r, 15));
+        return { exitCode: 0, stdout: many.join('\n'), stderr: '' };
+      },
+    });
+
+    // Concurrent reads deduplicate into one CLI invocation.
+    const [infoA, infoB] = await Promise.all([cliHarnessInfo('opencode-cli', false), cliHarnessInfo('opencode-cli', false)]);
+    expect(calls).toEqual([['models']]);
+    expect(infoA.available).toBe(true);
+    expect(infoA.signedIn).toBe(true);
+    expect(infoA.live).toBe(true);
+    expect(infoA.models.length).toBe(123);
+    expect(infoB.models.length).toBe(123);
+    // Exact provider/model IDs preserved without rewriting prefixes.
+    expect(infoA.models.map((m) => m.id)).toContain('alibaba/qwen3.8-max');
+    expect(infoA.models.map((m) => m.id)).toContain('openrouter/~anthropic/claude-sonnet-latest');
+    expect(infoA.models.map((m) => m.id)).toContain('openrouter/z-ai/glm-5.3:free');
+
+    // Refresh passes --refresh.
+    const refreshed = await cliHarnessInfo('opencode-cli', true);
+    expect(calls).toEqual([['models'], ['models', '--refresh']]);
+    expect(refreshed.live).toBe(true);
+  });
+
+  it('never fabricates OpenCode models or marks live when opencode models fails or returns empty', async () => {
+    configureCliHarnesses({
+      findBinary: () => '/usr/local/bin/opencode',
+      execBinary: async () => ({ exitCode: 1, stdout: '', stderr: 'Error: not logged in to OpenCode' }),
+    });
+    const failed = await cliHarnessInfo('opencode-cli', true);
+    expect(failed.available).toBe(true);
+    expect(failed.signedIn).toBe(false);
+    expect(failed.live).toBe(false);
+    expect(failed.models).toEqual([]);
+    expect(failed.error).toContain('Sign in required');
+
+    configureCliHarnesses({
+      findBinary: () => '/usr/local/bin/opencode',
+      execBinary: async () => ({ exitCode: 0, stdout: '\n', stderr: '' }),
+    });
+    const empty = await cliHarnessInfo('opencode-cli', true);
+    expect(empty.live).toBe(false);
+    expect(empty.signedIn).toBe(false);
+    expect(empty.models).toEqual([]);
+    expect(empty.error).toBe('Sign in required');
+  });
+
+  it('discovers Codex CLI models via codex debug models, filtering out hidden/unavailable entries', async () => {
+    const fakeHome = makeTempDir('gitu-codex-debug-');
     const codexDir = path.join(fakeHome, '.codex');
     mkdirSync(codexDir, { recursive: true });
-    writeFileSync(path.join(codexDir, 'config.toml'), 'model = "gpt-5.4-codex"\n');
+    writeFileSync(path.join(codexDir, 'config.toml'), 'model = "gpt-6-luna"\n');
+
+    const calls: string[][] = [];
+    configureCliHarnesses({
+      findBinary: () => '/usr/local/bin/codex',
+      codexHome: () => codexDir,
+      execBinary: async (_bin, args) => {
+        calls.push(args);
+        if (args[0] === 'login' && args[1] === 'status') {
+          return { exitCode: 0, stdout: '', stderr: 'Logged in using ChatGPT\n' };
+        }
+        if (args[0] === 'debug' && args[1] === 'models') {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              models: [
+                { slug: 'gpt-reserve', display_name: 'GPT-Reserve', visibility: 'hide', supported_in_api: true },
+                {
+                  slug: 'gpt-6-luna',
+                  display_name: 'GPT-6-Luna',
+                  visibility: 'list',
+                  supported_in_api: true,
+                  context_window: 272000,
+                  input_modalities: ['text', 'image'],
+                  supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'xhigh' }],
+                },
+                { slug: 'gpt-disabled', display_name: 'Disabled', visibility: 'list', supported_in_api: false },
+                { slug: 'gpt-5.6-luna', display_name: 'GPT-5.6-Luna', visibility: 'list', supported_in_api: true },
+              ],
+            }),
+            stderr: '',
+          };
+        }
+        return { exitCode: 1, stdout: '', stderr: 'unexpected command' };
+      },
+    });
+
+    const info = await cliHarnessInfo('codex-cli', true);
+    expect(calls).toEqual([
+      ['login', 'status'],
+      ['debug', 'models'],
+    ]);
+    expect(info.available).toBe(true);
+    expect(info.signedIn).toBe(true);
+    expect(info.live).toBe(true);
+    expect(info.source).toBe('cli');
+    expect(info.models.map((m) => m.id)).toEqual(['gpt-6-luna', 'gpt-5.6-luna']);
+    expect(info.models.find((m) => m.id === 'gpt-6-luna')?.isDefault).toBe(true);
+    expect(info.models.find((m) => m.id === 'gpt-6-luna')?.effortLevels).toContain('max');
+  });
+
+  it('reports Sign in required and empty models when Codex CLI is not signed in', async () => {
+    const fakeHome = makeTempDir('gitu-codex-unauth-');
+    const codexDir = path.join(fakeHome, '.codex');
+    mkdirSync(codexDir, { recursive: true });
+    configureCliHarnesses({
+      findBinary: () => '/usr/local/bin/codex',
+      codexHome: () => codexDir,
+      execBinary: async (_bin, args) => {
+        if (args[0] === 'login' && args[1] === 'status') {
+          return { exitCode: 1, stdout: '', stderr: 'Not logged in\n' };
+        }
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ models: [{ slug: 'unauth-catalog-model', visibility: 'list' }] }),
+          stderr: '',
+        };
+      },
+    });
+
+    const info = await cliHarnessInfo('codex-cli', true);
+    expect(info.available).toBe(true);
+    expect(info.signedIn).toBe(false);
+    expect(info.live).toBe(false);
+    expect(info.models).toEqual([]);
+    expect(info.error).toBe('Sign in required');
+  });
+
+  it('falls back to $CODEX_HOME/models_cache.json and config.toml when codex debug models is unavailable', async () => {
+    const fakeHome = makeTempDir('gitu-codex-cache-');
+    const codexDir = path.join(fakeHome, 'custom-codex-home');
+    mkdirSync(codexDir, { recursive: true });
+    writeFileSync(path.join(codexDir, 'auth.json'), JSON.stringify({ access_token: 'tok' }));
+    writeFileSync(path.join(codexDir, 'config.toml'), 'model = "gpt-6-luna"\n');
     writeFileSync(
       path.join(codexDir, 'models_cache.json'),
       JSON.stringify({
         models: [
+          { slug: 'hidden-internal', visibility: 'hide' },
           {
-            slug: 'gpt-reserve',
-            display_name: 'GPT-Reserve',
+            slug: 'gpt-6-luna',
+            display_name: 'GPT-6-Luna',
+            visibility: 'list',
             context_window: 272000,
             input_modalities: ['text', 'image'],
             supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'xhigh' }],
           },
           {
-            slug: 'gpt-5.4-codex',
-            display_name: 'GPT-5.4 Codex',
-            context_window: 400000,
+            slug: 'gpt-5.6-luna',
+            display_name: 'GPT-5.6-Luna',
+            visibility: 'list',
+            context_window: 272000,
             input_modalities: ['text', 'image'],
-            supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }, { effort: 'high' }],
           },
         ],
       }),
     );
-    const models = discoverCodexCliModelsFromDisk(fakeHome);
-    expect(models.map((m) => m.id)).toEqual(['gpt-reserve', 'gpt-5.4-codex']);
-    expect(models.find((m) => m.id === 'gpt-5.4-codex')?.isDefault).toBe(true);
-    expect(models.find((m) => m.id === 'gpt-reserve')?.effortLevels).toContain('max');
+
+    // Direct disk discovery honors CODEX_HOME and returns [] on empty dir (zero fallback slugs).
+    const diskModels = discoverCodexCliModelsFromDisk(undefined, { CODEX_HOME: codexDir });
+    expect(diskModels.map((m) => m.id)).toEqual(['gpt-6-luna', 'gpt-5.6-luna']);
+    expect(diskModels.find((m) => m.id === 'gpt-6-luna')?.isDefault).toBe(true);
+    expect(diskModels.find((m) => m.id === 'gpt-6-luna')?.effortLevels).toContain('max');
+    expect(discoverCodexCliModelsFromDisk(makeTempDir('gitu-codex-empty-'))).toEqual([]);
+
+    // Harness falls back to disk cache when `codex debug models` is unsupported.
+    configureCliHarnesses({
+      findBinary: () => '/usr/local/bin/codex',
+      codexHome: () => codexDir,
+      execBinary: async (_bin, args) => {
+        if (args[0] === 'login' && args[1] === 'status') {
+          return { exitCode: 2, stdout: '', stderr: 'error: unrecognized subcommand status' };
+        }
+        return { exitCode: 2, stdout: '', stderr: 'error: unrecognized subcommand debug' };
+      },
+    });
+    const info = await cliHarnessInfo('codex-cli', true);
+    expect(info.live).toBe(true);
+    expect(info.signedIn).toBe(true);
+    expect(info.source).toBe('cache');
+    expect(info.models.map((m) => m.id)).toEqual(['gpt-6-luna', 'gpt-5.6-luna']);
   });
 
   it('resolves true lab icons for harness-prefixed models and true provider icons for every provider', async () => {
@@ -375,17 +546,260 @@ describe('Dynamic CLI model discovery & true lab/provider brand icons', () => {
       kind: 'lab',
     });
     expect(modelBrandFor(undefined, 'pikrouter', { id: 'subq-savant-1.4' })).toMatchObject({
-      id: 'pikrouter',
+      id: 'subq',
+      kind: 'lab',
+      iconUrl: '/api/model-icons/lab/subq.svg',
+    });
+    expect(modelBrandFor(undefined, 'alibaba', { id: 'ccai-pro', ownedBy: 'system' })).toMatchObject({
+      id: 'alibaba',
+      kind: 'provider',
+      iconUrl: '/api/model-icons/provider/alibaba.svg',
+    });
+    expect(modelBrandFor(undefined, 'opencode-cli', { id: 'alibaba-cn/MiniMax/MiniMax-M3' })).toMatchObject({
+      id: 'minimax',
+      kind: 'lab',
+    });
+    expect(modelBrandFor(undefined, 'opencode-cli', { id: 'alibaba-token-plan/qwen3.8-max' })).toMatchObject({
+      id: 'alibaba',
+      kind: 'lab',
+    });
+    expect(modelBrandFor(undefined, 'opencode-cli', { id: 'openrouter/~anthropic/claude-sonnet-latest' })).toMatchObject({
+      id: 'anthropic',
+      kind: 'lab',
+    });
+    expect(modelBrandFor(undefined, 'opencode-cli', { id: 'openrouter/z-ai/glm-5.3:tee' })).toMatchObject({
+      id: 'zai',
+      kind: 'lab',
+    });
+    expect(modelBrandFor(undefined, 'opencode-cli', { id: 'opencode/nemotron-3.5-super-vl' })).toMatchObject({
+      id: 'nvidia',
+      kind: 'lab',
+    });
+    expect(modelBrandFor(undefined, 'opencode-cli', { id: 'opencode/mimo-v2.6-flash-free' })).toMatchObject({
+      id: 'xiaomi',
       kind: 'lab',
     });
 
     expect(providerBrandFor('chatgpt')).toMatchObject({ id: 'openai', iconUrl: '/api/model-icons/provider/openai.svg' });
     expect(providerBrandFor('claude-code')).toMatchObject({ id: 'anthropic', iconUrl: '/api/model-icons/provider/anthropic.svg' });
-    expect(providerBrandFor('gemini-cli')).toMatchObject({ id: 'google', iconUrl: '/api/model-icons/provider/google.svg' });
+    expect(providerBrandFor('codex-cli')).toMatchObject({ id: 'openai', iconUrl: '/api/model-icons/provider/openai.svg' });
     expect(providerBrandFor('opencode-cli')).toMatchObject({ id: 'opencode', iconUrl: '/api/model-icons/provider/opencode.svg' });
     expect(providerBrandFor('github-copilot')).toMatchObject({ id: 'github-copilot', iconUrl: '/api/model-icons/provider/github-copilot.svg' });
 
-    const pikSvg = await modelIcon('provider', 'pikrouter');
-    expect(pikSvg?.toString('utf8')).toContain('<svg');
+    const pikSvg = (await modelIcon('provider', 'pikrouter'))?.toString('utf8') ?? '';
+    expect(pikSvg).toContain('<svg');
+    expect(pikSvg).not.toContain('M9.8132 15.9038L9 18.75');
+    expect(pikSvg).toContain('#19D8F4');
+  });
+
+  it('executes codex-cli via stdin with non-interactive flags, parses JSONL output, and fails fast on usage limits', async () => {
+    const calls: Array<{ args: string[]; opts?: ExecOptions }> = [];
+    configureCliHarnesses({
+      findBinary: () => '/usr/local/bin/codex',
+      execBinary: async (_bin, args, opts) => {
+        calls.push({ args, opts });
+        return {
+          exitCode: 0,
+          stdout: [
+            JSON.stringify({ type: 'thread.started', thread_id: 'thr_1' }),
+            JSON.stringify({ type: 'turn.started' }),
+            JSON.stringify({ type: 'item.completed', item: { type: 'reasoning', text: 'Checking files' } }),
+            JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'All good!' } }),
+            JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 120, output_tokens: 15, cached_input_tokens: 40 } }),
+          ].join('\n'),
+          stderr: '',
+        };
+      },
+    });
+
+    const usages: Array<{ inputTokens: number; outputTokens: number; cachedTokens: number }> = [];
+    const client = new CliHarnessClient('codex-cli', 'gpt-6-luna', process.cwd());
+    const reply = await client.complete(
+      [
+        { role: 'system', content: 'Be brief.' },
+        { role: 'user', content: 'Say hello.' },
+      ],
+      { onUsage: (u) => usages.push(u) },
+    );
+
+    expect(reply).toBe('All good!');
+    expect(client.lastReasoning).toBe('Checking files');
+    expect(usages).toEqual([{ inputTokens: 120, outputTokens: 15, cachedTokens: 40 }]);
+    expect(calls[0]?.args).toEqual([
+      'exec',
+      '--model',
+      'gpt-6-luna',
+      '--skip-git-repo-check',
+      '--ephemeral',
+      '--sandbox',
+      'read-only',
+      '-c',
+      'approval_policy="never"',
+      '-c',
+      'mcp_servers={}',
+      '--json',
+      '-',
+    ]);
+    expect(calls[0]?.opts?.stdin).toContain('Be brief.');
+    expect(calls[0]?.opts?.stdin).toContain('Say hello.');
+
+    // Usage limit / quota error must fail fast (non-transient) instead of triggering 30-min Cowork retries.
+    configureCliHarnesses({
+      findBinary: () => '/usr/local/bin/codex',
+      execBinary: async () => ({
+        exitCode: 1,
+        stdout: [
+          JSON.stringify({ type: 'thread.started', thread_id: 'thr_2' }),
+          JSON.stringify({
+            type: 'turn.failed',
+            error: { message: 'You’ve hit your usage limit. Upgrade to Plus to continue using Codex, or try again at Jan 3rd, 2027 2:20 PM.' },
+          }),
+        ].join('\n'),
+        stderr: 'WARN codex_mcp_startup: skipped',
+      }),
+    });
+
+    let caught: unknown;
+    try {
+      await new CliHarnessClient('codex-cli', 'gpt-6-luna').complete([{ role: 'user', content: 'hi' }]);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(LlmError);
+    expect((caught as LlmError).details.kind).toBe('quota_exhausted');
+    expect((caught as LlmError).message).toContain('usage limit');
+    expect(isTransientLlmError(caught as Error)).toBe(false);
+  });
+
+  it('executes opencode-cli with JSONL parsing, temp-file spillover for large prompts, and fatal error classification', async () => {
+    const calls: Array<{ args: string[]; opts?: ExecOptions }> = [];
+    let attachedFileDuringCall: string | undefined;
+    let attachedFileExistedDuringCall = false;
+    const { existsSync } = await import('node:fs');
+
+    configureCliHarnesses({
+      findBinary: () => '/usr/local/bin/opencode',
+      execBinary: async (_bin, args, opts) => {
+        calls.push({ args, opts });
+        const fileIdx = args.indexOf('--file');
+        if (fileIdx >= 0 && args[fileIdx + 1]) {
+          attachedFileDuringCall = args[fileIdx + 1];
+          attachedFileExistedDuringCall = existsSync(attachedFileDuringCall);
+        }
+        return {
+          exitCode: 0,
+          stdout: [
+            JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }),
+            JSON.stringify({ type: 'text', part: { type: 'text', text: 'PONG' } }),
+            JSON.stringify({
+              type: 'step_finish',
+              part: { tokens: { input: 350, output: 12, cache: { read: 100 } } },
+            }),
+          ].join('\n'),
+          stderr: '',
+        };
+      },
+    });
+
+    const client = new CliHarnessClient('opencode-cli', 'opencode/big-pickle');
+    // 1. Short prompt goes directly after `--` with no stdin pipe.
+    const smallReply = await client.complete([{ role: 'user', content: '- leading dash prompt' }]);
+    expect(smallReply).toBe('PONG');
+    expect(calls[0]?.args).toEqual([
+      'run',
+      '--title',
+      'gitu',
+      '--model',
+      'opencode/big-pickle',
+      '--format',
+      'json',
+      '--',
+      '- leading dash prompt',
+    ]);
+    expect(calls[0]?.opts?.stdin).toBeUndefined();
+    expect(calls[0]?.opts?.env?.['OPENCODE_CONFIG_CONTENT']).toBeTruthy();
+
+    // 2. Large (>16 KB) Cowork system prompt spills to `--file` and is cleaned up afterward.
+    const bigSystem = 'System rules:\n' + 'rule '.repeat(4000);
+    const bigReply = await client.complete([
+      { role: 'system', content: bigSystem },
+      { role: 'user', content: 'Hello there' },
+    ]);
+    expect(bigReply).toBe('PONG');
+    expect(attachedFileDuringCall).toBeTruthy();
+    expect(attachedFileExistedDuringCall).toBe(true);
+    expect(existsSync(attachedFileDuringCall!)).toBe(false);
+    expect(calls[1]?.args).toContain('--file');
+    expect(calls[1]?.args.at(-1)).toContain('Hello there');
+
+    // 3. Disabled workspace model (403, isRetryable: false) and empty balance fail fast (non-transient).
+    configureCliHarnesses({
+      findBinary: () => '/usr/local/bin/opencode',
+      execBinary: async () => ({
+        exitCode: 1,
+        stdout: JSON.stringify({
+          type: 'error',
+          error: {
+            name: 'APIError',
+            data: {
+              message: 'Model access is disabled for claude-sonnet-4-6 in this workspace.',
+              statusCode: 403,
+              isRetryable: false,
+            },
+          },
+        }),
+        stderr: '',
+      }),
+    });
+    let accessErr: unknown;
+    try {
+      await new CliHarnessClient('opencode-cli', 'opencode/claude-sonnet-4-6').complete([{ role: 'user', content: 'hi' }]);
+    } catch (err) {
+      accessErr = err;
+    }
+    expect(accessErr).toBeInstanceOf(LlmError);
+    expect((accessErr as LlmError).details.kind).toBe('access');
+    expect((accessErr as LlmError).message).toContain('Model access is disabled');
+    expect(isTransientLlmError(accessErr as Error)).toBe(false);
+
+    configureCliHarnesses({
+      findBinary: () => '/usr/local/bin/opencode',
+      execBinary: async () => ({
+        exitCode: 1,
+        stdout: JSON.stringify({
+          type: 'error',
+          error: {
+            name: 'APIError',
+            data: { message: 'Your balance is empty. Add balance or switch to a free model.' },
+          },
+        }),
+        stderr: '',
+      }),
+    });
+    let billingErr: unknown;
+    try {
+      await new CliHarnessClient('opencode-cli', 'opencode/claude-opus-4-6').complete([{ role: 'user', content: 'hi' }]);
+    } catch (err) {
+      billingErr = err;
+    }
+    expect(billingErr).toBeInstanceOf(LlmError);
+    expect((billingErr as LlmError).details.kind).toBe('billing');
+    expect(isTransientLlmError(billingErr as Error)).toBe(false);
+
+    // 4. Missing binary fails fast with `access`, never `provider_unavailable`.
+    configureCliHarnesses({ findBinary: () => undefined });
+    let missingErr: unknown;
+    try {
+      await new CliHarnessClient('opencode-cli', 'opencode/big-pickle').complete([{ role: 'user', content: 'hi' }]);
+    } catch (err) {
+      missingErr = err;
+    }
+    expect(missingErr).toBeInstanceOf(LlmError);
+    expect((missingErr as LlmError).details.kind).toBe('access');
+    expect(isTransientLlmError(missingErr as Error)).toBe(false);
+
+    // 5. Non-event JSON model output (e.g. `{"type":"feature","ok":true}`) is preserved verbatim.
+    const rawJson = parseCliHarnessOutput('opencode-cli', '{"type":"feature","ok":true}');
+    expect(rawJson.text).toBe('{"type":"feature","ok":true}');
   });
 });

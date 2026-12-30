@@ -249,6 +249,13 @@ pub fn format_reply_subject(subject: &str) -> String {
 
 fn short_mail_date(raw: &str) -> String {
     let s = raw.trim();
+    if let Some(local) = crate::ui::parse_local_datetime(s).or_else(|| {
+        chrono::DateTime::parse_from_rfc2822(s)
+            .ok()
+            .map(|dt| dt.with_timezone(&chrono::Local))
+    }) {
+        return local.format("%m-%d %H:%M").to_string();
+    }
     if s.len() >= 16 {
         format!("{} {}", &s[5..10], &s[11..16])
     } else {

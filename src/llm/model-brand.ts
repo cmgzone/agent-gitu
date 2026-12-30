@@ -9,6 +9,9 @@ export interface ModelBrand {
 const aliases: Record<string, string> = {
   qwen: 'alibaba',
   qwq: 'alibaba',
+  dashscope: 'alibaba',
+  'alibaba-cn': 'alibaba',
+  'alibaba-token-plan': 'alibaba',
   gemini: 'google',
   gemma: 'google',
   antigravity: 'google',
@@ -22,6 +25,7 @@ const aliases: Record<string, string> = {
   'opencode-cli': 'opencode',
   'opencode-zen': 'opencode',
   'opencode-go': 'opencode',
+  'opencode-ai': 'opencode',
   mistralai: 'mistral',
   'meta-llama': 'meta',
   'x-ai': 'xai',
@@ -31,7 +35,7 @@ const aliases: Record<string, string> = {
   moonshot: 'moonshotai',
   amazon: 'amazon-bedrock',
   bedrock: 'amazon-bedrock',
-  subq: 'pikrouter',
+  subquadratic: 'subq',
   pikpam: 'pikrouter',
 };
 
@@ -39,20 +43,45 @@ const routers = new Set([
   'openrouter',
   'pikrouter',
   'alibaba',
+  'alibaba-cn',
+  'alibaba-token-plan',
+  'dashscope',
   'opencode',
   'opencode-cli',
   'opencode-zen',
   'opencode-go',
+  'opencode-ai',
   'github-copilot',
   'groq',
   'together',
   'fireworks',
   'siliconflow',
+  'antdigital',
   'nvidia',
   'azure',
   'bedrock',
   'vertex',
   'ollama',
+]);
+
+/** Generic `owned_by` placeholders returned by OpenAI-compatible gateways (e.g. DashScope returns `"system"`). */
+const genericOwners = new Set([
+  'system',
+  'user',
+  'default',
+  'organization-owner',
+  'organization',
+  'org',
+  'internal',
+  'custom',
+  'admin',
+  'api',
+  'library',
+  'unknown',
+  'none',
+  'null',
+  'root',
+  'service',
 ]);
 
 const offlineFamilies: Record<string, string> = {
@@ -78,15 +107,19 @@ const offlineFamilies: Record<string, string> = {
   amazon: 'amazon-bedrock',
   nova: 'amazon-bedrock',
   command: 'cohere',
-  subq: 'pikrouter',
+  subq: 'subq',
+  nemotron: 'nvidia',
+  mimo: 'xiaomi',
+  step: 'stepfun',
 };
 
 const slug = (value: string | undefined): string | undefined => {
-  const id = (value ?? '').trim().toLowerCase();
+  const id = (value ?? '').trim().toLowerCase().replace(/^~+/, '');
   return /^[a-z0-9][a-z0-9-]{0,63}$/.test(id) ? (aliases[id] ?? id) : undefined;
 };
 
-const apiId = (value: string): string => value.toLowerCase().replace(/:free$/, '');
+const apiId = (value: string): string =>
+  value.toLowerCase().replace(/:(?:free|tee|exacto|extended|nitro|online)$/i, '');
 
 function inferFamilyBrand(leaf: string): string | undefined {
   if (/^o[134](?:[-.]|$)/.test(leaf)) return 'openai';
@@ -102,7 +135,11 @@ function inferFamilyBrand(leaf: string): string | undefined {
   if (/^(?:mistral|codestral|pixtral|devstral|ministral)/.test(leaf)) return 'mistral';
   if (/^minimax[-.]/.test(leaf)) return 'minimax';
   if (/^(?:amazon|nova)[-.]/.test(leaf)) return 'amazon-bedrock';
-  if (/^subq[-.]/.test(leaf)) return 'pikrouter';
+  if (/^subq[-.]/.test(leaf)) return 'subq';
+  if (/^nemotron[-.]/.test(leaf)) return 'nvidia';
+  if (/^mimo[-.]/.test(leaf)) return 'xiaomi';
+  if (/^step[-.]/.test(leaf)) return 'stepfun';
+  if (/^sonar(?:[-.]|$)/.test(leaf)) return 'perplexity';
   const family = leaf.match(/^[a-z]+/)?.[0];
   return family ? offlineFamilies[family] : undefined;
 }
@@ -163,11 +200,22 @@ export function modelBrandFor(
   const exact = index?.exact.get(id) ?? index?.exact.get(leaf);
   const families = family && index?.families.get(family);
 
-  // If the prefix namespace is itself a router/harness (e.g. `opencode/claude-opus-5`),
-  // ignore the router prefix and resolve the true model lab from the leaf name!
-  const rawNs = parts.length > 1 ? parts[0] : undefined;
-  const nsSlug = rawNs && !routers.has(rawNs) ? slug(rawNs) : undefined;
-  const owner = slug(model.ownedBy);
+  // Walk namespace prefixes (e.g. `openrouter/~anthropic/claude-sonnet-latest` or
+  // `alibaba-cn/MiniMax/MiniMax-M3`): skip routing host segments and resolve the
+  // true model lab from the first non-router segment, or infer from the leaf name.
+  let nsSlug: string | undefined;
+  for (const rawSeg of parts.slice(0, -1)) {
+    const cleanSeg = rawSeg.trim().toLowerCase().replace(/^~+/, '');
+    if (!cleanSeg || routers.has(cleanSeg)) continue;
+    const mapped = slug(cleanSeg);
+    if (mapped && !routers.has(mapped)) {
+      nsSlug = mapped;
+      break;
+    }
+  }
+
+  const rawOwner = (model.ownedBy ?? '').trim().toLowerCase();
+  const owner = rawOwner && !genericOwners.has(rawOwner) ? slug(rawOwner) : undefined;
   const inferred = !custom
     ? (families && families.size === 1 ? [...families][0] : inferFamilyBrand(leaf))
     : inferFamilyBrand(leaf);
@@ -176,7 +224,7 @@ export function modelBrandFor(
     (exact?.size === 1 ? [...exact][0] : undefined) ??
     nsSlug ??
     inferred ??
-    (owner && !routers.has(owner) ? owner : undefined);
+    (owner && !routers.has(owner) && !genericOwners.has(owner) ? owner : undefined);
 
   const kind: 'lab' | 'provider' = publisher ? 'lab' : 'provider';
   const brand = publisher ?? slug(providerId) ?? 'custom';

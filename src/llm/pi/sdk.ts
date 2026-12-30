@@ -104,6 +104,7 @@ export interface PiModelRuntime {
 }
 
 export interface PiSettingsManager {
+  applyOverrides?(overrides: Record<string, unknown>): void;
   readonly [key: string]: unknown;
 }
 

@@ -16,7 +16,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { AgentToolResult, ToolDefinition } from '@earendil-works/pi-coding-agent';
-import { LlmError, PLATFORM_SAFETY_MAX_CHARS, PLATFORM_SAFETY_MAX_TOKENS, type LlmUsage } from './llm.js';
+import { LlmError, PLATFORM_SAFETY_MAX_CHARS, type LlmUsage } from './llm.js';
 import type { NativeRecord, NativeTaskInput, NativeTaskResult, NativeTaskRuntime } from './native-task.js';
 import {
   piCompactionExtension,
@@ -78,20 +78,72 @@ export interface PiModelTarget {
   /** Live /models flag indicating whether the model accepts `reasoning_effort`. */
   supportsReasoningEffort?: boolean;
   contextWindow?: number;
+  /** Optional provider-published prompt character ceiling (e.g. `max_prompt_characters`). */
+  maxPromptChars?: number;
   maxTokens?: number;
+  /** Optional dynamic resolver called at turn start so warm live /models limits apply immediately. */
+  resolveLiveLimits?: () =>
+    | {
+        reasoning?: boolean;
+        supportsReasoningEffort?: boolean;
+        contextWindow?: number;
+        maxPromptChars?: number;
+        maxTokens?: number;
+      }
+    | undefined;
   compat?: PiChatModelConfig['compat'];
 }
 
 /**
- * The window pi plans compaction against. Pi compacts at
- * (contextWindow - reserveTokens), so registering a model's advertised
- * 1M-token window defers compaction until the request is already past the
- * provider's platform character ceiling. Gitu's own prompt ceiling is the
- * budget pi must plan against, whatever the model advertises.
+ * Default per-turn completion cap when a provider/catalog does not advertise one.
+ * Reasoning models draw thinking + tool calls + text from the same `max_tokens`
+ * pool; 8,192 routinely starves complex coding turns inside reasoning before any
+ * tool call is emitted, whereas 32,768 gives real reasoning + edit headroom.
  */
-export function piContextWindow(advertised?: number): number {
-  const window = typeof advertised === 'number' && Number.isFinite(advertised) && advertised > 0 ? advertised : 128_000;
-  return Math.min(window, PLATFORM_SAFETY_MAX_TOKENS);
+export const DEFAULT_PI_MAX_TOKENS = 32_768;
+
+/**
+ * Effective context window pi plans compaction and output headroom against.
+ * Uses the model's real advertised context window (falling back to 128k only
+ * when unknown), bounded solely by the provider's actual `max_prompt_characters`
+ * limit when one is published.
+ */
+export function piContextWindow(advertised?: number, maxPromptChars?: number): number {
+  const window = typeof advertised === 'number' && Number.isFinite(advertised) && advertised > 0 ? Math.floor(advertised) : 128_000;
+  if (typeof maxPromptChars === 'number' && Number.isFinite(maxPromptChars) && maxPromptChars > 0) {
+    return Math.max(4_096, Math.min(window, Math.floor(maxPromptChars / 4)));
+  }
+  return window;
+}
+
+/**
+ * Compaction reserve tokens for a model's real context window.
+ * Triggers pi's automatic compaction when context is about to get full (~85%)
+ * and strictly BEFORE `pi-ai`'s `clampMaxTokensToContext` (15% ratio margin +
+ * 4,096 safety tokens) can squeeze `max_tokens` down toward 1 token.
+ */
+export function piCompactionReserveTokens(contextWindow: number, maxTokens: number): number {
+  const window = Number.isFinite(contextWindow) && contextWindow > 0 ? Math.floor(contextWindow) : 128_000;
+  const output = Number.isFinite(maxTokens) && maxTokens > 0 ? Math.floor(maxTokens) : DEFAULT_PI_MAX_TOKENS;
+  const desired = Math.max(16_384, output + 8_192, Math.ceil(window * 0.15));
+  return Math.min(desired, Math.floor(window * 0.5));
+}
+
+/**
+ * Maximum serialized prompt/transcript character size before preflight refuses
+ * or resets a transcript. Scales with the model's real context window (or the
+ * provider's published `max_prompt_characters`) while keeping Gitu's floor for
+ * default/small windows so compaction runs before transcripts get dropped.
+ */
+export function piMaxPromptChars(
+  target: Pick<PiModelTarget, 'contextWindow' | 'maxPromptChars'>,
+  resolvedContextWindow?: number,
+): number {
+  if (typeof target.maxPromptChars === 'number' && Number.isFinite(target.maxPromptChars) && target.maxPromptChars > 0) {
+    return Math.floor(target.maxPromptChars);
+  }
+  const window = resolvedContextWindow ?? piContextWindow(target.contextWindow);
+  return Math.max(PLATFORM_SAFETY_MAX_CHARS, window * 4);
 }
 
 /** A prompt at or past the provider ceiling is never fixed by resending it. */
@@ -162,6 +214,13 @@ export function piProviderConfig(target: PiModelTarget): PiProviderConfig {
   const explicitReasoningEffortCompat =
     target.supportsReasoningEffort === false ? { supportsReasoningEffort: false } : {};
 
+  const resolvedContextWindow = piContextWindow(target.contextWindow, target.maxPromptChars);
+  const rawMaxTokens =
+    typeof target.maxTokens === 'number' && Number.isFinite(target.maxTokens) && target.maxTokens > 0
+      ? Math.floor(target.maxTokens)
+      : DEFAULT_PI_MAX_TOKENS;
+  const resolvedMaxTokens = Math.min(rawMaxTokens, Math.max(4_096, Math.floor(resolvedContextWindow / 2)));
+
   return {
     name: target.label ?? target.providerId,
     baseUrl: target.baseUrl,
@@ -202,8 +261,8 @@ export function piProviderConfig(target: PiModelTarget): PiProviderConfig {
         // Provider pricing is unknown here; leaving it zero keeps cost reporting
         // from inventing a number. Gitu's own budgets own spend accounting.
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: piContextWindow(target.contextWindow),
-        maxTokens: target.maxTokens ?? 8_192,
+        contextWindow: resolvedContextWindow,
+        maxTokens: resolvedMaxTokens,
       },
     ],
   };
@@ -485,10 +544,25 @@ export class PiNativeRuntime implements NativeTaskRuntime {
     /** Once a tool has run, retrying the same prompt could duplicate its side effects. */
     let toolExecuted = false;
     try {
+      const liveLimits = this.options.target.resolveLiveLimits?.();
+      const effectiveTarget: PiModelTarget = {
+        ...this.options.target,
+        ...(liveLimits?.reasoning !== undefined ? { reasoning: liveLimits.reasoning } : {}),
+        ...(liveLimits?.supportsReasoningEffort !== undefined
+          ? { supportsReasoningEffort: liveLimits.supportsReasoningEffort }
+          : {}),
+        contextWindow: liveLimits?.contextWindow ?? this.options.target.contextWindow,
+        maxPromptChars: liveLimits?.maxPromptChars ?? this.options.target.maxPromptChars,
+        maxTokens:
+          typeof input.maxTokens === 'number' && Number.isFinite(input.maxTokens) && input.maxTokens > 0
+            ? Math.max(input.maxTokens, liveLimits?.maxTokens ?? this.options.target.maxTokens ?? 0)
+            : (liveLimits?.maxTokens ?? this.options.target.maxTokens),
+      };
+      const preflightMaxChars = piMaxPromptChars(effectiveTarget);
       const promptChars = input.text.length + input.instructions.length;
-      if (promptChars > PLATFORM_SAFETY_MAX_CHARS) {
+      if (promptChars > preflightMaxChars) {
         throw new LlmError(
-          `The model turn was not sent: this prompt is ${promptChars.toLocaleString()} characters, above Gitu's ${PLATFORM_SAFETY_MAX_CHARS.toLocaleString()} character ceiling. Completed work is saved. Start a new task or shorten the request.`,
+          `The model turn was not sent: this prompt is ${promptChars.toLocaleString()} characters, above the model's ${preflightMaxChars.toLocaleString()} character ceiling. Completed work is saved. Start a new task or shorten the request.`,
           { kind: 'prompt_too_large' },
         );
       }
@@ -505,6 +579,8 @@ export class PiNativeRuntime implements NativeTaskRuntime {
           refreshOnCreate: false,
         });
         const dynamicVision = input.supportsImages ?? this.options.target.resolveVision?.() ?? this.options.target.vision;
+        let registeredContextWindow: number | undefined;
+        let registeredMaxTokens: number | undefined;
         if (this.options.target.builtin) {
           // A pi-owned provider (the ChatGPT subscription) brings its own models
           // and sign-in; registering Gitu's catalog over it would replace both.
@@ -514,7 +590,14 @@ export class PiNativeRuntime implements NativeTaskRuntime {
             throw new LlmError(`Sign in to ${label} in Settings → Providers to use your subscription.`, { kind: 'auth' });
           }
         } else {
-          modelRuntime.registerProvider(this.options.target.providerId, piProviderConfig({ ...this.options.target, vision: dynamicVision }));
+          const providerConfig = piProviderConfig({
+            ...effectiveTarget,
+            modelId: this.options.target.modelId,
+            vision: dynamicVision,
+          });
+          registeredContextWindow = providerConfig.models?.[0]?.contextWindow;
+          registeredMaxTokens = providerConfig.models?.[0]?.maxTokens;
+          modelRuntime.registerProvider(this.options.target.providerId, providerConfig);
         }
         const model = modelRuntime.getModel(this.options.target.providerId, this.options.target.modelId);
         if (!model) {
@@ -523,8 +606,29 @@ export class PiNativeRuntime implements NativeTaskRuntime {
             { kind: 'provider_unavailable' },
           );
         }
+        const modelLimits = record(model);
+        const effectiveContextWindow =
+          registeredContextWindow ??
+          (typeof modelLimits['contextWindow'] === 'number' && modelLimits['contextWindow'] > 0
+            ? modelLimits['contextWindow']
+            : piContextWindow(effectiveTarget.contextWindow, effectiveTarget.maxPromptChars));
+        const effectiveMaxTokens =
+          registeredMaxTokens ??
+          (typeof modelLimits['maxTokens'] === 'number' && modelLimits['maxTokens'] > 0
+            ? modelLimits['maxTokens']
+            : DEFAULT_PI_MAX_TOKENS);
+        // Scale pi's automatic compaction threshold to the model's real context
+        // window so compaction triggers cleanly when approaching full (~85%) and
+        // before pi-ai's 15% safety margin can clamp max_tokens.
+        settingsManager.applyOverrides?.({
+          compaction: {
+            enabled: true,
+            reserveTokens: piCompactionReserveTokens(effectiveContextWindow, effectiveMaxTokens),
+          },
+        });
+        const maxTranscriptChars = piMaxPromptChars(effectiveTarget, effectiveContextWindow);
 
-        const resumed = input.threadId ? this.resumeSession(sdk, input.threadId, input.cwd, sessionsDir) : undefined;
+        const resumed = input.threadId ? this.resumeSession(sdk, input.threadId, input.cwd, sessionsDir, maxTranscriptChars) : undefined;
         const sessionManager = resumed?.manager ?? sdk.SessionManager.create(input.cwd, sessionsDir);
         const sessionId = sessionManager.getSessionId();
         rememberSessionFile(sessionsDir, sessionId, sessionManager.getSessionFile());
@@ -765,6 +869,7 @@ export class PiNativeRuntime implements NativeTaskRuntime {
     threadId: string,
     cwd: string,
     sessionsDir: string,
+    maxTranscriptChars = PLATFORM_SAFETY_MAX_CHARS,
   ): { manager: PiSessionManager; droppedChars?: number } {
     const cacheKey = `${sessionsDir}\0${threadId}`;
     const cached = sessionFileCache.get(cacheKey);
@@ -778,7 +883,7 @@ export class PiNativeRuntime implements NativeTaskRuntime {
       throw new LlmError('The saved session for this task no longer exists. Start an explicit new task.', { kind: 'protocol_error' });
     }
     const chars = transcriptChars(file);
-    if (chars > PLATFORM_SAFETY_MAX_CHARS) {
+    if (chars > maxTranscriptChars) {
       return { manager: sdk.SessionManager.create(cwd, sessionsDir), droppedChars: chars };
     }
     return { manager: sdk.SessionManager.open(file, sessionsDir, cwd) };

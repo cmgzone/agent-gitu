@@ -24,6 +24,7 @@ import {
 import { chatgptLogout, chatgptSubscriptionInfo, startChatgptLogin, waitForChatgptLogin } from './llm/pi-chatgpt.js';
 import { claudeSubscriptionInfo } from './llm/pi-claude.js';
 import { antigravitySubscriptionInfo } from './llm/antigravity-subscription.js';
+import { cliHarnessInfo, isCliHarnessId } from './llm/cli-harnesses.js';
 import { loginPikRouter, registerPikRouter } from './llm/pikrouter.js';
 import { mergedEnv } from './llm/keys.js';
 import { getVault } from './vault/vault.js';
@@ -156,6 +157,38 @@ function askLine(question: string): Promise<string> {
 }
 
 async function listProviderModels(spec: ProviderSpec, pick: boolean): Promise<void> {
+  if (spec.auth === 'cli-harness' && isCliHarnessId(spec.id)) {
+    const status = await cliHarnessInfo(spec.id, true);
+    const ids = status.models.map((model) => model.id);
+    const defaultId = status.models.find((m) => m.isDefault)?.id ?? ids[0] ?? '';
+    console.log(`\n${spec.id} — ${spec.label}`);
+    if (!status.live || ids.length === 0) {
+      console.log(`source: unavailable (${status.error || 'Sign in required'})`);
+      return;
+    }
+    console.log(`source: live from local ${status.cliCommand} CLI${status.source === 'cache' ? ' cache' : ''}`);
+    ids.forEach((id, i) => {
+      const marker = id === defaultId ? '  (default)' : '';
+      console.log(`  ${String(i + 1).padStart(3)}. ${id}${marker}`);
+    });
+    if (pick) {
+      for (;;) {
+        const answer = await askLine(`Choose a model [1-${ids.length}] (or type a model id, empty to cancel): `);
+        if (!answer) return;
+        const asNumber = Number(answer);
+        if (Number.isInteger(asNumber) && asNumber >= 1 && asNumber <= ids.length) {
+          console.log(ids[asNumber - 1]);
+          return;
+        }
+        if (ids.includes(answer)) {
+          console.log(answer);
+          return;
+        }
+        console.log('Invalid choice, try again.');
+      }
+    }
+    return;
+  }
   if (spec.auth === 'chatgpt-subscription' || spec.auth === 'claude-subscription' || spec.auth === 'antigravity-subscription') {
     const status =
       spec.auth === 'chatgpt-subscription'

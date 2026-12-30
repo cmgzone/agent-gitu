@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { PROVIDERS, ProviderError, cachedLiveModels, clearLiveModelsCache, modelCapabilityTier, fetchLiveModels, fetchModelCatalog, freeModelFallback, isFreeModel, liveModelVision, modelMetadataFor, modelSupportsImages, modelVisionFromRaw, parseModelCatalog, resolveCachedImageSupport, resolveImageSupport, resolveLlm, resolveSupportedImages } from '../src/llm/providers.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PROVIDERS, ProviderError, cachedLiveModels, clearLiveModelsCache, modelCapabilityTier, fetchLiveModels, fetchModelCatalog, freeModelFallback, isFreeModel, liveModelVision, modelMetadataFor, modelSupportsImages, modelVisionFromRaw, parseModelCatalog, peekCachedLiveModelInfo, resolveCachedImageSupport, resolveImageSupport, resolveLlm, resolvePiMaxTokens, resolveSupportedImages } from '../src/llm/providers.js';
 import { resolveModelCatalog } from '../src/llm/resolved-model-catalog.js';
 import { sanitizeCustomProviders } from '../src/workspace/home.js';
 
@@ -330,6 +330,8 @@ describe('fetchLiveModels', () => {
               owned_by: 'pikpam-router',
               context_window: 128_000,
               max_output_tokens: 4_096,
+              max_reasoning_tokens: 4_096,
+              max_prompt_characters: 512_000,
               pricing: { promptUsdPerM: 0.5, completionUsdPerM: 1.5 },
             },
           ],
@@ -352,7 +354,9 @@ describe('fetchLiveModels', () => {
         ownedBy: 'pikpam-router',
         vision: undefined,
         contextWindow: 128_000,
+        maxPromptChars: 512_000,
         maxOutputTokens: 4_096,
+        maxReasoningTokens: 4_096,
         inputPricePerMillion: 0.5,
         outputPricePerMillion: 1.5,
       },
@@ -430,7 +434,7 @@ describe('modelSupportsImages', () => {
     for (const vision of ['claude-sonnet-4-5', 'gemini-3-flash', 'gpt-5.2', 'grok-4.5', 'kimi-k3', 'glm-5.2', 'qwen3.8-max', 'deepseek-flash', 'deepseek-v4-flash', 'subq-savant-1.4-free']) {
       expect(modelSupportsImages(vision)).toBe(true);
     }
-    for (const textOnly of ['deepseek-v4-pro', 'gpt-5.3-codex', 'minimax-m3']) {
+    for (const textOnly of ['deepseek-v4-pro', 'gpt-5-codex', 'minimax-m3']) {
       expect(modelSupportsImages(textOnly)).toBe(false);
     }
   });
@@ -499,7 +503,7 @@ describe('modelSupportsImages', () => {
       expect(modelSupportsImages(vision)).toBe(true);
     }
     // Unchanged: plain coder/codex/deepseek variants stay text-only.
-    expect(modelSupportsImages('gpt-5.3-codex')).toBe(false);
+    expect(modelSupportsImages('gpt-5-codex')).toBe(false);
     expect(modelSupportsImages('qwen3-coder-plus')).toBe(false);
   });
 
@@ -786,5 +790,48 @@ describe('modelCapabilityTier', () => {
   it('defaults to standard when the catalog has no price info', () => {
     expect(modelCapabilityTier(undefined, 'unknown-model')).toBe('standard');
     expect(modelCapabilityTier({ source: 'models.dev' }, 'unknown-model')).toBe('standard');
+  });
+});
+
+describe('resolvePiMaxTokens and stale-while-revalidate live metadata', () => {
+  it('gives shared-budget reasoning models at least 32768 output tokens while honoring non-reasoning caps', () => {
+    expect(resolvePiMaxTokens({ maxOutputTokens: 4_096, maxReasoningTokens: 4_096 }, undefined)).toBe(32_768);
+    expect(resolvePiMaxTokens({ maxOutputTokens: 32_768, maxReasoningTokens: 16_384 }, undefined)).toBe(49_152);
+    expect(resolvePiMaxTokens({ maxOutputTokens: 8_192 }, undefined)).toBe(8_192);
+    expect(resolvePiMaxTokens(undefined, 16_384)).toBe(16_384);
+    expect(resolvePiMaxTokens(undefined, undefined)).toBeUndefined();
+  });
+
+  it('preserves last-known live model metadata after TTL expiry so agents never drop back to 128k', async () => {
+    clearLiveModelsCache();
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-30T10:00:00Z'));
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 'subq-savant-1.4',
+                context_window: 4_000_000,
+                max_prompt_characters: 18_000_000,
+                max_output_tokens: 4_096,
+                max_reasoning_tokens: 4_096,
+              },
+            ],
+          }),
+          { status: 200 },
+        )) as typeof fetch;
+
+      await cachedLiveModels({ baseUrl: 'https://stale-test.local/api', apiKey: '' });
+      // Advance well past the 10-minute live models TTL.
+      vi.advanceTimersByTime(20 * 60 * 1000);
+      const preserved = peekCachedLiveModelInfo({ baseUrl: 'https://stale-test.local/api' }, 'subq-savant-1.4');
+      expect(preserved?.contextWindow).toBe(4_000_000);
+      expect(preserved?.maxPromptChars).toBe(18_000_000);
+      expect(preserved?.maxReasoningTokens).toBe(4_096);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

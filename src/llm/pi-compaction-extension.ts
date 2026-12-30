@@ -160,11 +160,11 @@ export function extractCumulativeFileOps(
       const targetPath = typeof args['path'] === 'string' ? args['path'] : undefined;
       if (!targetPath) continue;
 
-      if (toolName === 'read_file' || toolName === 'read') {
+      if (toolName === 'read_file' || toolName === 'read' || toolName === 'gitu_read_file') {
         readSet.add(targetPath);
-      } else if (toolName === 'write_file' || toolName === 'write') {
+      } else if (toolName === 'write_file' || toolName === 'write' || toolName === 'gitu_write_file') {
         modifiedSet.add(targetPath);
-      } else if (toolName === 'apply_edit' || toolName === 'edit') {
+      } else if (toolName === 'apply_edit' || toolName === 'edit' || toolName === 'gitu_apply_edit') {
         modifiedSet.add(targetPath);
       }
     }
@@ -192,21 +192,44 @@ export interface PiCompactionExtensionOptions {
   shouldCancel?: (event: { reason: string; willRetry: boolean }) => boolean;
 }
 
+interface PiCompactionAuthResult {
+  ok?: boolean;
+  error?: string;
+  apiKey?: string;
+  headers?: Record<string, string>;
+  baseUrl?: string;
+  env?: Record<string, string>;
+}
+
+interface PiCompactionExtensionContext {
+  model?: unknown;
+  modelRegistry?: {
+    getApiKeyAndHeaders(model: unknown): Promise<PiCompactionAuthResult>;
+  };
+  thinkingLevel?: PiThinkingLevel;
+}
+
+/** Cap summarization thinking to `'low'` so compaction stays fast and avoids
+ *  burning the summary's output budget inside high/max reasoning. */
+export function compactionThinkingLevel(level?: PiThinkingLevel): PiThinkingLevel | undefined {
+  if (!level) return undefined;
+  if (level === 'off' || level === 'minimal' || level === 'low') return level;
+  return 'low';
+}
+
 /**
  * Pi extension factory that registers Gitu-aware compaction handling.
  */
 export function piCompactionExtension(options: PiCompactionExtensionOptions = {}) {
   return (pi: unknown) => {
-    const ext = pi as {
-      on(event: 'session_before_compact', handler: (event: NativeRecord) => Promise<SessionBeforeCompactResult | undefined>): void;
-      model?: unknown;
-      modelRegistry?: {
-        getApiKeyAndHeaders(model: unknown): Promise<{ apiKey?: string; headers?: Record<string, string> }>;
-      };
-      thinkingLevel?: PiThinkingLevel;
+    const ext = pi as PiCompactionExtensionContext & {
+      on(
+        event: 'session_before_compact',
+        handler: (event: NativeRecord, ctx?: PiCompactionExtensionContext) => Promise<SessionBeforeCompactResult | undefined>,
+      ): void;
     };
 
-    ext.on('session_before_compact', async (event: NativeRecord): Promise<SessionBeforeCompactResult | undefined> => {
+    ext.on('session_before_compact', async (event: NativeRecord, ctx?: PiCompactionExtensionContext): Promise<SessionBeforeCompactResult | undefined> => {
       const reason = String(event['reason'] ?? 'threshold');
       const willRetry = Boolean(event['willRetry']);
 
@@ -217,9 +240,15 @@ export function piCompactionExtension(options: PiCompactionExtensionOptions = {}
       const preparation = event['preparation'] as CompactionPreparation | undefined;
       if (!preparation) return undefined;
 
-      const ctx = options.getContext?.(reason);
-      const customInstructions = buildGituCompactionInstructions(ctx);
-      const fileMetadata = extractCumulativeFileOps(preparation, ctx);
+      // Pi's ExtensionRunner passes model, modelRegistry, and thinkingLevel on
+      // the second argument `ctx`; fall back to `ext` for legacy mock harnesses.
+      const activeModel = ctx?.model ?? ext.model;
+      const modelRegistry = ctx?.modelRegistry ?? ext.modelRegistry;
+      const thinkingLevel = compactionThinkingLevel(ctx?.thinkingLevel ?? ext.thinkingLevel);
+
+      const ctxInfo = options.getContext?.(reason);
+      const customInstructions = buildGituCompactionInstructions(ctxInfo);
+      const fileMetadata = extractCumulativeFileOps(preparation, ctxInfo);
 
       const enrichResult = (raw: CompactionResult): CompactionResult => {
         let summary = raw.summary;
@@ -242,20 +271,31 @@ export function piCompactionExtension(options: PiCompactionExtensionOptions = {}
         };
       };
 
+      const resolveAuth = async (): Promise<PiCompactionAuthResult | undefined> => {
+        if (!activeModel || !modelRegistry) return undefined;
+        try {
+          return await modelRegistry.getApiKeyAndHeaders(activeModel);
+        } catch {
+          return undefined;
+        }
+      };
+
       // If a custom compactFn is supplied (tests or specialized runner), use it.
       if (options.compactFn) {
         const compactor = options.compactFn;
-        const auth = ext.model && ext.modelRegistry
-          ? await ext.modelRegistry.getApiKeyAndHeaders(ext.model).catch(() => ({ apiKey: undefined, headers: undefined }))
-          : { apiKey: undefined, headers: undefined };
+        const auth = (await resolveAuth()) ?? {};
+        const effectiveModel =
+          auth.baseUrl && activeModel && typeof activeModel === 'object'
+            ? { ...(activeModel as Record<string, unknown>), baseUrl: auth.baseUrl }
+            : activeModel;
         const rawResult = await compactor(
           preparation,
-          ext.model as Parameters<typeof CompactFn>[1],
+          effectiveModel as Parameters<typeof CompactFn>[1],
           auth.apiKey,
           auth.headers,
           customInstructions,
           event['signal'] as AbortSignal,
-          ext.thinkingLevel as Parameters<typeof CompactFn>[6],
+          thinkingLevel as Parameters<typeof CompactFn>[6],
         );
         const enriched = enrichResult(rawResult);
         options.onCompacted?.({
@@ -269,19 +309,28 @@ export function piCompactionExtension(options: PiCompactionExtensionOptions = {}
       // In real runtime with an active model and registry:
       // We invoke Pi's lower-level exported `compact()` summarization function (pure function).
       // We NEVER invoke `AgentSession.compact()` recursively.
-      if (ext.model && ext.modelRegistry) {
+      if (activeModel && modelRegistry) {
         const [{ compact }, auth] = await Promise.all([
           import('@earendil-works/pi-coding-agent'),
-          ext.modelRegistry.getApiKeyAndHeaders(ext.model).catch(() => ({ apiKey: undefined, headers: undefined })),
+          resolveAuth(),
         ]);
+        if (!auth || auth.ok === false) {
+          return undefined;
+        }
+        const effectiveModel =
+          auth.baseUrl && typeof activeModel === 'object'
+            ? { ...(activeModel as Record<string, unknown>), baseUrl: auth.baseUrl }
+            : activeModel;
         const rawResult = await compact(
           preparation,
-          ext.model as Parameters<typeof CompactFn>[1],
+          effectiveModel as Parameters<typeof CompactFn>[1],
           auth.apiKey,
           auth.headers,
           customInstructions,
           event['signal'] as AbortSignal,
-          ext.thinkingLevel as Parameters<typeof CompactFn>[6],
+          thinkingLevel as Parameters<typeof CompactFn>[6],
+          undefined,
+          auth.env,
         );
         const enriched = enrichResult(rawResult);
         options.onCompacted?.({

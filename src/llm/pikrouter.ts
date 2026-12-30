@@ -1,7 +1,16 @@
 import { OpenAiCompatClient, type LlmClient } from './llm.js';
 import { mergedEnv, setStoredKey } from './keys.js';
 import { PiNativeRuntime, type PiModelTarget } from './pi-native.js';
-import { modelMetadataFor, peekCachedLiveModels, pickLiveDefaultModel, peekModelCatalog, PROVIDERS, resolveCachedImageSupport } from './providers.js';
+import {
+  modelMetadataFor,
+  peekCachedLiveModelInfo,
+  peekCachedLiveModels,
+  pickLiveDefaultModel,
+  peekModelCatalog,
+  PROVIDERS,
+  resolveCachedImageSupport,
+  resolvePiMaxTokens,
+} from './providers.js';
 import { selectedRuntime } from './runtime-mode.js';
 import { ensureGituHome } from '../workspace/home.js';
 
@@ -215,12 +224,31 @@ export function pikRouterPiTarget(
   baseUrl: string,
   apiKey: string,
 ): PiModelTarget {
+  const modelsUrl = PROVIDERS['pikrouter']?.modelsUrl;
+  const cacheSpec = { baseUrl, ...(modelsUrl ? { modelsUrl } : {}) };
+  const resolveLiveLimits = () => {
+    const catalogMeta = modelMetadataFor(peekModelCatalog(), 'pikrouter', model);
+    const live = peekCachedLiveModelInfo(cacheSpec, model);
+    const contextWindow = opts.contextWindow ?? live?.contextWindow ?? catalogMeta?.contextTokens;
+    const maxTokens = resolvePiMaxTokens(live, catalogMeta?.outputTokens);
+    if (!live && !catalogMeta && contextWindow === undefined) return undefined;
+    return {
+      ...(live?.reasoning !== undefined ? { reasoning: live.reasoning } : {}),
+      ...(live?.supportsReasoningEffort !== undefined
+        ? { supportsReasoningEffort: live.supportsReasoningEffort }
+        : {}),
+      ...(contextWindow !== undefined ? { contextWindow } : {}),
+      ...(live?.maxPromptChars !== undefined ? { maxPromptChars: live.maxPromptChars } : {}),
+      ...(maxTokens !== undefined ? { maxTokens } : {}),
+    };
+  };
+  const initialLimits = resolveLiveLimits();
   const computeVision = () =>
     resolveCachedImageSupport({
       providerId: 'pikrouter',
       model,
       baseUrl,
-      modelsUrl: PROVIDERS['pikrouter']?.modelsUrl,
+      modelsUrl,
       catalog: peekModelCatalog(),
     });
   return {
@@ -231,7 +259,14 @@ export function pikRouterPiTarget(
     modelId: model,
     vision: computeVision(),
     resolveVision: computeVision,
-    contextWindow: opts.contextWindow ?? modelMetadataFor(peekModelCatalog(), 'pikrouter', model)?.contextTokens,
+    resolveLiveLimits,
+    ...(initialLimits?.reasoning !== undefined ? { reasoning: initialLimits.reasoning } : {}),
+    ...(initialLimits?.supportsReasoningEffort !== undefined
+      ? { supportsReasoningEffort: initialLimits.supportsReasoningEffort }
+      : {}),
+    contextWindow: initialLimits?.contextWindow,
+    maxPromptChars: initialLimits?.maxPromptChars,
+    maxTokens: initialLimits?.maxTokens,
   };
 }
 

@@ -75,12 +75,14 @@ export async function resolveModelCatalog(deps: ResolveModelCatalogOptions = {})
         spec.auth === 'chatgpt-subscription' ||
         spec.auth === 'claude-subscription' ||
         spec.auth === 'github-copilot-subscription';
-      const isCliProvider = spec.auth === 'antigravity-subscription' || spec.auth === 'cli-harness';
+      const isCliHarness = spec.auth === 'cli-harness';
+      const isCliProvider = spec.auth === 'antigravity-subscription' || isCliHarness;
       const isSub = isPiNativeSub || isCliProvider;
       const subscription:
         | {
             available: boolean;
             signedIn: boolean;
+            live?: boolean;
             planType?: string;
             error?: string;
             cliCommand?: string;
@@ -102,14 +104,19 @@ export async function resolveModelCatalog(deps: ResolveModelCatalogOptions = {})
                     cliInstallable: true,
                     cliInstallLabel: 'Download & Attach agy CLI',
                   }
-                : spec.auth === 'cli-harness' && isCliHarnessId(spec.id)
+                : isCliHarness && isCliHarnessId(spec.id)
                   ? await resolveCliInfo(spec.id, forceRefresh)
                   : undefined;
       // Subscription auth must never consult or expose API keys.
       const keyInfo = isSub ? undefined : (deps.providerKey ?? providerKey)(spec);
       let discovered: ModelInfo[] | undefined;
       if (subscription) {
-        discovered = subscription.models;
+        discovered = subscription.models.map((m) => ({
+          id: m.id,
+          ...(m.displayName ? { name: m.displayName } : {}),
+          vision: m.vision,
+          ...(m.contextTokens ? { contextWindow: m.contextTokens } : {}),
+        }));
       } else if (keyInfo || spec.publicModels) {
         // Shared with run-time image resolution; do not introduce a second cache.
         discovered = await (deps.cachedLiveModels ?? cachedLiveModels)({
@@ -121,32 +128,42 @@ export async function resolveModelCatalog(deps: ResolveModelCatalogOptions = {})
         });
       }
       const liveModels = normalizeModels(discovered ?? []);
-      const live = liveModels.length > 0;
+      // CLI harnesses must NEVER report "live" unless local CLI/cache discovery
+      // actually succeeded and returned models — zero fabricated fallback lists.
+      const live = isCliHarness
+        ? Boolean(subscription?.live && liveModels.length > 0)
+        : spec.auth === 'antigravity-subscription'
+          ? Boolean(subscription?.signedIn && subscription?.available && liveModels.length > 0)
+          : liveModels.length > 0;
       const authoritativeLive = live && Boolean(spec.authoritativeLiveModels);
-      // Authoritative live catalogs supply their own models and default without
-      // injecting offline seed models; subscription plans own their default too.
-      const defaultModel = (
-        subscription?.models.find((model) => model.isDefault)?.id
-        ?? (authoritativeLive ? pickLiveDefaultModel(spec, liveModels) : spec.defaultModel)
-      ).trim();
-      const models = authoritativeLive
-        ? liveModels
-        : normalizeModels([
-            ...(live ? liveModels : spec.models.map((id) => ({ id }))),
-            { id: defaultModel },
-          ]);
-      return { spec, keyInfo, subscription, models, live, defaultModel, isPiNativeSub };
+      // Authoritative live catalogs and CLI harnesses supply their own models
+      // and default without injecting offline seed models.
+      const defaultModel = isCliHarness
+        ? (subscription?.models.find((model) => model.isDefault)?.id ?? liveModels[0]?.id ?? '').trim()
+        : (
+            subscription?.models.find((model) => model.isDefault)?.id
+            ?? (authoritativeLive ? pickLiveDefaultModel(spec, liveModels) : spec.defaultModel)
+          ).trim();
+      const models = isCliHarness
+        ? (live ? liveModels : [])
+        : authoritativeLive
+          ? liveModels
+          : normalizeModels([
+              ...(live ? liveModels : spec.models.map((id) => ({ id }))),
+              { id: defaultModel },
+            ]);
+      return { spec, keyInfo, subscription, models, live, defaultModel, isPiNativeSub, isCliHarness };
     }),
   );
   const [catalog, providerRows] = await Promise.all([catalogPromise, providerRowsPromise]);
-  const providers = providerRows.map(({ spec, keyInfo, subscription, models, live, defaultModel, isPiNativeSub }) => ({
+  const providers = providerRows.map(({ spec, keyInfo, subscription, models, live, defaultModel, isPiNativeSub, isCliHarness }) => ({
     id: spec.id,
     label: spec.label,
     ...(spec.custom ? {} : { brand: providerBrandFor(spec.id) }),
     defaultModel,
     hasKey: Boolean(keyInfo),
     auth: spec.auth ?? 'api-key',
-    signedIn: subscription?.signedIn ?? false,
+    signedIn: isCliHarness ? Boolean(subscription?.signedIn && live) : (subscription?.signedIn ?? false),
     planType: subscription?.planType,
     available: subscription?.available ?? true,
     ...(isPiNativeSub ? { piNativeSubscription: true } : {}),
@@ -154,7 +171,9 @@ export async function resolveModelCatalog(deps: ResolveModelCatalogOptions = {})
     ...(subscription?.cliInstallable ? { cliInstallable: true, cliInstalled: subscription.available } : {}),
     ...(subscription?.cliInstallLabel ? { cliInstallLabel: subscription.cliInstallLabel } : {}),
     ...(subscription?.error ? { error: subscription.error } : {}),
-    usable: Boolean(keyInfo) || (Boolean(subscription?.signedIn) && Boolean(subscription?.available ?? true)),
+    usable: isCliHarness
+      ? Boolean(subscription?.signedIn && subscription?.available && live && models.length > 0)
+      : Boolean(keyInfo) || (Boolean(subscription?.signedIn) && Boolean(subscription?.available ?? true)),
     publicModels: Boolean(spec.publicModels),
     live,
     models: models.map((mi) => {

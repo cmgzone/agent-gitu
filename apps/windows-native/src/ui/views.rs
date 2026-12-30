@@ -2026,7 +2026,15 @@ pub fn show_library_view(
 
                                         ui.add_space(4.0);
                                         let size_txt = crate::ui::a2ui::format_bytes_short(asset.size);
-                                        let date_txt = if asset.created_at.len() >= 10 { &asset.created_at[..10] } else { "" };
+                                        let date_txt = crate::ui::parse_local_datetime(&asset.created_at)
+                                            .map(|dt| dt.format("%Y-%m-%d").to_string())
+                                            .unwrap_or_else(|| {
+                                                if asset.created_at.len() >= 10 {
+                                                    asset.created_at[..10].to_string()
+                                                } else {
+                                                    String::new()
+                                                }
+                                            });
                                         let meta = if date_txt.is_empty() {
                                             size_txt
                                         } else {
@@ -4264,7 +4272,7 @@ fn show_providers_models_section(
             let tab_ok = match active_tab.as_str() {
                 "connected" => p.is_connected(),
                 "subscriptions" => p.pi_native_subscription || p.auth == "antigravity-subscription",
-                "cli" => p.auth == "cli-harness" || p.cli_installable,
+                "cli" => p.auth == "cli-harness",
                 "apikeys" => !p.is_subscription(),
                 _ => true,
             };
@@ -4393,12 +4401,16 @@ fn render_provider_bento_card(
                                         None => "Connected".to_string(),
                                     };
                                     paint_status_pill(ui, &badge, ACCENT_GREEN());
+                                } else if p.auth == "cli-harness" && p.available {
+                                    paint_status_pill(ui, "Sign in required", ACCENT_AMBER());
+                                } else if p.cli_installable && !p.available {
+                                    paint_status_pill(ui, "Not installed", TEXT_MUTED());
                                 } else {
                                     paint_status_pill(ui, "Not connected", TEXT_MUTED());
                                 }
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let count_txt = if p.live {
+                                let count_txt = if p.live && !p.models.is_empty() {
                                     format!("{} models · live", p.models.len())
                                 } else {
                                     format!("{} models", p.models.len())
@@ -4547,6 +4559,22 @@ fn render_provider_bento_card(
                                 .clicked()
                             {
                                 action.start_provider_oauth = Some(p.id.clone());
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Refresh models")
+                                            .font(medium_font(11.2))
+                                            .color(TEXT_SECONDARY()),
+                                    )
+                                    .fill(BG_CARD())
+                                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                                    .corner_radius(CornerRadius::same(16))
+                                    .min_size(vec2(0.0, 28.0)),
+                                )
+                                .clicked()
+                            {
+                                action.refresh_models = true;
                             }
                         } else if p.signed_in {
                             if ui

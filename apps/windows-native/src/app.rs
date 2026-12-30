@@ -1634,11 +1634,15 @@ impl PikpamApp {
         }
         let Some(c) = self.gitu_client.clone() else {
             for u in urls {
-                self.app_logos.mark_failed(&u);
+                self.app_logos.clear_loading(&u);
             }
             return;
         };
+        let mut seen = HashSet::new();
         for url in urls {
+            if !seen.insert(url.clone()) {
+                continue;
+            }
             let client = c.clone();
             let tx = self.tx.clone();
             let ctx = self.egui_ctx.clone();
@@ -3399,6 +3403,7 @@ impl PikpamApp {
                 AppEvent::FileSaved(Err(e)) => self.show_toast("Save failed", e, true),
 
                 AppEvent::ModelsLoaded(Ok(cat)) => {
+                    self.app_logos.clear_failed();
                     let newly_connected: Vec<String> = cat
                         .providers
                         .iter()
@@ -5497,11 +5502,7 @@ impl eframe::App for PikpamApp {
                     let mut previews = HashMap::new();
                     for (cid, msgs) in &self.conv_messages {
                         if let Some(last) = msgs.iter().rev().find(|m| !m.is_voice_only()) {
-                            let ts = if last.ts.len() >= 16 {
-                                last.ts.find('T').map(|i| last.ts[i + 1..i + 6].to_string()).unwrap_or_default()
-                            } else {
-                                String::new()
-                            };
+                            let ts = crate::ui::format_local_hhmm(&last.ts);
                             previews.insert(cid.clone(), (last.text.clone(), ts));
                         }
                     }

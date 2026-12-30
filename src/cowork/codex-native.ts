@@ -375,6 +375,7 @@ export async function runNativeCoworkTurn(input: {
       const continuationResult = await runtime.runTurn({
         ...turnInput,
         effort: 'low',
+        ...(wasLength ? { maxTokens: 65_536 } : {}),
         threadId: session?.threadId ?? result.threadId,
         text: continuationPrompt,
         images: [],

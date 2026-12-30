@@ -185,19 +185,25 @@ pub fn classify_inbox_sender(sender_type: &str, text: &str) -> InboxSenderKind {
     }
 }
 
-/// Extracts `YYYY-MM-DD` day prefix from an ISO-like timestamp string.
-pub fn inbox_day_key(raw: &str) -> &str {
+/// Extracts local `YYYY-MM-DD` day prefix from an ISO-8601 timestamp string.
+pub fn inbox_day_key(raw: &str) -> String {
     let s = raw.trim();
+    if let Some(local) = crate::ui::parse_local_datetime(s) {
+        return local.format("%Y-%m-%d").to_string();
+    }
     if s.len() >= 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' {
-        &s[..10]
+        s[..10].to_string()
     } else {
-        ""
+        String::new()
     }
 }
 
-/// Formats `YYYY-MM-DDTHH:MM...` into `HH:MM` (or falls back to compact string).
+/// Formats `YYYY-MM-DDTHH:MM...` into local `HH:MM` (or falls back to compact string).
 pub fn format_inbox_time(raw: &str) -> String {
     let s = raw.trim();
+    if let Some(local) = crate::ui::parse_local_datetime(s) {
+        return local.format("%H:%M").to_string();
+    }
     if s.len() >= 16 && (s.as_bytes()[10] == b'T' || s.as_bytes()[10] == b' ') && s.as_bytes()[13] == b':' {
         s[11..16].to_string()
     } else if s.len() >= 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' {
@@ -207,9 +213,12 @@ pub fn format_inbox_time(raw: &str) -> String {
     }
 }
 
-/// Formats a compact room list timestamp (`HH:MM` or `MM/DD`).
+/// Formats a compact room list timestamp (`MM/DD` in local time, or falls back to `HH:MM`).
 pub fn format_inbox_room_time(raw: &str) -> String {
     let s = raw.trim();
+    if let Some(local) = crate::ui::parse_local_datetime(s) {
+        return local.format("%m/%d").to_string();
+    }
     if s.len() >= 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' {
         format!("{}/{}", &s[5..7], &s[8..10])
     } else {
@@ -1296,7 +1305,7 @@ pub fn show_inbox_view(
                             let mut prev: Option<&InboxMessage> = None;
                             for m in messages {
                                 let curr_day = inbox_day_key(&m.ts);
-                                let prev_day = prev.map(|p| inbox_day_key(&p.ts)).unwrap_or("");
+                                let prev_day = prev.map(|p| inbox_day_key(&p.ts)).unwrap_or_default();
                                 if !curr_day.is_empty() && curr_day != prev_day {
                                     let day_lbl = format_inbox_day_label(&m.ts);
                                     if !day_lbl.is_empty() {
@@ -3695,9 +3704,16 @@ mod tests {
 
     #[test]
     fn formats_inbox_timestamps_and_day_labels() {
-        assert_eq!(format_inbox_time("2026-12-24T09:15:00Z"), "09:15");
-        assert_eq!(format_inbox_room_time("2026-12-24T09:15:00Z"), "12/24");
-        assert_eq!(format_inbox_day_label("2026-12-24T09:15:00Z"), "Dec 24, 2026");
+        let iso = "2026-12-24T09:15:00Z";
+        let local = chrono::DateTime::parse_from_rfc3339(iso)
+            .unwrap()
+            .with_timezone(&chrono::Local);
+        assert_eq!(format_inbox_time(iso), local.format("%H:%M").to_string());
+        assert_eq!(format_inbox_room_time(iso), local.format("%m/%d").to_string());
+        assert_eq!(
+            format_inbox_day_label(iso),
+            format!("{} {}, {}", local.format("%b"), local.format("%e").to_string().trim(), local.format("%Y"))
+        );
     }
 
     #[test]

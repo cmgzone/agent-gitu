@@ -4429,14 +4429,7 @@ fn show_inspector_widget_card(
 }
 
 fn format_short_ts(iso: &str) -> String {
-    if iso.len() >= 16 {
-        if let Some(i) = iso.find('T') {
-            if iso.len() >= i + 6 {
-                return iso[i + 1..i + 6].to_string();
-            }
-        }
-    }
-    String::new()
+    crate::ui::format_local_hhmm(iso)
 }
 
 fn current_model_label(models: Option<&ModelsCatalogResponse>, agent: Option<&Teammate>) -> String {

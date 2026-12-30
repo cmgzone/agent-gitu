@@ -11,6 +11,7 @@ import type { NativeTaskInput } from '../src/llm/native-task.js';
 import { PiNativeRuntime } from '../src/llm/pi-native.js';
 import {
   buildGituCompactionInstructions,
+  compactionThinkingLevel,
   extractCumulativeFileOps,
   piCompactionExtension,
   type CompactionPreparation,
@@ -176,6 +177,251 @@ describe('piCompactionExtension hook', () => {
     });
 
     expect(result).toEqual({ cancel: true });
+  });
+
+  it('reads model, modelRegistry, and thinkingLevel from Pi’s second ctx argument, caps compaction thinking to low, and tracks gitu_* file tools', async () => {
+    let beforeCompactHandler:
+      | ((event: Record<string, unknown>, ctx?: Record<string, unknown>) => Promise<Record<string, unknown> | undefined>)
+      | undefined;
+    // Real Pi API object only exposes `.on(...)` — model/modelRegistry live on `ctx`.
+    const realShapePiApi = {
+      on: (
+        event: string,
+        handler: (e: Record<string, unknown>, ctx?: Record<string, unknown>) => Promise<Record<string, unknown> | undefined>,
+      ) => {
+        if (event === 'session_before_compact') beforeCompactHandler = handler;
+      },
+    };
+
+    const onCompacted = vi.fn();
+    const compactFn = vi.fn(async (_prep, model, apiKey, headers, instructions, _signal, thinkingLevel) => ({
+      summary: `Summary (${thinkingLevel})`,
+      firstKeptEntryId: 'entry-2',
+      tokensBefore: 120_000,
+      _seen: { model, apiKey, headers, instructions, thinkingLevel },
+    }));
+
+    piCompactionExtension({
+      getContext: () => ({
+        goal: 'Implement GCRA limiter',
+        criteria: ['pytest -q passes'],
+        remainingPlan: ['Wire CLI'],
+      }),
+      onCompacted,
+      compactFn: compactFn as never,
+    })(realShapePiApi);
+
+    const preparation = {
+      firstKeptEntryId: 'entry-2',
+      messagesToSummarize: [
+        {
+          role: 'assistant',
+          content: [
+            { type: 'toolCall', name: 'gitu_read_file', arguments: { path: 'ratelimit_lab/base.py' } },
+            { type: 'toolCall', name: 'gitu_write_file', arguments: { path: 'ratelimit_lab/gcra.py' } },
+            { type: 'toolCall', name: 'gitu_apply_edit', arguments: { path: 'ratelimit_lab/cli.py' } },
+          ],
+        },
+      ],
+      turnPrefixMessages: [],
+      isSplitTurn: false,
+      tokensBefore: 120_000,
+      fileOps: { read: new Set<string>(), written: new Set<string>(), edited: new Set<string>() },
+    };
+
+    const result = await beforeCompactHandler!(
+      {
+        type: 'session_before_compact',
+        preparation,
+        reason: 'threshold',
+        willRetry: false,
+        signal: new AbortController().signal,
+      },
+      {
+        model: { id: 'subq-savant-1.4', provider: 'gitu-pikrouter', baseUrl: 'https://pikpam.com/api' },
+        modelRegistry: {
+          getApiKeyAndHeaders: async () => ({
+            ok: true,
+            apiKey: 'pik-key',
+            headers: { 'X-Test': '1' },
+          }),
+        },
+        thinkingLevel: 'max',
+      },
+    );
+
+    expect(compactFn).toHaveBeenCalledOnce();
+    const call = compactFn.mock.calls[0]!;
+    expect(call[1]).toMatchObject({ id: 'subq-savant-1.4' });
+    expect(call[2]).toBe('pik-key');
+    expect(call[3]).toEqual({ 'X-Test': '1' });
+    expect(call[4]).toContain('Active Goal: Implement GCRA limiter');
+    expect(call[4]).toContain('- pytest -q passes');
+    expect(call[6]).toBe('low');
+    expect(compactionThinkingLevel('max')).toBe('low');
+    expect(compactionThinkingLevel('high')).toBe('low');
+    expect(compactionThinkingLevel('low')).toBe('low');
+    expect(compactionThinkingLevel('off')).toBe('off');
+
+    const compaction = result?.compaction as { summary: string; details: { readFiles: string[]; modifiedFiles: string[] } };
+    expect(compaction.details.readFiles).toEqual(['ratelimit_lab/base.py']);
+    expect(compaction.details.modifiedFiles).toEqual(['ratelimit_lab/cli.py', 'ratelimit_lab/gcra.py']);
+    expect(compaction.summary).toContain('<modified-files>\nratelimit_lab/cli.py\nratelimit_lab/gcra.py\n</modified-files>');
+    expect(compaction.summary).toContain('<read-files>\nratelimit_lab/base.py\n</read-files>');
+    expect(onCompacted).toHaveBeenCalledOnce();
+  });
+
+  it('extracts gitu_read_file, gitu_write_file, and gitu_apply_edit in extractCumulativeFileOps', () => {
+    const ops = extractCumulativeFileOps(
+      {
+        messagesToSummarize: [
+          {
+            role: 'assistant',
+            content: [
+              { type: 'toolCall', name: 'gitu_read_file', arguments: { path: 'a.py' } },
+              { type: 'toolCall', name: 'gitu_read_file', arguments: { path: 'b.py' } },
+              { type: 'toolCall', name: 'gitu_apply_edit', arguments: { path: 'b.py' } },
+              { type: 'toolCall', name: 'gitu_write_file', arguments: { path: 'c.py' } },
+            ],
+          },
+        ],
+        turnPrefixMessages: [],
+      } as unknown as CompactionPreparation,
+    );
+    expect(ops).toEqual({ readFiles: ['a.py'], modifiedFiles: ['b.py', 'c.py'] });
+  });
+
+  it('executes through the real Pi SDK ExtensionRunner and records fromHook: true with ctx.model and ctx.modelRegistry', async () => {
+    const root = tempWorkspace('gitu-pi-real-compact-');
+    const sdk = await import('@earendil-works/pi-coding-agent');
+    const settingsManager = sdk.SettingsManager.inMemory({
+      compaction: { enabled: true, reserveTokens: 16_384, keepRecentTokens: 1 },
+    });
+    const modelRuntime = await sdk.ModelRuntime.create({
+      authPath: path.join(root, 'auth.json'),
+      modelsPath: null,
+      refreshOnCreate: false,
+    });
+    modelRuntime.registerProvider('gitu-test', {
+      baseUrl: 'http://127.0.0.1:9',
+      apiKey: 'real-sdk-key',
+      api: 'openai-completions',
+      models: [
+        {
+          type: 'chat',
+          id: 'test-savant',
+          name: 'test-savant',
+          reasoning: true,
+          input: ['text'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 128_000,
+          maxTokens: 32_768,
+        },
+      ],
+    });
+    const model = modelRuntime.getModel('gitu-test', 'test-savant');
+    expect(model).toBeDefined();
+
+    const sessionManager = sdk.SessionManager.inMemory(root);
+    sessionManager.appendMessage({
+      role: 'user',
+      content: [{ type: 'text', text: 'Implement GCRA limiter in ratelimit_lab/gcra.py' }],
+      timestamp: Date.now() - 3000,
+    });
+    sessionManager.appendMessage({
+      role: 'assistant',
+      content: [
+        { type: 'toolCall', id: 'tc-1', name: 'gitu_write_file', arguments: { path: 'ratelimit_lab/gcra.py', content: '# gcra' } },
+      ],
+      api: 'openai-completions',
+      provider: 'gitu-test',
+      model: 'test-savant',
+      usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 120, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'toolUse',
+      timestamp: Date.now() - 2000,
+    });
+    sessionManager.appendMessage({
+      role: 'toolResult',
+      toolCallId: 'tc-1',
+      toolName: 'gitu_write_file',
+      content: [{ type: 'text', text: '{"ok":true}' }],
+      isError: false,
+      timestamp: Date.now() - 1500,
+    });
+    sessionManager.appendMessage({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Wrote ratelimit_lab/gcra.py.' }],
+      api: 'openai-completions',
+      provider: 'gitu-test',
+      model: 'test-savant',
+      usage: { input: 200, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 220, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop',
+      timestamp: Date.now() - 1000,
+    });
+
+    const compactFn = vi.fn(async (prep, passedModel, apiKey, _headers, customInstructions, _signal, thinkingLevel) => ({
+      summary: `Real SDK hook compacted (${String(thinkingLevel)})`,
+      firstKeptEntryId: prep.firstKeptEntryId,
+      tokensBefore: prep.tokensBefore,
+      details: { seenModelId: (passedModel as { id?: string })?.id, seenApiKey: apiKey, seenInstructions: customInstructions },
+    }));
+
+    const resourceLoader = new sdk.DefaultResourceLoader({
+      cwd: root,
+      agentDir: root,
+      settingsManager,
+      systemPrompt: 'You are Agent Gitu.',
+      noExtensions: true,
+      noSkills: true,
+      noPromptTemplates: true,
+      noThemes: true,
+      noContextFiles: true,
+      disabledBuiltinExtensions: ['mcp'],
+      extensionFactories: [
+        piCompactionExtension({
+          getContext: () => ({
+            goal: 'Implement GCRA',
+            criteria: ['pytest -q passes'],
+            relevantFiles: ['ratelimit_lab/gcra.py'],
+          }),
+          compactFn: compactFn as never,
+        }) as never,
+      ],
+    });
+    await resourceLoader.reload();
+
+    const { session } = await sdk.createAgentSession({
+      cwd: root,
+      agentDir: root,
+      modelRuntime,
+      model: model!,
+      thinkingLevel: 'high',
+      noTools: 'builtin',
+      tools: [],
+      customTools: [],
+      sessionManager,
+      settingsManager,
+      resourceLoader,
+    });
+
+    try {
+      await session.compact();
+    } finally {
+      session.dispose();
+    }
+
+    expect(compactFn).toHaveBeenCalledOnce();
+    expect(compactFn.mock.calls[0]![1]).toMatchObject({ id: 'test-savant' });
+    expect(compactFn.mock.calls[0]![2]).toBe('real-sdk-key');
+    expect(compactFn.mock.calls[0]![4]).toContain('Active Goal: Implement GCRA');
+    expect(compactFn.mock.calls[0]![6]).toBe('low');
+
+    const entries = sessionManager.getEntries() as Array<{ type: string; fromHook?: boolean; summary?: string; details?: { modifiedFiles?: string[] } }>;
+    const compactionEntry = entries.find((e) => e.type === 'compaction');
+    expect(compactionEntry).toBeDefined();
+    expect(compactionEntry?.fromHook).toBe(true);
+    expect(compactionEntry?.details?.modifiedFiles).toContain('ratelimit_lab/gcra.py');
+    expect(compactionEntry?.summary).toContain('<modified-files>\nratelimit_lab/gcra.py\n</modified-files>');
   });
 
   it('propagates summarization errors so Pi triggers safe failure recovery', async () => {

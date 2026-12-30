@@ -760,6 +760,36 @@ describe('Gitu supervises the native loop', () => {
     expect(f.ledger.data.status).toBe('aborted');
   });
 
+  it('escalates maxTokens, omits bulky read_file observations on length-truncated recovery, and surfaces stopReason=length when still truncated', async () => {
+    let turn = 0;
+    let recoveryInput: NativeTaskInput | undefined;
+    const f = fixture(async (input) => {
+      turn++;
+      if (turn === 1) {
+        writeFileSync(path.join(f.root, 'big.txt'), 'BIG_FILE_MARKER\n'.repeat(600));
+        await call(input, 'gitu_read_file', { path: 'big.txt' }, 'read-big');
+        await input.onEvent('item/completed', {
+          turnId: 'turn-1',
+          item: { id: 'msg-1', type: 'agentMessage', phase: 'final_answer', text: '', stopReason: 'length' },
+        });
+      } else {
+        recoveryInput = input;
+        await input.onEvent('item/completed', {
+          turnId: 'turn-2',
+          item: { id: 'msg-2', type: 'agentMessage', phase: 'final_answer', text: '', stopReason: 'length' },
+        });
+      }
+    });
+    const result = await f.run();
+    expect(turn).toBe(2);
+    expect(recoveryInput?.effort).toBe('low');
+    expect(recoveryInput?.maxTokens).toBe(65_536);
+    expect(recoveryInput?.text).not.toContain('BIG_FILE_MARKER');
+    expect(recoveryInput?.text).toContain('read big.txt');
+    expect(result.report.status).toBe('blocked');
+    expect(f.ledger.data.blockers.join(' ')).toContain('stopReason=length');
+  });
+
   it('includes specialist roster in native instructions, records delegated filesChanged, and accepts case-only Windows cwd resume', async () => {
     let capturedInstructions = '';
     const f = fixture(async (input) => {

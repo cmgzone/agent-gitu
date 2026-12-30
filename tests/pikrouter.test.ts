@@ -24,7 +24,7 @@ import {
   formatPikRouterCredits,
 } from '../src/llm/pikrouter.js';
 import { clearLiveModelsCache, PROVIDERS, pickLiveDefaultModel, providerSpec, resolveLlm } from '../src/llm/providers.js';
-import { effortStyleFor, PLATFORM_SAFETY_MAX_TOKENS } from '../src/llm/llm.js';
+import { effortStyleFor } from '../src/llm/llm.js';
 import { piProviderConfig } from '../src/llm/pi-native.js';
 import { authPage } from '../src/server/ui-auth.js';
 import { ONBOARDING_JS } from '../src/server/ui-onboarding.js';
@@ -231,8 +231,8 @@ describe('PikRouter integration', () => {
     const subq = pikRouterPiTarget({ contextWindow: 1_048_576 }, 'subq-savant-1.4', DEFAULT_PIKROUTER_BASE_URL, 'test-token');
     expect(subq.vision).toBe(true);
     expect(piProviderConfig(subq).models?.[0]?.input).toEqual(['text', 'image']);
-    // The advertised 1M window is clamped to the budget pi must compact within.
-    expect(piProviderConfig(target).models?.[0]?.contextWindow).toBe(PLATFORM_SAFETY_MAX_TOKENS);
+    // Uses the model's real advertised context window (compaction scales proportionally).
+    expect(piProviderConfig(target).models?.[0]?.contextWindow).toBe(1_048_576);
   });
 
   it('supports pikprovider alias and configures piProviderConfig for PiNativeRuntime', () => {
@@ -269,9 +269,9 @@ describe('PikRouter integration', () => {
       }).models?.[0]?.input,
     ).toEqual(['text']);
     expect(model?.thinkingLevelMap).toMatchObject({
-      medium: 'high',
+      medium: 'medium',
       high: 'high',
-      max: 'max',
+      max: 'high',
     });
     expect(model?.compat).toMatchObject({
       thinkingFormat: 'deepseek',

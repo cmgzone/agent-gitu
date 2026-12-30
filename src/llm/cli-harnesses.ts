@@ -1,24 +1,22 @@
 /**
- * External CLI harness providers (OpenCode CLI, Google Gemini CLI, Codex CLI,
- * Claude Code CLI) + 1-click CLI installation & attachment.
+ * External CLI harness providers (OpenCode CLI, OpenAI Codex CLI) + 1-click CLI
+ * installation, attachment, and strictly dynamic model discovery.
  *
  * Subscription providers that pi supports natively (ChatGPT Plus/Pro, Claude
- * Pro/Max, GitHub Copilot) do NOT require downloading any CLI. Harnesses that
- * execute through a local CLI binary can be auto-detected, downloaded/installed
- * via npm on demand, signed in (capturing any OAuth URL / device code), and
- * attached directly as an LLM provider.
+ * Pro/Max, GitHub Copilot) do NOT require downloading any CLI. CLI harnesses
+ * execute through a local CLI binary and discover their models exclusively from
+ * the local CLI or its on-disk cache — NEVER from hardcoded fallback lists.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { LlmError, type LlmClient, type LlmDeltaHandler, type LlmMessage, type LlmOptions } from './llm.js';
+import { LlmError, type LlmClient, type LlmDeltaHandler, type LlmErrorKind, type LlmMessage, type LlmOptions, type LlmUsage } from './llm.js';
 import type { NativeTaskRuntime } from './native-task.js';
 import { findAgyBinary } from './antigravity-subscription.js';
-import { piModelRuntime } from './pi-chatgpt.js';
 
-export type CliHarnessId = 'opencode-cli' | 'gemini-cli' | 'codex-cli' | 'claude-cli';
+export type CliHarnessId = 'opencode-cli' | 'codex-cli';
 
 export interface CliHarnessModel {
   id: string;
@@ -36,8 +34,7 @@ export interface CliHarnessDefinition {
   npmPackage: string;
   installLabel: string;
   loginArgs: string[];
-  defaultModel: string;
-  models: CliHarnessModel[];
+  stdinPrompt?: boolean;
   buildRunArgs: (model: string, prompt: string) => string[];
 }
 
@@ -49,30 +46,8 @@ export const CLI_HARNESS_DEFINITIONS: Record<CliHarnessId, CliHarnessDefinition>
     npmPackage: 'opencode-ai',
     installLabel: 'Install OpenCode CLI',
     loginArgs: ['auth', 'login'],
-    defaultModel: 'opencode/claude-sonnet-4-5',
-    models: [
-      { id: 'opencode/claude-sonnet-4-5', displayName: 'Claude Sonnet 4.5 (OpenCode)', vision: true, effortLevels: ['low', 'medium', 'high', 'max'], isDefault: true },
-      { id: 'opencode/claude-opus-4-6', displayName: 'Claude Opus 4.6 (OpenCode)', vision: true, effortLevels: ['low', 'medium', 'high', 'max'], isDefault: false },
-      { id: 'opencode/gpt-5.4', displayName: 'GPT-5.4 (OpenCode)', vision: true, effortLevels: ['low', 'medium', 'high', 'max'], isDefault: false },
-      { id: 'opencode/gemini-3.6-flash', displayName: 'Gemini 3.6 Flash (OpenCode)', vision: true, effortLevels: ['low', 'medium', 'high'], isDefault: false },
-      { id: 'opencode/deepseek-v4-pro', displayName: 'DeepSeek V4 Pro (OpenCode)', vision: false, effortLevels: ['low', 'medium', 'high', 'max'], isDefault: false },
-    ],
-    buildRunArgs: (model, prompt) => ['run', '--model', model, prompt],
-  },
-  'gemini-cli': {
-    id: 'gemini-cli',
-    label: 'Google Gemini CLI harness',
-    binaryNames: ['gemini'],
-    npmPackage: '@google/gemini-cli',
-    installLabel: 'Install Gemini CLI',
-    loginArgs: [],
-    defaultModel: 'gemini-2.5-pro',
-    models: [
-      { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro (CLI)', vision: true, effortLevels: ['low', 'medium', 'high', 'max'], isDefault: true },
-      { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash (CLI)', vision: true, effortLevels: ['low', 'medium', 'high'], isDefault: false },
-      { id: 'gemini-3-pro', displayName: 'Gemini 3 Pro (CLI)', vision: true, effortLevels: ['low', 'medium', 'high', 'max'], isDefault: false },
-    ],
-    buildRunArgs: (model, prompt) => ['-p', prompt, '--model', model, '--output-format', 'json'],
+    stdinPrompt: false,
+    buildRunArgs: (model, prompt) => ['run', '--title', 'gitu', '--model', model, '--format', 'json', '--', prompt],
   },
   'codex-cli': {
     id: 'codex-cli',
@@ -81,28 +56,22 @@ export const CLI_HARNESS_DEFINITIONS: Record<CliHarnessId, CliHarnessDefinition>
     npmPackage: '@openai/codex',
     installLabel: 'Install Codex CLI',
     loginArgs: ['login'],
-    defaultModel: 'gpt-5.3-codex',
-    models: [
-      { id: 'gpt-5.3-codex', displayName: 'GPT-5.3 Codex (CLI)', vision: true, effortLevels: ['low', 'medium', 'high', 'max'], isDefault: true },
-      { id: 'gpt-5.2-codex', displayName: 'GPT-5.2 Codex (CLI)', vision: true, effortLevels: ['low', 'medium', 'high', 'max'], isDefault: false },
-      { id: 'gpt-5.1-codex-max', displayName: 'GPT-5.1 Codex Max (CLI)', vision: true, effortLevels: ['low', 'medium', 'high', 'max'], isDefault: false },
+    stdinPrompt: true,
+    buildRunArgs: (model) => [
+      'exec',
+      '--model',
+      model,
+      '--skip-git-repo-check',
+      '--ephemeral',
+      '--sandbox',
+      'read-only',
+      '-c',
+      'approval_policy="never"',
+      '-c',
+      'mcp_servers={}',
+      '--json',
+      '-',
     ],
-    buildRunArgs: (model, prompt) => ['exec', '--model', model, prompt],
-  },
-  'claude-cli': {
-    id: 'claude-cli',
-    label: 'Claude Code CLI harness',
-    binaryNames: ['claude'],
-    npmPackage: '@anthropic-ai/claude-code',
-    installLabel: 'Install Claude Code CLI',
-    loginArgs: ['login'],
-    defaultModel: 'claude-sonnet-4-5',
-    models: [
-      { id: 'claude-sonnet-4-5', displayName: 'Claude Sonnet 4.5 (CLI)', vision: true, effortLevels: ['low', 'medium', 'high', 'max'], isDefault: true },
-      { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6 (CLI)', vision: true, effortLevels: ['low', 'medium', 'high', 'max'], isDefault: false },
-      { id: 'claude-haiku-4-5', displayName: 'Claude Haiku 4.5 (CLI)', vision: true, effortLevels: ['low', 'medium', 'high'], isDefault: false },
-    ],
-    buildRunArgs: (model, prompt) => ['-p', prompt, '--model', model, '--output-format', 'json'],
   },
 };
 
@@ -110,15 +79,25 @@ export function isCliHarnessId(id: string): id is CliHarnessId {
   return id in CLI_HARNESS_DEFINITIONS;
 }
 
+export interface CliModelDiscoveryResult {
+  models: CliHarnessModel[];
+  live: boolean;
+  signedIn: boolean;
+  source?: 'cli' | 'cache';
+  error?: string;
+}
+
 export interface CliHarnessInfo {
   id: CliHarnessId;
   available: boolean;
   signedIn: boolean;
+  live: boolean;
   binaryPath?: string;
   cliCommand: string;
   cliInstallable: boolean;
   cliInstallLabel: string;
   models: CliHarnessModel[];
+  source?: 'cli' | 'cache';
   error?: string;
 }
 
@@ -139,22 +118,153 @@ export interface CliHarnessLoginStart {
   instructions?: string;
 }
 
-interface ExecResult {
+export interface ExecResult {
   exitCode: number | null;
   stdout: string;
   stderr: string;
 }
 
-export interface CliHarnessDeps {
-  findBinary: (names: string[]) => string | undefined;
-  execBinary: (binary: string, args: string[], opts?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<ExecResult>;
-  spawnBinary: (binary: string, args: string[]) => ChildProcess;
+export interface ExecOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  stdin?: string;
 }
 
-function searchBinaryOnHost(names: string[]): string | undefined {
+export interface CliHarnessDeps {
+  findBinary: (names: string[]) => string | undefined;
+  execBinary: (binary: string, args: string[], opts?: ExecOptions) => Promise<ExecResult>;
+  spawnBinary: (binary: string, args: string[]) => ChildProcess;
+  codexHome?: () => string;
+  env?: () => NodeJS.ProcessEnv;
+}
+
+const ANSI_RE = /\x1B\[[0-9;?]*[ -/]*[@-~]/g;
+
+function stripAnsi(text: string): string {
+  return text.replace(ANSI_RE, '');
+}
+
+function cleanCliMessage(text: string): string {
+  return stripAnsi(text)
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .filter((line) => !/^WARNING:\s+proceeding, even though we could not create PATH aliases/i.test(line))
+    .join(' ')
+    .trim();
+}
+
+export function resolveCodexHome(env: NodeJS.ProcessEnv = process.env, homeDir = os.homedir()): string {
+  const configured = env['CODEX_HOME']?.trim();
+  if (configured) return path.resolve(configured);
+  return path.join(homeDir, '.codex');
+}
+
+function readCodexCliPathFromConfig(codexDir: string): string | undefined {
+  const configPath = path.join(codexDir, 'config.toml');
+  try {
+    if (!existsSync(configPath)) return undefined;
+    const toml = readFileSync(configPath, 'utf8');
+    const match = /^\s*CODEX_CLI_PATH\s*=\s*['"]([^'"]+)['"]/m.exec(toml);
+    const candidate = match?.[1]?.trim();
+    if (candidate && existsSync(candidate)) return candidate;
+  } catch {
+    /* ignore config parse errors */
+  }
+  return undefined;
+}
+
+/**
+ * Inspect a Windows `.cmd`/`.bat` wrapper shim:
+ * - If it points directly to a concrete `.exe` (via `%dp0%`, `%~dp0`, or an
+ *   absolute path) and that `.exe` exists, return the `.exe` directly so we
+ *   avoid cmd.exe overhead and can terminate the process cleanly on timeout.
+ * - If it points to a concrete `.exe` that no longer exists (e.g. a stale npm
+ *   shim after an auto-update), return `undefined` so search skips it.
+ * - Otherwise return the `.cmd` path as-is.
+ */
+function resolveWindowsCmdShim(cmdPath: string): string | undefined {
+  if (process.platform !== 'win32' || !/\.(?:cmd|bat)$/i.test(cmdPath)) return cmdPath;
+  try {
+    const st = statSync(cmdPath);
+    if (!st.isFile() || st.size > 32_768) return cmdPath;
+    const content = readFileSync(cmdPath, 'utf8');
+    const dp0 = path.dirname(cmdPath);
+    const directMatches = [...content.matchAll(/"([^"\r\n]+\.exe)"/gi)];
+    if (directMatches.length === 0) return cmdPath;
+    let sawTargetExe = false;
+    for (const m of directMatches) {
+      const rawTarget = m[1]?.trim();
+      if (!rawTarget) continue;
+      // Ignore generic node.exe references in npm shims; inspect concrete CLI binaries.
+      if (/(?:^|[\\/])node\.exe$/i.test(rawTarget)) continue;
+      sawTargetExe = true;
+      const expanded = rawTarget
+        .replace(/%~?dp0%?[\\/]?/gi, dp0 + path.sep)
+        .replace(/%LOCALAPPDATA%/gi, process.env['LOCALAPPDATA'] ?? '')
+        .replace(/%APPDATA%/gi, process.env['APPDATA'] ?? '')
+        .replace(/%USERPROFILE%/gi, os.homedir());
+      const resolved = path.normalize(expanded);
+      if (existsSync(resolved)) return resolved;
+    }
+    return sawTargetExe ? undefined : cmdPath;
+  } catch {
+    return cmdPath;
+  }
+}
+
+function findWindowsCodexBinaries(): string[] {
+  if (process.platform !== 'win32') return [];
+  const results: string[] = [];
+  const localAppData = process.env['LOCALAPPDATA'];
+  if (!localAppData) return results;
+  const binRoot = path.join(localAppData, 'OpenAI', 'Codex', 'bin');
+  if (!existsSync(binRoot)) return results;
+
+  // Prefer the newest hashed runtime directory (e.g. OpenAI\Codex\bin\<hash>\codex.exe)
+  // over the top-level legacy codex.exe when both exist.
+  const hashedCandidates: Array<{ file: string; mtimeMs: number }> = [];
+  try {
+    for (const entry of readdirSync(binRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const candidate = path.join(binRoot, entry.name, 'codex.exe');
+      if (!existsSync(candidate)) continue;
+      try {
+        hashedCandidates.push({ file: candidate, mtimeMs: statSync(candidate).mtimeMs });
+      } catch {
+        hashedCandidates.push({ file: candidate, mtimeMs: 0 });
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  hashedCandidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const item of hashedCandidates) results.push(item.file);
+
+  const topLevel = path.join(binRoot, 'codex.exe');
+  if (existsSync(topLevel)) results.push(topLevel);
+  return results;
+}
+
+export function searchBinaryOnHost(names: string[]): string | undefined {
+  const isCodex = names.includes('codex');
+  const isOpenCode = names.includes('opencode');
+
+  if (isCodex) {
+    const envOverride = process.env['CODEX_CLI_PATH']?.trim();
+    if (envOverride && existsSync(envOverride)) return envOverride;
+  }
+  if (isOpenCode) {
+    const envOverride = process.env['OPENCODE_CLI_PATH']?.trim();
+    if (envOverride && existsSync(envOverride)) return envOverride;
+  }
+
   const expanded =
     process.platform === 'win32'
-      ? names.flatMap((n) => [`${n}.cmd`, `${n}.exe`, `${n}.bat`, `${n}.ps1`, n])
+      ? names.flatMap((n) => [`${n}.exe`, `${n}.cmd`, `${n}.bat`, `${n}.ps1`, n])
       : names;
   const pathDirs = (process.env['PATH'] ?? '').split(path.delimiter).filter(Boolean);
   const home = os.homedir();
@@ -174,53 +284,93 @@ function searchBinaryOnHost(names: string[]): string | undefined {
     seen.add(dir);
     for (const name of expanded) {
       const candidate = path.join(dir, name);
-      if (existsSync(candidate)) return candidate;
+      if (!existsSync(candidate)) continue;
+      const resolved = resolveWindowsCmdShim(candidate);
+      if (resolved) return resolved;
     }
   }
+
+  if (isCodex) {
+    const fromConfig = readCodexCliPathFromConfig(resolveCodexHome());
+    if (fromConfig) return fromConfig;
+    const winCodex = findWindowsCodexBinaries();
+    if (winCodex.length > 0) return winCodex[0];
+  }
+
   return undefined;
 }
 
-function spawnHarnessProcess(binary: string, args: string[]): ChildProcess {
+function spawnHarnessProcess(
+  binary: string,
+  args: string[],
+  stdinMode: 'pipe' | 'ignore' = 'pipe',
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+): ChildProcess {
+  const spawnOpts = {
+    shell: false as const,
+    windowsHide: true,
+    stdio: [stdinMode, 'pipe', 'pipe'] as ['pipe' | 'ignore', 'pipe', 'pipe'],
+    ...(opts.cwd ? { cwd: opts.cwd } : {}),
+    ...(opts.env ? { env: opts.env } : {}),
+  };
   if (process.platform === 'win32' && /\.ps1$/i.test(binary)) {
-    return spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', binary, ...args], {
-      shell: false,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    return spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', binary, ...args], spawnOpts);
   }
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(binary)) {
-    return spawn(process.env['ComSpec'] || 'cmd.exe', ['/d', '/s', '/c', binary, ...args], {
-      shell: false,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    return spawn(process.env['ComSpec'] || 'cmd.exe', ['/d', '/s', '/c', binary, ...args], spawnOpts);
   }
-  return spawn(binary, args, {
-    shell: false,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
+  return spawn(binary, args, spawnOpts);
+}
+
+function terminateChildProcess(child: ChildProcess): void {
+  try {
+    child.kill('SIGTERM');
+  } catch {
+    /* ignore */
+  }
+  if (process.platform === 'win32' && child.pid) {
+    try {
+      const killer = spawn('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
+        shell: false,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      killer.unref?.();
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 async function execHarnessProcess(
   binary: string,
   args: string[],
-  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
+  opts: ExecOptions = {},
 ): Promise<ExecResult> {
   return await new Promise<ExecResult>((resolve, reject) => {
-    const child = spawnHarnessProcess(binary, args);
+    const validCwd = opts.cwd && existsSync(opts.cwd) ? opts.cwd : undefined;
+    const child = spawnHarnessProcess(binary, args, opts.stdin !== undefined ? 'pipe' : 'ignore', {
+      ...(validCwd ? { cwd: validCwd } : {}),
+      ...(opts.env ? { env: opts.env } : {}),
+    });
     const stdout: string[] = [];
     const stderr: string[] = [];
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
+
+    if (opts.stdin !== undefined && child.stdin) {
+      child.stdin.on('error', () => {
+        /* ignore EPIPE if child exits before consuming stdin */
+      });
+      child.stdin.end(opts.stdin, 'utf8');
+    }
 
     const cleanup = () => {
       if (timer) clearTimeout(timer);
       opts.signal?.removeEventListener('abort', onAbort);
     };
     const onAbort = () => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        /* ignore */
-      }
+      terminateChildProcess(child);
       if (!settled) {
         settled = true;
         cleanup();
@@ -235,11 +385,7 @@ async function execHarnessProcess(
 
     if (opts.timeoutMs && opts.timeoutMs > 0) {
       timer = setTimeout(() => {
-        try {
-          child.kill('SIGTERM');
-        } catch {
-          /* ignore */
-        }
+        terminateChildProcess(child);
         if (!settled) {
           settled = true;
           cleanup();
@@ -259,7 +405,7 @@ async function execHarnessProcess(
       cleanup();
       reject(error);
     });
-    child.once('exit', (code) => {
+    child.once('close', (code) => {
       if (settled) return;
       settled = true;
       cleanup();
@@ -271,11 +417,14 @@ async function execHarnessProcess(
 const defaultDeps: CliHarnessDeps = {
   findBinary: searchBinaryOnHost,
   execBinary: execHarnessProcess,
-  spawnBinary: spawnHarnessProcess,
+  spawnBinary: (binary, args) => spawnHarnessProcess(binary, args, 'pipe'),
 };
 let deps: CliHarnessDeps = defaultDeps;
 
 const infoCache = new Map<CliHarnessId, { expiresAt: number; value: CliHarnessInfo }>();
+const infoPending = new Map<string, Promise<CliHarnessInfo>>();
+let infoGeneration = 0;
+
 const activeLogins = new Map<
   CliHarnessId,
   {
@@ -294,129 +443,250 @@ const activeLogins = new Map<
 export function configureCliHarnesses(next?: Partial<CliHarnessDeps>): void {
   deps = next ? { ...defaultDeps, ...next } : defaultDeps;
   infoCache.clear();
+  infoPending.clear();
+  infoGeneration++;
   for (const login of activeLogins.values()) login.abort.abort();
   activeLogins.clear();
 }
 
 export function invalidateCliHarnessCache(id?: CliHarnessId): void {
-  if (id) infoCache.delete(id);
-  else infoCache.clear();
+  infoGeneration++;
+  if (id) {
+    infoCache.delete(id);
+    infoPending.delete(`${id}:read`);
+    infoPending.delete(`${id}:refresh`);
+  } else {
+    infoCache.clear();
+    infoPending.clear();
+  }
 }
 
-function humanizeCliModelName(id: string): string {
-  const leaf = id.includes('/') ? id.split('/').slice(1).join('/') : id;
-  return leaf
-    .replace(/[-_]+/g, ' ')
-    .replace(/\b(gpt|glm|vl|ai|pro|max|mini|nano|lite|fast|flash|free|codex|opus|sonnet|haiku|fable|claude|gemini|deepseek|qwen|kimi|grok|llama|mistral|minimax|amazon|openai|anthropic|google)\b/gi, (m) => {
-      const lc = m.toLowerCase();
-      if (lc === 'gpt') return 'GPT';
-      if (lc === 'glm') return 'GLM';
-      if (lc === 'vl') return 'VL';
-      if (lc === 'ai') return 'AI';
-      if (lc === 'deepseek') return 'DeepSeek';
-      if (lc === 'openai') return 'OpenAI';
-      if (lc === 'minimax') return 'MiniMax';
-      return lc.charAt(0).toUpperCase() + lc.slice(1);
-    })
-    .trim();
+export function peekCachedCliHarnessDefaultModel(id: CliHarnessId): string | undefined {
+  const hit = infoCache.get(id);
+  if (!hit || hit.value.models.length === 0) return undefined;
+  return hit.value.models.find((m) => m.isDefault)?.id ?? hit.value.models[0]?.id;
 }
 
-function parseOpenCodeModelsOutput(stdout: string): CliHarnessModel[] {
+/**
+ * Parse exact `provider/model` IDs emitted by `opencode models` stdout without
+ * rewriting prefixes or synthesizing fallback entries.
+ */
+export function parseOpenCodeModelsOutput(stdout: string): CliHarnessModel[] {
   const seen = new Set<string>();
   const ids: string[] = [];
-  for (const rawLine of stdout.split(/\r?\n/)) {
+  for (const rawLine of stripAnsi(stdout).split(/\r?\n/)) {
     const line = rawLine.trim().replace(/^[-*•]\s*/, '');
     if (!line || line.startsWith('#')) continue;
     const token = line.split(/\s+/)[0] ?? '';
-    if (!/^[a-z0-9._-]+\/[a-z0-9._:/-]+$/i.test(token)) continue;
+    if (!/^[a-z0-9._-]+\/[a-z0-9._:/~@+-]+$/i.test(token)) continue;
     if (seen.has(token)) continue;
     seen.add(token);
     ids.push(token);
   }
   if (!ids.length) return [];
-  const defaultIdx = Math.max(
-    0,
-    ids.findIndex((id) => /claude-sonnet|gpt-5|gemini-2\.5-pro|gemini-3/i.test(id)),
-  );
+  const preferredIdx = ids.findIndex((id) => id.startsWith('opencode/'));
+  const defaultIdx = preferredIdx >= 0 ? preferredIdx : 0;
   return ids.map((id, idx) => ({
     id,
-    displayName: humanizeCliModelName(id),
-    vision: /claude|gpt-5|gpt-4|o3|o4|gemini|vision|vl|pixtral|qwen.*vl|kimi-k2\.5/i.test(id),
+    vision:
+      /claude|gpt-5|gpt-6|gpt-4|o3|o4|gemini|vision|\bvl\b|pixtral|qwen.*vl|kimi-k2\.5|kimi-k3|subq/i.test(id) &&
+      !/coder|codex/i.test(id),
     effortLevels: ['low', 'medium', 'high', 'max'],
     isDefault: idx === defaultIdx,
   }));
 }
 
-async function discoverOpenCodeModels(binary: string): Promise<CliHarnessModel[]> {
+export async function discoverOpenCodeModels(
+  binary: string,
+  opts: { refresh?: boolean; timeoutMs?: number } = {},
+): Promise<CliModelDiscoveryResult> {
+  const args = opts.refresh ? ['models', '--refresh'] : ['models'];
+  const timeoutMs = opts.timeoutMs ?? (opts.refresh ? 45_000 : 30_000);
   try {
-    const res = await deps.execBinary(binary, ['models'], { timeoutMs: 12_000 });
-    if (res.exitCode !== 0 || !res.stdout.trim()) return CLI_HARNESS_DEFINITIONS['opencode-cli'].models;
+    let res = await deps.execBinary(binary, args, { timeoutMs });
+    if (
+      opts.refresh &&
+      res.exitCode !== 0 &&
+      /unknown (?:option|flag|argument).*--refresh/i.test(`${res.stderr}\n${res.stdout}`)
+    ) {
+      res = await deps.execBinary(binary, ['models'], { timeoutMs: opts.timeoutMs ?? 30_000 });
+    }
+    const errText = cleanCliMessage(res.stderr);
+    const outText = cleanCliMessage(res.stdout);
+    if (res.exitCode !== 0) {
+      const detail = errText || outText;
+      const isAuthErr = /not logged in|sign in|login required|unauthorized|unauthenticated|401|no credentials/i.test(detail);
+      return {
+        models: [],
+        live: false,
+        signedIn: false,
+        error: isAuthErr ? (detail ? `Sign in required (${detail})` : 'Sign in required') : (detail || `opencode models exited with code ${res.exitCode ?? 'unknown'}`),
+      };
+    }
     const parsed = parseOpenCodeModelsOutput(res.stdout);
-    return parsed.length > 0 ? parsed : CLI_HARNESS_DEFINITIONS['opencode-cli'].models;
-  } catch {
-    return CLI_HARNESS_DEFINITIONS['opencode-cli'].models;
+    if (parsed.length === 0) {
+      return {
+        models: [],
+        live: false,
+        signedIn: false,
+        error: errText || 'Sign in required',
+      };
+    }
+    return {
+      models: parsed,
+      live: true,
+      signedIn: true,
+      source: 'cli',
+    };
+  } catch (err) {
+    const msg = cleanCliMessage((err as Error)?.message || String(err));
+    return {
+      models: [],
+      live: false,
+      signedIn: false,
+      error: msg || 'Failed to run opencode models',
+    };
   }
 }
 
-export function discoverCodexCliModelsFromDisk(homeDir = os.homedir()): CliHarnessModel[] {
-  const codexDir = path.join(homeDir, '.codex');
-  const cachePath = path.join(codexDir, 'models_cache.json');
+export function readCodexConfiguredModel(codexDir: string): string | undefined {
   const configPath = path.join(codexDir, 'config.toml');
-  let configuredModel: string | undefined;
   try {
-    if (existsSync(configPath)) {
-      const toml = readFileSync(configPath, 'utf8');
-      const m = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(toml);
-      if (m?.[1]?.trim()) configuredModel = m[1].trim();
-    }
+    if (!existsSync(configPath)) return undefined;
+    const toml = readFileSync(configPath, 'utf8').replace(/^\uFEFF/, '');
+    // Prefer top-level `model = "..."` before the first [section] header.
+    const topSection = toml.split(/^\s*\[/m)[0] ?? toml;
+    const topMatch = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(topSection);
+    if (topMatch?.[1]?.trim()) return topMatch[1].trim();
+    const anyMatch = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(toml);
+    if (anyMatch?.[1]?.trim()) return anyMatch[1].trim();
   } catch {
     /* ignore config parse errors */
   }
+  return undefined;
+}
+
+interface RawCodexModelEntry {
+  slug?: unknown;
+  id?: unknown;
+  display_name?: unknown;
+  name?: unknown;
+  visibility?: unknown;
+  supported_in_api?: unknown;
+  available?: unknown;
+  enabled?: unknown;
+  context_window?: unknown;
+  input_modalities?: unknown;
+  supported_reasoning_levels?: unknown;
+}
+
+/**
+ * Parse JSON emitted by `codex debug models` or stored in `$CODEX_HOME/models_cache.json`.
+ * Filters out hidden/unavailable models and never falls back to static slugs.
+ */
+export function parseCodexModelsJson(rawText: string, configuredModel?: string): CliHarnessModel[] {
+  const cleaned = stripAnsi(rawText).replace(/^\uFEFF/, '').trim();
+  if (!cleaned) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    // Some CLI versions emit warning lines before the JSON object on stdout.
+    const startIdx = cleaned.indexOf('{');
+    if (startIdx <= 0) return [];
+    try {
+      parsed = JSON.parse(cleaned.slice(startIdx));
+    } catch {
+      return [];
+    }
+  }
+  const rows: RawCodexModelEntry[] = Array.isArray(parsed)
+    ? (parsed as RawCodexModelEntry[])
+    : parsed && typeof parsed === 'object' && Array.isArray((parsed as { models?: unknown }).models)
+      ? ((parsed as { models: RawCodexModelEntry[] }).models)
+      : [];
+
   const models: CliHarnessModel[] = [];
   const seen = new Set<string>();
+  for (const entry of rows) {
+    if (!entry || typeof entry !== 'object') continue;
+    const slug = String(entry.slug ?? entry.id ?? '').trim();
+    if (!slug || seen.has(slug)) continue;
+    const vis = typeof entry.visibility === 'string' ? entry.visibility.trim().toLowerCase() : '';
+    if (vis === 'hide' || vis === 'hidden' || vis === 'none') continue;
+    if (entry.supported_in_api === false || entry.available === false || entry.enabled === false) continue;
+    seen.add(slug);
+
+    const rawLevels = Array.isArray(entry.supported_reasoning_levels) ? entry.supported_reasoning_levels : [];
+    const levels = rawLevels
+      .map((item) => (typeof item === 'string' ? item : String((item as { effort?: unknown })?.effort ?? '')).trim().toLowerCase())
+      .filter((lv) => ['low', 'medium', 'high', 'max', 'xhigh'].includes(lv))
+      .map((lv) => (lv === 'xhigh' ? 'max' : lv));
+    const uniqueLevels = [...new Set(levels)];
+
+    const modalities = Array.isArray(entry.input_modalities)
+      ? entry.input_modalities.map((m) => String(m).toLowerCase())
+      : [];
+    const vision = modalities.length > 0 ? modalities.includes('image') : true;
+    const displayName = String(entry.display_name ?? entry.name ?? '').trim() || undefined;
+    const contextTokens = typeof entry.context_window === 'number' && entry.context_window > 0 ? entry.context_window : undefined;
+
+    models.push({
+      id: slug,
+      ...(displayName && displayName !== slug ? { displayName } : {}),
+      vision,
+      effortLevels: uniqueLevels.length ? uniqueLevels : ['low', 'medium', 'high', 'max'],
+      isDefault: configuredModel ? slug === configuredModel : false,
+      ...(contextTokens ? { contextTokens } : {}),
+    });
+  }
+
+  if (models.length > 0 && !models.some((m) => m.isDefault)) {
+    models[0]!.isDefault = true;
+  }
+  return models;
+}
+
+function hasCodexAuthOnDisk(codexDir: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env['OPENAI_API_KEY']?.trim()) return true;
+  const authPath = path.join(codexDir, 'auth.json');
+  try {
+    if (!existsSync(authPath)) return false;
+    const raw = readFileSync(authPath, 'utf8').replace(/^\uFEFF/, '').trim();
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return Boolean(parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Fallback disk discovery: reads `$CODEX_HOME/models_cache.json` (default
+ * `~/.codex/models_cache.json`) and the configured `model` in `config.toml`.
+ * Returns `[]` if neither contains models — NEVER fabricates fallback slugs.
+ */
+export function discoverCodexCliModelsFromDisk(homeDir?: string, env?: NodeJS.ProcessEnv): CliHarnessModel[] {
+  const effectiveEnv = env ?? deps.env?.() ?? process.env;
+  const codexDir = homeDir
+    ? (env?.['CODEX_HOME']?.trim() ? path.resolve(env['CODEX_HOME'].trim()) : path.join(homeDir, '.codex'))
+    : (deps.codexHome?.() ?? resolveCodexHome(effectiveEnv, os.homedir()));
+
+  const configuredModel = readCodexConfiguredModel(codexDir);
+  const cachePath = path.join(codexDir, 'models_cache.json');
+  let models: CliHarnessModel[] = [];
   try {
     if (existsSync(cachePath)) {
-      const raw = JSON.parse(readFileSync(cachePath, 'utf8')) as {
-        models?: Array<{
-          slug?: string;
-          id?: string;
-          display_name?: string;
-          name?: string;
-          visibility?: string;
-          context_window?: number;
-          input_modalities?: string[];
-          supported_reasoning_levels?: Array<{ effort?: string } | string>;
-        }>;
-      };
-      for (const entry of raw.models ?? []) {
-        const slug = String(entry.slug ?? entry.id ?? '').trim();
-        if (!slug || seen.has(slug)) continue;
-        if (entry.visibility === 'hide' || entry.visibility === 'hidden') continue;
-        seen.add(slug);
-        const levels = (entry.supported_reasoning_levels ?? [])
-          .map((item) => (typeof item === 'string' ? item : String(item?.effort ?? '')).trim().toLowerCase())
-          .filter((lv) => ['low', 'medium', 'high', 'max', 'xhigh'].includes(lv))
-          .map((lv) => (lv === 'xhigh' ? 'max' : lv));
-        const uniqueLevels = [...new Set(levels)];
-        const modalities = (entry.input_modalities ?? []).map((m) => String(m).toLowerCase());
-        const vision = modalities.length ? modalities.includes('image') : /gpt-|codex|o3|o4|vision/i.test(slug);
-        models.push({
-          id: slug,
-          displayName: String(entry.display_name ?? entry.name ?? '').trim() || humanizeCliModelName(slug),
-          vision,
-          effortLevels: uniqueLevels.length ? uniqueLevels : ['low', 'medium', 'high', 'max'],
-          isDefault: configuredModel ? slug === configuredModel : models.length === 0,
-          ...(typeof entry.context_window === 'number' && entry.context_window > 0 ? { contextTokens: entry.context_window } : {}),
-        });
-      }
+      models = parseCodexModelsJson(readFileSync(cachePath, 'utf8'), configuredModel);
     }
   } catch {
-    /* ignore cache errors */
+    models = [];
   }
-  if (configuredModel && !seen.has(configuredModel)) {
+
+  if (configuredModel && !models.some((m) => m.id === configuredModel)) {
+    for (const m of models) m.isDefault = false;
     models.unshift({
       id: configuredModel,
-      displayName: humanizeCliModelName(configuredModel),
       vision: true,
       effortLevels: ['low', 'medium', 'high', 'max'],
       isDefault: true,
@@ -425,157 +695,176 @@ export function discoverCodexCliModelsFromDisk(homeDir = os.homedir()): CliHarne
   if (models.length > 0 && !models.some((m) => m.isDefault)) {
     models[0]!.isDefault = true;
   }
-  return models.length > 0 ? models : CLI_HARNESS_DEFINITIONS['codex-cli'].models;
+  return models;
 }
 
-async function discoverClaudeCliModels(homeDir = os.homedir()): Promise<CliHarnessModel[]> {
-  const models: CliHarnessModel[] = [];
-  const seen = new Set<string>();
-  let configuredModel: string | undefined;
-  for (const cfg of [path.join(homeDir, '.claude', 'settings.json'), path.join(homeDir, '.claude.json')]) {
-    try {
-      if (existsSync(cfg)) {
-        const parsed = JSON.parse(readFileSync(cfg, 'utf8')) as { model?: string };
-        if (typeof parsed.model === 'string' && parsed.model.trim()) {
-          configuredModel = parsed.model.trim();
-          break;
-        }
+export async function discoverCodexCliModels(
+  binary: string,
+  opts: { codexHome?: string; homeDir?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
+): Promise<CliModelDiscoveryResult> {
+  const effectiveEnv = opts.env ?? deps.env?.() ?? process.env;
+  const codexDir =
+    opts.codexHome?.trim()
+      ? path.resolve(opts.codexHome.trim())
+      : opts.homeDir
+        ? path.join(opts.homeDir, '.codex')
+        : (deps.codexHome?.() ?? resolveCodexHome(effectiveEnv, os.homedir()));
+  const configuredModel = readCodexConfiguredModel(codexDir);
+
+  // 1. Check auth state via `codex login status` so an unauthenticated CLI
+  //    never appears "live" or "signed in" with a default catalog.
+  let loginState: 'signed_in' | 'signed_out' | 'unknown' = 'unknown';
+  let loginErr = '';
+  try {
+    const statusRes = await deps.execBinary(binary, ['login', 'status'], { timeoutMs: 8_000 });
+    const combined = cleanCliMessage(`${statusRes.stdout}\n${statusRes.stderr}`);
+    if (statusRes.exitCode === 0 && !/not logged in|logged out|unauthenticated/i.test(combined)) {
+      loginState = 'signed_in';
+    } else if (/not logged in|logged out|sign in|login required|unauthenticated|no credentials/i.test(combined)) {
+      loginState = 'signed_out';
+      loginErr = combined;
+    } else if (!/unrecognized subcommand|unknown (?:sub)?command|unexpected argument/i.test(combined)) {
+      loginErr = combined;
+    }
+  } catch (err) {
+    loginErr = cleanCliMessage((err as Error)?.message || String(err));
+  }
+
+  if (loginState === 'signed_out') {
+    return {
+      models: [],
+      live: false,
+      signedIn: false,
+      error: 'Sign in required',
+    };
+  }
+
+  // 2. Primary discovery: `codex debug models` JSON output.
+  let debugErr = '';
+  try {
+    const res = await deps.execBinary(binary, ['debug', 'models'], { timeoutMs: opts.timeoutMs ?? 15_000 });
+    if (res.exitCode === 0 && res.stdout.trim()) {
+      const parsed = parseCodexModelsJson(res.stdout, configuredModel);
+      if (parsed.length > 0) {
+        return {
+          models: parsed,
+          live: true,
+          signedIn: true,
+          source: 'cli',
+        };
       }
-    } catch {
-      /* ignore */
+      debugErr = cleanCliMessage(res.stderr) || 'No available models returned by codex debug models';
+    } else {
+      debugErr = cleanCliMessage(res.stderr) || cleanCliMessage(res.stdout) || `codex debug models exited with code ${res.exitCode ?? 'unknown'}`;
     }
+  } catch (err) {
+    debugErr = cleanCliMessage((err as Error)?.message || String(err));
   }
-  try {
-    const runtime = await piModelRuntime();
-    const piModels = runtime.getModels?.('anthropic') ?? [];
-    for (const m of piModels) {
-      if (!m.id || seen.has(m.id)) continue;
-      seen.add(m.id);
-      models.push({
-        id: m.id,
-        displayName: m.name || humanizeCliModelName(m.id),
-        vision: (m.input ?? ['text', 'image']).includes('image'),
-        effortLevels: ['low', 'medium', 'high', 'max'],
-        isDefault: configuredModel ? m.id === configuredModel : /claude-sonnet/i.test(m.id) && !models.some((x) => x.isDefault),
-        ...(typeof m.contextWindow === 'number' && m.contextWindow > 0 ? { contextTokens: m.contextWindow } : {}),
-      });
-    }
-  } catch {
-    /* fall back to seeds */
-  }
-  for (const seed of CLI_HARNESS_DEFINITIONS['claude-cli'].models) {
-    if (!seen.has(seed.id)) {
-      seen.add(seed.id);
-      models.push({ ...seed, isDefault: configuredModel ? seed.id === configuredModel : seed.isDefault && !models.some((x) => x.isDefault) });
-    }
-  }
-  if (configuredModel && !seen.has(configuredModel)) {
-    models.unshift({
-      id: configuredModel,
-      displayName: humanizeCliModelName(configuredModel),
-      vision: true,
-      effortLevels: ['low', 'medium', 'high', 'max'],
-      isDefault: true,
-    });
-  }
-  if (models.length > 0 && !models.some((m) => m.isDefault)) models[0]!.isDefault = true;
-  return models;
-}
 
-async function discoverGeminiCliModels(homeDir = os.homedir()): Promise<CliHarnessModel[]> {
-  const models: CliHarnessModel[] = [];
-  const seen = new Set<string>();
-  let configuredModel: string | undefined;
-  try {
-    const cfg = path.join(homeDir, '.gemini', 'settings.json');
-    if (existsSync(cfg)) {
-      const parsed = JSON.parse(readFileSync(cfg, 'utf8')) as { model?: string | { name?: string } };
-      const raw = typeof parsed.model === 'string' ? parsed.model : parsed.model?.name;
-      if (typeof raw === 'string' && raw.trim()) configuredModel = raw.trim();
-    }
-  } catch {
-    /* ignore */
+  if (/not logged in|logged out|sign in|login required|unauthorized|unauthenticated|401/i.test(debugErr)) {
+    return {
+      models: [],
+      live: false,
+      signedIn: false,
+      error: 'Sign in required',
+    };
   }
-  try {
-    const runtime = await piModelRuntime();
-    const piModels = runtime.getModels?.('google') ?? [];
-    for (const m of piModels) {
-      if (!m.id || !/^gemini-/i.test(m.id) || seen.has(m.id)) continue;
-      seen.add(m.id);
-      models.push({
-        id: m.id,
-        displayName: m.name || humanizeCliModelName(m.id),
-        vision: (m.input ?? ['text', 'image']).includes('image'),
-        effortLevels: ['low', 'medium', 'high', 'max'],
-        isDefault: configuredModel ? m.id === configuredModel : /gemini-2\.5-pro|gemini-3/i.test(m.id) && !models.some((x) => x.isDefault),
-        ...(typeof m.contextWindow === 'number' && m.contextWindow > 0 ? { contextTokens: m.contextWindow } : {}),
-      });
-    }
-  } catch {
-    /* fall back to seeds */
+
+  // 3. Fallback when `codex debug models` is unavailable or failed: read
+  //    `$CODEX_HOME/models_cache.json` and `$CODEX_HOME/config.toml`.
+  const signedInViaDisk = loginState === 'signed_in' || hasCodexAuthOnDisk(codexDir, effectiveEnv);
+  if (!signedInViaDisk) {
+    return {
+      models: [],
+      live: false,
+      signedIn: false,
+      error: debugErr || loginErr || 'Sign in required',
+    };
   }
-  for (const seed of CLI_HARNESS_DEFINITIONS['gemini-cli'].models) {
-    if (!seen.has(seed.id)) {
-      seen.add(seed.id);
-      models.push({ ...seed, isDefault: configuredModel ? seed.id === configuredModel : seed.isDefault && !models.some((x) => x.isDefault) });
-    }
+
+  const diskModels = discoverCodexCliModelsFromDisk(undefined, { ...effectiveEnv, CODEX_HOME: codexDir });
+  if (diskModels.length > 0) {
+    return {
+      models: diskModels,
+      live: true,
+      signedIn: true,
+      source: 'cache',
+    };
   }
-  if (configuredModel && !seen.has(configuredModel)) {
-    models.unshift({
-      id: configuredModel,
-      displayName: humanizeCliModelName(configuredModel),
-      vision: true,
-      effortLevels: ['low', 'medium', 'high', 'max'],
-      isDefault: true,
-    });
-  }
-  if (models.length > 0 && !models.some((m) => m.isDefault)) models[0]!.isDefault = true;
-  return models;
+
+  return {
+    models: [],
+    live: false,
+    signedIn: false,
+    error: debugErr || loginErr || 'Sign in required',
+  };
 }
 
 export async function cliHarnessInfo(id: CliHarnessId, refresh = false): Promise<CliHarnessInfo> {
-  const cached = infoCache.get(id);
-  if (!refresh && cached && Date.now() < cached.expiresAt) return cached.value;
+  if (!refresh) {
+    const cached = infoCache.get(id);
+    if (cached && Date.now() < cached.expiresAt) return cached.value;
+    // Reuse an already in-flight refresh or read so concurrent requests never
+    // spawn duplicate CLI processes.
+    const inflightRefresh = infoPending.get(`${id}:refresh`);
+    if (inflightRefresh) return inflightRefresh;
+  }
 
-  const def = CLI_HARNESS_DEFINITIONS[id];
-  const binaryPath = deps.findBinary(def.binaryNames);
-  if (!binaryPath) {
+  const pendingKey = `${id}:${refresh ? 'refresh' : 'read'}`;
+  const existingPending = infoPending.get(pendingKey);
+  if (existingPending) return existingPending;
+
+  const generation = infoGeneration;
+  const work = (async (): Promise<CliHarnessInfo> => {
+    const def = CLI_HARNESS_DEFINITIONS[id];
+    const binaryPath = deps.findBinary(def.binaryNames);
+    if (!binaryPath) {
+      const value: CliHarnessInfo = {
+        id,
+        available: false,
+        signedIn: false,
+        live: false,
+        cliCommand: def.binaryNames[0]!,
+        cliInstallable: true,
+        cliInstallLabel: def.installLabel,
+        models: [],
+        error: `${def.label} (${def.binaryNames[0]}) is not installed yet. Click "${def.installLabel}" to download and attach it automatically.`,
+      };
+      if (generation === infoGeneration) infoCache.set(id, { expiresAt: Date.now() + 10_000, value });
+      return value;
+    }
+
+    const discovery: CliModelDiscoveryResult =
+      id === 'opencode-cli'
+        ? await discoverOpenCodeModels(binaryPath, { refresh })
+        : await discoverCodexCliModels(binaryPath);
+
+    const live = discovery.live && discovery.models.length > 0;
+    const signedIn = discovery.signedIn && live;
     const value: CliHarnessInfo = {
       id,
-      available: false,
-      signedIn: false,
+      available: true,
+      signedIn,
+      live,
+      binaryPath,
       cliCommand: def.binaryNames[0]!,
       cliInstallable: true,
       cliInstallLabel: def.installLabel,
-      models: def.models,
-      error: `${def.label} (${def.binaryNames[0]}) is not installed yet. Click "${def.installLabel}" to download and attach it automatically.`,
+      models: discovery.models,
+      ...(discovery.source ? { source: discovery.source } : {}),
+      ...(discovery.error ? { error: discovery.error } : !live ? { error: 'Sign in required' } : {}),
     };
-    infoCache.set(id, { expiresAt: Date.now() + 10_000, value });
+    const ttlMs = live ? 30_000 : 8_000;
+    if (generation === infoGeneration) infoCache.set(id, { expiresAt: Date.now() + ttlMs, value });
     return value;
-  }
+  })();
 
-  const models =
-    id === 'opencode-cli'
-      ? await discoverOpenCodeModels(binaryPath)
-      : id === 'codex-cli'
-        ? discoverCodexCliModelsFromDisk()
-        : id === 'claude-cli'
-          ? await discoverClaudeCliModels()
-          : id === 'gemini-cli'
-            ? await discoverGeminiCliModels()
-            : def.models;
-  const value: CliHarnessInfo = {
-    id,
-    available: true,
-    signedIn: true,
-    binaryPath,
-    cliCommand: def.binaryNames[0]!,
-    cliInstallable: true,
-    cliInstallLabel: def.installLabel,
-    models,
-  };
-  infoCache.set(id, { expiresAt: Date.now() + 30_000, value });
-  return value;
+  infoPending.set(pendingKey, work);
+  try {
+    return await work;
+  } finally {
+    if (infoPending.get(pendingKey) === work) infoPending.delete(pendingKey);
+  }
 }
 
 export function cliHarnessLoginPending(id: CliHarnessId): boolean {
@@ -631,7 +920,7 @@ export async function startCliHarnessLogin(id: CliHarnessId): Promise<CliHarness
   const onOutput = (chunk: Buffer | string) => {
     const text = String(chunk);
     logs.push(text);
-    const joined = logs.join('');
+    const joined = stripAnsi(logs.join(''));
     const urlMatch = /https:\/\/[^\s"'<>]+/i.exec(joined);
     const userCode = extractDeviceCode(joined);
     if (urlMatch || userCode) {
@@ -651,7 +940,7 @@ export async function startCliHarnessLogin(id: CliHarnessId): Promise<CliHarness
         announce({ alreadyDone: true });
         resolve(true);
       } else {
-        const msg = logs.join('').trim() || `${def.binaryNames[0]} login exited with code ${code ?? 'unknown'}`;
+        const msg = cleanCliMessage(logs.join('')) || `${def.binaryNames[0]} login exited with code ${code ?? 'unknown'}`;
         failAnnounce(new Error(msg));
         resolve(false);
       }
@@ -668,11 +957,7 @@ export async function startCliHarnessLogin(id: CliHarnessId): Promise<CliHarness
   abort.signal.addEventListener(
     'abort',
     () => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        /* ignore */
-      }
+      terminateChildProcess(child);
     },
     { once: true },
   );
@@ -828,19 +1113,286 @@ function contentText(content: LlmMessage['content']): string {
   return content.map((part) => (part.type === 'text' ? part.text : '')).filter(Boolean).join('\n');
 }
 
-function extractCliResponse(stdout: string): string {
-  const trimmed = stdout.trim();
-  if (!trimmed) return '';
-  try {
-    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-    for (const key of ['response', 'result', 'text', 'output', 'content', 'message']) {
-      if (typeof parsed[key] === 'string' && parsed[key].trim()) return parsed[key];
-    }
-  } catch {
-    // Plain-text or NDJSON fallback
-  }
-  return trimmed;
+export interface ParsedCliHarnessOutput {
+  text: string;
+  reasoning?: string;
+  error?: string;
+  statusCode?: number;
+  isRetryable?: boolean;
+  usage?: LlmUsage;
 }
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+function extractNestedErrorMessage(rawError: unknown): { message?: string; statusCode?: number; isRetryable?: boolean } {
+  if (typeof rawError === 'string' && rawError.trim()) return { message: rawError.trim() };
+  const errObj = asRecord(rawError);
+  if (!errObj) return {};
+  const data = asRecord(errObj['data']);
+  const statusCode =
+    typeof data?.['statusCode'] === 'number'
+      ? data['statusCode']
+      : typeof errObj['statusCode'] === 'number'
+        ? errObj['statusCode']
+        : undefined;
+  const isRetryable =
+    typeof data?.['isRetryable'] === 'boolean'
+      ? data['isRetryable']
+      : typeof errObj['isRetryable'] === 'boolean'
+        ? errObj['isRetryable']
+        : undefined;
+  let message =
+    (typeof data?.['message'] === 'string' && data['message'].trim()) ||
+    (typeof errObj['message'] === 'string' && errObj['message'].trim()) ||
+    undefined;
+  if (!message && typeof data?.['responseBody'] === 'string') {
+    try {
+      const body = asRecord(JSON.parse(data['responseBody']));
+      const nested = asRecord(body?.['error']);
+      if (typeof nested?.['message'] === 'string' && nested['message'].trim()) message = nested['message'].trim();
+      else if (typeof body?.['message'] === 'string' && body['message'].trim()) message = body['message'].trim();
+    } catch {
+      /* ignore non-JSON response body */
+    }
+  }
+  return {
+    ...(message ? { message } : {}),
+    ...(statusCode !== undefined ? { statusCode } : {}),
+    ...(isRetryable !== undefined ? { isRetryable } : {}),
+  };
+}
+
+const KNOWN_CLI_EVENT_TYPES = new Set([
+  'step_start',
+  'step_finish',
+  'text',
+  'reasoning',
+  'tool_use',
+  'thread.started',
+  'turn.started',
+  'turn.completed',
+  'turn.failed',
+  'item.started',
+  'item.updated',
+  'item.completed',
+  'error',
+]);
+
+/**
+ * Parse structured JSONL emitted by `opencode run --format json` or
+ * `codex exec --json`, with safe fallbacks for single-JSON-object or
+ * plain-text CLI outputs.
+ */
+export function parseCliHarnessOutput(harnessId: CliHarnessId, stdout: string, stderr = ''): ParsedCliHarnessOutput {
+  const cleanedStdout = stripAnsi(stdout).trim();
+  const textParts: string[] = [];
+  const reasoningParts: string[] = [];
+  let errorMessage: string | undefined;
+  let statusCode: number | undefined;
+  let isRetryable: boolean | undefined;
+  let usage: LlmUsage | undefined;
+  let sawStructuredEvent = false;
+
+  if (cleanedStdout) {
+    const lines = cleanedStdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    for (const line of lines) {
+      if (!line.startsWith('{')) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const obj = asRecord(parsed);
+      if (!obj) continue;
+      const type = typeof obj['type'] === 'string' ? obj['type'] : '';
+
+      if (type && KNOWN_CLI_EVENT_TYPES.has(type)) {
+        sawStructuredEvent = true;
+        if (type === 'text') {
+          const part = asRecord(obj['part']);
+          const t = typeof part?.['text'] === 'string' ? part['text'] : typeof obj['text'] === 'string' ? obj['text'] : '';
+          if (t) textParts.push(t);
+          continue;
+        }
+        if (type === 'reasoning') {
+          const part = asRecord(obj['part']);
+          const r = typeof part?.['text'] === 'string' ? part['text'] : typeof obj['text'] === 'string' ? obj['text'] : '';
+          if (r) reasoningParts.push(r);
+          continue;
+        }
+        if (type === 'step_finish') {
+          const part = asRecord(obj['part']);
+          const tokens = asRecord(part?.['tokens']);
+          if (tokens) {
+            const cache = asRecord(tokens['cache']);
+            usage = {
+              inputTokens: typeof tokens['input'] === 'number' ? tokens['input'] : 0,
+              outputTokens: typeof tokens['output'] === 'number' ? tokens['output'] : 0,
+              cachedTokens: typeof cache?.['read'] === 'number' ? cache['read'] : 0,
+            };
+          }
+          continue;
+        }
+        if (type === 'item.completed') {
+          const item = asRecord(obj['item']);
+          const itemType = typeof item?.['type'] === 'string' ? item['type'] : '';
+          if (itemType === 'agent_message') {
+            if (typeof item?.['text'] === 'string' && item['text']) textParts.push(item['text']);
+          } else if (itemType === 'reasoning') {
+            if (typeof item?.['text'] === 'string' && item['text']) reasoningParts.push(item['text']);
+          } else if (itemType === 'message' && Array.isArray(item?.['content'])) {
+            for (const block of item['content']) {
+              const rec = asRecord(block);
+              if (typeof rec?.['text'] === 'string' && rec['text']) textParts.push(rec['text']);
+            }
+          }
+          continue;
+        }
+        if (type === 'turn.completed') {
+          const u = asRecord(obj['usage']);
+          if (u) {
+            usage = {
+              inputTokens: typeof u['input_tokens'] === 'number' ? u['input_tokens'] : 0,
+              outputTokens: typeof u['output_tokens'] === 'number' ? u['output_tokens'] : 0,
+              cachedTokens: typeof u['cached_input_tokens'] === 'number' ? u['cached_input_tokens'] : 0,
+            };
+          }
+          continue;
+        }
+        if (type === 'error' || type === 'turn.failed') {
+          const extracted = extractNestedErrorMessage(obj['error'] ?? obj['message']);
+          if (extracted.message) errorMessage = extracted.message;
+          if (extracted.statusCode !== undefined) statusCode = extracted.statusCode;
+          if (extracted.isRetryable !== undefined) isRetryable = extracted.isRetryable;
+          continue;
+        }
+        // Known lifecycle markers (step_start, thread.started, turn.started, etc.) carry no user text.
+        continue;
+      }
+
+      // Single JSON object response fallback (non-JSONL).
+      for (const key of ['response', 'result', 'text', 'output', 'content', 'message']) {
+        if (typeof obj[key] === 'string' && obj[key].trim()) {
+          sawStructuredEvent = true;
+          textParts.push(obj[key]);
+          break;
+        }
+      }
+    }
+  }
+
+  const text = sawStructuredEvent ? textParts.join('').trim() : cleanedStdout;
+  const reasoning = reasoningParts.length ? reasoningParts.join('\n').trim() : undefined;
+  if (!errorMessage && !text && stderr.trim()) {
+    const cleanedErr = cleanCliMessage(stderr);
+    if (cleanedErr && harnessId) errorMessage = cleanedErr;
+  }
+
+  return {
+    text,
+    ...(reasoning ? { reasoning } : {}),
+    ...(errorMessage ? { error: errorMessage } : {}),
+    ...(statusCode !== undefined ? { statusCode } : {}),
+    ...(isRetryable !== undefined ? { isRetryable } : {}),
+    ...(usage ? { usage } : {}),
+  };
+}
+
+/**
+ * Classify a CLI harness failure accurately so fatal account/model/usage errors
+ * fail fast with a clear message instead of triggering Cowork's 30-minute
+ * transient-outage retry loop (`provider_unavailable`).
+ */
+export function classifyCliHarnessError(
+  label: string,
+  detail: string,
+  meta: { statusCode?: number; isRetryable?: boolean } = {},
+): LlmError {
+  const msg = detail.trim() || `${label} request failed.`;
+  let kind: LlmErrorKind = 'protocol_error';
+  if (
+    meta.statusCode === 401 ||
+    /not logged in|logged out|authentication|unauthorized|unauthenticated|login required|sign in|\b401\b|invalid api key|token expired/i.test(msg)
+  ) {
+    kind = 'auth';
+  } else if (
+    /usage limit|hit your usage limit|quota|upgrade to plus|try again at |insufficient_quota|limit reached|exceeded.*limit/i.test(msg)
+  ) {
+    kind = 'quota_exhausted';
+  } else if (
+    meta.statusCode === 402 ||
+    /balance is empty|billed from your balance|add balance|billing|payment required|\b402\b|insufficient (?:credits|balance|funds)/i.test(msg)
+  ) {
+    kind = 'billing';
+  } else if (/prompt.*too (?:large|long)|context.?(?:window|length)|maximum context|too many tokens/i.test(msg)) {
+    kind = 'prompt_too_large';
+  } else if (
+    meta.statusCode === 403 ||
+    meta.statusCode === 404 ||
+    meta.statusCode === 400 ||
+    meta.isRetryable === false ||
+    /model access is disabled|permission_error|permission denied|forbidden|model not found|does not exist|unknown model|unsupported model|invalid model|not inside a trusted directory|unexpected argument|file not found|not installed|ENOENT|ENAMETOOLONG/i.test(msg)
+  ) {
+    kind = 'access';
+  } else if (meta.statusCode === 429 || /rate[- ]?limit|too many requests|\b429\b/i.test(msg)) {
+    kind = 'rate_limit_temporary';
+  } else if (
+    meta.isRetryable === true ||
+    (meta.statusCode !== undefined && meta.statusCode >= 500) ||
+    /timed out|timeout|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|network|fetch failed|overloaded|service unavailable|bad gateway|\b(502|503|504)\b/i.test(msg)
+  ) {
+    kind = 'provider_unavailable';
+  }
+
+  return new LlmError(kind === 'auth' && !/sign in/i.test(msg) ? `Sign in to ${label} in Settings → Providers to use it. (${msg})` : msg, {
+    kind,
+    ...(meta.statusCode !== undefined ? { status: meta.statusCode } : {}),
+  });
+}
+
+function stripJsonComments(raw: string): string {
+  return raw
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '')
+    .replace(/,\s*([}\]])/g, '$1');
+}
+
+/**
+ * Build an OpenCode child env that disables user MCP servers, LSPs, and
+ * formatters during non-interactive LLM calls so unreachable local MCP servers
+ * cannot stall every turn by 30+ seconds.
+ */
+function buildOpenCodeFastEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (baseEnv['OPENCODE_CONFIG_CONTENT']?.trim()) return baseEnv;
+  const disabledMcp: Record<string, { enabled: false }> = {};
+  const configDir = path.join(os.homedir(), '.config', 'opencode');
+  for (const name of ['opencode.json', 'opencode.jsonc', 'config.json']) {
+    const file = path.join(configDir, name);
+    try {
+      if (!existsSync(file)) continue;
+      const parsed = asRecord(JSON.parse(stripJsonComments(readFileSync(file, 'utf8'))));
+      const mcp = asRecord(parsed?.['mcp']);
+      if (mcp) {
+        for (const key of Object.keys(mcp)) {
+          disabledMcp[key] = { enabled: false };
+        }
+      }
+    } catch {
+      /* ignore unreadable or non-standard user config */
+    }
+  }
+  const override: Record<string, unknown> = { lsp: false, formatter: false };
+  if (Object.keys(disabledMcp).length > 0) override['mcp'] = disabledMcp;
+  return {
+    ...baseEnv,
+    OPENCODE_CONFIG_CONTENT: JSON.stringify(override),
+  };
+}
+
+const OPENCODE_DIRECT_ARG_MAX_CHARS = 16_000;
 
 export class CliHarnessClient implements LlmClient {
   readonly name: string;
@@ -851,6 +1403,7 @@ export class CliHarnessClient implements LlmClient {
   constructor(
     private readonly harnessId: CliHarnessId,
     private readonly model: string,
+    private readonly workingDirectory?: string,
   ) {
     this.name = `${harnessId}:${model}`;
     this.rateLimitKey = `${harnessId}:cli:chat`;
@@ -863,9 +1416,10 @@ export class CliHarnessClient implements LlmClient {
     const def = CLI_HARNESS_DEFINITIONS[this.harnessId];
     const binary = deps.findBinary(def.binaryNames);
     if (!binary) {
-      throw new LlmError(`${def.label} (${def.binaryNames[0]}) is not installed. Click "${def.installLabel}" in Settings → Providers to download and attach it.`, {
-        kind: 'provider_unavailable',
-      });
+      throw new LlmError(
+        `${def.label} (${def.binaryNames[0]}) is not installed. Click "${def.installLabel}" in Settings → Providers to download and attach it.`,
+        { kind: 'access' },
+      );
     }
 
     const system = messages.filter((message) => message.role === 'system').map((message) => contentText(message.content));
@@ -875,33 +1429,105 @@ export class CliHarnessClient implements LlmClient {
       turns.length <= 1
         ? contentText(turns[0]?.content ?? '')
         : turns.map((m) => `${m.role === 'assistant' ? 'Assistant' : 'User'}: ${contentText(m.content)}`).join('\n\n');
-    const fullPrompt = system.length ? `${system.join('\n\n')}\n\n${transcript}` : transcript;
+    const systemText = system.join('\n\n');
+    const fullPrompt = systemText ? `${systemText}\n\n${transcript}` : transcript;
 
+    let tempPromptFile: string | undefined;
     try {
-      const args = def.buildRunArgs(this.model, fullPrompt);
-      const res = await deps.execBinary(binary, args, { timeoutMs: 180_000, signal: opts.signal });
-      if (opts.signal?.aborted) throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
-      if (res.exitCode !== 0) {
-        const detail = (res.stderr || res.stdout).trim();
-        if (/not logged in|authentication|unauthorized|login required|401/i.test(detail)) {
-          throw new LlmError(`Sign in to ${def.label} in Settings → Providers to use it.`, { kind: 'auth' });
+      let args: string[];
+      let stdin: string | undefined;
+      let env: NodeJS.ProcessEnv | undefined;
+
+      if (this.harnessId === 'codex-cli') {
+        args = def.buildRunArgs(this.model, fullPrompt);
+        stdin = fullPrompt;
+      } else {
+        env = buildOpenCodeFastEnv(deps.env?.() ?? process.env);
+        if (fullPrompt.length > OPENCODE_DIRECT_ARG_MAX_CHARS) {
+          tempPromptFile = path.join(os.tmpdir(), `gitu-opencode-prompt-${randomUUID()}.md`);
+          if (systemText && transcript.trim() && transcript.length <= 12_000) {
+            writeFileSync(tempPromptFile, systemText, 'utf8');
+            args = [
+              'run',
+              '--title',
+              'gitu',
+              '--model',
+              this.model,
+              '--format',
+              'json',
+              '--file',
+              tempPromptFile,
+              '--',
+              `Follow the system instructions and context in the attached file.\n\n${transcript}`,
+            ];
+          } else {
+            writeFileSync(tempPromptFile, fullPrompt, 'utf8');
+            args = [
+              'run',
+              '--title',
+              'gitu',
+              '--model',
+              this.model,
+              '--format',
+              'json',
+              '--file',
+              tempPromptFile,
+              '--',
+              'Follow the instructions and reply to the conversation in the attached file.',
+            ];
+          }
+        } else {
+          args = def.buildRunArgs(this.model, fullPrompt);
         }
-        throw new LlmError(detail || `${def.label} exited with code ${res.exitCode ?? 'unknown'}.`, {
-          kind: 'provider_unavailable',
+      }
+
+      const res = await deps.execBinary(binary, args, {
+        timeoutMs: 180_000,
+        signal: opts.signal,
+        ...(this.workingDirectory ? { cwd: this.workingDirectory } : {}),
+        ...(env ? { env } : {}),
+        ...(stdin !== undefined ? { stdin } : {}),
+      });
+      if (opts.signal?.aborted) throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
+
+      const parsed = parseCliHarnessOutput(this.harnessId, res.stdout, res.stderr);
+      if (parsed.reasoning) this.lastReasoning = parsed.reasoning;
+      if (parsed.usage) opts.onUsage?.(parsed.usage);
+
+      if (res.exitCode !== 0 || (parsed.error && !parsed.text)) {
+        const detail =
+          parsed.error ||
+          cleanCliMessage(res.stderr || res.stdout) ||
+          `${def.label} exited with code ${res.exitCode ?? 'unknown'}.`;
+        throw classifyCliHarnessError(def.label, detail, {
+          ...(parsed.statusCode !== undefined ? { statusCode: parsed.statusCode } : {}),
+          ...(parsed.isRetryable !== undefined ? { isRetryable: parsed.isRetryable } : {}),
         });
       }
-      return extractCliResponse(res.stdout);
+
+      return parsed.text;
     } catch (error) {
       if (error instanceof LlmError) throw error;
       if (opts.signal?.aborted) throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
-      throw new LlmError((error as Error).message || `${def.label} request failed.`, {
-        kind: 'provider_unavailable',
-      });
+      const msg = (error as Error).message || `${def.label} request failed.`;
+      throw classifyCliHarnessError(def.label, msg);
+    } finally {
+      if (tempPromptFile) {
+        try {
+          unlinkSync(tempPromptFile);
+        } catch {
+          /* best effort cleanup */
+        }
+      }
     }
   }
 
   async completeStream(messages: LlmMessage[], opts: LlmOptions, onDelta: LlmDeltaHandler): Promise<string> {
     const text = await this.complete(messages, opts);
+    if (this.lastReasoning) {
+      opts.onActivity?.({ type: 'reasoning', text: this.lastReasoning });
+      opts.onReasoningDelta?.(this.lastReasoning);
+    }
     if (text) {
       opts.onActivity?.({ type: 'content' });
       onDelta(text);

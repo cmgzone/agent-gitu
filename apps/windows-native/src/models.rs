@@ -972,9 +972,10 @@ pub fn normalize_provider_brand_id(provider_id: &str) -> String {
         "opencode-cli" | "opencode-zen" | "opencode-go" | "opencode" => "opencode",
         "github-copilot" => "github-copilot",
         "deepseek" => "deepseek",
-        "alibaba" | "qwen" => "alibaba",
+        "alibaba" | "alibaba-cn" | "alibaba-token-plan" | "dashscope" | "qwen" => "alibaba",
         "openrouter" => "openrouter",
         "pikrouter" | "pikpam" => "pikrouter",
+        "subq" | "subquadratic" => "subq",
         "xai" | "x-ai" => "xai",
         "groq" => "groq",
         "mistral" | "mistralai" => "mistral",
@@ -983,7 +984,7 @@ pub fn normalize_provider_brand_id(provider_id: &str) -> String {
         "nvidia" => "nvidia",
         "ollama" => "ollama",
         "moonshot" | "moonshotai" => "moonshotai",
-        "zhipu" | "zai" => "zai",
+        "zhipu" | "zai" | "z-ai" => "zai",
         "minimax" => "minimax",
         other => other,
     }
@@ -992,7 +993,11 @@ pub fn normalize_provider_brand_id(provider_id: &str) -> String {
 
 pub fn infer_brand_id_from_model(model_id: &str, fallback_provider: &str) -> String {
     let lc = model_id.trim().to_ascii_lowercase();
-    let leaf = lc.rsplit('/').next().unwrap_or(lc.as_str());
+    let base = lc
+        .strip_suffix(":free")
+        .or_else(|| lc.strip_suffix(":tee"))
+        .unwrap_or(lc.as_str());
+    let leaf = base.rsplit('/').next().unwrap_or(base);
     if leaf.starts_with("claude") {
         "anthropic".into()
     } else if leaf.starts_with("gpt")
@@ -1021,12 +1026,19 @@ pub fn infer_brand_id_from_model(model_id: &str, fallback_provider: &str) -> Str
         || leaf.starts_with("codestral")
         || leaf.starts_with("pixtral")
         || leaf.starts_with("devstral")
+        || leaf.starts_with("ministral")
     {
         "mistral".into()
     } else if leaf.starts_with("minimax") {
         "minimax".into()
     } else if leaf.starts_with("subq") {
-        "pikrouter".into()
+        "subq".into()
+    } else if leaf.starts_with("nemotron") {
+        "nvidia".into()
+    } else if leaf.starts_with("mimo") {
+        "xiaomi".into()
+    } else if leaf.starts_with("step-") {
+        "stepfun".into()
     } else if leaf.starts_with("amazon") || leaf.starts_with("nova") {
         "amazon-bedrock".into()
     } else {
@@ -1065,7 +1077,11 @@ impl ModelProviderInfo {
     /// True only when this provider has a configured API key or active OAuth sign-in.
     /// Providers without credentials MUST NOT appear in model pickers.
     pub fn is_connected(&self) -> bool {
-        self.usable || self.has_key || (self.signed_in && self.available)
+        if self.auth == "cli-harness" {
+            self.usable && self.available && self.signed_in && !self.models.is_empty()
+        } else {
+            self.usable || self.has_key || (self.signed_in && self.available)
+        }
     }
 
     pub fn is_subscription(&self) -> bool {
@@ -3811,13 +3827,13 @@ mod tests {
                 {
                     "id": "chatgpt",
                     "label": "ChatGPT",
-                    "defaultModel": "gpt-5.3-codex",
+                    "defaultModel": "gpt-6-luna",
                     "auth": "chatgpt-subscription",
                     "hasKey": false,
                     "signedIn": true,
                     "available": true,
                     "usable": true,
-                    "models": [{ "id": "gpt-5.3-codex", "label": "GPT-5.3 Codex" }]
+                    "models": [{ "id": "gpt-6-luna", "label": "GPT-6-Luna" }]
                 }
             ]
         }"#;

@@ -479,6 +479,15 @@
           connectedHint: 'Connected to your Claude Pro/Max subscription',
           disconnectedHint: 'Opens the Claude Pro/Max OAuth sign-in flow. No Anthropic API key needed.',
         },
+        'github-copilot-subscription': {
+          name: 'GitHub Copilot',
+          eyebrow: 'CONNECT GITHUB COPILOT',
+          apiBase: '/api/github-copilot',
+          signInLabel: 'Sign in with GitHub Copilot',
+          signOutLabel: 'Sign out of GitHub Copilot',
+          connectedHint: 'Connected to your GitHub Copilot subscription',
+          disconnectedHint: 'Opens the GitHub Copilot device sign-in flow. No API key needed.',
+        },
         'antigravity-subscription': {
           name: 'Antigravity',
           eyebrow: 'CONNECT ANTIGRAVITY',
@@ -490,7 +499,7 @@
         },
       };
       b.innerHTML = '<h1>AI Providers &amp; Subscriptions</h1>' +
-        '<p style="color:var(--muted);font-size:12.5px">Use PikRouter, your own subscriptions (ChatGPT, Claude Code, Google Antigravity), or API keys. Ready providers appear in the model picker.</p>' +
+        '<p style="color:var(--muted);font-size:12.5px">Use PikRouter, your own subscriptions (ChatGPT, Claude Code, GitHub Copilot, Google Antigravity), local CLI harnesses, or API keys. Ready providers appear in the model picker.</p>' +
         '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">' +
           '<input id="providerFilter" type="search" placeholder="Search providers…" aria-label="Search providers" autocomplete="off" style="flex:1;min-width:180px;max-width:340px">' +
           '<span class="meta" id="providerSummary"></span>' +
@@ -502,32 +511,37 @@
         if (!body || S.setSection !== 'providers') return;
         var cur = S.sel.model || '';
         var isSub = function (p) { return Boolean(p && subMetaByAuth[p.auth]); };
+        var isCli = function (p) { return Boolean(p && p.auth === 'cli-harness'); };
         var pikList = S.models.filter(function (p) { return p && p.id === 'pikrouter'; });
-        var subOrder = { chatgpt: 0, 'claude-code': 1, antigravity: 2 };
+        var subOrder = { chatgpt: 0, 'claude-code': 1, 'github-copilot': 2, antigravity: 3 };
         var subList = S.models.filter(isSub).sort(function (a, b) {
           return (subOrder[a.id] ?? 9) - (subOrder[b.id] ?? 9);
         });
-        var keyList = S.models.filter(function (p) { return p && p.id !== 'pikrouter' && !isSub(p); }).sort(function (a, b) {
+        var cliList = S.models.filter(isCli).sort(function (a, b) {
           return Number(providerIsUsable(b)) - Number(providerIsUsable(a));
         });
-        var prov = pikList.concat(subList, keyList);
+        var keyList = S.models.filter(function (p) { return p && p.id !== 'pikrouter' && !isSub(p) && !isCli(p); }).sort(function (a, b) {
+          return Number(providerIsUsable(b)) - Number(providerIsUsable(a));
+        });
+        var prov = pikList.concat(subList, cliList, keyList);
         var readyCount = prov.filter(providerIsUsable).length;
         if ($('providerSummary')) $('providerSummary').textContent = readyCount + ' ready · ' + (prov.length - readyCount) + ' need setup';
         var lastGroup = '';
         body.innerHTML = prov.map(function (p, i) {
-          var groupLabel = p.id === 'pikrouter' ? 'Default Router' : isSub(p) ? 'Subscriptions' : 'API Key Providers';
+          var groupLabel = p.id === 'pikrouter' ? 'Default Router' : isSub(p) ? 'Subscriptions' : isCli(p) ? 'CLI Harnesses' : 'API Key Providers';
           var groupHeader = groupLabel !== lastGroup
             ? '<div class="sect" style="padding:10px 14px 4px;margin:0;font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)">' + esc(groupLabel) + '</div>'
             : '';
           lastGroup = groupLabel;
           var sub = subMetaByAuth[p.auth];
+          var cli = isCli(p);
           var storedVar = (p.keyEnvVars || []).filter(function (v) { return stored.indexOf(v) >= 0; })[0];
           var usable = providerIsUsable(p);
           var defaultChip = p.id === 'pikrouter' ? '<span class="chip ok">default</span> ' : '';
           var keyChip = p.hasKey ? '<span class="chip ok">' + (p.id === 'pikrouter' ? 'signed in' : 'key ready') + '</span>' : '<span class="chip bad">' + (p.id === 'pikrouter' ? 'not signed in' : 'needs key') + '</span>';
           var storedChip = storedVar ? '<span class="chip">stored</span>' : '';
-          var liveChip = p.live ? '<span class="chip">live</span>' : '';
           var models = p.models || [];
+          var liveChip = p.live && models.length > 0 ? '<span class="chip">live</span>' : '';
           var selInProv = cur.indexOf(p.id + '::') === 0 ? cur.split('::')[1] : '';
           var activeChip = selInProv ? '<span class="chip ok">active</span>' : '';
           var btnModel = titleCase(selInProv || p.defaultModel);
@@ -535,10 +549,14 @@
             keyChip = usable
               ? '<span class="chip ok">signed in' + (p.planType ? ' · ' + esc(p.planType) : '') + '</span>'
               : '<span class="chip bad">' + (p.available === false ? 'CLI not installed' : 'not signed in') + '</span>';
+          } else if (cli) {
+            keyChip = usable
+              ? '<span class="chip ok">attached</span>'
+              : '<span class="chip bad">' + (p.available === false ? 'not installed' : 'sign in required') + '</span>';
           }
-          var setupLabel = (sub || p.id === 'pikrouter') ? 'Sign in first' : 'Add key first';
+          var setupLabel = (sub || cli || p.id === 'pikrouter') ? 'Sign in first' : 'Add key first';
           var modelTitle = usable ? 'Search ' + esc(p.label) + ' models' : setupLabel;
-          var manageTitle = sub ? 'manage ' + sub.name + ' sign-in' : p.id === 'pikrouter' ? 'sign in or create a PikRouter account' : (storedVar || p.hasKey ? 'manage' : 'add') + ' the API key';
+          var manageTitle = sub ? 'manage ' + sub.name + ' sign-in' : cli ? 'manage ' + p.label : p.id === 'pikrouter' ? 'sign in or create a PikRouter account' : (storedVar || p.hasKey ? 'manage' : 'add') + ' the API key';
           var subControls = '';
           if (sub) {
             if (usable) {
@@ -550,11 +568,24 @@
                 '<div class="hint">' + esc(unavailableNote) + '</div>';
             }
           }
+          var cliControls = '';
+          if (cli) {
+            if (p.available === false) {
+              cliControls = '<button type="button" class="btn dark" data-cli-install="' + esc(p.id) + '">' + esc(p.cliInstallLabel || 'Install CLI') + '</button>' +
+                '<div class="hint">' + esc(p.error || 'Install the local CLI binary to attach this harness.') + '</div>';
+            } else {
+              cliControls = '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+                '<button type="button" class="btn dark" data-cli-signin="' + esc(p.id) + '">Sign in / Auth CLI</button>' +
+                '<button type="button" class="btn ghost" data-cli-refresh="' + esc(p.id) + '">Refresh models</button>' +
+                '</div>' +
+                (p.error ? '<div class="hint">' + esc(p.error) + '</div>' : '<div class="hint">Discovered dynamically from your local ' + esc(p.cliCommand || 'CLI') + ' binary.</div>');
+            }
+          }
           return groupHeader + '<div class="setrow" data-provider-row="' + esc((p.label + ' ' + p.id + ' ' + groupLabel).toLowerCase()) + '" style="align-items:flex-start"><div class="grow">' +
             '<div class="prov-head" data-provhead="' + i + '" role="button" tabindex="0" aria-expanded="false" title="Tap to ' + manageTitle + '">' +
               '<span class="prov-chev">&#9654;</span>' +
               '<div><div class="t">' + esc(p.label) + ' <span class="meta">(' + esc(p.id) + ')</span> ' + defaultChip + keyChip + storedChip + ' ' + liveChip + activeChip + '</div>' +
-              '<div class="d">' + models.length + ' models' + (p.keyEnvVars && p.keyEnvVars.length && !p.hasKey ? ' · env: ' + esc(p.keyEnvVars.join(' | ')) : '') + '</div></div>' +
+              '<div class="d">' + models.length + ' models' + (cli && p.error ? ' · ' + esc(p.error) : '') + (p.keyEnvVars && p.keyEnvVars.length && !p.hasKey ? ' · env: ' + esc(p.keyEnvVars.join(' | ')) : '') + '</div></div>' +
             '</div>' +
             '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px">' +
               '<div class="pm-wrap" data-pmwrap="' + i + '">' +
@@ -581,6 +612,8 @@
                   '</div>'
                 : sub
                 ? subControls
+                : cli
+                ? cliControls
                 : '<input type="password" id="keyin-' + i + '" placeholder="paste ' + esc(p.id) + ' API key"' + (p.keyEnvVars && p.keyEnvVars.length ? ' title="stored locally as env var ' + esc(p.keyEnvVars.join(' or ')) + '"' : '') + ' style="margin:0;max-width:280px">' +
                   '<button class="btn dark" data-savekey="' + i + '">Save key</button>' +
                   '<button class="btn ghost" data-eye="' + i + '" title="show or hide the key">Show</button>' +
@@ -657,6 +690,73 @@
               btn.disabled = false;
               btn.textContent = sub.signOutLabel;
               toast(sub.name + ' sign-out failed: ' + ((e && e.message) || e), true);
+            });
+          };
+        });
+        body.querySelectorAll('[data-cli-install]').forEach(function (btn) {
+          btn.onclick = function () {
+            var pid = btn.getAttribute('data-cli-install');
+            btn.disabled = true;
+            btn.textContent = 'Installing…';
+            api('/api/providers/' + encodeURIComponent(pid) + '/install-cli', { method: 'POST' })
+              .then(function (r) {
+                toast((r && r.output) || 'CLI installed');
+                return loadModelCatalog(true);
+              })
+              .then(function () { renderSettings(); })
+              .catch(function (e) {
+                btn.disabled = false;
+                toast((e && e.message) || 'Install failed', true);
+              });
+          };
+        });
+        body.querySelectorAll('[data-cli-refresh]').forEach(function (btn) {
+          btn.onclick = function () {
+            var pid = btn.getAttribute('data-cli-refresh');
+            btn.disabled = true;
+            btn.textContent = 'Refreshing…';
+            api('/api/providers/' + encodeURIComponent(pid) + '/refresh-models', { method: 'POST' })
+              .then(function (r) {
+                if (r && r.live) toast('Discovered ' + ((r.models && r.models.length) || 0) + ' live models');
+                else toast((r && r.error) || 'Sign in required', true);
+                return loadModelCatalog(false);
+              })
+              .then(function () { renderSettings(); })
+              .catch(function (e) {
+                btn.disabled = false;
+                btn.textContent = 'Refresh models';
+                toast((e && e.message) || 'Refresh failed', true);
+              });
+          };
+        });
+        body.querySelectorAll('[data-cli-signin]').forEach(function (btn) {
+          btn.onclick = function () {
+            var pid = btn.getAttribute('data-cli-signin');
+            var p = prov.filter(function (entry) { return entry.id === pid; })[0];
+            btn.disabled = true;
+            btn.textContent = 'Opening sign-in…';
+            api('/api/providers/' + encodeURIComponent(pid) + '/oauth/start', { method: 'POST' }).then(function (r) {
+              if (r && r.alreadySignedIn) {
+                loadModelCatalog(true).then(function () { renderSettings(); });
+                return;
+              }
+              btn.textContent = 'Waiting for sign-in…';
+              showSubscriptionSignIn(btn.parentElement, r, {
+                providerLabel: (p && p.label) || pid,
+                eyebrow: 'CLI AUTH',
+                statusEndpoint: '/api/providers/' + encodeURIComponent(pid) + '/cli-status',
+                codeEndpoint: '/api/providers/' + encodeURIComponent(pid) + '/oauth/code',
+                onConnected: function () {
+                  toast(((p && p.label) || pid) + ' connected');
+                  loadModelCatalog(true).then(function () { renderSettings(); });
+                },
+                onEnded: function () { btn.disabled = false; btn.textContent = 'Sign in / Auth CLI'; },
+                onRetry: function () { btn.click(); },
+              });
+            }).catch(function (e) {
+              btn.disabled = false;
+              btn.textContent = 'Sign in / Auth CLI';
+              toast('CLI sign-in failed: ' + ((e && e.message) || e), true);
             });
           };
         });

@@ -245,6 +245,17 @@ describe('provider routing and model catalog integration', () => {
         models: DEFAULT_ANTIGRAVITY_MODELS,
         error: 'Install the Google Antigravity CLI (agy) to use your Antigravity subscription.',
       }),
+      githubCopilotSubscriptionInfo: async () => ({ available: true, signedIn: false, models: [] }),
+      cliHarnessInfo: async (id) => ({
+        id,
+        available: false,
+        signedIn: false,
+        live: false,
+        cliCommand: id.replace('-cli', ''),
+        cliInstallable: true,
+        cliInstallLabel: `Install ${id}`,
+        models: [],
+      }),
     });
 
     const chatgpt = catalog.providers.find((p) => p.id === 'chatgpt');

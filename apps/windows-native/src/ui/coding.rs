@@ -7868,7 +7868,16 @@ pub fn show_coding_view_with_logos(
                                     stripped.trim().to_string()
                                 };
                                 let fmt_cp_time = |iso: &str| -> String {
+                                    use chrono::Datelike;
                                     let s = iso.trim();
+                                    if let Some(local) = crate::ui::parse_local_datetime(s) {
+                                        return format!(
+                                            "{} {} · {}",
+                                            local.format("%b"),
+                                            local.day(),
+                                            local.format("%H:%M")
+                                        );
+                                    }
                                     if s.len() >= 16 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' {
                                         let mon = match &s[5..7] {
                                             "01" => "Jan", "02" => "Feb", "03" => "Mar", "04" => "Apr",

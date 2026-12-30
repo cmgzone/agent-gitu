@@ -29,6 +29,8 @@ export interface NativeTaskInput {
   text: string;
   instructions: string;
   effort?: string;
+  /** Optional per-turn output token override (e.g. escalated budget on a length-truncated retry). */
+  maxTokens?: number;
   config: NativeRecord;
   permissions: string;
   signal: AbortSignal;

@@ -181,8 +181,8 @@ import { chatgptSubscriptionInfo, chatgptLoginPending, chatgptLogout, startChatg
 import { claudeSubscriptionInfo, claudeLoginPending, claudeLogout, startClaudeLogin, submitClaudeLoginCode, type ClaudeLoginStart, type ClaudeSubscriptionInfo } from '../llm/pi-claude.js';
 import { githubCopilotSubscriptionInfo, githubCopilotLoginPending, githubCopilotLogout, startGithubCopilotLogin, submitGithubCopilotLoginCode, type CopilotLoginStart, type CopilotSubscriptionInfo } from '../llm/pi-copilot.js';
 import { antigravitySubscriptionInfo, antigravityLoginPending, antigravityLogout, startAntigravityLogin, submitAntigravityLoginCode, type AntigravityLoginStart, type AntigravitySubscriptionInfo } from '../llm/antigravity-subscription.js';
-import { cliHarnessInfo, cliHarnessLoginPending, installCliProvider, isCliHarnessId, startCliHarnessLogin, submitCliHarnessLoginCode } from '../llm/cli-harnesses.js';
-import { PROVIDERS, ProviderError, allProviderSpecs, fetchModelCatalog, freeModelFallback, isFreeModel, modelCapabilityTier, modelMetadataFor, peekCachedLiveModels, peekModelCatalog, pickLiveDefaultModel, providerKey, resolveCachedImageSupport, resolveImageSupport, resolveLlm, usageCostUsd } from '../llm/providers.js';
+import { cliHarnessInfo, cliHarnessLoginPending, installCliProvider, isCliHarnessId, startCliHarnessLogin, submitCliHarnessLoginCode, type CliHarnessId, type CliHarnessInfo } from '../llm/cli-harnesses.js';
+import { PROVIDERS, ProviderError, allProviderSpecs, cachedLiveModels, fetchModelCatalog, freeModelFallback, isFreeModel, modelCapabilityTier, modelMetadataFor, peekCachedLiveModelInfo, peekCachedLiveModels, peekModelCatalog, pickLiveDefaultModel, providerKey, providerSpec, resolveCachedImageSupport, resolveImageSupport, resolveLlm, usageCostUsd } from '../llm/providers.js';
 import { resolveModelCatalog } from '../llm/resolved-model-catalog.js';
 import { resolveEmbedder } from '../llm/providers.js';
 import { mergedEnv, removeStoredKey, setStoredKey, storedKeyVars } from '../llm/keys.js';
@@ -584,6 +584,7 @@ export interface GituServerConfig {
   startAntigravityLogin?: () => Promise<AntigravityLoginStart>;
   submitAntigravityLoginCode?: (loginId: string, code: string) => Promise<boolean>;
   antigravityLogout?: () => Promise<void>;
+  cliHarnessInfo?: (id: CliHarnessId, refresh?: boolean) => Promise<CliHarnessInfo>;
   /**
    * Delegated Chief-of-Staff authority. Absent means no automatic resolution:
    * every Cowork request stays open for the user, which is the default.
@@ -6927,7 +6928,7 @@ export class GituServer {
         const evidence = Array.isArray(params['evidence']) ? params['evidence'].filter((value): value is string => typeof value === 'string') : [];
         return output(this.proactivity().recordCodingReview(task.runId, task.finishedAt, status as 'passed' | 'issues' | 'blocked', String(params['text'] ?? ''), evidence));
       }
-      if (action === 'list_models') return output(await resolveModelCatalog({ chatgptSubscriptionInfo: this.config.chatgptSubscriptionInfo }));
+      if (action === 'list_models') return output(await resolveModelCatalog({ chatgptSubscriptionInfo: this.config.chatgptSubscriptionInfo, ...(this.config.cliHarnessInfo ? { cliHarnessInfo: this.config.cliHarnessInfo } : {}) }));
       if (action === 'list_tasks') return output([...this.sessions.values()].map(task => this.sessionView(task)));
       if (action === 'list_conversations') return output(store.listConversations().map(conv => ({ id: conv.id, title: conv.title, memberIds: conv.memberIds })));
       if (action === 'list_agents') return output(store.listAgents().map(agent => ({ id: agent.id, name: agent.name, chief: agent.chiefOfStaff })));
@@ -15619,6 +15620,7 @@ export class GituServer {
         claudeSubscriptionInfo: this.config.claudeSubscriptionInfo,
         githubCopilotSubscriptionInfo: this.config.githubCopilotSubscriptionInfo,
         antigravitySubscriptionInfo: this.config.antigravitySubscriptionInfo,
+        ...(this.config.cliHarnessInfo ? { cliHarnessInfo: this.config.cliHarnessInfo } : {}),
         ...(forceRefresh ? { forceRefresh: true } : {}),
       }),selection:readRuntimeSelection()});
       return;
@@ -16788,11 +16790,24 @@ export class GituServer {
       return;
     }
 
+    const cliHarnessRefreshMatch = path.match(/^\/api\/providers\/([\w-]+)\/refresh-models$/);
+    if (cliHarnessRefreshMatch && method === 'POST') {
+      const providerId = cliHarnessRefreshMatch[1]!;
+      if (isCliHarnessId(providerId)) {
+        const info = await (this.config.cliHarnessInfo ?? cliHarnessInfo)(providerId, true);
+        this.sendJson(res, 200, { ok: info.live, ...info, loggedIn: info.signedIn, loginPending: cliHarnessLoginPending(providerId) });
+        return;
+      }
+      this.sendJson(res, 400, { ok: false, error: `Provider "${providerId}" is not a CLI harness.` });
+      return;
+    }
+
     const cliHarnessAuthMatch = path.match(/^\/api\/providers\/([\w-]+)\/cli-status$/);
     if (cliHarnessAuthMatch && method === 'GET') {
       const providerId = cliHarnessAuthMatch[1]!;
       if (isCliHarnessId(providerId)) {
-        const info = await cliHarnessInfo(providerId, true);
+        const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+        const info = await (this.config.cliHarnessInfo ?? cliHarnessInfo)(providerId, refresh);
         this.sendJson(res, 200, { ...info, loggedIn: info.signedIn, loginPending: cliHarnessLoginPending(providerId) });
         return;
       }
@@ -18845,13 +18860,42 @@ export class GituServer {
       return;
     }
     this.pushEvent(session, 'activity preparing-model');
-    const catalog = await fetchModelCatalog();
+    const selectedModel = opts.model ?? session.model ?? '';
+    const activeProviderSpec = !this.config.llm && session.provider ? providerSpec(session.provider) : undefined;
+    const warmLiveModels =
+      activeProviderSpec &&
+      (!activeProviderSpec.auth || activeProviderSpec.auth === 'api-key') &&
+      activeProviderSpec.baseUrl &&
+      selectedModel &&
+      !peekCachedLiveModelInfo({ baseUrl: activeProviderSpec.baseUrl, modelsUrl: activeProviderSpec.modelsUrl }, selectedModel)
+        ? cachedLiveModels({
+            baseUrl: activeProviderSpec.baseUrl,
+            ...(activeProviderSpec.modelsUrl ? { modelsUrl: activeProviderSpec.modelsUrl } : {}),
+            apiKey: providerKey(activeProviderSpec)?.key ?? '',
+            timeoutMs: 2_500,
+          }).catch(() => undefined)
+        : Promise.resolve(undefined);
+    const [catalog] = await Promise.all([fetchModelCatalog(), warmLiveModels]);
     if (!isCurrentExecution()) {
       this.releaseSharedCheckout(session.runId);
       return;
     }
-    const selectedModel = opts.model ?? session.model ?? '';
-    const modelMeta = modelMetadataFor(catalog, session.provider ?? '', selectedModel);
+    const catalogMeta = modelMetadataFor(catalog, session.provider ?? '', selectedModel);
+    const liveModelInfo =
+      activeProviderSpec?.baseUrl && selectedModel
+        ? peekCachedLiveModelInfo({ baseUrl: activeProviderSpec.baseUrl, modelsUrl: activeProviderSpec.modelsUrl }, selectedModel)
+        : undefined;
+    const modelMeta =
+      liveModelInfo && (liveModelInfo.contextWindow || liveModelInfo.maxOutputTokens || liveModelInfo.inputPricePerMillion !== undefined || liveModelInfo.outputPricePerMillion !== undefined)
+        ? {
+            ...catalogMeta,
+            ...(liveModelInfo.contextWindow ? { contextTokens: liveModelInfo.contextWindow } : {}),
+            ...(liveModelInfo.maxOutputTokens ? { outputTokens: liveModelInfo.maxOutputTokens } : {}),
+            ...(liveModelInfo.inputPricePerMillion !== undefined ? { inputPricePerMillion: liveModelInfo.inputPricePerMillion } : {}),
+            ...(liveModelInfo.outputPricePerMillion !== undefined ? { outputPricePerMillion: liveModelInfo.outputPricePerMillion } : {}),
+            source: catalogMeta?.source ?? ('models.dev' as const),
+          }
+        : catalogMeta;
     const contextWindowTokens = modelMeta?.contextTokens;
     const modelCapability = modelCapabilityTier(modelMeta, selectedModel);
     const skills = SkillStore.forProject(root);

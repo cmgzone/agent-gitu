@@ -2,12 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { LlmError, PLATFORM_SAFETY_MAX_CHARS, PLATFORM_SAFETY_MAX_TOKENS } from '../src/llm/llm.js';
+import { LlmError, PLATFORM_SAFETY_MAX_CHARS } from '../src/llm/llm.js';
 import type { NativeTaskInput, NativeTaskResult } from '../src/llm/native-task.js';
 import {
   classifyPiError,
+  DEFAULT_PI_MAX_TOKENS,
   piAdmissionExtension,
+  piCompactionReserveTokens,
   piContextWindow,
+  piMaxPromptChars,
   piProviderConfig,
   PiNativeRuntime,
   thinkingLevelFor,
@@ -443,8 +446,10 @@ describe('pi mapping helpers', () => {
     ).toBe('prompt_too_large');
   });
 
-  it('plans pi compaction against Gitu’s prompt ceiling, not the advertised window', () => {
-    expect(piContextWindow(1_048_576)).toBe(PLATFORM_SAFETY_MAX_TOKENS);
+  it('uses the model’s real advertised context window and bounds only by provider maxPromptChars', () => {
+    expect(piContextWindow(4_000_000)).toBe(4_000_000);
+    expect(piContextWindow(4_000_000, 18_000_000)).toBe(4_000_000);
+    expect(piContextWindow(1_048_576, 2_000_000)).toBe(500_000);
     expect(piContextWindow(64_000)).toBe(64_000);
     expect(piContextWindow(undefined)).toBe(128_000);
     const config = piProviderConfig({
@@ -454,7 +459,82 @@ describe('pi mapping helpers', () => {
       modelId: 'm',
       contextWindow: 1_048_576,
     });
-    expect(config.models![0]!.contextWindow).toBe(PLATFORM_SAFETY_MAX_TOKENS);
+    expect(config.models![0]!.contextWindow).toBe(1_048_576);
+    expect(config.models![0]!.maxTokens).toBe(DEFAULT_PI_MAX_TOKENS);
+  });
+
+  it('scales compaction reserveTokens so compaction runs near ~85% and before max_tokens clamping', () => {
+    expect(piCompactionReserveTokens(4_000_000, 32_768)).toBe(600_000);
+    expect(piCompactionReserveTokens(1_000_000, 32_768)).toBe(150_000);
+    expect(piCompactionReserveTokens(128_000, 32_768)).toBe(40_960);
+    expect(piCompactionReserveTokens(32_000, 8_192)).toBe(16_000);
+    expect(piMaxPromptChars({ contextWindow: 4_000_000, maxPromptChars: 18_000_000 })).toBe(18_000_000);
+    expect(piMaxPromptChars({ contextWindow: 1_000_000 })).toBe(4_000_000);
+    expect(piMaxPromptChars({})).toBe(PLATFORM_SAFETY_MAX_CHARS);
+  });
+
+  it('applies scaled compaction reserveTokens, resolves dynamic live limits, and keeps large-window transcripts intact', async () => {
+    const dir = workspace();
+    const sessionsDir = path.join(dir, 'pi', 'sessions');
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(sessionsDir, { recursive: true });
+    const transcriptFile = path.join(sessionsDir, 'large-window.jsonl');
+    // Bigger than 1.6MB default ceiling, well within subq-savant-1.4's 18MB real prompt ceiling.
+    writeFileSync(transcriptFile, 'x'.repeat(PLATFORM_SAFETY_MAX_CHARS + 50_000));
+
+    const overrides: Record<string, unknown>[] = [];
+    const registered: PiProviderConfig[] = [];
+    const opened: string[] = [];
+    const runtime = new PiNativeRuntime({
+      agentDir: dir,
+      target: {
+        providerId: 'gitu-pikrouter',
+        baseUrl: 'https://pikpam.com/api',
+        apiKey: 'k',
+        modelId: 'subq-savant-1.4',
+        resolveLiveLimits: () => ({
+          contextWindow: 4_000_000,
+          maxPromptChars: 18_000_000,
+          maxTokens: 32_768,
+          reasoning: false,
+          supportsReasoningEffort: false,
+        }),
+      },
+      loadSdk: async () => ({
+        ModelRuntime: {
+          create: async () => ({
+            registerProvider: (_id: string, cfg: PiProviderConfig) => registered.push(cfg),
+            getModel: () => ({ id: 'subq-savant-1.4' }),
+          }) as unknown as PiModelRuntime,
+        },
+        SettingsManager: {
+          create: () => ({
+            applyOverrides: (o: Record<string, unknown>) => overrides.push(o),
+          }),
+        },
+        SessionManager: {
+          create: () => ({ getSessionId: () => 'unused', getSessionFile: () => '' }),
+          open: (file) => {
+            opened.push(file);
+            return { getSessionId: () => 'large-window', getSessionFile: () => file };
+          },
+          findById: () => transcriptFile,
+        },
+        DefaultResourceLoader: class { async reload(): Promise<void> {} },
+        createAgentSession: async () => ({ session: new FakeSession('large-window', async () => {}) }),
+      }),
+    });
+
+    await runtime.runTurn(input({ threadId: 'large-window', maxTokens: 65_536 }));
+    expect(opened).toEqual([transcriptFile]);
+    expect(registered[0]?.models?.[0]?.contextWindow).toBe(4_000_000);
+    expect(registered[0]?.models?.[0]?.maxTokens).toBe(65_536);
+    expect(overrides[0]).toEqual({
+      compaction: {
+        enabled: true,
+        reserveTokens: 600_000,
+      },
+    });
   });
 
   it('reports a failed turn without naming the runtime or the registration namespace', async () => {

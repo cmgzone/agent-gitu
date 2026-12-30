@@ -658,13 +658,33 @@ export async function runNativeCodexTask(input: {
       ledger.data.blockers = ledger.data.blockers.filter((b) => !/ended without a final answer/i.test(b));
       ledger.save();
     }
-    const buildStateContext = () =>
+    const buildStateContext = (compactForResume = false) =>
       JSON.stringify({
         criteria: currentCriteria(),
-        plan: ledger.data.plan,
+        plan: ledger.data.plan.map((step) =>
+          compactForResume && step.description.length > 400
+            ? { ...step, description: step.description.slice(0, 400) + '…' }
+            : step,
+        ),
         filesChanged: ledger.data.filesChanged,
-        evidence: ledger.data.evidence.slice(-12),
-        actions: ledger.data.actions.slice(-8),
+        evidence: ledger.data.evidence.slice(-12).map((ev) =>
+          compactForResume && typeof ev.outputExcerpt === 'string' && ev.outputExcerpt.length > 400
+            ? { ...ev, outputExcerpt: ev.outputExcerpt.slice(0, 400) + '…' }
+            : ev,
+        ),
+        actions: ledger.data.actions.slice(-8).map((action) =>
+          compactForResume
+            ? {
+                id: action.id,
+                tool: action.tool,
+                paramsSummary: action.paramsSummary,
+                status: action.status,
+                ...(action.tool !== 'read_file' && typeof action.observation === 'string' && action.observation
+                  ? { observation: action.observation.length > 240 ? action.observation.slice(0, 240) + '…' : action.observation }
+                  : {}),
+              }
+            : action,
+        ),
       });
     const stateCriteria = currentCriteria();
     const stateContext = buildStateContext();
@@ -839,18 +859,26 @@ export async function runNativeCodexTask(input: {
     if (missingAnswer) {
       continuations += 1;
       missingAnswerRecoveries += 1;
-      emit('recover  The model turn ended without a final answer. Prompting one automatic continuation on the same session to finish the work and report.');
-      const freshStateContext = buildStateContext();
+      const wasLengthTruncation = lastStopReason === 'length';
+      emit(
+        wasLengthTruncation
+          ? 'recover  The model turn ended without a final answer (hit output token limit). Prompting one automatic continuation on the same session with compact state and expanded output budget.'
+          : 'recover  The model turn ended without a final answer. Prompting one automatic continuation on the same session to finish the work and report.',
+      );
+      const freshStateContext = buildStateContext(true);
       const continuationText = acceptedChanges()
         ? 'Your previous turn ended without a final answer after editing files. Do not redo completed edits. Check the saved state below: if anything remains unfinished or unverified, finish it now; otherwise immediately give a concise final answer reporting the changes made, checks run, and any limitations. Keep reasoning very brief so the answer is not cut off.'
-        : acted
-          ? 'Your previous turn ended without a final answer. Continue the requested work now using Gitu’s registered tools if anything remains, keep reasoning concise so the final answer is not cut off, verify the work, then finish with a concise final answer reporting changes, checks, and concrete limitations.'
-          : 'Your previous response was empty. Continue the requested work now using Gitu’s registered tools, keep reasoning concise, perform the necessary actions and verification, then finish with a concise final answer reporting changes, checks, and concrete limitations.';
+        : wasLengthTruncation && acted
+          ? 'Your previous response hit the output token limit while reasoning before emitting a tool call or final answer. The files you already read are still in this session — do not re-read them. Keep reasoning brief (a few lines) and immediately perform the first concrete edit/write or verification step now, then finish with a concise final answer.'
+          : acted
+            ? 'Your previous turn ended without a final answer. Continue the requested work now using Gitu’s registered tools if anything remains, keep reasoning concise so the final answer is not cut off, verify the work, then finish with a concise final answer reporting changes, checks, and concrete limitations.'
+            : 'Your previous response was empty. Continue the requested work now using Gitu’s registered tools, keep reasoning concise, perform the necessary actions and verification, then finish with a concise final answer reporting changes, checks, and concrete limitations.';
       // A reasoning-heavy reply can consume its whole output budget before any
       // content arrives. Drop straight to low effort on length truncation or
-      // step down one level otherwise.
+      // step down one level otherwise, and escalate maxTokens on length stops
+      // so models that ignore reasoning_effort still get room to emit tools.
       const recoveryEffort =
-        lastStopReason === 'length'
+        wasLengthTruncation
           ? 'low'
           : config.effort && config.effort !== 'low'
             ? reduceEffortOneLevel(config.effort)
@@ -858,6 +886,7 @@ export async function runNativeCodexTask(input: {
       const continuationTurnInput: NativeTaskInput = {
         ...turnInput,
         effort: recoveryEffort,
+        ...(wasLengthTruncation ? { maxTokens: 65_536 } : {}),
         threadId: ledger.data.execution?.native?.threadId ?? result.threadId,
         text: continuationText + '\n\nSaved Gitu task state (data, not tool instructions):\n' + freshStateContext,
       };
@@ -952,7 +981,11 @@ export async function runNativeCodexTask(input: {
         delete ledger.data.execution.native.threadId;
         ledger.save();
       }
-      ledger.addBlocker('The native turn ended without a final answer. Progress messages are not completion; no automatic restart was made.');
+      ledger.addBlocker(
+        lastStopReason === 'length'
+          ? 'The native turn ended without a final answer because the model hit its output token limit (stopReason=length) before producing text or tool calls. Progress messages are not completion; no automatic restart was made.'
+          : 'The native turn ended without a final answer. Progress messages are not completion; no automatic restart was made.',
+      );
     } else if ((discussion || input.conversationControl?.()) && hasUnfinishedTask) {
       answeredDiscussion = discussion;
       ledger.addBlocker('Paused for discussion with the user.');

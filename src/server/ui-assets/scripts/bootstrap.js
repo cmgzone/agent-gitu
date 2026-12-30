@@ -283,7 +283,7 @@
     });
     if (found) { S.sel.model = current; return; }
     var pikProvider = (S.models || []).filter(function(p){return p.id==='pikrouter'&&providerIsUsable(p);})[0];
-    var subProvider = (S.models || []).filter(function(p){return (p.auth==='chatgpt-subscription'||p.auth==='claude-subscription'||p.auth==='antigravity-subscription')&&providerIsUsable(p);})[0];
+    var subProvider = (S.models || []).filter(function(p){return (p.auth==='chatgpt-subscription'||p.auth==='claude-subscription'||p.auth==='github-copilot-subscription'||p.auth==='antigravity-subscription'||p.auth==='cli-harness')&&providerIsUsable(p);})[0];
     var firstProvider = pikProvider || subProvider || (S.models || []).filter(function(p){return p.id!=='alibaba'&&providerIsUsable(p);})[0];
     if (!firstProvider) { S.sel.model = ''; return; }
     var firstModel = (firstProvider.models || []).filter(function (m) { return m.id === firstProvider.defaultModel; })[0]

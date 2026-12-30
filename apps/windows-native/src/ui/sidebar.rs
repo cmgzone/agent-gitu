@@ -1459,15 +1459,7 @@ fn fit_single_line_text(
 }
 
 fn format_short_time(iso: &str) -> String {
-    if iso.len() >= 16 {
-        if let Some(t_idx) = iso.find('T') {
-            let rest = &iso[t_idx + 1..];
-            if rest.len() >= 5 {
-                return rest[..5].to_string();
-            }
-        }
-    }
-    String::new()
+    crate::ui::format_local_hhmm(iso)
 }
 
 #[cfg(test)]

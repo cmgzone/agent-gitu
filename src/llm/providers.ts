@@ -4,7 +4,7 @@ import { CHATGPT_PI_PROVIDER, subscriptionModelContextWindow } from './pi-chatgp
 import { CLAUDE_PI_PROVIDER } from './pi-claude.js';
 import { GITHUB_COPILOT_PI_PROVIDER } from './pi-copilot.js';
 import { AntigravitySubscriptionClient } from './antigravity-client.js';
-import { CliHarnessClient, isCliHarnessId } from './cli-harnesses.js';
+import { CliHarnessClient, isCliHarnessId, peekCachedCliHarnessDefaultModel } from './cli-harnesses.js';
 import { PiSubscriptionClient } from './pi-subscription-client.js';
 import { selectedRuntime } from './runtime-mode.js';
 import type { NativeTaskRuntime } from './native-task.js';
@@ -293,25 +293,10 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
     label: 'OpenCode CLI harness',
     baseUrl: 'cli://opencode',
     keyEnvVars: [],
-    defaultModel: 'opencode/claude-sonnet-4-5',
-    models: [
-      'opencode/claude-sonnet-4-5',
-      'opencode/claude-opus-4-6',
-      'opencode/gpt-5.4',
-      'opencode/gemini-3.6-flash',
-      'opencode/deepseek-v4-pro',
-    ],
+    defaultModel: '',
+    models: [],
     effortLevels: ['low', 'medium', 'high', 'max'],
-    auth: 'cli-harness',
-  },
-  'gemini-cli': {
-    id: 'gemini-cli',
-    label: 'Google Gemini CLI harness',
-    baseUrl: 'cli://gemini',
-    keyEnvVars: [],
-    defaultModel: 'gemini-2.5-pro',
-    models: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3-pro'],
-    effortLevels: ['low', 'medium', 'high', 'max'],
+    authoritativeLiveModels: true,
     auth: 'cli-harness',
   },
   'codex-cli': {
@@ -319,19 +304,10 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
     label: 'OpenAI Codex CLI harness',
     baseUrl: 'cli://codex',
     keyEnvVars: [],
-    defaultModel: 'gpt-5.3-codex',
-    models: ['gpt-5.3-codex', 'gpt-5.2-codex', 'gpt-5.1-codex-max'],
+    defaultModel: '',
+    models: [],
     effortLevels: ['low', 'medium', 'high', 'max'],
-    auth: 'cli-harness',
-  },
-  'claude-cli': {
-    id: 'claude-cli',
-    label: 'Claude Code CLI harness',
-    baseUrl: 'cli://claude',
-    keyEnvVars: [],
-    defaultModel: 'claude-sonnet-4-5',
-    models: ['claude-sonnet-4-5', 'claude-opus-4-6', 'claude-haiku-4-5'],
-    effortLevels: ['low', 'medium', 'high', 'max'],
+    authoritativeLiveModels: true,
     auth: 'cli-harness',
   },
   'opencode-zen': {
@@ -367,14 +343,8 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
       'gpt-5.4-pro',
       'gpt-5.4-mini',
       'gpt-5.4-nano',
-      'gpt-5.3-codex-spark',
-      'gpt-5.3-codex',
       'gpt-5.2',
-      'gpt-5.2-codex',
       'gpt-5.1',
-      'gpt-5.1-codex-max',
-      'gpt-5.1-codex',
-      'gpt-5.1-codex-mini',
       'gpt-5',
       'gpt-5-codex',
       'gpt-5-nano',
@@ -459,7 +429,6 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
       'anthropic/claude-sonnet-4.5',
       'anthropic/claude-haiku-4.5',
       'openai/gpt-5.1',
-      'openai/gpt-5.1-codex',
       'openai/gpt-5-mini',
       'google/gemini-3-pro',
       'google/gemini-3-flash',
@@ -521,7 +490,9 @@ export interface ModelInfo {
   reasoning?: boolean;
   supportsReasoningEffort?: boolean;
   contextWindow?: number;
+  maxPromptChars?: number;
   maxOutputTokens?: number;
+  maxReasoningTokens?: number;
   inputPricePerMillion?: number;
   outputPricePerMillion?: number;
 }
@@ -947,7 +918,15 @@ export async function fetchLiveModels(opts: {
         const promptPrice = typeof pricing?.['promptUsdPerM'] === 'number' ? pricing['promptUsdPerM'] : undefined;
         const completionPrice = typeof pricing?.['completionUsdPerM'] === 'number' ? pricing['completionUsdPerM'] : undefined;
         const contextWindow = typeof m['context_window'] === 'number' ? m['context_window'] : undefined;
+        const maxPromptChars =
+          typeof m['max_prompt_characters'] === 'number' && Number.isFinite(m['max_prompt_characters']) && m['max_prompt_characters'] > 0
+            ? m['max_prompt_characters']
+            : undefined;
         const maxOutputTokens = typeof m['max_output_tokens'] === 'number' ? m['max_output_tokens'] : undefined;
+        const maxReasoningTokens =
+          typeof m['max_reasoning_tokens'] === 'number' && Number.isFinite(m['max_reasoning_tokens']) && m['max_reasoning_tokens'] > 0
+            ? m['max_reasoning_tokens']
+            : undefined;
         const caps = isRecord(m['capabilities']) ? (m['capabilities'] as Record<string, unknown>) : undefined;
         const reasoning = typeof caps?.['reasoning'] === 'boolean' ? caps['reasoning'] : undefined;
         const supportsReasoningEffort =
@@ -960,7 +939,9 @@ export async function fetchLiveModels(opts: {
           ...(reasoning !== undefined ? { reasoning } : {}),
           ...(supportsReasoningEffort !== undefined ? { supportsReasoningEffort } : {}),
           ...(contextWindow ? { contextWindow } : {}),
+          ...(maxPromptChars ? { maxPromptChars } : {}),
           ...(maxOutputTokens ? { maxOutputTokens } : {}),
+          ...(maxReasoningTokens ? { maxReasoningTokens } : {}),
           ...(promptPrice !== undefined ? { inputPricePerMillion: promptPrice } : {}),
           ...(completionPrice !== undefined ? { outputPricePerMillion: completionPrice } : {}),
         };
@@ -1004,14 +985,44 @@ export function peekCachedLiveModels(
   return hit.models.map((model) => model.id);
 }
 
-/** Return the full cached live ModelInfo entry (if fetched and unexpired) for any provider. */
+/** Return the cached live ModelInfo entry for any provider.
+ *  Preserves last-known metadata stale-while-revalidate after TTL expiry so a
+ *  running agent never silently drops back to a 128k fallback window mid-session. */
 export function peekCachedLiveModelInfo(
   spec: Pick<ProviderSpec, 'baseUrl' | 'modelsUrl'>,
   modelId: string,
 ): ModelInfo | undefined {
   const hit = liveModelsCache.get(liveModelsCacheKey(spec));
-  if (!hit || hit.models.length === 0 || Date.now() >= hit.expiresAt) return undefined;
+  if (!hit || hit.models.length === 0) return undefined;
   return hit.models.find((m) => m.id === modelId);
+}
+
+/** True when a previously populated live /models entry is past its refresh TTL. */
+export function isLiveModelsCacheExpired(spec: Pick<ProviderSpec, 'baseUrl' | 'modelsUrl'>): boolean {
+  const hit = liveModelsCache.get(liveModelsCacheKey(spec));
+  return Boolean(hit && hit.models.length > 0 && Date.now() >= hit.expiresAt);
+}
+
+/**
+ * Resolve effective single-turn maxTokens for a pi model target.
+ * On gateways where reasoning tokens share `max_tokens` with visible output
+ * (indicated by `max_reasoning_tokens` alongside a small `max_output_tokens`,
+ * e.g. 4096 + 4096 on PikRouter's SubQ Savant), sending only `max_output_tokens`
+ * starves complex coding turns inside reasoning before any tool call is emitted.
+ */
+export function resolvePiMaxTokens(
+  liveEntry: Pick<ModelInfo, 'maxOutputTokens' | 'maxReasoningTokens'> | undefined,
+  catalogOutputTokens: number | undefined,
+): number | undefined {
+  const out = liveEntry?.maxOutputTokens;
+  const reasoningBudget = liveEntry?.maxReasoningTokens;
+  if (typeof out === 'number' && Number.isFinite(out) && out > 0) {
+    if (typeof reasoningBudget === 'number' && Number.isFinite(reasoningBudget) && reasoningBudget > 0) {
+      return Math.max(32_768, out + reasoningBudget);
+    }
+    return out;
+  }
+  return catalogOutputTokens;
 }
 
 /**
@@ -1044,7 +1055,12 @@ export async function cachedLiveModels(opts: {
     if (fetched && fetched.length > 0) {
       liveModelsCache.set(key, { models: fetched, expiresAt: Date.now() + LIVE_MODELS_TTL_MS });
     } else {
-      liveModelsCache.set(key, { models: [], expiresAt: Date.now() + LIVE_MODELS_MISS_TTL_MS });
+      const prior = liveModelsCache.get(key);
+      // Preserve prior known metadata on transient refresh failure while backing off retries.
+      liveModelsCache.set(key, {
+        models: prior?.models.length ? prior.models : [],
+        expiresAt: Date.now() + LIVE_MODELS_MISS_TTL_MS,
+      });
     }
     return fetched && fetched.length > 0 ? fetched : undefined;
   })();
@@ -1198,8 +1214,29 @@ function piRuntimeFor(
   env: NodeJS.ProcessEnv,
 ): NativeTaskRuntime | undefined {
   if (selectedRuntime(env) !== 'pi') return undefined;
-  const metadata = modelMetadataFor(peekModelCatalog(), providerId, model);
-  const liveEntry = peekCachedLiveModelInfo({ baseUrl, ...(modelsUrl ? { modelsUrl } : {}) }, model);
+  const cacheSpec = { baseUrl, ...(modelsUrl ? { modelsUrl } : {}) };
+  // Stale-while-revalidate: silently refresh an already-populated entry past its TTL
+  // without issuing cold network probes during offline/unit-test resolution.
+  if (isLiveModelsCacheExpired(cacheSpec)) {
+    void cachedLiveModels({ ...cacheSpec, apiKey, timeoutMs: 6000 }).catch(() => undefined);
+  }
+  const resolveLiveLimits = () => {
+    const catalogMeta = modelMetadataFor(peekModelCatalog(), providerId, model);
+    const live = peekCachedLiveModelInfo(cacheSpec, model);
+    if (!live && !catalogMeta) return undefined;
+    const contextWindow = live?.contextWindow ?? catalogMeta?.contextTokens;
+    const maxTokens = resolvePiMaxTokens(live, catalogMeta?.outputTokens);
+    return {
+      ...(live?.reasoning !== undefined ? { reasoning: live.reasoning } : {}),
+      ...(live?.supportsReasoningEffort !== undefined
+        ? { supportsReasoningEffort: live.supportsReasoningEffort }
+        : {}),
+      ...(contextWindow !== undefined ? { contextWindow } : {}),
+      ...(live?.maxPromptChars !== undefined ? { maxPromptChars: live.maxPromptChars } : {}),
+      ...(maxTokens !== undefined ? { maxTokens } : {}),
+    };
+  };
+  const initialLimits = resolveLiveLimits();
   const computeVision = () =>
     resolveCachedImageSupport({
       providerId,
@@ -1221,12 +1258,14 @@ function piRuntimeFor(
       modelId: model,
       vision: computeVision(),
       resolveVision: computeVision,
-      ...(liveEntry?.reasoning !== undefined ? { reasoning: liveEntry.reasoning } : {}),
-      ...(liveEntry?.supportsReasoningEffort !== undefined
-        ? { supportsReasoningEffort: liveEntry.supportsReasoningEffort }
+      resolveLiveLimits,
+      ...(initialLimits?.reasoning !== undefined ? { reasoning: initialLimits.reasoning } : {}),
+      ...(initialLimits?.supportsReasoningEffort !== undefined
+        ? { supportsReasoningEffort: initialLimits.supportsReasoningEffort }
         : {}),
-      contextWindow: liveEntry?.contextWindow ?? metadata?.contextTokens,
-      maxTokens: liveEntry?.maxOutputTokens ?? metadata?.outputTokens,
+      contextWindow: initialLimits?.contextWindow,
+      maxPromptChars: initialLimits?.maxPromptChars,
+      maxTokens: initialLimits?.maxTokens,
     },
   });
 }
@@ -1398,8 +1437,13 @@ export function resolveLlm(opts: ResolveOptions = {}): ResolvedLlm {
       };
     }
     if (spec.auth === 'cli-harness' && isCliHarnessId(spec.id)) {
-      const model = opts.model ?? env['HERMES_MODEL'] ?? spec.defaultModel;
-      const client = new CliHarnessClient(spec.id, model);
+      const model = (opts.model ?? env['HERMES_MODEL'] ?? peekCachedCliHarnessDefaultModel(spec.id) ?? '').trim();
+      if (!model) {
+        throw new ProviderError(
+          `No model selected for "${spec.label}". Refresh or sign in under Settings → Providers & Models to discover available CLI models.`,
+        );
+      }
+      const client = new CliHarnessClient(spec.id, model, opts.workingDirectory);
       return {
         client,
         providerId: spec.id,

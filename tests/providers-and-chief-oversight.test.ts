@@ -4,14 +4,19 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { piProviderConfig } from '../src/llm/pi-native.js';
 import {
+  buildWindowsCmdCommandLine,
   CLI_HARNESS_DEFINITIONS,
   CliHarnessClient,
   cliHarnessInfo,
   configureCliHarnesses,
   discoverCodexCliModelsFromDisk,
+  installCliProvider,
+  managedCliToolsDir,
   parseCliHarnessOutput,
+  quoteWindowsCmdArg,
   type ExecOptions,
 } from '../src/llm/cli-harnesses.js';
+import { configureAntigravitySubscription } from '../src/llm/antigravity-subscription.js';
 import { LlmError } from '../src/llm/llm.js';
 import { isTransientLlmError } from '../src/llm/resilient.js';
 import { PROVIDERS } from '../src/llm/providers.js';
@@ -801,5 +806,80 @@ describe('Dynamic CLI model discovery & true lab/provider brand icons', () => {
     // 5. Non-event JSON model output (e.g. `{"type":"feature","ok":true}`) is preserved verbatim.
     const rawJson = parseCliHarnessOutput('opencode-cli', '{"type":"feature","ok":true}');
     expect(rawJson.text).toBe('{"type":"feature","ok":true}');
+  });
+
+  it('quotes Windows .cmd paths containing spaces cleanly, falls back to managed prefix on EACCES, and avoids npm 404 for antigravity', async () => {
+    expect(quoteWindowsCmdArg('C:\\Program Files\\nodejs\\npm.cmd')).toBe('"C:\\Program Files\\nodejs\\npm.cmd"');
+    expect(buildWindowsCmdCommandLine('C:\\Program Files\\nodejs\\npm.cmd', ['install', '-g', 'opencode-ai'])).toBe(
+      '""C:\\Program Files\\nodejs\\npm.cmd" install -g opencode-ai"',
+    );
+
+    // Fallback to user-writable --prefix when global `npm install -g` fails (e.g. EACCES).
+    const execCalls: Array<{ bin: string; args: string[]; pathEnv?: string }> = [];
+    let installedInManaged = false;
+    configureCliHarnesses({
+      findBinary: (names) => {
+        if (names.includes('npm')) return 'C:\\Program Files\\nodejs\\npm.cmd';
+        if (names.includes('opencode') && installedInManaged) return path.join(managedCliToolsDir(), 'opencode.cmd');
+        return undefined;
+      },
+      execBinary: async (bin, args, opts) => {
+        const pathKey = Object.keys(opts?.env ?? {}).find((k) => k.toLowerCase() === 'path');
+        execCalls.push({ bin, args, pathEnv: pathKey ? opts?.env?.[pathKey] : undefined });
+        if (args.includes('--prefix')) {
+          installedInManaged = true;
+          return { exitCode: 0, stdout: 'added 1 package', stderr: '' };
+        }
+        return { exitCode: 1, stdout: '', stderr: 'npm error code EACCES' };
+      },
+    });
+
+    const installRes = await installCliProvider('opencode-cli');
+    expect(installRes.ok).toBe(true);
+    expect(installRes.installed).toBe(true);
+    expect(execCalls).toHaveLength(2);
+    expect(execCalls[0]?.args).toEqual(['install', '-g', 'opencode-ai']);
+    expect(execCalls[1]?.args).toEqual(['install', '-g', '--prefix', managedCliToolsDir(), 'opencode-ai']);
+    expect(execCalls[0]?.pathEnv).toContain('C:\\Program Files\\nodejs');
+
+    // Antigravity must NOT invoke nonexistent `npm install -g @google/antigravity`.
+    const agyExecSpy = vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' }));
+    configureAntigravitySubscription({ findBinary: () => undefined });
+    configureCliHarnesses({
+      findBinary: (names) => (names.includes('npm') ? 'C:\\Program Files\\nodejs\\npm.cmd' : undefined),
+      execBinary: agyExecSpy,
+    });
+    try {
+      const agyRes = await installCliProvider('antigravity');
+      expect(agyRes.ok).toBe(false);
+      expect(agyRes.error).toContain('agy');
+      expect(agyExecSpy).not.toHaveBeenCalled();
+    } finally {
+      configureAntigravitySubscription();
+    }
+
+    // Real Windows end-to-end check: spawning a .cmd located under a folder WITH SPACES succeeds.
+    if (process.platform === 'win32') {
+      const tmp = makeTempDir('gitu-win-cmd-');
+      const spacedDir = path.join(tmp, 'Program Files Mock', 'nodejs');
+      mkdirSync(spacedDir, { recursive: true });
+      const fakeNpm = path.join(spacedDir, 'npm.cmd');
+      const fakeOut = path.join(spacedDir, 'opencode.cmd');
+      writeFileSync(
+        fakeNpm,
+        `@echo off\r\nif "%1"=="install" (\r\n  echo @echo off> "${fakeOut}"\r\n  echo installed %*\r\n  exit /b 0\r\n)\r\nexit /b 1\r\n`,
+      );
+      const { existsSync } = await import('node:fs');
+      configureCliHarnesses({
+        findBinary: (names) => {
+          if (names.includes('npm')) return fakeNpm;
+          if (names.includes('opencode') && existsSync(fakeOut)) return fakeOut;
+          return undefined;
+        },
+      });
+      const realWinRes = await installCliProvider('opencode-cli');
+      expect(realWinRes.ok, realWinRes.error).toBe(true);
+      expect(realWinRes.binaryPath).toBe(fakeOut);
+    }
   });
 });

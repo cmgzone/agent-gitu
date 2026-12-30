@@ -696,6 +696,7 @@
         body.querySelectorAll('[data-cli-install]').forEach(function (btn) {
           btn.onclick = function () {
             var pid = btn.getAttribute('data-cli-install');
+            var origLabel = btn.textContent;
             btn.disabled = true;
             btn.textContent = 'Installing…';
             api('/api/providers/' + encodeURIComponent(pid) + '/install-cli', { method: 'POST' })
@@ -706,6 +707,7 @@
               .then(function () { renderSettings(); })
               .catch(function (e) {
                 btn.disabled = false;
+                btn.textContent = origLabel;
                 toast((e && e.message) || 'Install failed', true);
               });
           };

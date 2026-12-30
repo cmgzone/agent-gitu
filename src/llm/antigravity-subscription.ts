@@ -92,7 +92,14 @@ export function findAgyBinary(): string | undefined {
     path.join(home, '.local', 'bin'),
     path.join(home, '.antigravity', 'bin'),
     ...(process.platform === 'win32' && process.env['LOCALAPPDATA']
-      ? [path.join(process.env['LOCALAPPDATA'], 'Programs', 'antigravity', 'bin')]
+      ? [
+          path.join(process.env['LOCALAPPDATA'], 'Programs', 'Antigravity', 'bin'),
+          path.join(process.env['LOCALAPPDATA'], 'Programs', 'Antigravity', 'resources', 'app', 'bin'),
+          path.join(process.env['LOCALAPPDATA'], 'Programs', 'antigravity', 'bin'),
+        ]
+      : []),
+    ...(process.platform === 'win32' && process.env['APPDATA']
+      ? [path.join(process.env['APPDATA'], 'npm')]
       : []),
     ...(process.platform !== 'win32' ? ['/usr/local/bin', '/opt/homebrew/bin'] : []),
   ];
@@ -105,15 +112,25 @@ export function findAgyBinary(): string | undefined {
   return undefined;
 }
 
+function quoteWinCmd(arg: string): string {
+  if (arg.length === 0) return '""';
+  if (!/[\s"&|<>^()!%]/.test(arg)) return arg;
+  return `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1')}"`;
+}
+
 function spawnAgyProcess(binary: string, args: string[]): ChildProcess {
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(binary)) {
-    return spawn(process.env['ComSpec'] || 'cmd.exe', ['/d', '/s', '/c', binary, ...args], {
+    const cmdLine = `"${[quoteWinCmd(binary), ...args.map(quoteWinCmd)].join(' ')}"`;
+    return spawn(process.env['ComSpec'] || 'cmd.exe', ['/d', '/s', '/c', cmdLine], {
       shell: false,
+      windowsHide: true,
+      windowsVerbatimArguments: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
   }
   return spawn(binary, args, {
     shell: false,
+    windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 }

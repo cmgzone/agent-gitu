@@ -9,12 +9,13 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { LlmError, type LlmClient, type LlmDeltaHandler, type LlmErrorKind, type LlmMessage, type LlmOptions, type LlmUsage } from './llm.js';
 import type { NativeTaskRuntime } from './native-task.js';
-import { findAgyBinary } from './antigravity-subscription.js';
+import { getAntigravityDeps } from './antigravity-subscription.js';
+import { ensureGituHome } from '../workspace/home.js';
 
 export type CliHarnessId = 'opencode-cli' | 'codex-cli';
 
@@ -249,6 +250,19 @@ function findWindowsCodexBinaries(): string[] {
   return results;
 }
 
+export function managedCliToolsDir(): string {
+  return path.join(ensureGituHome().root, 'cli-tools');
+}
+
+function managedCliToolsSearchDirs(): string[] {
+  try {
+    const dir = managedCliToolsDir();
+    return process.platform === 'win32' ? [dir, path.join(dir, 'bin')] : [path.join(dir, 'bin'), dir];
+  } catch {
+    return [];
+  }
+}
+
 export function searchBinaryOnHost(names: string[]): string | undefined {
   const isCodex = names.includes('codex');
   const isOpenCode = names.includes('opencode');
@@ -268,7 +282,9 @@ export function searchBinaryOnHost(names: string[]): string | undefined {
       : names;
   const pathDirs = (process.env['PATH'] ?? '').split(path.delimiter).filter(Boolean);
   const home = os.homedir();
+  const runtimeDir = path.dirname(process.execPath);
   const extraDirs = [
+    ...managedCliToolsSearchDirs(),
     ...(process.platform === 'win32' && process.env['APPDATA'] ? [path.join(process.env['APPDATA'], 'npm')] : []),
     ...(process.platform === 'win32' && process.env['LOCALAPPDATA']
       ? [path.join(process.env['LOCALAPPDATA'], 'Programs'), path.join(process.env['LOCALAPPDATA'], 'Volta', 'bin')]
@@ -277,6 +293,9 @@ export function searchBinaryOnHost(names: string[]): string | undefined {
     path.join(home, '.npm-global', 'bin'),
     path.join(home, '.opencode', 'bin'),
     ...(process.platform !== 'win32' ? ['/usr/local/bin', '/opt/homebrew/bin'] : []),
+    // Fall back to the Node/npm runtime shipped alongside Agent Gitu / Pikpam
+    // so CLI auto-installs work even when system Node.js is not on PATH.
+    runtimeDir,
   ];
   const seen = new Set<string>();
   for (const dir of [...pathDirs, ...extraDirs]) {
@@ -300,6 +319,27 @@ export function searchBinaryOnHost(names: string[]): string | undefined {
   return undefined;
 }
 
+/**
+ * Quote a single argument for Windows `cmd.exe /d /s /c` invoked with
+ * `windowsVerbatimArguments: true`. Prevents `cmd.exe` from splitting paths
+ * containing spaces (such as `C:\Program Files\nodejs\npm.cmd`).
+ */
+export function quoteWindowsCmdArg(arg: string): string {
+  if (arg.length === 0) return '""';
+  if (!/[\s"&|<>^()!%]/.test(arg)) return arg;
+  const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1');
+  return `"${escaped}"`;
+}
+
+/**
+ * Build the outer-quoted command line expected by `cmd.exe /d /s /c` when
+ * `windowsVerbatimArguments: true` is set: `cmd.exe /s` strips the outermost
+ * quotes and executes the inner quoted binary + arguments intact.
+ */
+export function buildWindowsCmdCommandLine(binary: string, args: string[]): string {
+  return `"${[quoteWindowsCmdArg(binary), ...args.map(quoteWindowsCmdArg)].join(' ')}"`;
+}
+
 function spawnHarnessProcess(
   binary: string,
   args: string[],
@@ -317,7 +357,11 @@ function spawnHarnessProcess(
     return spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', binary, ...args], spawnOpts);
   }
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(binary)) {
-    return spawn(process.env['ComSpec'] || 'cmd.exe', ['/d', '/s', '/c', binary, ...args], spawnOpts);
+    return spawn(
+      process.env['ComSpec'] || 'cmd.exe',
+      ['/d', '/s', '/c', buildWindowsCmdCommandLine(binary, args)],
+      { ...spawnOpts, windowsVerbatimArguments: true },
+    );
   }
   return spawn(binary, args, spawnOpts);
 }
@@ -1017,37 +1061,41 @@ export async function submitCliHarnessLoginCode(id: CliHarnessId, loginId: strin
   return pending.completion;
 }
 
+function buildNpmInstallEnv(npmBin: string): NodeJS.ProcessEnv {
+  const base = { ...(deps.env?.() ?? process.env) };
+  const pathKey = Object.keys(base).find((k) => k.toLowerCase() === 'path') ?? 'PATH';
+  const current = base[pathKey] ?? '';
+  const prepend = [path.dirname(npmBin), path.dirname(process.execPath)].filter(Boolean);
+  const parts = current.split(path.delimiter).filter(Boolean);
+  const merged = [...new Set([...prepend, ...parts])].join(path.delimiter);
+  base[pathKey] = merged;
+  return base;
+}
+
 /** Download and install a missing CLI harness (or Antigravity `agy`) and re-detect its binary. */
 export async function installCliProvider(providerId: string): Promise<CliHarnessInstallResult> {
   if (providerId === 'antigravity') {
-    const existing = findAgyBinary();
+    const existing = getAntigravityDeps().findBinary();
     if (existing) {
       return { ok: true, installed: true, binaryPath: existing, output: `Antigravity CLI (agy) is already attached at ${existing}.` };
     }
-    const npmBin = deps.findBinary(['npm']);
-    if (!npmBin) {
-      return {
-        ok: false,
-        installed: false,
-        output: '',
-        error: 'npm is not on PATH. Install Google Antigravity CLI (agy) from https://antigravity.google and retry.',
-      };
-    }
-    const res = await deps.execBinary(npmBin, ['install', '-g', '@google/antigravity'], { timeoutMs: 180_000 }).catch((e) => ({
-      exitCode: 1,
-      stdout: '',
-      stderr: (e as Error).message,
-    }));
-    const found = findAgyBinary();
-    if (found) {
-      return { ok: true, installed: true, binaryPath: found, output: `Installed and attached agy at ${found}.` };
-    }
+    const desktopInstalled =
+      process.platform === 'win32' &&
+      Boolean(
+        process.env['LOCALAPPDATA'] &&
+          existsSync(path.join(process.env['LOCALAPPDATA'], 'Programs', 'Antigravity', 'Antigravity.exe')),
+      );
+    // Google Antigravity (`agy`) is distributed via the official installer at
+    // https://antigravity.google — not as a public npm package (`@google/antigravity`
+    // returns 404 on npmjs.org). Surface clear, actionable instructions instead of
+    // wasting time on a doomed npm 404.
     return {
       ok: false,
       installed: false,
-      output: (res.stdout || res.stderr).trim().slice(0, 600),
-      error:
-        'Could not install agy via npm. Download the Google Antigravity app/CLI from https://antigravity.google — once installed, Gitu attaches it automatically.',
+      output: '',
+      error: desktopInstalled
+        ? 'Google Antigravity desktop app is installed, but the `agy` CLI binary is not on PATH yet. Install or enable the `agy` CLI from Antigravity (or set AGENT_GITU_AGY_BIN) — Gitu attaches it automatically.'
+        : 'Google Antigravity CLI (`agy`) is not distributed on npm. Download it from https://antigravity.google — once installed on PATH (or set via AGENT_GITU_AGY_BIN), Gitu attaches it automatically.',
     };
   }
 
@@ -1077,12 +1125,39 @@ export async function installCliProvider(providerId: string): Promise<CliHarness
     };
   }
 
-  const res = await deps
-    .execBinary(npmBin, ['install', '-g', def.npmPackage], { timeoutMs: 240_000 })
+  const installEnv = buildNpmInstallEnv(npmBin);
+  let res = await deps
+    .execBinary(npmBin, ['install', '-g', def.npmPackage], { timeoutMs: 240_000, env: installEnv })
     .catch((err) => ({ exitCode: 1, stdout: '', stderr: (err as Error).message }));
 
   invalidateCliHarnessCache(providerId);
-  const found = deps.findBinary(def.binaryNames);
+  let found = deps.findBinary(def.binaryNames);
+
+  // If global npm install failed (e.g. EACCES/EPERM on a read-only global prefix)
+  // or installed into a non-PATH location, retry into Gitu's own user-writable
+  // cli-tools prefix, which `searchBinaryOnHost` always inspects.
+  if (!found) {
+    try {
+      const prefix = managedCliToolsDir();
+      mkdirSync(prefix, { recursive: true });
+      const fallbackRes = await deps
+        .execBinary(npmBin, ['install', '-g', '--prefix', prefix, def.npmPackage], {
+          timeoutMs: 240_000,
+          env: installEnv,
+        })
+        .catch((err) => ({ exitCode: 1, stdout: '', stderr: (err as Error).message }));
+      invalidateCliHarnessCache(providerId);
+      found = deps.findBinary(def.binaryNames);
+      if (found || fallbackRes.exitCode === 0) {
+        res = fallbackRes;
+      } else if (!res.stderr && fallbackRes.stderr) {
+        res = fallbackRes;
+      }
+    } catch {
+      /* keep original install result */
+    }
+  }
+
   if (res.exitCode === 0 && found) {
     return {
       ok: true,

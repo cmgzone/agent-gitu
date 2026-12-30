@@ -252,6 +252,16 @@ impl GituApiClient {
         path: &str,
         body: Option<&Value>,
     ) -> Result<String, String> {
+        self.execute_raw_with_timeout(method, path, body, None).await
+    }
+
+    async fn execute_raw_with_timeout(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        timeout_override: Option<Duration>,
+    ) -> Result<String, String> {
         let url = format!("{}{path}", self.base_url);
         // A busy or just-started local server can briefly refuse connections:
         // retry idempotent requests on loopback on any transport error, and
@@ -266,6 +276,9 @@ impl GituApiClient {
                 .http
                 .request(method.clone(), &url)
                 .headers(self.build_auth_headers());
+            if let Some(t) = timeout_override {
+                req = req.timeout(t);
+            }
             if path.starts_with("/api/voice/") {
                 if let Ok(tok) = self.pikpam_token.read() {
                     if !tok.is_empty() {
@@ -3272,7 +3285,17 @@ impl GituApiClient {
         provider_id: &str,
     ) -> Result<crate::models::CliInstallResult, String> {
         let path = format!("/api/providers/{provider_id}/install-cli");
-        self.request(Method::POST, &path, Some(&json!({}))).await
+        // CLI auto-installs run `npm install -g` on the server (240s budget),
+        // which can exceed the default 90s API request timeout on slower links.
+        let raw = self
+            .execute_raw_with_timeout(
+                Method::POST,
+                &path,
+                Some(&json!({})),
+                Some(Duration::from_secs(250)),
+            )
+            .await?;
+        serde_json::from_str(&raw).map_err(|e| format!("Unexpected response on {path}: {e}"))
     }
 
     #[allow(clippy::too_many_arguments)]

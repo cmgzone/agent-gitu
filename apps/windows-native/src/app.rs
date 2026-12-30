@@ -13,6 +13,7 @@ use crate::models::{
     PendingSkillItem, PersonalVaultListResponse, PikpamAccountState, PikpamUser, Project, Run,
     RunCheckpoint, RunEvent, RunFrame, ScheduleItem, SkillItem, SpecialistDef, StoredSession, TeamArtifact,
     TeamConversation, TeamFolder,
+    WorkflowTriggerRecord,
     TeamMessage, TeamMission, TeamProfileData, TeamProgress, TeamRequest, TeamThread, TeamWidget, TeamWorkItem,
     Teammate, TeammateAvatar, UsageSummaryResponse,
 };
@@ -27,7 +28,7 @@ use crate::ui::app_logos::{decode_image_or_svg, AppLogoCache};
 use crate::ui::calendar::{show_calendar_view, CalendarState};
 use crate::ui::chat::{show_chat, ChatState};
 use crate::ui::chrome::{handle_frameless_resize, show_floating_toast, show_title_bar, IslandState, ToastNotice, TopBarMode};
-use crate::ui::coding::{run_status_badge, show_coding_view, CodingBrowserCommand, CodingState, RightDrawerTab};
+use crate::ui::coding::{run_status_badge, show_coding_view_with_logos, CodingBrowserCommand, CodingState, RightDrawerTab};
 use crate::ui::computer::{build_demo_computer_frame, register_computer_frame, ComputerPanelState};
 use crate::ui::mail::{show_mail_view, MailViewState};
 use crate::ui::onboarding::{show_onboarding, OnboardingState, LANGUAGES};
@@ -155,6 +156,7 @@ pub struct PikpamApp {
     pending_schedule_create: bool,
     schedules_tz: String,
     schedules_items: Vec<ScheduleItem>,
+    workflow_triggers: Vec<WorkflowTriggerRecord>,
     mail_state: MailViewState,
     mail_accounts: Vec<MailAccountInfo>,
     mail_folders: Vec<MailFolderInfo>,
@@ -167,6 +169,7 @@ pub struct PikpamApp {
     inbox_cancel: Option<watch::Sender<bool>>,
     run_cancel: Option<watch::Sender<bool>>,
     computers_cancel: Option<watch::Sender<bool>>,
+    workflow_events_cancel: Option<watch::Sender<bool>>,
     workflow_run_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 
     // UI overlays & system metrics
@@ -418,6 +421,7 @@ impl PikpamApp {
             pending_schedule_create: false,
             schedules_tz: "UTC".to_string(),
             schedules_items: Vec::new(),
+            workflow_triggers: Vec::new(),
             mail_state: MailViewState::default(),
             mail_accounts: Vec::new(),
             mail_folders: Vec::new(),
@@ -428,6 +432,7 @@ impl PikpamApp {
             inbox_cancel: None,
             run_cancel: None,
             computers_cancel: None,
+            workflow_events_cancel: None,
             workflow_run_cancel: None,
             voice_state: VoiceState::default(),
             pikfly: crate::pikfly::PikflyState {
@@ -1506,6 +1511,7 @@ impl PikpamApp {
             self.inbox_cancel.take(),
             self.run_cancel.take(),
             self.computers_cancel.take(),
+            self.workflow_events_cancel.take(),
         ]
         .into_iter()
         .flatten()
@@ -1595,11 +1601,28 @@ impl PikpamApp {
         self.computers_cancel = Some(comp_tx);
         let tx_comp = self.tx.clone();
         let ctx_comp = self.egui_ctx.clone();
+        let client_comp = client.clone();
         self.rt.spawn(async move {
-            spawn_sse_stream(client, "/api/cowork/computers/stream".to_string(), comp_rx, move |frame| {
+            spawn_sse_stream(client_comp, "/api/cowork/computers/stream".to_string(), comp_rx, move |frame| {
                 if let Ok(payload) = serde_json::from_str::<ComputersStreamPayload>(&frame.data) {
                     let _ = tx_comp.send(AppEvent::ComputersUpdated(payload.computers));
                     ctx_comp.request_repaint();
+                }
+            });
+        });
+
+        // Workflow Event Triggers SSE stream (App Events, Mail, Webhooks, Shared Inbox, Coding Run).
+        let (wf_tx, wf_rx) = watch::channel(false);
+        self.workflow_events_cancel = Some(wf_tx);
+        let tx_wf = self.tx.clone();
+        let ctx_wf = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            spawn_sse_stream(client, "/api/workflows/events/stream".to_string(), wf_rx, move |frame| {
+                if frame.event == "workflow_trigger" {
+                    if let Ok(evt) = serde_json::from_str::<crate::models::WorkflowTriggerEventRecord>(&frame.data) {
+                        let _ = tx_wf.send(AppEvent::WorkflowTriggerFired(evt));
+                        ctx_wf.request_repaint();
+                    }
                 }
             });
         });
@@ -2073,6 +2096,7 @@ impl PikpamApp {
         let ctx = self.egui_ctx.clone();
         self.rt.spawn(async move {
             let _ = tx.send(AppEvent::SchedulesLoaded(c.schedules().await));
+            let _ = tx.send(AppEvent::WorkflowTriggersLoaded(c.workflow_triggers().await));
             ctx.request_repaint();
         });
     }
@@ -2082,6 +2106,16 @@ impl PikpamApp {
         wf_index: usize,
         start_node_id: Option<String>,
         single_node_only: bool,
+    ) {
+        self.start_workflow_execution_with_seed(wf_index, start_node_id, single_node_only, None);
+    }
+
+    fn start_workflow_execution_with_seed(
+        &mut self,
+        wf_index: usize,
+        start_node_id: Option<String>,
+        single_node_only: bool,
+        event_seed_input: Option<String>,
     ) {
         let Some(wf) = self.prefs.saved_workflows.get(wf_index).cloned() else {
             return;
@@ -2093,8 +2127,12 @@ impl PikpamApp {
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let run_id = format!("wfrun-{}", uuid::Uuid::new_v4().simple());
 
-        // For single-step execution / Condition testing, seed input from upstream node output or trigger test_input.
-        let seed_input = if single_node_only {
+        // For live event triggers, inject the incoming payload; for single-step test, seed from parent output.
+        let seed_input = if let Some(ev_seed) = event_seed_input.filter(|s| !s.trim().is_empty()) {
+            self.workflow_state.node_statuses.clear();
+            self.workflow_state.run_logs.clear();
+            Some(ev_seed)
+        } else if single_node_only {
             let target_id = start_node_id.as_deref().unwrap_or("");
             let parent_outputs: Vec<String> = wf
                 .edges
@@ -2156,9 +2194,38 @@ impl PikpamApp {
             return;
         };
         let Some(client) = self.gitu_client.clone() else {
-            self.show_toast("Offline", "Connect to a server to sync scheduled workflows.", true);
+            self.show_toast("Offline", "Connect to a server to sync workflow triggers.", true);
             return;
         };
+        if crate::workflow_runner::is_event_trigger_workflow(&wf) {
+            let wf_id = wf.id.clone();
+            let payload = crate::workflow_runner::trigger_payload_from_workflow(&wf, override_enabled);
+            let enabled_now = override_enabled.unwrap_or(wf.enabled);
+            let tx = self.tx.clone();
+            let ctx_c = self.egui_ctx.clone();
+            self.rt.spawn(async move {
+                match client.upsert_workflow_trigger(&wf_id, payload).await {
+                    Ok(resp) => {
+                        let msg = if enabled_now {
+                            "Event trigger active on server.".to_string()
+                        } else {
+                            "Event trigger saved (paused).".to_string()
+                        };
+                        let _ = tx.send(AppEvent::WorkflowTriggerSynced {
+                            workflow_id: wf_id,
+                            trigger: resp.trigger,
+                            triggers: resp.triggers,
+                            message: msg,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AppEvent::ScheduleActionResult { message: e, ok: false });
+                    }
+                }
+                ctx_c.request_repaint();
+            });
+            return;
+        }
         let mut spec = crate::workflow_runner::schedule_spec_from_workflow(&wf);
         if let Some(en) = override_enabled {
             spec.enabled = en;
@@ -2249,6 +2316,53 @@ impl PikpamApp {
                 }
                 Err(e) => {
                     let _ = tx.send(AppEvent::ScheduleActionResult { message: e, ok: false });
+                }
+            }
+            ctx_c.request_repaint();
+        });
+    }
+
+    fn test_workflow_event_trigger(&mut self, wf_index: usize) {
+        let Some(wf) = self.prefs.saved_workflows.get(wf_index).cloned() else {
+            return;
+        };
+        let Some(client) = self.gitu_client.clone() else {
+            self.show_toast("Offline", "Connect to a server to test event triggers.", true);
+            return;
+        };
+        let wf_id = wf.id.clone();
+        let payload = crate::workflow_runner::trigger_payload_from_workflow(&wf, None);
+        let sample_input = wf
+            .nodes
+            .iter()
+            .find(|n| n.kind == crate::models::WorkflowNodeKind::Trigger)
+            .map(|n| n.test_input.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let tx = self.tx.clone();
+        let ctx_c = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            match client.upsert_workflow_trigger(&wf_id, payload).await {
+                Ok(saved) => {
+                    let trig_id = saved.trigger.id.clone();
+                    let _ = tx.send(AppEvent::WorkflowTriggerSynced {
+                        workflow_id: wf_id.clone(),
+                        trigger: saved.trigger,
+                        triggers: saved.triggers,
+                        message: "Trigger synced — testing now…".to_string(),
+                    });
+                    let test_res = client
+                        .test_workflow_trigger(&trig_id, sample_input.as_deref())
+                        .await;
+                    let _ = tx.send(AppEvent::WorkflowTriggerTested {
+                        workflow_id: wf_id,
+                        result: test_res,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::WorkflowTriggerTested {
+                        workflow_id: wf_id,
+                        result: Err(e),
+                    });
                 }
             }
             ctx_c.request_repaint();
@@ -3585,6 +3699,104 @@ impl PikpamApp {
                     }
                     self.show_toast(if ok { "Workflow finished" } else { "Workflow error" }, summary, !ok);
                 }
+                AppEvent::WorkflowTriggersLoaded(Ok(resp)) => {
+                    self.workflow_triggers = resp.triggers;
+                    let mut changed = false;
+                    for trig in &self.workflow_triggers {
+                        if let Some(wf) = self.prefs.saved_workflows.iter_mut().find(|w| w.id == trig.workflow_id) {
+                            wf.enabled = trig.enabled;
+                            if let Some(node) = wf.nodes.iter_mut().find(|n| n.kind == crate::models::WorkflowNodeKind::Trigger) {
+                                if let Some(u) = trig.webhook_url.as_deref().filter(|s| !s.is_empty()) {
+                                    if node.trigger_webhook_url != u {
+                                        node.trigger_webhook_url = u.to_string();
+                                        changed = true;
+                                    }
+                                }
+                                if let Some(tok) = trig.webhook_token.as_deref().filter(|s| !s.is_empty()) {
+                                    if node.trigger_webhook_token != tok {
+                                        node.trigger_webhook_token = tok.to_string();
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if changed {
+                        let _ = save_prefs(&self.prefs);
+                    }
+                }
+                AppEvent::WorkflowTriggerSynced {
+                    workflow_id,
+                    trigger,
+                    triggers,
+                    message,
+                } => {
+                    self.workflow_triggers = triggers;
+                    if let Some(wf) = self.prefs.saved_workflows.iter_mut().find(|w| w.id == workflow_id) {
+                        wf.enabled = trigger.enabled;
+                        if let Some(node) = wf.nodes.iter_mut().find(|n| n.kind == crate::models::WorkflowNodeKind::Trigger) {
+                            if let Some(u) = trigger.webhook_url.as_deref() {
+                                node.trigger_webhook_url = u.to_string();
+                            }
+                            if let Some(tok) = trigger.webhook_token.as_deref() {
+                                node.trigger_webhook_token = tok.to_string();
+                            }
+                        }
+                    }
+                    let _ = save_prefs(&self.prefs);
+                    self.show_toast("Workflow trigger", message, false);
+                }
+                AppEvent::WorkflowTriggerTested { workflow_id: _, result } => match result {
+                    Ok(resp) => {
+                        if !resp.ok {
+                            self.show_toast(
+                                "Trigger test failed",
+                                resp.error.unwrap_or_else(|| "Trigger test returned an error.".into()),
+                                true,
+                            );
+                        } else if let Some(ev) = resp.event {
+                            self.show_toast("Trigger fired", ev.summary, false);
+                        }
+                    }
+                    Err(e) => {
+                        self.show_toast("Trigger test failed", e, true);
+                    }
+                },
+                AppEvent::WorkflowTriggerFired(evt) => {
+                    if let Some(c) = self.gitu_client.clone() {
+                        let tx = self.tx.clone();
+                        let ctx_c = self.egui_ctx.clone();
+                        self.rt.spawn(async move {
+                            let _ = tx.send(AppEvent::WorkflowTriggersLoaded(c.workflow_triggers().await));
+                            ctx_c.request_repaint();
+                        });
+                    }
+                    if let Some(wf_idx) = self
+                        .prefs
+                        .saved_workflows
+                        .iter()
+                        .position(|w| w.id == evt.workflow_id)
+                    {
+                        let start_node_id = self.prefs.saved_workflows[wf_idx]
+                            .nodes
+                            .iter()
+                            .find(|n| n.kind == crate::models::WorkflowNodeKind::Trigger)
+                            .map(|n| n.id.clone());
+                        self.show_toast(
+                            format!("Workflow triggered: {}", evt.source_label),
+                            evt.summary.clone(),
+                            false,
+                        );
+                        if self.workflow_state.running_workflow_id.is_none() {
+                            self.start_workflow_execution_with_seed(
+                                wf_idx,
+                                start_node_id,
+                                false,
+                                Some(evt.payload_text),
+                            );
+                        }
+                    }
+                }
                 AppEvent::ScheduleActionResult { message, ok } => {
                     if self.pending_schedule_create {
                         self.pending_schedule_create = false;
@@ -3611,6 +3823,35 @@ impl PikpamApp {
                 }
                 AppEvent::InboxWorkspaceLoaded { room_id, result: Ok(ws) } => {
                     self.inbox_workspaces.insert(room_id, ws);
+                }
+                AppEvent::InboxFilesLoaded { room_id, result } => {
+                    if self.secondary_state.selected_inbox_room_id.as_deref() == Some(room_id.as_str()) {
+                        self.secondary_state.inbox_ui.files_loading = false;
+                        match result {
+                            Ok(list) => {
+                                self.secondary_state.inbox_ui.files_dir = list.path;
+                                self.secondary_state.inbox_ui.files_entries = list.entries;
+                                self.secondary_state.inbox_ui.files_error = None;
+                            }
+                            Err(e) => {
+                                self.secondary_state.inbox_ui.files_error = Some(e);
+                            }
+                        }
+                    }
+                }
+                AppEvent::InboxFileLoaded { room_id, result } => {
+                    if self.secondary_state.selected_inbox_room_id.as_deref() == Some(room_id.as_str()) {
+                        self.secondary_state.inbox_ui.files_loading = false;
+                        match result {
+                            Ok(file) => {
+                                self.secondary_state.inbox_ui.selected_file = Some(file);
+                                self.secondary_state.inbox_ui.files_error = None;
+                            }
+                            Err(e) => {
+                                self.secondary_state.inbox_ui.files_error = Some(e);
+                            }
+                        }
+                    }
                 }
                 AppEvent::InboxRoomCreated(Ok(room)) => {
                     let rid = room.id.clone();
@@ -6489,7 +6730,7 @@ impl eframe::App for PikpamApp {
                                 .and_then(|id| self.run_checkpoints.get(id))
                                 .map(Vec::as_slice)
                                 .unwrap_or(&[]);
-                            let ca = show_coding_view(
+                            let ca = show_coding_view_with_logos(
                                 ctx,
                                 &mut self.coding_state,
                                 &self.projects,
@@ -6502,10 +6743,14 @@ impl eframe::App for PikpamApp {
                                 checkpoints,
                                 self.models_catalog.as_ref(),
                                 &self.specialists,
+                                &mut self.app_logos,
                                 &self.session.server_url,
                                 &self.session.server_mode,
                                 time,
                             );
+                            if !ca.fetch_logo_urls.is_empty() {
+                                self.request_app_logos(ca.fetch_logo_urls);
+                            }
                             for (key, src) in ca.fetch_images {
                                 if let Some(b64_part) = src
                                     .strip_prefix("data:image/")
@@ -6994,8 +7239,12 @@ impl eframe::App for PikpamApp {
                                 &self.mail_accounts,
                                 &self.projects,
                                 inbox_rooms,
+                                self.connected_apps.as_ref(),
+                                &self.workflow_triggers,
+                                &mut self.app_logos,
                                 time,
                             );
+                            self.request_app_logos(wa.fetch_logo_urls);
                             if wa.dirty {
                                 let _ = save_prefs(&self.prefs);
                             }
@@ -7014,14 +7263,34 @@ impl eframe::App for PikpamApp {
                             if let Some(wf_idx) = wa.sync_schedule_index {
                                 self.sync_workflow_schedule(wf_idx, None);
                             }
+                            if let Some(wf_idx) = wa.test_trigger_index {
+                                self.test_workflow_event_trigger(wf_idx);
+                            }
                             if let Some((wf_idx, enabled)) = wa.toggle_enabled {
+                                let is_ev = self
+                                    .prefs
+                                    .saved_workflows
+                                    .get(wf_idx)
+                                    .is_some_and(crate::workflow_runner::is_event_trigger_workflow);
                                 let linked = self
                                     .prefs
                                     .saved_workflows
                                     .get(wf_idx)
                                     .is_some_and(|w| w.source.is_some() && w.source_id.is_some());
-                                if linked || enabled {
+                                if is_ev || linked || enabled {
                                     self.sync_workflow_schedule(wf_idx, Some(enabled));
+                                }
+                            }
+                            if let Some(wf_id) = wa.delete_trigger_workflow_id {
+                                self.workflow_triggers.retain(|t| t.workflow_id != wf_id);
+                                if let Some(client) = self.gitu_client.clone() {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let _ = client.delete_workflow_trigger(&wf_id).await;
+                                        let _ = tx.send(AppEvent::WorkflowTriggersLoaded(client.workflow_triggers().await));
+                                        ctx_c.request_repaint();
+                                    });
                                 }
                             }
                             if let Some((src, sid)) = wa.delete_schedule {
@@ -7070,6 +7339,7 @@ impl eframe::App for PikpamApp {
                                 msgs,
                                 ws,
                                 &self.projects,
+                                &mut self.app_logos,
                                 time,
                             );
                             self.handle_secondary_action(sa);
@@ -9643,25 +9913,66 @@ impl PikpamApp {
                 });
             }
         }
-        if let Some((title, kind, agent_ids, member_ids, trigger_mode, notes_vis, project_path, project_collab)) = sa.create_inbox_room {
+        if let Some(req) = sa.create_inbox_room {
             if let Some(c) = self.gitu_client.clone() {
                 let tx = self.tx.clone();
                 let ctx = self.egui_ctx.clone();
                 self.rt.spawn(async move {
                     let res = c
                         .create_inbox_room_full(
-                            &title,
-                            &kind,
-                            agent_ids,
-                            member_ids,
-                            &trigger_mode,
-                            &notes_vis,
-                            project_path.as_deref(),
-                            project_collab,
+                            &req.title,
+                            &req.kind,
+                            req.agent_ids,
+                            req.member_ids,
+                            &req.trigger_mode,
+                            &req.notes_visibility,
+                            req.project_path.as_deref(),
+                            req.project_collaboration,
+                            &req.memory_mode,
+                            req.guest_can_run_code,
+                            req.guest_can_view_files,
                         )
                         .await;
                     let _ = tx.send(AppEvent::InboxRoomCreated(res));
                     let _ = tx.send(AppEvent::InboxStateLoaded(c.inbox_state().await));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(preview_url) = sa.open_inbox_preview_url {
+            let full_url = if preview_url.starts_with("http://") || preview_url.starts_with("https://") {
+                preview_url
+            } else {
+                format!(
+                    "{}{}",
+                    self.session.server_url.trim_end_matches('/'),
+                    preview_url
+                )
+            };
+            open_url(&full_url);
+        }
+        if let Some((rid, rel_dir)) = sa.load_inbox_files {
+            self.secondary_state.inbox_ui.files_loading = true;
+            self.secondary_state.inbox_ui.files_error = None;
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let res = c.list_inbox_files(&rid, &rel_dir).await;
+                    let _ = tx.send(AppEvent::InboxFilesLoaded { room_id: rid, result: res });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((rid, rel_path)) = sa.read_inbox_file {
+            self.secondary_state.inbox_ui.files_loading = true;
+            self.secondary_state.inbox_ui.files_error = None;
+            if let Some(c) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    let res = c.read_inbox_file(&rid, &rel_path).await;
+                    let _ = tx.send(AppEvent::InboxFileLoaded { room_id: rid, result: res });
                     ctx.request_repaint();
                 });
             }

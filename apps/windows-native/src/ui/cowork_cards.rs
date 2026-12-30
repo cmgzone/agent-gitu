@@ -117,6 +117,47 @@ pub fn show_cowork_request_card(
     action
 }
 
+fn render_bounded_request_detail(ui: &mut egui::Ui, req_id: &str, detail: &str) {
+    let trimmed = detail.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let line_count = trimmed.lines().count();
+    let is_long = line_count > 6 || trimmed.chars().count() > 360;
+    if is_long {
+        egui::Frame::NONE
+            .fill(BG_INPUT())
+            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("cowork_req_detail_scroll", req_id))
+                    .max_height(168.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(trimmed)
+                                    .font(regular_font(12.0))
+                                    .color(TEXT_SECONDARY()),
+                            )
+                            .wrap(),
+                        );
+                    });
+            });
+    } else {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(trimmed)
+                    .font(regular_font(12.0))
+                    .color(TEXT_SECONDARY()),
+            )
+            .wrap(),
+        );
+    }
+}
+
 fn card_header(ui: &mut egui::Ui, label: &str, badge: &str, badge_color: Color32) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(label).font(bold_font(11.0)).color(TEXT_MUTED()));
@@ -766,14 +807,7 @@ fn render_standard_request_card(
         });
         if !is_welcome && !req.detail.trim().is_empty() {
             ui.add_space(4.0);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(&req.detail)
-                        .font(regular_font(12.0))
-                        .color(TEXT_SECONDARY()),
-                )
-                .wrap(),
-            );
+            render_bounded_request_detail(ui, &req.id, &req.detail);
         }
     } else {
         let label = match req.kind.as_str() {
@@ -805,14 +839,7 @@ fn render_standard_request_card(
         );
         if !req.detail.trim().is_empty() {
             ui.add_space(4.0);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(&req.detail)
-                        .font(regular_font(12.0))
-                        .color(TEXT_SECONDARY()),
-                )
-                .wrap(),
-            );
+            render_bounded_request_detail(ui, &req.id, &req.detail);
         }
     }
 

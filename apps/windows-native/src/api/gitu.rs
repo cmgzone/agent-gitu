@@ -4,7 +4,8 @@ use crate::models::{
     ChiefSettingsResponse, CodingPermissions, ConnectAppResponse, ConnectedAppsResponse,
     ConversationsResponse, CoworkLearningResponse, CreateConversationResponse, CreateThreadResponse,
     CustomConnectionProfile, CustomConnectionsResponse, CustomProviderProfile, ErrorPayload, EventPage, FileListing, GitDiffResponse, GitStatus,
-    HealthStatus, HostDesktopSettingsResponse, InboxCreateRoomResponse, InboxMessagesResponse,
+    HealthStatus, HostDesktopSettingsResponse, InboxCreateRoomResponse, InboxFileReadResponse,
+    InboxFilesListResponse, InboxMessagesResponse,
     InboxRoom, InboxStateResponse, InboxWorkspaceResponse, LocalLinkActionResultResponse,
     LocalLinkClientStatus, LocalLinkHub, LocalLinkPairCodeResponse, LocalLinkStatusResponse,
     LocalLinkTestResponse, MailAccountsResponse, MailFoldersResponse, MailMessageDetail,
@@ -15,6 +16,7 @@ use crate::models::{
     ServerBrowserFrameResponse, SkillItem, SkillsResponse, SpacesResponse, SpecialistDef, SpecialistsResponse,
     StartRunResponse, TeamConversation, TeamProfileData, TeamProfileResponse, TeamThread, TeamView, TeamWidget,
     Teammate, UploadAvatarResponse, UsageSummaryResponse, WidgetsResponse,
+    WorkflowTriggerTestResponse, WorkflowTriggerUpsertResponse, WorkflowTriggersResponse,
 };
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, COOKIE, ORIGIN, SET_COOKIE};
 use reqwest::{redirect, Client, Method};
@@ -2044,6 +2046,9 @@ impl GituApiClient {
         notes_visibility: &str,
         project_path: Option<&str>,
         project_collaboration: bool,
+        memory_mode: &str,
+        guest_can_run_code: bool,
+        guest_can_view_files: bool,
     ) -> Result<InboxRoom, String> {
         let mut obj = serde_json::Map::new();
         obj.insert("title".into(), json!(title.trim()));
@@ -2059,16 +2064,91 @@ impl GituApiClient {
         if !notes_visibility.trim().is_empty() {
             obj.insert("notesVisibility".into(), json!(notes_visibility.trim()));
         }
+        if !memory_mode.trim().is_empty() {
+            obj.insert("memoryMode".into(), json!(memory_mode.trim()));
+        }
         if let Some(pp) = project_path.filter(|s| !s.trim().is_empty()) {
             obj.insert("projectPath".into(), json!(pp.trim()));
         }
         if project_collaboration {
             obj.insert("projectCollaboration".into(), json!(true));
+            if guest_can_run_code {
+                obj.insert("guestCanRunCode".into(), json!(true));
+            }
+            if guest_can_view_files {
+                obj.insert("guestCanViewFiles".into(), json!(true));
+            }
         }
         let res: InboxCreateRoomResponse = self
             .request(Method::POST, "/api/inbox/rooms", Some(&Value::Object(obj)))
             .await?;
         Ok(res.room)
+    }
+
+    pub async fn list_inbox_files(
+        &self,
+        room_id: &str,
+        rel_path: &str,
+    ) -> Result<InboxFilesListResponse, String> {
+        let rid = urlencoding_component(room_id);
+        let url = if rel_path.trim().is_empty() {
+            format!("/api/inbox/rooms/{rid}/files")
+        } else {
+            format!("/api/inbox/rooms/{rid}/files?path={}", urlencoding_component(rel_path.trim()))
+        };
+        self.request(Method::GET, &url, None).await
+    }
+
+    pub async fn read_inbox_file(
+        &self,
+        room_id: &str,
+        rel_path: &str,
+    ) -> Result<InboxFileReadResponse, String> {
+        let rid = urlencoding_component(room_id);
+        let url = format!(
+            "/api/inbox/rooms/{rid}/file?path={}",
+            urlencoding_component(rel_path.trim())
+        );
+        self.request(Method::GET, &url, None).await
+    }
+
+    pub async fn workflow_triggers(&self) -> Result<WorkflowTriggersResponse, String> {
+        self.request(Method::GET, "/api/workflows/triggers", None).await
+    }
+
+    pub async fn upsert_workflow_trigger(
+        &self,
+        workflow_id: &str,
+        body: Value,
+    ) -> Result<WorkflowTriggerUpsertResponse, String> {
+        let wid = urlencoding_component(workflow_id);
+        self.request(Method::PUT, &format!("/api/workflows/triggers/{wid}"), Some(&body))
+            .await
+    }
+
+    pub async fn delete_workflow_trigger(&self, id: &str) -> Result<(), String> {
+        let enc = urlencoding_component(id);
+        self.execute_raw(Method::DELETE, &format!("/api/workflows/triggers/{enc}"), None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn test_workflow_trigger(
+        &self,
+        id: &str,
+        sample_input: Option<&str>,
+    ) -> Result<WorkflowTriggerTestResponse, String> {
+        let enc = urlencoding_component(id);
+        let mut body = serde_json::Map::new();
+        if let Some(sample) = sample_input.map(str::trim).filter(|s| !s.is_empty()) {
+            body.insert("sampleInput".into(), json!(sample));
+        }
+        self.request(
+            Method::POST,
+            &format!("/api/workflows/triggers/{enc}/test"),
+            Some(&Value::Object(body)),
+        )
+        .await
     }
 
     pub async fn update_inbox_room(&self, room_id: &str, patch: Value) -> Result<(), String> {

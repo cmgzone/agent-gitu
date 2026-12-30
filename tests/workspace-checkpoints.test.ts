@@ -247,3 +247,30 @@ it('cancels seal without marking the checkpoint sealed, then seals normally', as
   expect(sealed.checkpoint?.sealedAt).toBeTruthy();
   expect(sealed.checkpoint?.changedFiles).toBe(1);
 });
+
+it('assigns distinct sequential step labels and records changedFileNames on seal', async () => {
+  const options = fixture();
+  writeFileSync(path.join(options.root, 'widget.js'), 'v1');
+  const cp1 = await workspaceCheckpoint('create', { ...options, label: 'Before coding · Build embeddable chat box' });
+  expect(cp1.checkpoint?.step).toBe(1);
+  expect(cp1.checkpoint?.label).toBe('#1 · Build embeddable chat box');
+  writeFileSync(path.join(options.root, 'widget.js'), 'v2');
+  const sealed1 = await workspaceCheckpoint('seal', { ...options, id: cp1.checkpoint!.id });
+  expect(sealed1.checkpoint?.changedFileNames).toEqual(['widget.js']);
+
+  // Duplicate follow-up prompt in the same run gets a distinct step & enriches with touched files on seal
+  const cp2 = await workspaceCheckpoint('create', { ...options, label: 'Before coding · Build embeddable chat box' });
+  expect(cp2.checkpoint?.step).toBe(2);
+  expect(cp2.checkpoint?.label).not.toBe(cp1.checkpoint?.label);
+  writeFileSync(path.join(options.root, 'server.test.js'), 'test ok');
+  writeFileSync(path.join(options.root, 'widget.js'), 'v3');
+  const sealed2 = await workspaceCheckpoint('seal', { ...options, id: cp2.checkpoint!.id });
+  expect(sealed2.checkpoint?.changedFiles).toBe(2);
+  expect(sealed2.checkpoint?.changedFileNames).toEqual(['server.test.js', 'widget.js']);
+  expect(sealed2.checkpoint?.label).toBe('#2 · Updated server.test.js (+1 files)');
+
+  // Distinct follow-up prompt preserves the user's follow-up instruction
+  const cp3 = await workspaceCheckpoint('create', { ...options, label: 'Add dark mode toggle to launcher' });
+  expect(cp3.checkpoint?.step).toBe(3);
+  expect(cp3.checkpoint?.label).toBe('#3 · Add dark mode toggle to launcher');
+});

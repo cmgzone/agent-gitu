@@ -1,5 +1,6 @@
 use crate::models::{
-    InboxMessage, InboxRoom, InboxStateResponse, InboxWorkspaceResponse, Project,
+    InboxFileEntry, InboxFileReadResponse, InboxMessage, InboxRoom, InboxStateResponse,
+    InboxWorkspaceResponse, Project,
 };
 use crate::theme::{
     bold_font, highlight_text_bg, medium_font, mono_font, paint_curved_canvas,
@@ -8,6 +9,7 @@ use crate::theme::{
     BG_ELEVATED, BG_HOVER, BG_INPUT, BG_RAIL, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG,
     BORDER_SUBTLE, SHELL_GUTTER, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
+use crate::ui::app_logos::AppLogoCache;
 use crate::ui::icons::{
     paint_check, paint_close, paint_comment, paint_copy, paint_file_text, paint_link,
     paint_plus, paint_refresh, paint_robot, paint_search, paint_send_arrow, paint_sliders,
@@ -21,11 +23,28 @@ use eframe::egui::{
 };
 use serde_json::json;
 use std::collections::HashSet;
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct CreateInboxRoomRequest {
+    pub title: String,
+    pub kind: String,
+    pub agent_ids: Vec<String>,
+    pub member_ids: Vec<String>,
+    pub trigger_mode: String,
+    pub notes_visibility: String,
+    pub project_path: Option<String>,
+    pub project_collaboration: bool,
+    pub memory_mode: String,
+    pub guest_can_run_code: bool,
+    pub guest_can_view_files: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InboxDrawerTab {
     #[default]
     Project,
+    Files,
     Notes,
     Tasks,
 }
@@ -42,6 +61,9 @@ pub struct InboxUiState {
     pub new_room_visibility: String, // "owner_only" | "shared_readonly"
     pub new_room_project: String,
     pub new_room_project_collab: bool,
+    pub new_room_memory_mode: String, // "project" | "cowork" | "isolated"
+    pub new_room_guest_code: bool,
+    pub new_room_guest_files: bool,
     pub new_room_agent_ids: HashSet<String>,
     pub new_room_member_ids: HashSet<String>,
     // Room settings modal
@@ -72,6 +94,14 @@ pub struct InboxUiState {
     pub project_run_goal: String,
     pub project_run_mode: String, // "agent" | "fast"
     pub copied_link_at: Option<f64>,
+    // Visual lightbox & read-only project files explorer
+    pub lightbox_image: Option<(String, String)>, // (url, label)
+    pub files_room_id: String,
+    pub files_dir: String,
+    pub files_entries: Vec<InboxFileEntry>,
+    pub files_loading: bool,
+    pub files_error: Option<String>,
+    pub selected_file: Option<InboxFileReadResponse>,
 }
 
 impl Default for InboxUiState {
@@ -86,6 +116,9 @@ impl Default for InboxUiState {
             new_room_visibility: "shared_readonly".to_string(),
             new_room_project: String::new(),
             new_room_project_collab: true,
+            new_room_memory_mode: "project".to_string(),
+            new_room_guest_code: false,
+            new_room_guest_files: true,
             new_room_agent_ids: HashSet::new(),
             new_room_member_ids: HashSet::new(),
             room_settings_open: false,
@@ -111,6 +144,13 @@ impl Default for InboxUiState {
             project_run_goal: String::new(),
             project_run_mode: "agent".to_string(),
             copied_link_at: None,
+            lightbox_image: None,
+            files_room_id: String::new(),
+            files_dir: String::new(),
+            files_entries: Vec::new(),
+            files_loading: false,
+            files_error: None,
+            selected_file: None,
         }
     }
 }
@@ -351,6 +391,73 @@ fn policy_label(policy: &str) -> &'static str {
     }
 }
 
+fn effective_memory_mode<'a>(raw: &'a str, has_project: bool) -> &'a str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cowork" => "cowork",
+        "project" => "project",
+        "isolated" => "isolated",
+        _ => if has_project { "project" } else { "isolated" },
+    }
+}
+
+fn paint_inbox_screenshot_thumb(
+    ui: &mut egui::Ui,
+    app_logos: &mut AppLogoCache,
+    fetch_queue: &mut Vec<String>,
+    url: &str,
+    label: &str,
+    size: egui::Vec2,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let rounding = CornerRadius::same(9);
+    ui.painter().rect_filled(rect, rounding, BG_INPUT());
+    if let Some((tex_id, img_sz)) = app_logos.get_or_fetch_image(url, fetch_queue) {
+        let iw = (img_sz[0].max(1)) as f32;
+        let ih = (img_sz[1].max(1)) as f32;
+        let scale = (rect.width() / iw).min(rect.height() / ih);
+        let draw_rect = Rect::from_center_size(rect.center(), vec2(iw * scale, ih * scale));
+        ui.painter().with_clip_rect(rect).image(
+            tex_id,
+            draw_rect,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "Loading preview…",
+            regular_font(10.5),
+            TEXT_FAINT(),
+        );
+    }
+    ui.painter().rect_stroke(
+        rect,
+        rounding,
+        Stroke::new(1.0, if resp.hovered() { ACCENT_BLUE() } else { BORDER_SUBTLE() }),
+        StrokeKind::Inside,
+    );
+    if !label.trim().is_empty() {
+        let badge_r = Rect::from_min_max(
+            pos2(rect.min.x + 6.0, rect.max.y - 20.0),
+            pos2((rect.min.x + 6.0 + label.len() as f32 * 5.8 + 12.0).min(rect.max.x - 6.0), rect.max.y - 5.0),
+        );
+        ui.painter().rect_filled(badge_r, CornerRadius::same(5), Color32::from_rgba_unmultiplied(15, 16, 20, 200));
+        ui.painter().text(
+            badge_r.center(),
+            Align2::CENTER_CENTER,
+            clip_text(label, 22),
+            medium_font(9.5),
+            Color32::from_rgb(0xEC, 0xEE, 0xF4),
+        );
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp.on_hover_text("Click to inspect screenshot").clicked()
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn show_inbox_view(
     ctx: &egui::Context,
     state: &mut SecondaryViewState,
@@ -358,12 +465,14 @@ pub fn show_inbox_view(
     messages: &[InboxMessage],
     workspace: Option<&InboxWorkspaceResponse>,
     projects: &[Project],
+    app_logos: &mut AppLogoCache,
     time: f64,
 ) -> SecondaryAction {
     let mut action = SecondaryAction::default();
     let md_style = MarkdownStyle {
-        body_size: 13.0,
+        body_size: 14.0,
         text_color: TEXT_PRIMARY(),
+        strong_color: if crate::theme::is_light_mode() { TEXT_PRIMARY() } else { Color32::WHITE },
         muted_color: TEXT_MUTED(),
         accent_color: ACCENT_BLUE(),
         code_bg: BG_INPUT(),
@@ -826,6 +935,11 @@ pub fn show_inbox_view(
 
                                 if rresp.clicked() {
                                     state.selected_inbox_room_id = Some(room.id.clone());
+                                    state.inbox_ui.files_room_id.clear();
+                                    state.inbox_ui.files_dir.clear();
+                                    state.inbox_ui.files_entries.clear();
+                                    state.inbox_ui.selected_file = None;
+                                    state.inbox_ui.files_error = None;
                                     action.select_inbox_room = Some(room.id.clone());
                                     action.load_inbox_workspace = Some(room.id.clone());
                                 }
@@ -886,6 +1000,14 @@ pub fn show_inbox_view(
                 .and_then(|w| w.project_name.as_deref())
                 .or(room.project_name.as_deref())
                 .filter(|s| !s.trim().is_empty());
+            let room_preview_url = workspace
+                .and_then(|w| w.preview_url.as_deref())
+                .or(room.preview_url.as_deref())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+            let room_can_view_files = workspace
+                .map(|w| w.can_view_files)
+                .unwrap_or_else(|| room.project_path.is_some() && (is_owner || (room.project_collaboration && room.guest_can_view_files)));
 
             let room_hdr_h = 56.0;
             let room_hdr = Rect::from_min_max(center_rect.min, pos2(center_rect.max.x, center_rect.min.y + room_hdr_h));
@@ -1019,6 +1141,36 @@ pub fn show_inbox_view(
                                     state.inbox_workspace_open = true;
                                     state.inbox_ui.drawer_tab = InboxDrawerTab::Project;
                                     action.load_inbox_workspace = Some(room.id.clone());
+                                }
+                            }
+
+                            // Live Web Preview button (when linked project has static HTML entry)
+                            if let Some(purl) = room_preview_url.as_deref() {
+                                let (pvr, pvresp) = ui.allocate_exact_size(vec2(92.0, 28.0), Sense::click());
+                                ui.painter().rect_filled(
+                                    pvr,
+                                    CornerRadius::same(7),
+                                    if pvresp.hovered() { with_alpha(ACCENT_COBALT(), 44) } else { with_alpha(ACCENT_COBALT(), 26) },
+                                );
+                                ui.painter().rect_stroke(
+                                    pvr,
+                                    CornerRadius::same(7),
+                                    Stroke::new(1.0, with_alpha(ACCENT_COBALT(), 120)),
+                                    StrokeKind::Inside,
+                                );
+                                ui.painter().circle_filled(pos2(pvr.min.x + 11.0, pvr.center().y), 3.2, ACCENT_GREEN());
+                                ui.painter().text(
+                                    pos2(pvr.min.x + 20.0, pvr.center().y),
+                                    Align2::LEFT_CENTER,
+                                    "Live Preview",
+                                    medium_font(10.8),
+                                    TEXT_PRIMARY(),
+                                );
+                                if pvresp.hovered() {
+                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if pvresp.on_hover_text("Open interactive web preview of the linked project").clicked() {
+                                    action.open_inbox_preview_url = Some(purl.to_string());
                                 }
                             }
 
@@ -1249,8 +1401,9 @@ pub fn show_inbox_view(
                                                             ui.set_max_width(max_bw);
                                                             ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
                                                                 let md_style = MarkdownStyle {
-                                                                    body_size: 13.0,
+                                                                    body_size: 14.0,
                                                                     text_color: TEXT_PRIMARY(),
+                                                                    strong_color: if crate::theme::is_light_mode() { TEXT_PRIMARY() } else { Color32::WHITE },
                                                                     muted_color: TEXT_MUTED(),
                                                                     accent_color: ACCENT_COBALT(),
                                                                     code_bg: BG_CARD(),
@@ -1259,7 +1412,7 @@ pub fn show_inbox_view(
                                                                     link_color: ACCENT_BLUE(),
                                                                     highlight_bg: with_alpha(ACCENT_BLUE(), 30),
                                                                     highlight_fg: TEXT_PRIMARY(),
-                                                                    thick_body: false,
+                                                                    thick_body: true,
                                                                 };
                                                                 render_rich_markdown(ui, &m.text, &md_style, (max_bw - 26.0).max(160.0));
                                                             });
@@ -1295,15 +1448,186 @@ pub fn show_inbox_view(
                                                     });
                                                     ui.add_space(3.0);
                                                 }
-                                                egui::Frame::NONE
-                                                    .fill(if is_whisper { with_alpha(ACCENT_AMBER(), 14) } else { BG_CARD() })
-                                                    .stroke(Stroke::new(1.0, if is_whisper { with_alpha(ACCENT_AMBER(), 85) } else { BORDER_SUBTLE() }))
-                                                    .corner_radius(CornerRadius::same(14))
-                                                    .inner_margin(egui::Margin::symmetric(13, 9))
-                                                    .show(ui, |ui| {
-                                                        ui.set_max_width(max_bw);
-                                                        render_rich_markdown(ui, &m.text, &md_style, (max_bw - 26.0).max(160.0));
+                                                if let Some(card) = m.coding_card.as_ref() {
+                                                    let is_card_running = card.status.eq_ignore_ascii_case("running")
+                                                        || card.status.eq_ignore_ascii_case("waiting_for_model");
+                                                    let (scol, slbl) = project_run_status_badge(&card.status);
+                                                    let shimmer_phase = ((time * 1.15).fract()) as f32;
+                                                    if is_card_running {
+                                                        ctx.request_repaint_after(Duration::from_millis(33));
+                                                    }
+                                                    let card_border = if is_card_running {
+                                                        let pulse = 0.55 + 0.45 * ((time * 3.4).sin() as f32);
+                                                        with_alpha(Color32::from_rgb(0xC8, 0xD2, 0xE2), (110.0 + 95.0 * pulse) as u8)
+                                                    } else if is_whisper {
+                                                        with_alpha(ACCENT_AMBER(), 95)
+                                                    } else {
+                                                        BORDER_STRONG()
+                                                    };
+                                                    let card_resp = egui::Frame::NONE
+                                                        .fill(BG_CARD())
+                                                        .stroke(Stroke::new(1.15, card_border))
+                                                        .corner_radius(CornerRadius::same(13))
+                                                        .inner_margin(egui::Margin::same(12))
+                                                        .show(ui, |ui| {
+                                                            ui.set_max_width(max_bw);
+                                                            ui.set_min_width((max_bw * 0.68).min(380.0));
+                                                            ui.horizontal(|ui| {
+                                                                paint_status_pill(ui, slbl, scol);
+                                                                ui.label(
+                                                                    egui::RichText::new(&card.project_name)
+                                                                        .font(mono_font(10.5))
+                                                                        .color(TEXT_MUTED()),
+                                                                );
+                                                            });
+                                                            ui.add_space(4.0);
+                                                            ui.label(
+                                                                egui::RichText::new(&card.title)
+                                                                    .font(bold_font(12.8))
+                                                                    .color(TEXT_PRIMARY()),
+                                                            );
+                                                            if let Some(sum) = card.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                                                                ui.add_space(4.0);
+                                                                render_rich_markdown(ui, sum, &md_style, (max_bw - 24.0).max(160.0));
+                                                            } else if is_card_running {
+                                                                ui.add_space(3.0);
+                                                                ui.label(
+                                                                    egui::RichText::new(format!(
+                                                                        "Coding Agent is inspecting and updating {}…",
+                                                                        card.project_name
+                                                                    ))
+                                                                    .font(regular_font(11.5))
+                                                                    .color(TEXT_SECONDARY()),
+                                                                );
+                                                            }
+                                                            if !card.files_changed.is_empty() {
+                                                                ui.add_space(6.0);
+                                                                ui.horizontal_wrapped(|ui| {
+                                                                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                                                    for f in card.files_changed.iter().take(6) {
+                                                                        egui::Frame::NONE
+                                                                            .fill(BG_ELEVATED())
+                                                                            .corner_radius(CornerRadius::same(5))
+                                                                            .inner_margin(egui::Margin::symmetric(6, 2))
+                                                                            .show(ui, |ui| {
+                                                                                ui.label(
+                                                                                    egui::RichText::new(f)
+                                                                                        .font(mono_font(9.8))
+                                                                                        .color(ACCENT_GREEN()),
+                                                                                );
+                                                                            });
+                                                                    }
+                                                                    if card.files_changed.len() > 6 {
+                                                                        ui.label(
+                                                                            egui::RichText::new(format!(
+                                                                                "+{} more",
+                                                                                card.files_changed.len() - 6
+                                                                            ))
+                                                                            .font(regular_font(10.0))
+                                                                            .color(TEXT_FAINT()),
+                                                                        );
+                                                                    }
+                                                                });
+                                                            }
+                                                            let card_preview = card.preview_url.as_deref().or(room_preview_url.as_deref());
+                                                            if card_preview.is_some() || room_can_view_files || is_owner {
+                                                                ui.add_space(8.0);
+                                                                ui.horizontal_wrapped(|ui| {
+                                                                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                                                    if let Some(pu) = card_preview {
+                                                                        if ui
+                                                                            .add(
+                                                                                egui::Button::new(
+                                                                                    egui::RichText::new("Open Live Preview")
+                                                                                        .font(bold_font(10.8))
+                                                                                        .color(ACCENT_WHITE_BTN_TEXT()),
+                                                                                )
+                                                                                .fill(ACCENT_WHITE_BTN())
+                                                                                .corner_radius(CornerRadius::same(7)),
+                                                                            )
+                                                                            .clicked()
+                                                                        {
+                                                                            action.open_inbox_preview_url = Some(pu.to_string());
+                                                                        }
+                                                                    }
+                                                                    if room_can_view_files
+                                                                        && ui
+                                                                            .add(
+                                                                                egui::Button::new(
+                                                                                    egui::RichText::new("Browse Files")
+                                                                                        .font(medium_font(10.5)),
+                                                                                )
+                                                                                .fill(BG_ELEVATED())
+                                                                                .corner_radius(CornerRadius::same(7)),
+                                                                            )
+                                                                            .clicked()
+                                                                    {
+                                                                        state.inbox_workspace_open = true;
+                                                                        state.inbox_ui.drawer_tab = InboxDrawerTab::Files;
+                                                                        state.inbox_ui.files_room_id = room.id.clone();
+                                                                        action.load_inbox_files = Some((room.id.clone(), String::new()));
+                                                                    }
+                                                                    if is_owner
+                                                                        && ui
+                                                                            .add(
+                                                                                egui::Button::new(
+                                                                                    egui::RichText::new("Open in Code")
+                                                                                        .font(medium_font(10.5)),
+                                                                                )
+                                                                                .fill(BG_ELEVATED())
+                                                                                .corner_radius(CornerRadius::same(7)),
+                                                                            )
+                                                                            .clicked()
+                                                                    {
+                                                                        action.open_run_id = Some(card.run_id.clone());
+                                                                    }
+                                                                });
+                                                            }
+                                                        });
+                                                    if is_card_running {
+                                                        let rect = card_resp.response.rect;
+                                                        let sweep_w = (rect.width() * 0.28).max(48.0);
+                                                        let sweep_x = rect.min.x - sweep_w + (rect.width() + sweep_w * 2.0) * shimmer_phase;
+                                                        let sheen_r = Rect::from_min_max(
+                                                            pos2(sweep_x, rect.min.y),
+                                                            pos2(sweep_x + sweep_w, rect.max.y),
+                                                        );
+                                                        ui.painter().with_clip_rect(rect).rect_filled(
+                                                            sheen_r,
+                                                            CornerRadius::same(13),
+                                                            Color32::from_rgba_unmultiplied(220, 228, 244, 18),
+                                                        );
+                                                    }
+                                                } else {
+                                                    egui::Frame::NONE
+                                                        .fill(if is_whisper { with_alpha(ACCENT_AMBER(), 14) } else { BG_CARD() })
+                                                        .stroke(Stroke::new(1.0, if is_whisper { with_alpha(ACCENT_AMBER(), 85) } else { BORDER_SUBTLE() }))
+                                                        .corner_radius(CornerRadius::same(14))
+                                                        .inner_margin(egui::Margin::symmetric(13, 9))
+                                                        .show(ui, |ui| {
+                                                            ui.set_max_width(max_bw);
+                                                            render_rich_markdown(ui, &m.text, &md_style, (max_bw - 26.0).max(160.0));
+                                                        });
+                                                }
+                                                if !m.images.is_empty() {
+                                                    ui.add_space(6.0);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                                                        for img in &m.images {
+                                                            let lbl = img.label.as_deref().unwrap_or("Preview");
+                                                            if paint_inbox_screenshot_thumb(
+                                                                ui,
+                                                                app_logos,
+                                                                &mut action.fetch_logo_urls,
+                                                                &img.url,
+                                                                lbl,
+                                                                vec2(210.0, 126.0),
+                                                            ) {
+                                                                state.inbox_ui.lightbox_image = Some((img.url.clone(), lbl.to_string()));
+                                                            }
+                                                        }
                                                     });
+                                                }
                                             });
                                         });
                                     }
@@ -1524,6 +1848,17 @@ pub fn show_inbox_view(
                     let n_runs = workspace.map(|w| w.live_runs.len()).unwrap_or(0);
                     let n_notes = workspace.map(|w| w.notes.len()).unwrap_or(0);
                     let n_tasks = workspace.map(|w| w.tasks.len()).unwrap_or(0);
+                    let mut tabs: Vec<(InboxDrawerTab, String)> = vec![
+                        (InboxDrawerTab::Project, format!("Project ({n_runs})")),
+                    ];
+                    if room_can_view_files {
+                        tabs.push((InboxDrawerTab::Files, "Files".to_string()));
+                    }
+                    tabs.push((InboxDrawerTab::Notes, format!("Notes ({n_notes})")));
+                    tabs.push((InboxDrawerTab::Tasks, format!("Tasks ({n_tasks})")));
+                    if state.inbox_ui.drawer_tab == InboxDrawerTab::Files && !room_can_view_files {
+                        state.inbox_ui.drawer_tab = InboxDrawerTab::Project;
+                    }
                     egui::Frame::NONE
                         .fill(BG_INPUT())
                         .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
@@ -1532,12 +1867,9 @@ pub fn show_inbox_view(
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 3.0;
-                                let sw = (ui.available_width() - 6.0) / 3.0;
-                                for (tab, lbl) in [
-                                    (InboxDrawerTab::Project, format!("Project ({n_runs})")),
-                                    (InboxDrawerTab::Notes, format!("Notes ({n_notes})")),
-                                    (InboxDrawerTab::Tasks, format!("Tasks ({n_tasks})")),
-                                ] {
+                                let cnt = tabs.len() as f32;
+                                let sw = (ui.available_width() - 3.0 * (cnt - 1.0)) / cnt;
+                                for (tab, lbl) in tabs {
                                     let sel = state.inbox_ui.drawer_tab == tab;
                                     let (tr, tresp) = ui.allocate_exact_size(vec2(sw, 26.0), Sense::click());
                                     if sel {
@@ -1550,7 +1882,7 @@ pub fn show_inbox_view(
                                         tr.center(),
                                         Align2::CENTER_CENTER,
                                         lbl,
-                                        if sel { medium_font(10.8) } else { regular_font(10.8) },
+                                        if sel { medium_font(10.5) } else { regular_font(10.5) },
                                         if sel { TEXT_PRIMARY() } else { TEXT_MUTED() },
                                     );
                                     if tresp.hovered() {
@@ -1558,6 +1890,12 @@ pub fn show_inbox_view(
                                     }
                                     if tresp.clicked() {
                                         state.inbox_ui.drawer_tab = tab;
+                                        if tab == InboxDrawerTab::Files && state.inbox_ui.files_room_id != room.id {
+                                            state.inbox_ui.files_room_id = room.id.clone();
+                                            state.inbox_ui.files_dir.clear();
+                                            state.inbox_ui.selected_file = None;
+                                            action.load_inbox_files = Some((room.id.clone(), String::new()));
+                                        }
                                     }
                                 }
                             });
@@ -1582,8 +1920,12 @@ pub fn show_inbox_view(
                                     ws,
                                     is_owner,
                                     &available_projects,
+                                    app_logos,
                                     &mut action,
                                 );
+                            }
+                            InboxDrawerTab::Files => {
+                                show_files_tab(ui, state, room, ws, &mut action);
                             }
                             InboxDrawerTab::Notes => {
                                 show_notes_tab(ui, state, room, ws, is_owner, &mut action);
@@ -1605,8 +1947,237 @@ pub fn show_inbox_view(
         show_new_room_modal(ctx, state, st, &available_projects, &mut action);
         show_people_invites_modal(ctx, state, st, &mut action);
     }
+    show_screenshot_lightbox_modal(ctx, state, app_logos, &mut action);
 
     action
+}
+
+fn show_screenshot_lightbox_modal(
+    ctx: &egui::Context,
+    state: &mut SecondaryViewState,
+    app_logos: &mut AppLogoCache,
+    action: &mut SecondaryAction,
+) {
+    let Some((url, label)) = state.inbox_ui.lightbox_image.clone() else {
+        return;
+    };
+    let mut close = crate::theme::paint_modal_backdrop(ctx, "inbox_lightbox_backdrop");
+    let modal_w = (ctx.screen_rect().width() - 64.0).clamp(420.0, 900.0);
+    let max_h = (ctx.screen_rect().height() - 64.0).clamp(320.0, 680.0);
+
+    egui::Window::new("inbox_screenshot_lightbox")
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .default_width(modal_w)
+        .min_width(modal_w)
+        .max_width(modal_w)
+        .max_height(max_h)
+        .frame(
+            egui::Frame::NONE
+                .fill(BG_CARD())
+                .stroke(Stroke::new(1.0, BORDER_STRONG()))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(egui::Margin::same(16))
+                .shadow(crate::theme::popover_shadow()),
+        )
+        .show(ctx, |ui| {
+            ui.set_width((modal_w - 32.0).max(360.0));
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(&label).font(bold_font(14.0)).color(TEXT_PRIMARY()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Close").clicked() {
+                        close = true;
+                    }
+                    if ui.small_button("Open in Browser").clicked() {
+                        action.open_inbox_preview_url = Some(url.clone());
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            let avail_w = ui.available_width();
+            let avail_h = (max_h - 90.0).max(220.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(avail_w, avail_h), Sense::hover());
+            ui.painter().rect_filled(rect, CornerRadius::same(10), BG_INPUT());
+            if let Some((tex_id, img_sz)) = app_logos.get_or_fetch_image(&url, &mut action.fetch_logo_urls) {
+                let iw = (img_sz[0].max(1)) as f32;
+                let ih = (img_sz[1].max(1)) as f32;
+                let scale = (rect.width() / iw).min(rect.height() / ih);
+                let draw_rect = Rect::from_center_size(rect.center(), vec2(iw * scale, ih * scale));
+                ui.painter().with_clip_rect(rect).image(
+                    tex_id,
+                    draw_rect,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            } else {
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    "Loading screenshot…",
+                    regular_font(12.0),
+                    TEXT_MUTED(),
+                );
+            }
+        });
+
+    if close {
+        state.inbox_ui.lightbox_image = None;
+    }
+}
+
+fn show_files_tab(
+    ui: &mut egui::Ui,
+    state: &mut SecondaryViewState,
+    room: &InboxRoom,
+    ws: &InboxWorkspaceResponse,
+    action: &mut SecondaryAction,
+) {
+    let proj_label = ws
+        .project_name
+        .as_deref()
+        .or(room.project_name.as_deref())
+        .unwrap_or("Project");
+    ui.horizontal(|ui| {
+        if !state.inbox_ui.files_dir.is_empty() || state.inbox_ui.selected_file.is_some() {
+            if ui.small_button("Back").clicked() {
+                if state.inbox_ui.selected_file.is_some() {
+                    state.inbox_ui.selected_file = None;
+                } else {
+                    let parent = state
+                        .inbox_ui
+                        .files_dir
+                        .rsplit_once('/')
+                        .map(|(p, _)| p.to_string())
+                        .unwrap_or_default();
+                    state.inbox_ui.files_room_id = room.id.clone();
+                    action.load_inbox_files = Some((room.id.clone(), parent));
+                }
+            }
+        }
+        let crumb = if let Some(sf) = state.inbox_ui.selected_file.as_ref() {
+            format!("{proj_label}/{}", sf.path)
+        } else if state.inbox_ui.files_dir.is_empty() {
+            proj_label.to_string()
+        } else {
+            format!("{proj_label}/{}", state.inbox_ui.files_dir)
+        };
+        ui.label(egui::RichText::new(clip_text(&crumb, 34)).font(bold_font(11.5)).color(TEXT_PRIMARY()));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (rr, rresp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+            if rresp.hovered() {
+                ui.painter().rect_filled(rr, CornerRadius::same(5), BG_ELEVATED());
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            paint_refresh(ui.painter(), rr.center(), 10.0, TEXT_MUTED());
+            if rresp.on_hover_text("Refresh files").clicked() {
+                state.inbox_ui.selected_file = None;
+                state.inbox_ui.files_room_id = room.id.clone();
+                action.load_inbox_files = Some((room.id.clone(), state.inbox_ui.files_dir.clone()));
+            }
+        });
+    });
+
+    ui.add_space(6.0);
+    if let Some(err) = state.inbox_ui.files_error.as_deref() {
+        ui.label(egui::RichText::new(err).font(regular_font(11.0)).color(ACCENT_RED()));
+        ui.add_space(6.0);
+    }
+
+    if let Some(sf) = state.inbox_ui.selected_file.clone() {
+        ui.label(
+            egui::RichText::new(format!(
+                "{} lines{}",
+                sf.line_count,
+                if sf.truncated { " (showing first 400)" } else { "" }
+            ))
+            .font(regular_font(10.0))
+            .color(TEXT_FAINT()),
+        );
+        ui.add_space(4.0);
+        egui::Frame::NONE
+            .fill(BG_INPUT())
+            .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.set_width((ui.available_width() - 2.0).max(180.0));
+                egui::ScrollArea::both()
+                    .id_salt(("inbox_file_code", &sf.path))
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&sf.content)
+                                    .font(mono_font(10.5))
+                                    .color(TEXT_PRIMARY()),
+                            )
+                            .selectable(true),
+                        );
+                    });
+            });
+        return;
+    }
+
+    if state.inbox_ui.files_loading {
+        ui.label(egui::RichText::new("Loading project files…").font(regular_font(11.2)).color(TEXT_MUTED()));
+        return;
+    }
+    if state.inbox_ui.files_entries.is_empty() {
+        if state.inbox_ui.files_room_id != room.id {
+            state.inbox_ui.files_room_id = room.id.clone();
+            action.load_inbox_files = Some((room.id.clone(), String::new()));
+            ui.label(egui::RichText::new("Loading project files…").font(regular_font(11.2)).color(TEXT_MUTED()));
+        } else {
+            ui.label(egui::RichText::new("No visible files in this folder.").font(regular_font(11.2)).color(TEXT_MUTED()));
+        }
+        return;
+    }
+
+    for entry in state.inbox_ui.files_entries.clone() {
+        let is_dir = entry.kind == "dir";
+        let (rr, rresp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+        if rresp.hovered() {
+            ui.painter().rect_filled(rr, CornerRadius::same(6), BG_ELEVATED());
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let prefix = if is_dir { "[DIR]" } else { "FILE" };
+        ui.painter().text(
+            pos2(rr.min.x + 8.0, rr.center().y),
+            Align2::LEFT_CENTER,
+            prefix,
+            mono_font(9.2),
+            if is_dir { ACCENT_BLUE() } else { TEXT_FAINT() },
+        );
+        ui.painter().text(
+            pos2(rr.min.x + 48.0, rr.center().y),
+            Align2::LEFT_CENTER,
+            clip_text(&entry.name, 26),
+            if is_dir { medium_font(11.2) } else { regular_font(11.2) },
+            if is_dir { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
+        );
+        if let Some(sz) = entry.size {
+            let kb = (sz / 1024).max(1);
+            ui.painter().text(
+                pos2(rr.max.x - 8.0, rr.center().y),
+                Align2::RIGHT_CENTER,
+                format!("{kb} KB"),
+                regular_font(9.5),
+                TEXT_FAINT(),
+            );
+        }
+        if rresp.clicked() {
+            if is_dir {
+                state.inbox_ui.files_room_id = room.id.clone();
+                action.load_inbox_files = Some((room.id.clone(), entry.path));
+            } else {
+                state.inbox_ui.files_room_id = room.id.clone();
+                action.read_inbox_file = Some((room.id.clone(), entry.path));
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1618,6 +2189,7 @@ fn show_project_collab_tab(
     ws: &InboxWorkspaceResponse,
     is_owner: bool,
     available_projects: &[(String, String)],
+    app_logos: &mut AppLogoCache,
     action: &mut SecondaryAction,
 ) {
     // 1. Linked Project configuration (owner) or badge (member)
@@ -1660,7 +2232,7 @@ fn show_project_collab_tab(
                 ui.add_space(6.0);
                 let mut collab = ws.project_collaboration || room.project_collaboration;
                 if ui
-                    .checkbox(&mut collab, "Live collaboration (all members see runs & output)")
+                    .checkbox(&mut collab, "Live collaboration (previews, screenshots & runs)")
                     .changed()
                 {
                     action.update_inbox_room = Some((
@@ -1668,6 +2240,63 @@ fn show_project_collab_tab(
                         json!({ "projectCollaboration": collab }),
                     ));
                 }
+                if collab {
+                    let mut guest_code = ws.guest_can_run_code || room.guest_can_run_code;
+                    if ui
+                        .checkbox(&mut guest_code, "Allow guests to run coding tasks directly")
+                        .changed()
+                    {
+                        action.update_inbox_room = Some((
+                            room.id.clone(),
+                            json!({ "guestCanRunCode": guest_code }),
+                        ));
+                    }
+                    let mut guest_files = ws.guest_can_view_files || room.guest_can_view_files;
+                    if ui
+                        .checkbox(&mut guest_files, "Allow guests to browse read-only project files")
+                        .changed()
+                    {
+                        action.update_inbox_room = Some((
+                            room.id.clone(),
+                            json!({ "guestCanViewFiles": guest_files }),
+                        ));
+                    }
+                }
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("AGENT MEMORY").font(bold_font(9.2)).color(TEXT_FAINT()));
+                ui.add_space(3.0);
+                let curr_mem = effective_memory_mode(
+                    if ws.memory_mode.is_empty() { &room.memory_mode } else { &ws.memory_mode },
+                    !curr_path.is_empty(),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                    for (mid, mlbl) in [
+                        ("project", "Room + Project"),
+                        ("cowork", "Full Cowork"),
+                        ("isolated", "Isolated"),
+                    ] {
+                        let sel = curr_mem == mid;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(mlbl)
+                                        .font(medium_font(10.0))
+                                        .color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_SECONDARY() }),
+                                )
+                                .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                .corner_radius(CornerRadius::same(6)),
+                            )
+                            .clicked()
+                            && !sel
+                        {
+                            action.update_inbox_room = Some((
+                                room.id.clone(),
+                                json!({ "memoryMode": mid }),
+                            ));
+                        }
+                    }
+                });
             } else if let Some(pn) = ws.project_name.as_deref().filter(|s| !s.is_empty()) {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(pn).font(bold_font(12.5)).color(TEXT_PRIMARY()));
@@ -1680,10 +2309,66 @@ fn show_project_collab_tab(
 
     ui.add_space(8.0);
 
+    // 1b. Visual Preview Stage (Live Web Preview + Latest Coding Agent Screenshots)
+    if ws.has_web_preview || !ws.screenshots.is_empty() {
+        egui::Frame::NONE
+            .fill(BG_CARD())
+            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width((ui.available_width() - 2.0).max(180.0));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("LIVE VISUAL PREVIEW").font(bold_font(9.5)).color(TEXT_FAINT()));
+                    if let Some(pu) = ws.preview_url.as_deref() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Open Live Preview")
+                                            .font(bold_font(10.2))
+                                            .color(ACCENT_WHITE_BTN_TEXT()),
+                                    )
+                                    .fill(ACCENT_WHITE_BTN())
+                                    .corner_radius(CornerRadius::same(6)),
+                                )
+                                .clicked()
+                            {
+                                action.open_inbox_preview_url = Some(pu.to_string());
+                            }
+                        });
+                    }
+                });
+                if let Some(latest) = ws.screenshots.first() {
+                    ui.add_space(6.0);
+                    let w = ui.available_width();
+                    let lbl = latest.label.as_deref().unwrap_or("Latest preview");
+                    if paint_inbox_screenshot_thumb(
+                        ui,
+                        app_logos,
+                        &mut action.fetch_logo_urls,
+                        &latest.url,
+                        lbl,
+                        vec2(w, (w * 0.58).clamp(110.0, 175.0)),
+                    ) {
+                        state.inbox_ui.lightbox_image = Some((latest.url.clone(), lbl.to_string()));
+                    }
+                } else if ws.has_web_preview {
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new("Interactive HTML preview is ready — click Open Live Preview to inspect in your browser.")
+                            .font(regular_font(10.8))
+                            .color(TEXT_MUTED()),
+                    );
+                }
+            });
+        ui.add_space(8.0);
+    }
+
     // 2. Start a live collaborative coding task right from Shared Inbox
     let has_linked_proj = ws.project_name.as_deref().is_some_and(|s| !s.is_empty())
         || ws.project_path.as_deref().is_some_and(|s| !s.is_empty());
-    let can_start_run = is_owner || (ws.project_collaboration && has_linked_proj);
+    let can_start_run = is_owner || (ws.can_run_code && has_linked_proj);
     if can_start_run {
         egui::Frame::NONE
             .fill(BG_CARD())
@@ -2444,6 +3129,80 @@ fn show_room_settings_modal(
                             }
                         }
                     });
+
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new("AGENT MEMORY SCOPE").font(bold_font(9.5)).color(TEXT_FAINT()));
+                    ui.add_space(4.0);
+                    let curr_mem = effective_memory_mode(&room.memory_mode, !curr_path.is_empty());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                        for (mid, mlbl) in [
+                            ("project", "Room + Project"),
+                            ("cowork", "Full Cowork Memory"),
+                            ("isolated", "Room-Only Isolated"),
+                        ] {
+                            let sel = curr_mem == mid;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(mlbl)
+                                            .font(medium_font(11.0))
+                                            .color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() }),
+                                    )
+                                    .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                    .stroke(Stroke::new(1.0, if sel { BORDER_STRONG() } else { BORDER_HAIRLINE() }))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .min_size(vec2(0.0, 26.0)),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                                && !sel
+                            {
+                                action.update_inbox_room = Some((
+                                    room.id.clone(),
+                                    json!({ "memoryMode": mid }),
+                                ));
+                            }
+                        }
+                    });
+
+                    if !curr_path.is_empty() {
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new("GUEST PROJECT PERMISSIONS").font(bold_font(9.5)).color(TEXT_FAINT()));
+                        ui.add_space(4.0);
+                        let mut collab = room.project_collaboration;
+                        if ui
+                            .checkbox(&mut collab, "Share live previews, screenshots & runs with guests")
+                            .changed()
+                        {
+                            action.update_inbox_room = Some((
+                                room.id.clone(),
+                                json!({ "projectCollaboration": collab }),
+                            ));
+                        }
+                        if collab {
+                            let mut guest_code = room.guest_can_run_code;
+                            if ui
+                                .checkbox(&mut guest_code, "Allow guests to run coding tasks directly")
+                                .changed()
+                            {
+                                action.update_inbox_room = Some((
+                                    room.id.clone(),
+                                    json!({ "guestCanRunCode": guest_code }),
+                                ));
+                            }
+                            let mut guest_files = room.guest_can_view_files;
+                            if ui
+                                .checkbox(&mut guest_files, "Allow guests to browse read-only project files")
+                                .changed()
+                            {
+                                action.update_inbox_room = Some((
+                                    room.id.clone(),
+                                    json!({ "guestCanViewFiles": guest_files }),
+                                ));
+                            }
+                        }
+                    }
                 });
 
             ui.add_space(14.0);
@@ -2796,9 +3555,28 @@ fn show_new_room_modal(
                         }
                     });
                 if !state.inbox_ui.new_room_project.is_empty() {
-                    ui.checkbox(&mut state.inbox_ui.new_room_project_collab, "Share live agent project runs & outputs with all members");
+                    ui.checkbox(&mut state.inbox_ui.new_room_project_collab, "Share live previews, screenshots & runs with guests");
+                    if state.inbox_ui.new_room_project_collab {
+                        ui.checkbox(&mut state.inbox_ui.new_room_guest_code, "Allow guests to run coding tasks directly");
+                        ui.checkbox(&mut state.inbox_ui.new_room_guest_files, "Allow guests to browse read-only project files");
+                    }
                 }
             }
+
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new("AGENT MEMORY SCOPE").font(bold_font(9.5)).color(TEXT_FAINT()));
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                for (mid, mlbl) in [
+                    ("project", "Room + Project"),
+                    ("cowork", "Full Cowork"),
+                    ("isolated", "Isolated"),
+                ] {
+                    if ui.selectable_label(state.inbox_ui.new_room_memory_mode == mid, mlbl).clicked() {
+                        state.inbox_ui.new_room_memory_mode = mid.to_string();
+                    }
+                }
+            });
 
             if !st.agents.is_empty() {
                 ui.add_space(10.0);
@@ -2877,16 +3655,19 @@ fn show_new_room_modal(
         let proj = (!state.inbox_ui.new_room_project.trim().is_empty())
             .then(|| state.inbox_ui.new_room_project.trim().to_string());
         let collab = proj.is_some() && state.inbox_ui.new_room_project_collab;
-        action.create_inbox_room = Some((
-            state.inbox_new_room_title.trim().to_string(),
-            state.inbox_ui.new_room_kind.clone(),
-            state.inbox_ui.new_room_agent_ids.iter().cloned().collect(),
-            state.inbox_ui.new_room_member_ids.iter().cloned().collect(),
-            state.inbox_ui.new_room_trigger.clone(),
-            state.inbox_ui.new_room_visibility.clone(),
-            proj,
-            collab,
-        ));
+        action.create_inbox_room = Some(CreateInboxRoomRequest {
+            title: state.inbox_new_room_title.trim().to_string(),
+            kind: state.inbox_ui.new_room_kind.clone(),
+            agent_ids: state.inbox_ui.new_room_agent_ids.iter().cloned().collect(),
+            member_ids: state.inbox_ui.new_room_member_ids.iter().cloned().collect(),
+            trigger_mode: state.inbox_ui.new_room_trigger.clone(),
+            notes_visibility: state.inbox_ui.new_room_visibility.clone(),
+            project_path: proj,
+            project_collaboration: collab,
+            memory_mode: state.inbox_ui.new_room_memory_mode.clone(),
+            guest_can_run_code: collab && state.inbox_ui.new_room_guest_code,
+            guest_can_view_files: collab && state.inbox_ui.new_room_guest_files,
+        });
         state.inbox_new_room_title.clear();
         state.inbox_ui.new_room_agent_ids.clear();
         state.inbox_ui.new_room_member_ids.clear();

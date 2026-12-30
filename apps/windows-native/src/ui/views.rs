@@ -132,6 +132,9 @@ pub struct SecondaryViewState {
     pub spec_edit_effort: String,
 
     // Settings -> Providers & Models state
+    pub provider_filter_tab: String, // "" | "all" | "connected" | "subscriptions" | "cli" | "apikeys"
+    pub provider_search: String,
+    pub expanded_provider_models: HashSet<String>,
     pub provider_key_inputs: HashMap<String, String>,
     pub provider_key_reveal: HashSet<String>,
     pub provider_oauth_pending: HashMap<String, PendingOAuthFlow>,
@@ -156,11 +159,14 @@ pub struct SecondaryAction {
 
     pub select_inbox_room: Option<String>,
     pub send_inbox_msg: Option<(String, String, bool)>, // (room_id, text, owner_only_whisper)
-    pub create_inbox_room: Option<(String, String, Vec<String>, Vec<String>, String, String, Option<String>, bool)>, // (title, kind, agent_ids, member_ids, trigger_mode, notes_vis, project_path, project_collab)
+    pub create_inbox_room: Option<crate::ui::inbox::CreateInboxRoomRequest>,
     pub update_inbox_room: Option<(String, serde_json::Value)>,
     pub delete_inbox_room: Option<String>,
     pub summarize_inbox_room: Option<String>,
     pub load_inbox_workspace: Option<String>,
+    pub open_inbox_preview_url: Option<String>,
+    pub load_inbox_files: Option<(String, String)>, // (room_id, rel_dir)
+    pub read_inbox_file: Option<(String, String)>,  // (room_id, rel_path)
     pub create_inbox_note: Option<(String, String, String, String)>, // (room_id, kind, title, content)
     pub share_inbox_note: Option<(String, String, bool)>,            // (room_id, note_id, include_tasks)
     pub delete_inbox_note: Option<(String, String)>,                 // (room_id, note_id)
@@ -3402,495 +3408,7 @@ pub fn show_settings_view(
                                         });
                                     }
                                     SettingsSection::ProvidersModels => {
-                                        ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new("Providers & Models").font(bold_font(20.0)).color(TEXT_PRIMARY()));
-                                            if let Some(cat) = models {
-                                                let connected_n = cat.providers.iter().filter(|p| p.is_connected()).count();
-                                                paint_status_pill(
-                                                    ui,
-                                                    &format!("{connected_n} connected"),
-                                                    if connected_n > 0 { ACCENT_GREEN() } else { ACCENT_AMBER() },
-                                                );
-                                            }
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(egui::RichText::new("Refresh Models").font(medium_font(11.5)).color(TEXT_PRIMARY()))
-                                                            .fill(BG_ELEVATED())
-                                                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-                                                            .corner_radius(CornerRadius::same(7)),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    action.refresh_models = true;
-                                                }
-                                            });
-                                        });
-                                        ui.label(
-                                            egui::RichText::new("Connect AI model providers with API keys or OAuth subscriptions. Only connected providers appear in chat and coding model pickers.")
-                                                .font(regular_font(12.0))
-                                                .color(TEXT_MUTED()),
-                                        );
-                                        ui.add_space(12.0);
-
-                                        if let Some(cat) = models {
-                                            let connected = cat.connected_providers();
-                                            settings_section(ui, "Default Model (Connected Providers Only)", |ui| {
-                                                let cur_prov = cat.effective_provider().unwrap_or_default();
-                                                let cur_model = cat.effective_model().unwrap_or_else(|| "None selected".into());
-                                                ui.label(
-                                                    egui::RichText::new(if cur_prov.is_empty() {
-                                                        format!("Active default: {cur_model}")
-                                                    } else {
-                                                        format!("Active default: {cur_prov} / {cur_model}")
-                                                    })
-                                                    .font(medium_font(12.0))
-                                                    .color(TEXT_SECONDARY()),
-                                                );
-                                                ui.add_space(6.0);
-                                                if connected.is_empty() {
-                                                    ui.label(
-                                                        egui::RichText::new("Connect at least one provider below to select a default model.")
-                                                            .font(regular_font(11.5))
-                                                            .color(TEXT_MUTED()),
-                                                    );
-                                                } else {
-                                                    for p in &connected {
-                                                        ui.label(egui::RichText::new(p.label.to_uppercase()).font(bold_font(9.5)).color(TEXT_FAINT()));
-                                                        ui.add_space(3.0);
-                                                        ui.horizontal_wrapped(|ui| {
-                                                            for m in p.models.iter().take(12) {
-                                                                let sel = cur_prov == p.id && cur_model == m.id;
-                                                                if ui
-                                                                    .add(
-                                                                        egui::Button::new(
-                                                                            egui::RichText::new(m.display_label())
-                                                                                .font(if sel { bold_font(11.2) } else { regular_font(11.2) })
-                                                                                .color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_PRIMARY() }),
-                                                                        )
-                                                                        .fill(if sel { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
-                                                                        .corner_radius(CornerRadius::same(7)),
-                                                                    )
-                                                                    .clicked()
-                                                                {
-                                                                    action.save_model = Some((p.id.clone(), m.id.clone()));
-                                                                }
-                                                            }
-                                                        });
-                                                        ui.add_space(6.0);
-                                                    }
-                                                }
-                                            });
-                                            ui.add_space(12.0);
-
-                                            // Sort providers: connected first, then alphabetical/server order.
-                                            let mut ordered: Vec<&crate::models::ModelProviderInfo> = cat.providers.iter().collect();
-                                            ordered.sort_by_key(|p| (!p.is_connected(), p.custom));
-
-                                            settings_section(ui, "Configure Providers", |ui| {
-                                                for (idx, p) in ordered.iter().enumerate() {
-                                                    if idx > 0 {
-                                                        ui.add_space(8.0);
-                                                        let (dr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                                                        ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE());
-                                                        ui.add_space(8.0);
-                                                    }
-                                                    let is_conn = p.is_connected();
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(egui::RichText::new(&p.label).font(bold_font(13.0)).color(TEXT_PRIMARY()));
-                                                        ui.label(egui::RichText::new(&p.id).font(mono_font(10.5)).color(TEXT_FAINT()));
-                                                        if is_conn {
-                                                            let badge = match p.plan_type.as_deref().filter(|s| !s.is_empty()) {
-                                                                Some(plan) => format!("Connected · {plan}"),
-                                                                None if p.signed_in => "Signed in".to_string(),
-                                                                None => "Connected".to_string(),
-                                                            };
-                                                            paint_status_pill(ui, &badge, ACCENT_GREEN());
-                                                        } else {
-                                                            paint_status_pill(ui, "Not connected", TEXT_MUTED());
-                                                        }
-                                                        if p.custom {
-                                                            paint_status_pill(ui, "Custom", ACCENT_BLUE());
-                                                        }
-                                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                            ui.label(
-                                                                egui::RichText::new(format!("{} models", p.models.len()))
-                                                                    .font(mono_font(10.5))
-                                                                    .color(TEXT_FAINT()),
-                                                            );
-                                                        });
-                                                    });
-
-                                                    if let Some(err) = p.error.as_deref().filter(|s| !s.trim().is_empty()) {
-                                                        ui.label(egui::RichText::new(err).font(regular_font(11.0)).color(ACCENT_AMBER()));
-                                                    }
-                                                    if !p.base_url.is_empty() && p.custom {
-                                                        ui.label(egui::RichText::new(&p.base_url).font(mono_font(10.5)).color(TEXT_MUTED()));
-                                                    }
-                                                    ui.add_space(6.0);
-
-                                                    if p.is_subscription() {
-                                                        ui.horizontal_wrapped(|ui| {
-                                                            if p.pi_native_subscription {
-                                                                egui::Frame::NONE
-                                                                    .fill(with_alpha(ACCENT_GREEN(), 22))
-                                                                    .stroke(Stroke::new(1.0, with_alpha(ACCENT_GREEN(), 65)))
-                                                                    .corner_radius(CornerRadius::same(6))
-                                                                    .inner_margin(egui::Margin::symmetric(7, 3))
-                                                                    .show(ui, |ui| {
-                                                                        ui.label(
-                                                                            egui::RichText::new("Built-in · no CLI download needed")
-                                                                                .font(medium_font(10.0))
-                                                                                .color(ACCENT_GREEN()),
-                                                                        );
-                                                                    });
-                                                            }
-                                                            if p.cli_installable && !p.available {
-                                                                let installing = state.provider_cli_installing.contains(&p.id);
-                                                                let btn_label = if installing {
-                                                                    format!("Installing {}…", p.cli_command.as_deref().unwrap_or("CLI"))
-                                                                } else {
-                                                                    p.cli_install_label
-                                                                        .clone()
-                                                                        .unwrap_or_else(|| format!("Download & Attach {}", p.cli_command.as_deref().unwrap_or("CLI")))
-                                                                };
-                                                                if ui
-                                                                    .add_enabled(
-                                                                        !installing,
-                                                                        egui::Button::new(
-                                                                            egui::RichText::new(btn_label)
-                                                                                .font(medium_font(11.5))
-                                                                                .color(ACCENT_WHITE_BTN_TEXT()),
-                                                                        )
-                                                                        .fill(ACCENT_WHITE_BTN())
-                                                                        .corner_radius(CornerRadius::same(7)),
-                                                                    )
-                                                                    .clicked()
-                                                                {
-                                                                    state.provider_cli_installing.insert(p.id.clone());
-                                                                    action.install_provider_cli = Some(p.id.clone());
-                                                                }
-                                                            } else if p.auth == "cli-harness" {
-                                                                egui::Frame::NONE
-                                                                    .fill(with_alpha(ACCENT_GREEN(), 22))
-                                                                    .stroke(Stroke::new(1.0, with_alpha(ACCENT_GREEN(), 65)))
-                                                                    .corner_radius(CornerRadius::same(6))
-                                                                    .inner_margin(egui::Margin::symmetric(7, 3))
-                                                                    .show(ui, |ui| {
-                                                                        ui.label(
-                                                                            egui::RichText::new(format!("CLI attached ({})", p.cli_command.as_deref().unwrap_or("cli")))
-                                                                                .font(medium_font(10.0))
-                                                                                .color(ACCENT_GREEN()),
-                                                                        );
-                                                                    });
-                                                                if ui
-                                                                    .add(
-                                                                        egui::Button::new(
-                                                                            egui::RichText::new("Sign in / Auth CLI")
-                                                                                .font(medium_font(11.0))
-                                                                                .color(TEXT_PRIMARY()),
-                                                                        )
-                                                                        .fill(BG_ELEVATED())
-                                                                        .corner_radius(CornerRadius::same(7)),
-                                                                    )
-                                                                    .clicked()
-                                                                {
-                                                                    action.start_provider_oauth = Some(p.id.clone());
-                                                                }
-                                                            } else if p.signed_in {
-                                                                if ui
-                                                                    .add(
-                                                                        egui::Button::new(egui::RichText::new("Sign out").color(ACCENT_RED()))
-                                                                            .fill(BG_ELEVATED()),
-                                                                    )
-                                                                    .clicked()
-                                                                {
-                                                                    action.disconnect_provider_auth = Some(p.id.clone());
-                                                                }
-                                                            } else if ui
-                                                                .add(
-                                                                    egui::Button::new(
-                                                                        egui::RichText::new(format!("Sign in with {}", p.label))
-                                                                            .font(medium_font(11.5))
-                                                                            .color(ACCENT_WHITE_BTN_TEXT()),
-                                                                    )
-                                                                    .fill(ACCENT_WHITE_BTN())
-                                                                    .corner_radius(CornerRadius::same(7)),
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                action.start_provider_oauth = Some(p.id.clone());
-                                                            }
-                                                        });
-                                                        if let Some(pending) = state.provider_oauth_pending.get(&p.id).cloned() {
-                                                            ui.add_space(8.0);
-                                                            egui::Frame::NONE
-                                                                .fill(BG_INPUT())
-                                                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-                                                                .corner_radius(CornerRadius::same(9))
-                                                                .inner_margin(egui::Margin::same(10))
-                                                                .show(ui, |ui| {
-                                                                    if let Some(inst) = pending.instructions.as_deref().filter(|s| !s.trim().is_empty()) {
-                                                                        ui.add(egui::Label::new(egui::RichText::new(inst).font(regular_font(11.5)).color(TEXT_SECONDARY())).wrap());
-                                                                        ui.add_space(6.0);
-                                                                    }
-                                                                    if let Some(uc) = pending.user_code.as_deref().filter(|s| !s.trim().is_empty()) {
-                                                                        ui.label(egui::RichText::new("VERIFICATION CODE").font(bold_font(9.5)).color(TEXT_FAINT()));
-                                                                        ui.add_space(4.0);
-                                                                        ui.horizontal_wrapped(|ui| {
-                                                                            egui::Frame::NONE
-                                                                                .fill(BG_ELEVATED())
-                                                                                .stroke(Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 130)))
-                                                                                .corner_radius(CornerRadius::same(7))
-                                                                                .inner_margin(egui::Margin::symmetric(12, 6))
-                                                                                .show(ui, |ui| {
-                                                                                    ui.label(egui::RichText::new(uc).font(mono_font(17.0)).color(TEXT_PRIMARY()));
-                                                                                });
-                                                                            if ui
-                                                                                .add(
-                                                                                    egui::Button::new(
-                                                                                        egui::RichText::new("Copy Code")
-                                                                                            .font(medium_font(11.5))
-                                                                                            .color(ACCENT_WHITE_BTN_TEXT()),
-                                                                                    )
-                                                                                    .fill(ACCENT_WHITE_BTN())
-                                                                                    .corner_radius(CornerRadius::same(7)),
-                                                                                )
-                                                                                .clicked()
-                                                                            {
-                                                                                ui.ctx().copy_text(uc.to_string());
-                                                                            }
-                                                                            if let Some(url) = pending.auth_url.as_deref() {
-                                                                                if ui
-                                                                                    .add(egui::Button::new(egui::RichText::new("Open Sign-in Page").font(medium_font(11.5)).color(TEXT_PRIMARY())).fill(BG_ELEVATED()).corner_radius(CornerRadius::same(7)))
-                                                                                    .clicked()
-                                                                                {
-                                                                                    open_url(url);
-                                                                                }
-                                                                            }
-                                                                        });
-                                                                        ui.add_space(4.0);
-                                                                        ui.label(egui::RichText::new("Waiting for browser confirmation… click Refresh once approved.").font(regular_font(10.5)).color(TEXT_MUTED()));
-                                                                    }
-                                                                    if pending.needs_code || pending.user_code.is_none() {
-                                                                        ui.add_space(4.0);
-                                                                        let code_buf = state.provider_oauth_code_inputs.entry(p.id.clone()).or_default();
-                                                                        ui.horizontal_wrapped(|ui| {
-                                                                            let te = ui.add(
-                                                                                TextEdit::singleline(code_buf)
-                                                                                    .hint_text("Paste authorization code or redirect URL…")
-                                                                                    .desired_width(290.0),
-                                                                            );
-                                                                            let submit_enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                                                            if (ui
-                                                                                .add(
-                                                                                    egui::Button::new(egui::RichText::new("Submit Code").color(ACCENT_WHITE_BTN_TEXT()))
-                                                                                        .fill(ACCENT_WHITE_BTN())
-                                                                                        .corner_radius(CornerRadius::same(7)),
-                                                                                )
-                                                                                .clicked()
-                                                                                || submit_enter)
-                                                                                && !code_buf.trim().is_empty()
-                                                                            {
-                                                                                action.submit_provider_oauth_code = Some((
-                                                                                    p.id.clone(),
-                                                                                    pending.login_id.clone(),
-                                                                                    code_buf.trim().to_string(),
-                                                                                ));
-                                                                                code_buf.clear();
-                                                                            }
-                                                                            if let Some(url) = pending.auth_url.as_deref() {
-                                                                                if pending.user_code.is_none()
-                                                                                    && ui
-                                                                                        .add(egui::Button::new("Reopen browser").fill(BG_ELEVATED()))
-                                                                                        .clicked()
-                                                                                {
-                                                                                    open_url(url);
-                                                                                }
-                                                                            }
-                                                                        });
-                                                                    }
-                                                                });
-                                                        }
-                                                    } else {
-                                                        if let Some(env_var) = p.primary_env_var() {
-                                                            let key_buf = state.provider_key_inputs.entry(p.id.clone()).or_default();
-                                                            let reveal = state.provider_key_reveal.contains(&p.id);
-                                                            ui.horizontal_wrapped(|ui| {
-                                                                ui.add(
-                                                                    TextEdit::singleline(key_buf)
-                                                                        .password(!reveal)
-                                                                        .hint_text(if p.has_key {
-                                                                            format!("Saved ({env_var}) · enter new key to replace")
-                                                                        } else {
-                                                                            format!("Paste {env_var}…")
-                                                                        })
-                                                                        .desired_width(300.0),
-                                                                );
-                                                                if ui
-                                                                    .add(egui::Button::new(if reveal { "Hide" } else { "Show" }).fill(BG_ELEVATED()))
-                                                                    .clicked()
-                                                                {
-                                                                    if reveal {
-                                                                        state.provider_key_reveal.remove(&p.id);
-                                                                    } else {
-                                                                        state.provider_key_reveal.insert(p.id.clone());
-                                                                    }
-                                                                }
-                                                                let can_save_key = !key_buf.trim().is_empty();
-                                                                if ui
-                                                                    .add_enabled(
-                                                                        can_save_key,
-                                                                        egui::Button::new(
-                                                                            egui::RichText::new("Save Key")
-                                                                                .color(if can_save_key { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() }),
-                                                                        )
-                                                                        .fill(if can_save_key { ACCENT_WHITE_BTN() } else { BG_ELEVATED() }),
-                                                                    )
-                                                                    .clicked()
-                                                                {
-                                                                    action.save_provider_key = Some((env_var.to_string(), key_buf.trim().to_string()));
-                                                                    key_buf.clear();
-                                                                }
-                                                                if p.has_key {
-                                                                    if p.id == "pikrouter" {
-                                                                        if ui
-                                                                            .add(egui::Button::new(egui::RichText::new("Disconnect").color(ACCENT_RED())).fill(BG_ELEVATED()))
-                                                                            .clicked()
-                                                                        {
-                                                                            action.disconnect_provider_auth = Some(p.id.clone());
-                                                                        }
-                                                                    } else if ui
-                                                                        .add(egui::Button::new(egui::RichText::new("Remove Key").color(ACCENT_RED())).fill(BG_ELEVATED()))
-                                                                        .clicked()
-                                                                    {
-                                                                        action.delete_provider_key = Some(env_var.to_string());
-                                                                    }
-                                                                }
-                                                                if p.custom {
-                                                                    if ui.add(egui::Button::new("Test").fill(BG_ELEVATED())).clicked() {
-                                                                        action.test_custom_provider = Some(p.id.clone());
-                                                                    }
-                                                                    if ui
-                                                                        .add(egui::Button::new(egui::RichText::new("Delete").color(ACCENT_RED())).fill(BG_ELEVATED()))
-                                                                        .clicked()
-                                                                    {
-                                                                        action.delete_custom_provider = Some(p.id.clone());
-                                                                    }
-                                                                }
-                                                            });
-                                                        }
-                                                    }
-                                                }
-                                            });
-                                            ui.add_space(12.0);
-
-                                            settings_section(ui, "Custom OpenAI-Compatible Provider", |ui| {
-                                                ui.horizontal(|ui| {
-                                                    ui.label(
-                                                        egui::RichText::new("Connect any OpenAI-compatible endpoint (Ollama, vLLM, LiteLLM, Azure, or custom gateway).")
-                                                            .font(regular_font(11.5))
-                                                            .color(TEXT_MUTED()),
-                                                    );
-                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                        if ui
-                                                            .button(if state.custom_prov_open { "Hide form" } else { "+ Add Custom Provider" })
-                                                            .clicked()
-                                                        {
-                                                            state.custom_prov_open = !state.custom_prov_open;
-                                                            if state.custom_prov_tool_mode.is_empty() {
-                                                                state.custom_prov_tool_mode = "auto".to_string();
-                                                            }
-                                                        }
-                                                    });
-                                                });
-                                                if state.custom_prov_open {
-                                                    ui.add_space(8.0);
-                                                    ui.horizontal_wrapped(|ui| {
-                                                        ui.add(TextEdit::singleline(&mut state.custom_prov_id).hint_text("ID (e.g. custom-ollama)").desired_width(180.0));
-                                                        ui.add(TextEdit::singleline(&mut state.custom_prov_label).hint_text("Display label").desired_width(180.0));
-                                                        ui.add(TextEdit::singleline(&mut state.custom_prov_model).hint_text("Default model ID").desired_width(200.0));
-                                                    });
-                                                    ui.add_space(6.0);
-                                                    ui.horizontal_wrapped(|ui| {
-                                                        ui.add(TextEdit::singleline(&mut state.custom_prov_base_url).hint_text("Base URL (https://... or http://localhost:11434/v1)").desired_width(340.0));
-                                                        ui.add(TextEdit::singleline(&mut state.custom_prov_env_var).hint_text("Key var (HERMES_CUSTOM_...)").desired_width(220.0));
-                                                    });
-                                                    ui.add_space(6.0);
-                                                    ui.horizontal_wrapped(|ui| {
-                                                        ui.add(
-                                                            TextEdit::singleline(&mut state.custom_prov_api_key)
-                                                                .password(true)
-                                                                .hint_text("API key (saved immediately)")
-                                                                .desired_width(300.0),
-                                                        );
-                                                        egui::ComboBox::from_id_salt("custom_prov_tool_mode")
-                                                            .selected_text(format!("Tools: {}", if state.custom_prov_tool_mode.is_empty() { "auto" } else { state.custom_prov_tool_mode.as_str() }))
-                                                            .show_ui(ui, |ui| {
-                                                                for mode in ["auto", "native", "structured_text", "text"] {
-                                                                    if ui.selectable_label(state.custom_prov_tool_mode == mode, mode).clicked() {
-                                                                        state.custom_prov_tool_mode = mode.to_string();
-                                                                    }
-                                                                }
-                                                            });
-                                                        let can_add = !state.custom_prov_id.trim().is_empty()
-                                                            && !state.custom_prov_base_url.trim().is_empty()
-                                                            && !state.custom_prov_model.trim().is_empty();
-                                                        if ui
-                                                            .add_enabled(
-                                                                can_add,
-                                                                egui::Button::new(egui::RichText::new("Save Provider").color(ACCENT_WHITE_BTN_TEXT()))
-                                                                    .fill(if can_add { ACCENT_WHITE_BTN() } else { BG_ELEVATED() }),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            let mut id = state.custom_prov_id.trim().to_ascii_lowercase();
-                                                            if !id.starts_with("custom-") {
-                                                                id = format!("custom-{id}");
-                                                            }
-                                                            let label = if state.custom_prov_label.trim().is_empty() {
-                                                                id.clone()
-                                                            } else {
-                                                                state.custom_prov_label.trim().to_string()
-                                                            };
-                                                            let mut env_var = state.custom_prov_env_var.trim().to_ascii_uppercase();
-                                                            if env_var.is_empty() {
-                                                                let suffix: String = id
-                                                                    .trim_start_matches("custom-")
-                                                                    .chars()
-                                                                    .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
-                                                                    .collect();
-                                                                env_var = format!("HERMES_CUSTOM_{suffix}");
-                                                            } else if !env_var.starts_with("HERMES_CUSTOM_") {
-                                                                env_var = format!("HERMES_CUSTOM_{env_var}");
-                                                            }
-                                                            action.save_custom_provider = Some((
-                                                                id,
-                                                                label,
-                                                                state.custom_prov_base_url.trim().to_string(),
-                                                                state.custom_prov_model.trim().to_string(),
-                                                                env_var,
-                                                                state.custom_prov_api_key.trim().to_string(),
-                                                                if state.custom_prov_tool_mode.is_empty() {
-                                                                    "auto".to_string()
-                                                                } else {
-                                                                    state.custom_prov_tool_mode.clone()
-                                                                },
-                                                            ));
-                                                            state.custom_prov_id.clear();
-                                                            state.custom_prov_label.clear();
-                                                            state.custom_prov_base_url.clear();
-                                                            state.custom_prov_model.clear();
-                                                            state.custom_prov_env_var.clear();
-                                                            state.custom_prov_api_key.clear();
-                                                            state.custom_prov_open = false;
-                                                        }
-                                                    });
-                                                }
-                                            });
-                                        } else {
-                                            empty_card(ui, "Connect to a local or cloud Agent Gitu server to configure model providers.");
-                                        }
+                                        show_providers_models_section(ui, state, models, app_logos, &mut action);
                                     }
                                     SettingsSection::ChiefSafety => {
                                         ui.label(egui::RichText::new("Chief & Safety").font(bold_font(20.0)).color(TEXT_PRIMARY()));
@@ -4329,6 +3847,925 @@ fn empty_card(ui: &mut egui::Ui, text: &str) {
         .inner_margin(egui::Margin::same(18))
         .show(ui, |ui| {
             ui.label(egui::RichText::new(text).font(regular_font(12.5)).color(TEXT_MUTED()));
+        });
+}
+
+fn provider_category_subtitle(p: &crate::models::ModelProviderInfo) -> String {
+    if p.pi_native_subscription {
+        "Built-in subscription · no CLI download".to_string()
+    } else if p.auth == "cli-harness" {
+        format!("CLI harness · {}", p.cli_command.as_deref().unwrap_or("cli"))
+    } else if p.auth == "antigravity-subscription" {
+        "Google Antigravity · agy CLI".to_string()
+    } else if p.custom {
+        if p.base_url.is_empty() {
+            "Custom OpenAI-compatible endpoint".to_string()
+        } else {
+            p.base_url.clone()
+        }
+    } else if let Some(env_var) = p.primary_env_var() {
+        format!("API key · {env_var}")
+    } else {
+        p.id.clone()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_model_select_chip(
+    ui: &mut egui::Ui,
+    app_logos: &mut AppLogoCache,
+    brand_id: &str,
+    icon_url: &str,
+    label: &str,
+    selected: bool,
+    fetch_queue: &mut Vec<String>,
+) -> bool {
+    let disp: String = if label.chars().count() > 26 {
+        format!("{}…", label.chars().take(25).collect::<String>())
+    } else {
+        label.to_string()
+    };
+    let text_w = disp.chars().count() as f32 * 6.2;
+    let check_extra = if selected { 16.0 } else { 0.0 };
+    let chip_w = (text_w + 34.0 + check_extra).clamp(84.0, 232.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(chip_w, 28.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let (fill, stroke_col, fg) = if selected {
+        (ACCENT_WHITE_BTN(), ACCENT_WHITE_BTN(), ACCENT_WHITE_BTN_TEXT())
+    } else if resp.hovered() {
+        (BG_ELEVATED(), BORDER_STRONG(), TEXT_PRIMARY())
+    } else {
+        (BG_INPUT(), BORDER_HAIRLINE(), TEXT_SECONDARY())
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(14), fill);
+    ui.painter().rect_stroke(rect, CornerRadius::same(14), Stroke::new(1.0, stroke_col), StrokeKind::Inside);
+
+    let icon_rect = Rect::from_center_size(pos2(rect.min.x + 14.0, rect.center().y), vec2(16.0, 16.0));
+    app_logos.paint_model_brand_icon(ui.painter(), icon_rect, brand_id, icon_url, fetch_queue);
+
+    ui.painter().text(
+        pos2(rect.min.x + 27.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        &disp,
+        if selected { bold_font(11.2) } else { medium_font(11.2) },
+        fg,
+    );
+    if selected {
+        paint_check(ui.painter(), pos2(rect.max.x - 11.0, rect.center().y), 9.5, fg);
+    }
+    resp.clicked()
+}
+
+fn show_providers_models_section(
+    ui: &mut egui::Ui,
+    state: &mut SecondaryViewState,
+    models: Option<&ModelsCatalogResponse>,
+    app_logos: &mut AppLogoCache,
+    action: &mut SecondaryAction,
+) {
+    // 1. Clean CueDesign Header Row
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Providers & Models").font(bold_font(21.0)).color(TEXT_PRIMARY()));
+                if let Some(cat) = models {
+                    let connected_n = cat.providers.iter().filter(|p| p.is_connected()).count();
+                    let total_models: usize = cat
+                        .providers
+                        .iter()
+                        .filter(|p| p.is_connected())
+                        .map(|p| p.models.len())
+                        .sum();
+                    ui.add_space(4.0);
+                    paint_status_pill(
+                        ui,
+                        &format!("{connected_n} connected · {total_models} models"),
+                        if connected_n > 0 { ACCENT_GREEN() } else { ACCENT_AMBER() },
+                    );
+                }
+            });
+            ui.label(
+                egui::RichText::new("Built-in OAuth subscriptions, local CLI harnesses, and API keys — every model shows its true brand icon.")
+                    .font(regular_font(12.0))
+                    .color(TEXT_MUTED()),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new(if state.custom_prov_open { "Close Custom" } else { "+ Custom" })
+                            .font(medium_font(11.5))
+                            .color(ACCENT_WHITE_BTN_TEXT()),
+                    )
+                    .fill(ACCENT_WHITE_BTN())
+                    .corner_radius(CornerRadius::same(16))
+                    .min_size(vec2(88.0, 30.0)),
+                )
+                .clicked()
+            {
+                state.custom_prov_open = !state.custom_prov_open;
+                if state.custom_prov_tool_mode.is_empty() {
+                    state.custom_prov_tool_mode = "auto".to_string();
+                }
+            }
+            ui.add_space(6.0);
+            if ui
+                .add(
+                    egui::Button::new(egui::RichText::new("Refresh").font(medium_font(11.5)).color(TEXT_PRIMARY()))
+                        .fill(BG_CARD())
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                        .corner_radius(CornerRadius::same(16))
+                        .min_size(vec2(76.0, 30.0)),
+                )
+                .clicked()
+            {
+                action.refresh_models = true;
+            }
+        });
+    });
+
+    ui.add_space(14.0);
+
+    let Some(cat) = models else {
+        empty_card(ui, "Connect to a local or cloud Agent Gitu server to configure model providers.");
+        return;
+    };
+
+    // 2. CueDesign Hero Card: Active Default Model (AgentBudget-inspired elevated card)
+    let connected = cat.connected_providers();
+    let cur_prov = cat.effective_provider().unwrap_or_default();
+    let cur_model = cat.effective_model().unwrap_or_default();
+    let active_prov_obj = cat.providers.iter().find(|p| p.id == cur_prov);
+    let active_model_obj = active_prov_obj.and_then(|p| p.models.iter().find(|m| m.id == cur_model));
+
+    egui::Frame::NONE
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width((ui.available_width() - 32.0).max(240.0));
+            ui.horizontal(|ui| {
+                let (hero_icon_r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                if !cur_model.is_empty() {
+                    let (bid, iurl) = cat.resolve_model_brand(Some(&cur_prov), &cur_model);
+                    app_logos.paint_model_brand_icon(ui.painter(), hero_icon_r, &bid, &iurl, &mut action.fetch_logo_urls);
+                } else {
+                    app_logos.paint_model_brand_icon(ui.painter(), hero_icon_r, "pikrouter", "/api/model-icons/provider/pikrouter.svg", &mut action.fetch_logo_urls);
+                }
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("ACTIVE DEFAULT MODEL").font(bold_font(9.5)).color(TEXT_FAINT()));
+                    let title = active_model_obj
+                        .map(|m| m.display_label())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| (!cur_model.is_empty()).then(|| cur_model.clone()))
+                        .unwrap_or_else(|| "No model selected".to_string());
+                    ui.label(egui::RichText::new(title).font(bold_font(16.0)).color(TEXT_PRIMARY()));
+                    if let Some(p) = active_prov_obj {
+                        ui.horizontal(|ui| {
+                            let (pr, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                            let pb = p.resolved_brand_id();
+                            let pi = p.resolved_icon_url();
+                            app_logos.paint_model_brand_icon(ui.painter(), pr, &pb, &pi, &mut action.fetch_logo_urls);
+                            ui.label(egui::RichText::new(&p.label).font(regular_font(11.5)).color(TEXT_MUTED()));
+                            if active_model_obj.is_some_and(|m| m.vision) {
+                                ui.label(egui::RichText::new("· Vision").font(medium_font(10.5)).color(ACCENT_BLUE()));
+                            }
+                        });
+                    }
+                });
+            });
+
+            if !connected.is_empty() {
+                ui.add_space(12.0);
+                let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                ui.painter().rect_filled(hr, CornerRadius::ZERO, BORDER_HAIRLINE());
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("QUICK SWITCH").font(bold_font(9.0)).color(TEXT_FAINT()));
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    for p in &connected {
+                        for m in p.models.iter().take(4) {
+                            let is_sel = cur_prov == p.id && cur_model == m.id;
+                            let bid = m.resolved_brand_id(&p.id);
+                            let iurl = m.resolved_icon_url(&p.id);
+                            if paint_model_select_chip(
+                                ui,
+                                app_logos,
+                                &bid,
+                                &iurl,
+                                &m.display_label(),
+                                is_sel,
+                                &mut action.fetch_logo_urls,
+                            ) {
+                                action.save_model = Some((p.id.clone(), m.id.clone()));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+    ui.add_space(14.0);
+
+    // 3. Collapsible CueDesign SiteFill-style Custom Provider Card
+    if state.custom_prov_open {
+        egui::Frame::NONE
+            .fill(BG_CARD())
+            .stroke(Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 110)))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(egui::Margin::same(16))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Add Custom OpenAI-Compatible Provider").font(bold_font(14.5)).color(TEXT_PRIMARY()));
+                        ui.label(
+                            egui::RichText::new("Connect Ollama, vLLM, LiteLLM, Azure, or any OpenAI-compatible gateway.")
+                                .font(regular_font(11.5))
+                                .color(TEXT_MUTED()),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (xr, xresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                        paint_close(ui.painter(), xr.center(), 10.0, TEXT_MUTED());
+                        if xresp.clicked() {
+                            state.custom_prov_open = false;
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(TextEdit::singleline(&mut state.custom_prov_id).hint_text("ID (e.g. custom-ollama)").desired_width(180.0));
+                    ui.add(TextEdit::singleline(&mut state.custom_prov_label).hint_text("Display label").desired_width(180.0));
+                    ui.add(TextEdit::singleline(&mut state.custom_prov_model).hint_text("Default model ID").desired_width(200.0));
+                });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(TextEdit::singleline(&mut state.custom_prov_base_url).hint_text("Base URL (https://... or http://localhost:11434/v1)").desired_width(350.0));
+                    ui.add(TextEdit::singleline(&mut state.custom_prov_env_var).hint_text("Key var (HERMES_CUSTOM_...)").desired_width(210.0));
+                });
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut state.custom_prov_api_key)
+                            .password(true)
+                            .hint_text("API key (saved immediately)")
+                            .desired_width(280.0),
+                    );
+                    egui::ComboBox::from_id_salt("custom_prov_tool_mode")
+                        .selected_text(format!(
+                            "Tools: {}",
+                            if state.custom_prov_tool_mode.is_empty() { "auto" } else { state.custom_prov_tool_mode.as_str() }
+                        ))
+                        .show_ui(ui, |ui| {
+                            for mode in ["auto", "native", "structured_text", "text"] {
+                                if ui.selectable_label(state.custom_prov_tool_mode == mode, mode).clicked() {
+                                    state.custom_prov_tool_mode = mode.to_string();
+                                }
+                            }
+                        });
+                    let can_add = !state.custom_prov_id.trim().is_empty()
+                        && !state.custom_prov_base_url.trim().is_empty()
+                        && !state.custom_prov_model.trim().is_empty();
+                    if ui
+                        .add_enabled(
+                            can_add,
+                            egui::Button::new(
+                                egui::RichText::new("Save Provider")
+                                    .font(bold_font(11.5))
+                                    .color(if can_add { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() }),
+                            )
+                            .fill(if can_add { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                            .corner_radius(CornerRadius::same(16))
+                            .min_size(vec2(106.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        let mut id = state.custom_prov_id.trim().to_ascii_lowercase();
+                        if !id.starts_with("custom-") {
+                            id = format!("custom-{id}");
+                        }
+                        let label = if state.custom_prov_label.trim().is_empty() {
+                            id.clone()
+                        } else {
+                            state.custom_prov_label.trim().to_string()
+                        };
+                        let mut env_var = state.custom_prov_env_var.trim().to_ascii_uppercase();
+                        if env_var.is_empty() {
+                            let suffix: String = id
+                                .trim_start_matches("custom-")
+                                .chars()
+                                .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+                                .collect();
+                            env_var = format!("HERMES_CUSTOM_{suffix}");
+                        } else if !env_var.starts_with("HERMES_CUSTOM_") {
+                            env_var = format!("HERMES_CUSTOM_{env_var}");
+                        }
+                        action.save_custom_provider = Some((
+                            id,
+                            label,
+                            state.custom_prov_base_url.trim().to_string(),
+                            state.custom_prov_model.trim().to_string(),
+                            env_var,
+                            state.custom_prov_api_key.trim().to_string(),
+                            if state.custom_prov_tool_mode.is_empty() {
+                                "auto".to_string()
+                            } else {
+                                state.custom_prov_tool_mode.clone()
+                            },
+                        ));
+                        state.custom_prov_id.clear();
+                        state.custom_prov_label.clear();
+                        state.custom_prov_base_url.clear();
+                        state.custom_prov_model.clear();
+                        state.custom_prov_env_var.clear();
+                        state.custom_prov_api_key.clear();
+                        state.custom_prov_open = false;
+                    }
+                });
+            });
+        ui.add_space(14.0);
+    }
+
+    // 4. CueDesign Magnetic Pill Filter Bar + Inline Search Pill
+    let active_tab = if state.provider_filter_tab.is_empty() {
+        "all".to_string()
+    } else {
+        state.provider_filter_tab.clone()
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for (tab_id, tab_lbl) in [
+            ("all", "All"),
+            ("connected", "Connected"),
+            ("subscriptions", "Subscriptions"),
+            ("cli", "CLI Harnesses"),
+            ("apikeys", "API Keys"),
+        ] {
+            let sel = active_tab == tab_id;
+            if ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new(tab_lbl)
+                            .font(if sel { bold_font(11.5) } else { medium_font(11.5) })
+                            .color(if sel { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() }),
+                    )
+                    .fill(if sel { ACCENT_WHITE_BTN() } else { BG_CARD() })
+                    .stroke(Stroke::new(1.0, if sel { ACCENT_WHITE_BTN() } else { BORDER_HAIRLINE() }))
+                    .corner_radius(CornerRadius::same(16))
+                    .min_size(vec2(0.0, 28.0)),
+                )
+                .clicked()
+            {
+                state.provider_filter_tab = tab_id.to_string();
+            }
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            egui::Frame::NONE
+                .fill(BG_CARD())
+                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                .corner_radius(CornerRadius::same(16))
+                .inner_margin(egui::Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (sr, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                        paint_search(ui.painter(), sr.center(), 10.5, TEXT_MUTED());
+                        ui.add(
+                            TextEdit::singleline(&mut state.provider_search)
+                                .hint_text(egui::RichText::new("Search providers or models…").color(TEXT_FAINT()))
+                                .frame(false)
+                                .desired_width(185.0),
+                        );
+                        if !state.provider_search.is_empty() {
+                            let (xr, xresp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::click());
+                            paint_close(ui.painter(), xr.center(), 8.0, TEXT_MUTED());
+                            if xresp.clicked() {
+                                state.provider_search.clear();
+                            }
+                        }
+                    });
+                });
+        });
+    });
+
+    ui.add_space(12.0);
+
+    // 5. Filter & sort providers (connected first, then built-in subs, CLI harnesses, API keys, custom)
+    let q = state.provider_search.trim().to_ascii_lowercase();
+    let mut filtered: Vec<&crate::models::ModelProviderInfo> = cat
+        .providers
+        .iter()
+        .filter(|p| {
+            let tab_ok = match active_tab.as_str() {
+                "connected" => p.is_connected(),
+                "subscriptions" => p.pi_native_subscription || p.auth == "antigravity-subscription",
+                "cli" => p.auth == "cli-harness" || p.cli_installable,
+                "apikeys" => !p.is_subscription(),
+                _ => true,
+            };
+            if !tab_ok {
+                return false;
+            }
+            if q.is_empty() {
+                return true;
+            }
+            p.label.to_ascii_lowercase().contains(&q)
+                || p.id.to_ascii_lowercase().contains(&q)
+                || p.resolved_brand_id().contains(&q)
+                || p.models.iter().any(|m| {
+                    m.id.to_ascii_lowercase().contains(&q)
+                        || m.display_label().to_ascii_lowercase().contains(&q)
+                        || m.resolved_brand_id(&p.id).contains(&q)
+                })
+        })
+        .collect();
+    filtered.sort_by_key(|p| {
+        let tier = if p.is_connected() {
+            0
+        } else if p.pi_native_subscription {
+            1
+        } else if p.auth == "cli-harness" || p.cli_installable {
+            2
+        } else if !p.custom {
+            3
+        } else {
+            4
+        };
+        (tier, p.custom)
+    });
+
+    if filtered.is_empty() {
+        empty_card(ui, "No providers or models match this filter.");
+        return;
+    }
+
+    // 6. Responsive 2-Column CueDesign Bento Card Grid
+    let avail_w = ui.available_width().max(280.0);
+    let gap = 12.0_f32;
+    let cols = if avail_w >= 760.0 { 2 } else { 1 };
+    let card_w = (avail_w - gap * (cols - 1) as f32) / cols as f32;
+
+    for row in filtered.chunks(cols) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for p in row {
+                render_provider_bento_card(
+                    ui,
+                    state,
+                    p,
+                    &cur_prov,
+                    &cur_model,
+                    &q,
+                    card_w,
+                    app_logos,
+                    action,
+                );
+            }
+        });
+        ui.add_space(gap);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_provider_bento_card(
+    ui: &mut egui::Ui,
+    state: &mut SecondaryViewState,
+    p: &crate::models::ModelProviderInfo,
+    cur_prov: &str,
+    cur_model: &str,
+    search_q: &str,
+    card_w: f32,
+    app_logos: &mut AppLogoCache,
+    action: &mut SecondaryAction,
+) {
+    let is_conn = p.is_connected();
+    let has_pending_oauth = state.provider_oauth_pending.contains_key(&p.id);
+    let border_col = if has_pending_oauth {
+        with_alpha(ACCENT_BLUE(), 145)
+    } else if is_conn {
+        with_alpha(ACCENT_GREEN(), 76)
+    } else {
+        BORDER_SUBTLE()
+    };
+    let inner_w = (card_w - 28.0).max(200.0);
+
+    egui::Frame::NONE
+        .fill(BG_CARD())
+        .stroke(Stroke::new(1.0, border_col))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(egui::Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(inner_w);
+            ui.vertical(|ui| {
+                // Card Header: 36px true provider icon well + name/subtitle + status pill
+                ui.horizontal(|ui| {
+                    let (icon_r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+                    let p_brand = p.resolved_brand_id();
+                    let p_icon = p.resolved_icon_url();
+                    app_logos.paint_model_brand_icon(ui.painter(), icon_r, &p_brand, &p_icon, &mut action.fetch_logo_urls);
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(&p.label).font(bold_font(13.2)).color(TEXT_PRIMARY()));
+                            if p.custom {
+                                paint_status_pill(ui, "Custom", ACCENT_BLUE());
+                            }
+                        });
+                        ui.label(
+                            egui::RichText::new(provider_category_subtitle(p))
+                                .font(regular_font(11.0))
+                                .color(TEXT_MUTED()),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        ui.vertical(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if is_conn {
+                                    let badge = match p.plan_type.as_deref().filter(|s| !s.is_empty()) {
+                                        Some(plan) => format!("Connected · {plan}"),
+                                        None if p.auth == "cli-harness" => "Attached".to_string(),
+                                        None if p.signed_in => "Signed in".to_string(),
+                                        None => "Connected".to_string(),
+                                    };
+                                    paint_status_pill(ui, &badge, ACCENT_GREEN());
+                                } else {
+                                    paint_status_pill(ui, "Not connected", TEXT_MUTED());
+                                }
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let count_txt = if p.live {
+                                    format!("{} models · live", p.models.len())
+                                } else {
+                                    format!("{} models", p.models.len())
+                                };
+                                ui.label(egui::RichText::new(count_txt).font(mono_font(10.0)).color(TEXT_FAINT()));
+                            });
+                        });
+                    });
+                });
+
+                if let Some(err) = p.error.as_deref().filter(|s| !s.trim().is_empty()) {
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(egui::RichText::new(err).font(regular_font(11.0)).color(ACCENT_AMBER())).wrap());
+                }
+
+                // Model pills preview when connected (with TRUE lab icons!)
+                if is_conn && !p.models.is_empty() {
+                    ui.add_space(10.0);
+                    let matching: Vec<_> = p
+                        .models
+                        .iter()
+                        .filter(|m| {
+                            search_q.is_empty()
+                                || p.label.to_ascii_lowercase().contains(search_q)
+                                || p.id.to_ascii_lowercase().contains(search_q)
+                                || m.id.to_ascii_lowercase().contains(search_q)
+                                || m.display_label().to_ascii_lowercase().contains(search_q)
+                                || m.resolved_brand_id(&p.id).contains(search_q)
+                        })
+                        .collect();
+                    let expanded = state.expanded_provider_models.contains(&p.id);
+                    let preview_limit = if expanded { matching.len().min(120) } else { 5 };
+                    if expanded && matching.len() > 8 {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("prov_models_scroll", &p.id))
+                            .max_height(180.0)
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                                    for m in matching.iter().take(preview_limit) {
+                                        let is_sel = cur_prov == p.id && cur_model == m.id;
+                                        let bid = m.resolved_brand_id(&p.id);
+                                        let iurl = m.resolved_icon_url(&p.id);
+                                        if paint_model_select_chip(
+                                            ui,
+                                            app_logos,
+                                            &bid,
+                                            &iurl,
+                                            &m.display_label(),
+                                            is_sel,
+                                            &mut action.fetch_logo_urls,
+                                        ) {
+                                            action.save_model = Some((p.id.clone(), m.id.clone()));
+                                        }
+                                    }
+                                });
+                            });
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                            for m in matching.iter().take(preview_limit) {
+                                let is_sel = cur_prov == p.id && cur_model == m.id;
+                                let bid = m.resolved_brand_id(&p.id);
+                                let iurl = m.resolved_icon_url(&p.id);
+                                if paint_model_select_chip(
+                                    ui,
+                                    app_logos,
+                                    &bid,
+                                    &iurl,
+                                    &m.display_label(),
+                                    is_sel,
+                                    &mut action.fetch_logo_urls,
+                                ) {
+                                    action.save_model = Some((p.id.clone(), m.id.clone()));
+                                }
+                            }
+                        });
+                    }
+                    if matching.len() > 5 {
+                        ui.add_space(4.0);
+                        let toggle_lbl = if expanded {
+                            "Show fewer models".to_string()
+                        } else {
+                            format!("Browse all {} models →", matching.len())
+                        };
+                        if ui
+                            .add(egui::Button::new(egui::RichText::new(toggle_lbl).font(medium_font(10.8)).color(ACCENT_BLUE())).frame(false))
+                            .clicked()
+                        {
+                            if expanded {
+                                state.expanded_provider_models.remove(&p.id);
+                            } else {
+                                state.expanded_provider_models.insert(p.id.clone());
+                            }
+                        }
+                    }
+                }
+
+                ui.add_space(10.0);
+                let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                ui.painter().rect_filled(hr, CornerRadius::ZERO, BORDER_HAIRLINE());
+                ui.add_space(10.0);
+
+                // Action Footer (Subscription / CLI Harness / API Key)
+                if p.is_subscription() {
+                    ui.horizontal_wrapped(|ui| {
+                        if p.cli_installable && !p.available {
+                            let installing = state.provider_cli_installing.contains(&p.id);
+                            let btn_label = if installing {
+                                format!("Installing {}…", p.cli_command.as_deref().unwrap_or("CLI"))
+                            } else {
+                                p.cli_install_label
+                                    .clone()
+                                    .unwrap_or_else(|| format!("Download & Attach {}", p.cli_command.as_deref().unwrap_or("CLI")))
+                            };
+                            if ui
+                                .add_enabled(
+                                    !installing,
+                                    egui::Button::new(
+                                        egui::RichText::new(btn_label)
+                                            .font(bold_font(11.5))
+                                            .color(ACCENT_WHITE_BTN_TEXT()),
+                                    )
+                                    .fill(ACCENT_WHITE_BTN())
+                                    .corner_radius(CornerRadius::same(16))
+                                    .min_size(vec2(0.0, 30.0)),
+                                )
+                                .clicked()
+                            {
+                                state.provider_cli_installing.insert(p.id.clone());
+                                action.install_provider_cli = Some(p.id.clone());
+                            }
+                        } else if p.auth == "cli-harness" {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Sign in / Auth CLI")
+                                            .font(medium_font(11.2))
+                                            .color(TEXT_PRIMARY()),
+                                    )
+                                    .fill(BG_ELEVATED())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                    .corner_radius(CornerRadius::same(16))
+                                    .min_size(vec2(0.0, 28.0)),
+                                )
+                                .clicked()
+                            {
+                                action.start_provider_oauth = Some(p.id.clone());
+                            }
+                        } else if p.signed_in {
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("Sign out").font(medium_font(11.2)).color(ACCENT_RED()))
+                                        .fill(BG_ELEVATED())
+                                        .corner_radius(CornerRadius::same(16))
+                                        .min_size(vec2(0.0, 28.0)),
+                                )
+                                .clicked()
+                            {
+                                action.disconnect_provider_auth = Some(p.id.clone());
+                            }
+                        } else if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("Sign in")
+                                        .font(bold_font(11.5))
+                                        .color(ACCENT_WHITE_BTN_TEXT()),
+                                )
+                                .fill(ACCENT_WHITE_BTN())
+                                .corner_radius(CornerRadius::same(16))
+                                .min_size(vec2(88.0, 30.0)),
+                            )
+                            .clicked()
+                        {
+                            action.start_provider_oauth = Some(p.id.clone());
+                        }
+                    });
+
+                    // Inline CueDesign Verification Code & Code Paste Panel (works for EVERY provider)
+                    if let Some(pending) = state.provider_oauth_pending.get(&p.id).cloned() {
+                        ui.add_space(10.0);
+                        egui::Frame::NONE
+                            .fill(BG_INPUT())
+                            .stroke(Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 100)))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(egui::Margin::same(12))
+                            .show(ui, |ui| {
+                                if let Some(inst) = pending.instructions.as_deref().filter(|s| !s.trim().is_empty()) {
+                                    ui.add(egui::Label::new(egui::RichText::new(inst).font(regular_font(11.2)).color(TEXT_SECONDARY())).wrap());
+                                    ui.add_space(6.0);
+                                }
+                                if let Some(uc) = pending.user_code.as_deref().filter(|s| !s.trim().is_empty()) {
+                                    ui.label(egui::RichText::new("VERIFICATION CODE").font(bold_font(9.2)).color(TEXT_FAINT()));
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        egui::Frame::NONE
+                                            .fill(BG_ELEVATED())
+                                            .stroke(Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 140)))
+                                            .corner_radius(CornerRadius::same(8))
+                                            .inner_margin(egui::Margin::symmetric(12, 6))
+                                            .show(ui, |ui| {
+                                                ui.label(egui::RichText::new(uc).font(mono_font(17.0)).color(TEXT_PRIMARY()));
+                                            });
+                                        if ui
+                                            .add(
+                                                egui::Button::new(egui::RichText::new("Copy Code").font(bold_font(11.2)).color(ACCENT_WHITE_BTN_TEXT()))
+                                                    .fill(ACCENT_WHITE_BTN())
+                                                    .corner_radius(CornerRadius::same(16))
+                                                    .min_size(vec2(0.0, 28.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            ui.ctx().copy_text(uc.to_string());
+                                        }
+                                        if let Some(url) = pending.auth_url.as_deref() {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(egui::RichText::new("Open Sign-in").font(medium_font(11.2)).color(TEXT_PRIMARY()))
+                                                        .fill(BG_ELEVATED())
+                                                        .corner_radius(CornerRadius::same(16))
+                                                        .min_size(vec2(0.0, 28.0)),
+                                                )
+                                                .clicked()
+                                            {
+                                                open_url(url);
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        egui::RichText::new("Waiting for browser confirmation… Settings updates automatically once approved.")
+                                            .font(regular_font(10.5))
+                                            .color(TEXT_MUTED()),
+                                    );
+                                }
+                                if pending.needs_code || pending.user_code.is_none() {
+                                    ui.add_space(6.0);
+                                    let code_buf = state.provider_oauth_code_inputs.entry(p.id.clone()).or_default();
+                                    ui.horizontal_wrapped(|ui| {
+                                        let te = ui.add(
+                                            TextEdit::singleline(code_buf)
+                                                .hint_text("Paste authorization code or redirect URL…")
+                                                .desired_width((inner_w - 130.0).clamp(150.0, 280.0)),
+                                        );
+                                        let submit_enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                        if (ui
+                                            .add(
+                                                egui::Button::new(egui::RichText::new("Submit").font(bold_font(11.2)).color(ACCENT_WHITE_BTN_TEXT()))
+                                                    .fill(ACCENT_WHITE_BTN())
+                                                    .corner_radius(CornerRadius::same(16))
+                                                    .min_size(vec2(0.0, 28.0)),
+                                            )
+                                            .clicked()
+                                            || submit_enter)
+                                            && !code_buf.trim().is_empty()
+                                        {
+                                            action.submit_provider_oauth_code = Some((
+                                                p.id.clone(),
+                                                pending.login_id.clone(),
+                                                code_buf.trim().to_string(),
+                                            ));
+                                            code_buf.clear();
+                                        }
+                                        if let Some(url) = pending.auth_url.as_deref() {
+                                            if pending.user_code.is_none()
+                                                && ui
+                                                    .add(egui::Button::new("Reopen").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(16)))
+                                                    .clicked()
+                                            {
+                                                open_url(url);
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                    }
+                } else if let Some(env_var) = p.primary_env_var() {
+                    // SiteFill-inspired rounded pill API key input row
+                    let key_buf = state.provider_key_inputs.entry(p.id.clone()).or_default();
+                    let reveal = state.provider_key_reveal.contains(&p.id);
+                    let can_save_key = !key_buf.trim().is_empty();
+                    egui::Frame::NONE
+                        .fill(BG_INPUT())
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                        .corner_radius(CornerRadius::same(18))
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let field_w = (inner_w - 166.0).max(96.0);
+                                let te = ui.add(
+                                    TextEdit::singleline(key_buf)
+                                        .password(!reveal)
+                                        .frame(false)
+                                        .hint_text(if p.has_key {
+                                            "Key saved · paste to replace".to_string()
+                                        } else {
+                                            format!("Paste {env_var}…")
+                                        })
+                                        .desired_width(field_w),
+                                );
+                                let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                if ui
+                                    .add(egui::Button::new(egui::RichText::new(if reveal { "Hide" } else { "Show" }).font(regular_font(10.5)).color(TEXT_MUTED())).frame(false))
+                                    .clicked()
+                                {
+                                    if reveal {
+                                        state.provider_key_reveal.remove(&p.id);
+                                    } else {
+                                        state.provider_key_reveal.insert(p.id.clone());
+                                    }
+                                }
+                                if ui
+                                    .add_enabled(
+                                        can_save_key,
+                                        egui::Button::new(
+                                            egui::RichText::new("Connect")
+                                                .font(bold_font(11.0))
+                                                .color(if can_save_key { ACCENT_WHITE_BTN_TEXT() } else { TEXT_MUTED() }),
+                                        )
+                                        .fill(if can_save_key { ACCENT_WHITE_BTN() } else { BG_ELEVATED() })
+                                        .corner_radius(CornerRadius::same(14))
+                                        .min_size(vec2(66.0, 26.0)),
+                                    )
+                                    .clicked()
+                                    || (enter && can_save_key)
+                                {
+                                    action.save_provider_key = Some((env_var.to_string(), key_buf.trim().to_string()));
+                                    key_buf.clear();
+                                }
+                            });
+                        });
+                    if p.has_key || p.custom {
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if p.has_key {
+                                if p.id == "pikrouter" {
+                                    if ui
+                                        .add(egui::Button::new(egui::RichText::new("Disconnect").font(regular_font(11.0)).color(ACCENT_RED())).frame(false))
+                                        .clicked()
+                                    {
+                                        action.disconnect_provider_auth = Some(p.id.clone());
+                                    }
+                                } else if ui
+                                    .add(egui::Button::new(egui::RichText::new("Remove key").font(regular_font(11.0)).color(ACCENT_RED())).frame(false))
+                                    .clicked()
+                                {
+                                    action.delete_provider_key = Some(env_var.to_string());
+                                }
+                            }
+                            if p.custom {
+                                if ui
+                                    .add(egui::Button::new(egui::RichText::new("Test endpoint").font(regular_font(11.0)).color(ACCENT_BLUE())).frame(false))
+                                    .clicked()
+                                {
+                                    action.test_custom_provider = Some(p.id.clone());
+                                }
+                                if ui
+                                    .add(egui::Button::new(egui::RichText::new("Delete").font(regular_font(11.0)).color(ACCENT_RED())).frame(false))
+                                    .clicked()
+                                {
+                                    action.delete_custom_provider = Some(p.id.clone());
+                                }
+                            }
+                        });
+                    }
+                }
+            });
         });
 }
 

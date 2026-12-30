@@ -632,11 +632,15 @@ pub fn COWORK_ACTIVE() -> Color32 {
 }
 #[allow(non_snake_case)]
 pub fn COWORK_TEXT() -> Color32 {
-    if is_light_mode() { TEXT_PRIMARY() } else { Color32::from_rgb(0xF2, 0xF3, 0xF5) }
+    if is_light_mode() { TEXT_PRIMARY() } else { Color32::from_rgb(0xF0, 0xF0, 0xF4) }
+}
+#[allow(non_snake_case)]
+pub fn COWORK_STRONG() -> Color32 {
+    if is_light_mode() { TEXT_PRIMARY() } else { Color32::WHITE }
 }
 #[allow(non_snake_case)]
 pub fn COWORK_MUTED() -> Color32 {
-    if is_light_mode() { TEXT_MUTED() } else { Color32::from_rgb(0x8B, 0x90, 0x9A) }
+    if is_light_mode() { TEXT_MUTED() } else { Color32::from_rgb(0x85, 0x85, 0x8E) }
 }
 #[allow(non_snake_case)]
 pub fn COWORK_SOFT() -> Color32 {
@@ -1234,13 +1238,20 @@ pub fn configure_style_and_fonts(ctx: &egui::Context) {
         .families
         .insert(FontFamily::Name("Bold".into()), bold_chain);
 
-    // Monospace: JetBrains Mono primary + Consolas fallback + default egui fallbacks.
+    // Monospace: JetBrains Mono primary + Cascadia Code/Mono + Consolas fallback.
     let default_mono: Vec<String> = fonts
         .families
         .get(&FontFamily::Monospace)
         .cloned()
         .unwrap_or_default();
     let mut mono_chain = vec!["jetbrains_mono".to_string()];
+    if let Some(cascadia) = try_load_system_font(&[
+        r"C:\Windows\Fonts\CascadiaMono.ttf",
+        r"C:\Windows\Fonts\CascadiaCode.ttf",
+    ]) {
+        fonts.font_data.insert("cascadia_mono".into(), cascadia);
+        mono_chain.push("cascadia_mono".to_string());
+    }
     if let Some(consolas) = try_load_system_font(&[
         r"C:\Windows\Fonts\consola.ttf",
         r"C:\Windows\Fonts\cour.ttf",

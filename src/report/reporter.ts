@@ -27,6 +27,25 @@ export interface ReportBuildScope {
   filesChanged?: string[];
 }
 
+function compactVerificationLabel(label: string): string {
+  const trimmed = label.trim();
+  if (!trimmed) return 'check';
+  if (trimmed.includes('\n') || trimmed.includes('\r')) {
+    const pipedRunner = /\|\s*(node|python3?|pwsh|powershell|bash|sh|deno|bun|tsx)\b/i.exec(trimmed);
+    if (/^@['"]/.test(trimmed) && pipedRunner) {
+      return `${pipedRunner[1]!.toLowerCase()} inline verification script`;
+    }
+    const firstLine = trimmed
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line && !/^@['"]$/.test(line)) ?? trimmed;
+    const compact = firstLine.replace(/\s+/g, ' ');
+    return compact.length > 96 ? compact.slice(0, 93) + '…' : compact;
+  }
+  const compact = trimmed.replace(/\s+/g, ' ');
+  return compact.length > 100 ? compact.slice(0, 97) + '…' : compact;
+}
+
 function friendlyChange(paramsSummary: string, reason: string): string {
   const raw = paramsSummary.replace(/\s+/g, ' ').trim();
   // The ledger records the short tool names ("write src/x.ts", "edit src/x.ts");
@@ -86,8 +105,8 @@ export class Reporter {
       authority: finalWorkspaceFingerprint ? (latestAtFinal.get(e.command || `${e.kind}:${e.label}`) === e.id ? 'latest' : 'historical') : 'latest',
     }));
     // Keep the plain-text report useful, but do not embed a duplicate raw
-    // command in every line. The structured form retains it for disclosure.
-    const verification = verificationDetails.map((e) => `${e.passed ? 'PASS' : 'FAIL'} [${e.kind}] ${e.label}`);
+    // command or multiline heredoc script in every line. The structured form retains it for disclosure.
+    const verification = verificationDetails.map((e) => `${e.passed ? 'PASS' : 'FAIL'} [${e.kind}] ${compactVerificationLabel(e.label)}`);
     const changes = unique(
       phaseActions
         .filter((action) => (action.tool === 'write_file' || action.tool === 'apply_edit') && action.status === 'success')

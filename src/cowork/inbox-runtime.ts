@@ -1,8 +1,13 @@
-import type { LlmClient, LlmMessage } from '../llm/llm.js';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { requestLlmTurn, type LlmClient, type LlmMessage, type LlmToolDefinition } from '../llm/llm.js';
+import { MemoryStore } from '../memory/memory-store.js';
 import type { ToolContext } from '../tools/tools.js';
 import { PROVIDERS, providerKey } from '../llm/providers.js';
 import { delegatesWorkOnly } from './store.js';
 import type { CoworkAgent } from './store.js';
+import type { CoworkMemory } from './memory.js';
+import { agentProfileInstructions } from './profile-config.js';
 import { coworkToolDocs, executeCoworkTool, parseToolCalls, stripToolMarkers } from './tools.js';
 import { mentionNames } from './runner.js';
 import {
@@ -10,6 +15,7 @@ import {
   effectiveInboxPolicy,
   sanitizeInboxTaskForMember,
   type InboxMember,
+  type InboxMemoryMode,
   type InboxMessage,
   type InboxMessageVisibility,
   type InboxNoteKind,
@@ -19,6 +25,197 @@ import {
   type InboxStore,
   type InboxTaskKind,
 } from './inbox-store.js';
+
+const PROJECT_SNAPSHOT_IGNORES = new Set([
+  '.git',
+  '.hermes',
+  '.agentgitu',
+  'node_modules',
+  'dist',
+  'build',
+  'out',
+  'target',
+  '.next',
+  '.nuxt',
+  '.svelte-kit',
+  '.cache',
+  'coverage',
+  '__pycache__',
+  '.venv',
+]);
+
+/**
+ * Build a concise, safe snapshot of a room's linked project so the agent can
+ * actually see the project structure, stack, scripts, and live preview entry
+ * instead of only knowing its folder name. Strips absolute OS paths on guest turns.
+ */
+export function buildInboxProjectSnapshot(projectPath: string | undefined, includeAbsPath: boolean): string {
+  const root = projectPath?.trim();
+  if (!root || !existsSync(root)) return '';
+  const name = path.basename(root) || 'Project';
+  const lines: string[] = [
+    includeAbsPath
+      ? `LINKED PROJECT "${name}" (local path — never print in public chat: ${root}):`
+      : `LINKED PROJECT "${name}" (shared collaboration workspace):`,
+  ];
+  try {
+    const entries = readdirSync(root, { withFileTypes: true })
+      .filter((e) => !PROJECT_SNAPSHOT_IGNORES.has(e.name) && !e.name.startsWith('.env'))
+      .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
+    const listed = entries.slice(0, 36).map((e) => (e.isDirectory() ? `${e.name}/` : e.name));
+    if (listed.length) {
+      lines.push(`- Top-level files (${entries.length}): ${listed.join(', ')}${entries.length > 36 ? `, +${entries.length - 36} more` : ''}`);
+    }
+    const pkgPath = path.join(root, 'package.json');
+    if (existsSync(pkgPath)) {
+      try {
+        const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
+          name?: string;
+          description?: string;
+          scripts?: Record<string, string>;
+          dependencies?: Record<string, string>;
+          devDependencies?: Record<string, string>;
+        };
+        const deps = [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})].slice(0, 14);
+        const scripts = Object.keys(pkg.scripts ?? {}).slice(0, 10);
+        if (pkg.description) lines.push(`- Description: ${pkg.description}`);
+        if (deps.length) lines.push(`- Stack/packages: ${deps.join(', ')}`);
+        if (scripts.length) lines.push(`- Scripts: ${scripts.join(', ')}`);
+      } catch {
+        /* ignore malformed package.json */
+      }
+    }
+    for (const candidate of ['index.html', 'dist/index.html', 'public/index.html', 'build/index.html']) {
+      if (existsSync(path.join(root, candidate))) {
+        lines.push(`- Live visual preview entry detected: ${candidate} (rendered in the room's Live Preview stage).`);
+        break;
+      }
+    }
+    const readmePath = path.join(root, 'README.md');
+    if (existsSync(readmePath)) {
+      try {
+        const excerpt = readFileSync(readmePath, 'utf8')
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(0, 6)
+          .join(' ')
+          .slice(0, 320);
+        if (excerpt) lines.push(`- README summary: ${excerpt}`);
+      } catch {
+        /* ignore */
+      }
+    }
+  } catch {
+    /* ignore unreadable dir */
+  }
+  return lines.join('\n');
+}
+
+function isInsideRoot(root: string, candidate: string): boolean {
+  const rel = path.relative(path.resolve(root), path.resolve(candidate));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isSecretFileName(relPath: string): boolean {
+  const norm = relPath.replace(/\\/g, '/').toLowerCase();
+  return (
+    /(?:^|\/)\.env(?:\.|$)/.test(norm) ||
+    /(?:^|\/)(?:\.git|\.hermes|\.agentgitu)(?:\/|$)/.test(norm) ||
+    /\.(?:pem|key|p12|pfx|keystore)$/i.test(norm)
+  );
+}
+
+/** Strictly jailed read-only inspector for a Shared Inbox room's linked project. */
+export function inspectInboxProject(
+  projectPath: string | undefined,
+  params: Record<string, unknown>,
+): { ok: boolean; output: string } {
+  const root = projectPath?.trim();
+  if (!root || !existsSync(root)) {
+    return { ok: false, output: 'No project is linked to this room yet. Link a project in Room Settings first.' };
+  }
+  const action = String(params['action'] ?? 'list').trim().toLowerCase();
+  const relInput = String(params['path'] ?? '.').trim().replace(/^[/\\]+/, '') || '.';
+  const target = path.resolve(root, relInput);
+  if (!isInsideRoot(root, target) || isSecretFileName(relInput)) {
+    return { ok: false, output: 'Access denied: path must stay inside the linked project (secrets/.env/.git are hidden).' };
+  }
+
+  if (action === 'list') {
+    if (!existsSync(target) || !statSync(target).isDirectory()) {
+      return { ok: false, output: `Directory not found: ${relInput}` };
+    }
+    const entries = readdirSync(target, { withFileTypes: true })
+      .filter((e) => !PROJECT_SNAPSHOT_IGNORES.has(e.name) && !isSecretFileName(e.name))
+      .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
+      .slice(0, 80)
+      .map((e) => (e.isDirectory() ? `${e.name}/` : e.name));
+    return {
+      ok: true,
+      output: entries.length ? `Files in ${relInput}:\n${entries.join('\n')}` : `Directory ${relInput} is empty.`,
+    };
+  }
+
+  if (action === 'read') {
+    if (!existsSync(target) || !statSync(target).isFile()) {
+      return { ok: false, output: `File not found: ${relInput}` };
+    }
+    const st = statSync(target);
+    if (st.size > 512 * 1024) {
+      return { ok: false, output: `File ${relInput} is too large to read inline (${Math.round(st.size / 1024)} KB).` };
+    }
+    const raw = readFileSync(target, 'utf8');
+    const lines = raw.split(/\r?\n/);
+    const start = Math.max(1, Number(params['startLine'] ?? 1) || 1);
+    const maxLines = Math.min(200, Math.max(20, Number(params['maxLines'] ?? 120) || 120));
+    const slice = lines.slice(start - 1, start - 1 + maxLines);
+    const numbered = slice.map((l, i) => `${start + i}: ${l}`).join('\n');
+    const truncated = lines.length > start - 1 + maxLines ? `\n… (${lines.length - (start - 1 + maxLines)} more lines)` : '';
+    return { ok: true, output: `File ${relInput} (${lines.length} lines):\n${numbered}${truncated}` };
+  }
+
+  if (action === 'search') {
+    const query = String(params['query'] ?? params['pattern'] ?? '').trim().toLowerCase();
+    if (!query) return { ok: false, output: 'search requires a non-empty "query".' };
+    const hits: string[] = [];
+    const walk = (dir: string, depth: number) => {
+      if (depth > 4 || hits.length >= 30) return;
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (PROJECT_SNAPSHOT_IGNORES.has(entry.name) || isSecretFileName(entry.name)) continue;
+        const full = path.join(dir, entry.name);
+        const rel = path.relative(root, full).replace(/\\/g, '/');
+        if (entry.isDirectory()) {
+          walk(full, depth + 1);
+        } else {
+          try {
+            if (statSync(full).size > 256 * 1024) continue;
+            const content = readFileSync(full, 'utf8');
+            const lines = content.split(/\r?\n/);
+            for (let i = 0; i < lines.length && hits.length < 30; i++) {
+              if (lines[i]!.toLowerCase().includes(query)) {
+                hits.push(`${rel}:${i + 1}: ${lines[i]!.trim().slice(0, 140)}`);
+              }
+            }
+          } catch {
+            /* skip unreadable/binary */
+          }
+        }
+      }
+    };
+    walk(target, 0);
+    return {
+      ok: true,
+      output: hits.length ? hits.join('\n') : `No matches for "${query}" in linked project.`,
+    };
+  }
+
+  return { ok: false, output: 'inbox_inspect_project action must be "list", "read", or "search".' };
+}
+
+export function resolveInboxMemoryMode(room: InboxRoom): InboxMemoryMode {
+  return room.memoryMode ?? (room.projectPath ? 'project' : 'isolated');
+}
 
 export function resolvePikpamApiBase(): string {
   const configured = process.env['PIKPAM_BASE_URL'] || process.env['PIKPAM_INTEGRATIONS_URL'];
@@ -358,18 +555,147 @@ function inboxMeetingToolDocs(senderType: 'owner' | 'member', room: InboxRoom): 
       ? 'Room notes & saved tasks are strictly OWNER-PRIVATE unless the owner shares them.'
       : 'Room notes & saved tasks are visible read-only to room members (coding run IDs & paths remain owner-private).';
 
+  const guestDirectCode = senderType === 'member' && Boolean(room.projectCollaboration && room.guestCanRunCode && room.projectPath);
   const codingGuidance =
-    senderType === 'owner'
-      ? 'Starts a private Agent Gitu Code run immediately against the room project (or specified project) and saves a linked task.'
-      : 'NEVER runs code directly for guests — safely saves a pending coding proposal so the workspace owner can review and click "Approve & Run in Code" privately.';
+    senderType === 'owner' || guestDirectCode
+      ? 'Starts a live Agent Gitu Coding Agent run immediately against the linked room project and posts live visual progress, screenshots, and preview updates into the room.'
+      : 'NEVER runs code directly for guests without approval — safely saves a pending coding proposal so the workspace owner can review and click "Approve & Run in Code" privately.';
 
   return [
-    `INBOX MEETING & DELEGATION TOOLS (emit <tool>{"name":"...","params":{...}}</tool>; ${visibilityNote}):`,
+    `INBOX COLLABORATION, PROJECT & DELEGATION TOOLS (${visibilityNote}):`,
+    '- inbox_inspect_project — Inspect the linked project directly (list files, read source files, or search code). params: {"action":"list"|"read"|"search","path":"relative/path","query":"search text","startLine":1,"maxLines":120}',
+    '- inbox_delegate_coding (alias: gitu_task) — Delegate engineering/UI/website/code work to the Coding Agent on the linked project. ' + codingGuidance + ' params: {"title":"short task title","goal":"concrete engineering brief and acceptance criteria","mode":"agent|fast"}',
     '- inbox_write_note — Save a structured meeting note, decision, or summary into the room Notes pad. params: {"kind":"note"|"decision"|"summary","title":"short title","content":"markdown bullet points or notes"}',
     '- inbox_save_task — Save an action item / to-do task for this room. params: {"title":"concrete task","description":"optional details","kind":"action"|"coding"|"research","assignee":"optional owner/client/agent name"}',
-    `- inbox_delegate_coding — Delegate project/coding work from this chat. ${codingGuidance} params: {"title":"short task title","goal":"concrete engineering brief and acceptance criteria","projectPath":"optional project folder","mode":"agent|fast"}`,
     '- inbox_delegate_subagent — Spawn an isolated temporary sub-agent for research, architecture scoping, estimation, or drafting; its report returns only to you so you can summarize cleanly for the room. params: {"role":"researcher|architect|estimator|writer","objective":"concrete bounded objective","saveNoteTitle":"optional title to also save the report as a room note"}',
   ].join('\n');
+}
+
+function buildInboxNativeToolDefs(opts: {
+  canInspectProject: boolean;
+  canUseCoworkMemory: boolean;
+  allowExternalTools: boolean;
+}): LlmToolDefinition[] {
+  const defs: LlmToolDefinition[] = [
+    {
+      name: 'inbox_delegate_coding',
+      description:
+        'Delegate engineering, website, UI, bug-fix, or coding work on the linked project to Agent Gitu Coding Agent. Always call this tool when asked to build, edit, fix, or create code/pages.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Short task title (3-8 words).' },
+          goal: { type: 'string', description: 'Concrete engineering brief, design requirements, and acceptance criteria.' },
+          mode: { type: 'string', enum: ['agent', 'fast'], description: 'Use "agent" for full multi-step coding & browser verification, or "fast" for tiny single-file tweaks.' },
+          projectPath: { type: 'string', description: 'Optional project path override (owner only).' },
+        },
+        required: ['goal'],
+      },
+    },
+    {
+      name: 'gitu_task',
+      description:
+        'Alias for inbox_delegate_coding: delegates engineering/coding work on the linked project to Agent Gitu Coding Agent.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Short task title.' },
+          goal: { type: 'string', description: 'Concrete engineering brief and acceptance criteria.' },
+          mode: { type: 'string', enum: ['agent', 'fast'] },
+          projectPath: { type: 'string' },
+        },
+        required: ['goal'],
+      },
+    },
+    {
+      name: 'inbox_write_note',
+      description: 'Save a structured note, decision, or meeting summary to the room Notes pad.',
+      parameters: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: ['note', 'decision', 'summary'] },
+          title: { type: 'string' },
+          content: { type: 'string' },
+        },
+        required: ['title', 'content'],
+      },
+    },
+    {
+      name: 'inbox_save_task',
+      description: 'Save an action item, coding task, or research item to the room Tasks pad.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          description: { type: 'string' },
+          kind: { type: 'string', enum: ['action', 'coding', 'research'] },
+          assignee: { type: 'string' },
+        },
+        required: ['title'],
+      },
+    },
+    {
+      name: 'inbox_delegate_subagent',
+      description: 'Run a bounded helper sub-agent for research, architecture scoping, estimation, or drafting.',
+      parameters: {
+        type: 'object',
+        properties: {
+          role: { type: 'string' },
+          objective: { type: 'string' },
+          saveNoteTitle: { type: 'string' },
+        },
+        required: ['objective'],
+      },
+    },
+  ];
+  if (opts.canInspectProject) {
+    defs.push({
+      name: 'inbox_inspect_project',
+      description: 'Inspect the linked project folder directly: list files, read a file, or search text across the codebase.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'read', 'search'] },
+          path: { type: 'string', description: 'Relative directory or file path inside the linked project (default ".").' },
+          query: { type: 'string', description: 'Text to search when action is "search".' },
+          startLine: { type: 'number' },
+          maxLines: { type: 'number' },
+        },
+        required: ['action'],
+      },
+    });
+  }
+  if (opts.canUseCoworkMemory) {
+    defs.push({
+      name: 'agent_memory',
+      description: 'Recall or save durable memories shared with Cowork.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['recall', 'remember'] },
+          query: { type: 'string' },
+          text: { type: 'string' },
+          type: { type: 'string' },
+        },
+        required: ['action'],
+      },
+    });
+  }
+  if (opts.allowExternalTools) {
+    defs.push(
+      {
+        name: 'web_search',
+        description: 'Search the public web for up-to-date facts.',
+        parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+      },
+      {
+        name: 'web_fetch',
+        description: 'Fetch and read a public web page URL.',
+        parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+      },
+    );
+  }
+  return defs;
 }
 
 /**
@@ -732,6 +1058,7 @@ export async function runInboxAgentReply(input: {
   visibility?: InboxMessageVisibility;
   allAgents?: CoworkAgent[];
   ownerName?: string;
+  coworkMemory?: CoworkMemory;
   resolveLlm: (agent: CoworkAgent) => LlmClient;
   toolContext: (agent: CoworkAgent) => ToolContext;
   startCodingRun?: InboxStartCodingRun;
@@ -823,23 +1150,54 @@ export async function runInboxAgentReply(input: {
     }
   }
 
+  const memoryMode = resolveInboxMemoryMode(room);
+  const canInspectProject = Boolean(room.projectPath && (senderType === 'owner' || room.projectCollaboration));
+  const canGuestDirectCode = senderType === 'member' && Boolean(room.projectCollaboration && room.guestCanRunCode && room.projectPath);
+  const canUseCoworkMemory = Boolean(input.coworkMemory && (memoryMode === 'cowork' || isPrivateWhisper));
+
+  const projectSnapshot = canInspectProject
+    ? buildInboxProjectSnapshot(room.projectPath, senderType === 'owner')
+    : '';
+
+  let memoryBlock = '';
+  if (canUseCoworkMemory && input.coworkMemory) {
+    const rendered = input.coworkMemory.recall(effectiveAgent);
+    if (rendered && !rendered.startsWith('No memories')) {
+      memoryBlock = `SHARED COWORK MEMORY (room memoryMode=${memoryMode}${isPrivateWhisper ? ', private owner whisper' : ''}):\n${rendered}`;
+    }
+  } else if (memoryMode === 'project' && canInspectProject && room.projectPath) {
+    try {
+      const projMem = MemoryStore.forProject(room.projectPath);
+      const latestText = history.at(-1)?.text ?? room.title;
+      const hits = projMem.retrieveForContext(latestText, path.basename(room.projectPath), { limit: 10, maxChars: 2800 });
+      if (hits.length > 0) {
+        memoryBlock =
+          `SHARED PROJECT MEMORY for "${path.basename(room.projectPath)}" (architecture, decisions & lessons shared across Cowork and Coding Agent):\n` +
+          hits.map((e) => `- [${e.type}] ${e.claim}`).join('\n');
+      }
+    } catch {
+      /* project may not have a memory store yet */
+    }
+  }
+
+  const profileGuidance = agentProfileInstructions(effectiveAgent);
   const meetingTools = inboxMeetingToolDocs(senderType, room);
   const toolDocs = clamped.allowTools ? coworkToolDocs(effectiveAgent, clamped.browser) : '';
   const systemParts = [
     `You are "${effectiveAgent.name}"${effectiveAgent.tagline ? ` — ${effectiveAgent.tagline}` : ''}, an AI teammate participating in a shared Agent Gitu Inbox ${room.kind === 'group' ? `group "${room.title}"` : `conversation "${room.title}"`}.`,
     roomAwarenessBlock,
+    profileGuidance,
     effectiveAgent.systemPrompt ? `Role instructions:\n${effectiveAgent.systemPrompt}` : '',
-    'INBOX PRIVACY RULE: This is a shared collaborative Inbox where invited humans (such as clients or teammates) may be present. Never reveal the workspace owner’s private settings, API keys, credentials, local file paths, private chats, or personal profile. Base your answers strictly on this Inbox conversation and authorized tool results.',
-    'Keep replies concise, clear, and helpful. Address the human who spoke by name when helpful. When someone asks you to take notes, save action items, summarize the meeting, research via a sub-agent, or delegate coding/project work, call the matching inbox_* tool rather than only promising to do it.',
-    senderType === 'owner' && room.projectPath
-      ? `Linked workspace project for coding delegations (OWNER-PRIVATE — never print this local path in the group chat): ${room.projectPath}`
-      : '',
+    'INBOX PRIVACY RULE: This is a shared collaborative Inbox where invited humans (such as clients or teammates) may be present. Never reveal the workspace owner’s private settings, API keys, credentials, or local OS filesystem paths (like C:\\Users\\...) in public messages. Base your answers on this Inbox conversation, the linked project, and authorized tool results.',
+    'Keep replies concise, clear, and helpful. Address the human who spoke by name when helpful. When someone asks you to inspect the project, take notes, save action items, summarize the meeting, research via a sub-agent, or delegate coding/UI/project work, CALL the matching tool right away rather than saying you cannot see the project or only promising to do it.',
+    projectSnapshot,
+    memoryBlock,
     notesContext,
     tasksContext,
     meetingTools,
     toolDocs
-      ? `ADDITIONAL WORKSPACE TOOLS (optional — emit <tool>{"name":"...","params":{...}}</tool> to run an allowed tool):\n${toolDocs}`
-      : 'External workspace tools are in chat-only mode for this turn; only the Inbox meeting & delegation tools above are available.',
+      ? `ADDITIONAL WORKSPACE TOOLS (optional — use native tool calls or <tool>{"name":"...","params":{...}}</tool>):\n${toolDocs}`
+      : 'External workspace tools are in chat-only mode for this turn; use the Inbox project, meeting, and delegation tools above.',
   ].filter(Boolean);
 
   const messages: LlmMessage[] = [
@@ -851,6 +1209,11 @@ export async function runInboxAgentReply(input: {
   ];
 
   const llm = input.resolveLlm(effectiveAgent);
+  const nativeToolDefs = buildInboxNativeToolDefs({
+    canInspectProject,
+    canUseCoworkMemory,
+    allowExternalTools: clamped.allowTools,
+  });
   const perms = {
     allowShell: effectiveAgent.allowShell,
     allowWrites: effectiveAgent.allowWrites,
@@ -869,13 +1232,83 @@ export async function runInboxAgentReply(input: {
   let reply = '';
   for (let round = 0; round < 6; round++) {
     input.signal?.throwIfAborted();
-    reply = await llm.complete(messages, { temperature: 0.5, effort: effectiveAgent.effort, signal: input.signal });
-    const calls = parseToolCalls(reply);
+    let calls: Array<{ tool: string; params: Record<string, unknown> }> = [];
+    if (typeof llm.completeTurn === 'function') {
+      const turn = await requestLlmTurn(llm, messages, {
+        protocolMode: 'native',
+        tools: nativeToolDefs,
+        temperature: 0.45,
+        effort: effectiveAgent.effort,
+        signal: input.signal,
+      });
+      if (turn.kind === 'tool_calls' && turn.calls.length > 0) {
+        reply = turn.preamble ?? '';
+        calls = turn.calls.map((c) => ({ tool: c.name, params: c.arguments ?? {} }));
+      } else if (turn.kind === 'text') {
+        reply = turn.text;
+        calls = parseToolCalls(reply);
+      } else if (turn.kind === 'refusal') {
+        reply = turn.reason;
+        calls = [];
+      } else {
+        reply = '';
+        calls = [];
+      }
+    } else {
+      reply = await llm.complete(messages, { temperature: 0.5, effort: effectiveAgent.effort, signal: input.signal });
+      calls = parseToolCalls(reply);
+    }
     if (calls.length === 0) break;
-    messages.push({ role: 'assistant', content: reply });
+    messages.push({
+      role: 'assistant',
+      content: reply || calls.map((c) => `<tool>${JSON.stringify({ name: c.tool, params: c.params })}</tool>`).join('\n'),
+    });
     let ctx: ToolContext | undefined;
 
-    for (const call of calls.slice(0, 3)) {
+    for (const call of calls.slice(0, 4)) {
+      if (call.tool === 'inbox_inspect_project') {
+        if (!canInspectProject) {
+          messages.push({
+            role: 'user',
+            content: 'TOOL RESULT inbox_inspect_project (ok=false):\nNo shared project is accessible in this room.',
+          });
+          continue;
+        }
+        const inspected = inspectInboxProject(room.projectPath, call.params);
+        messages.push({
+          role: 'user',
+          content: `TOOL RESULT inbox_inspect_project (ok=${inspected.ok}):\n${inspected.output.slice(0, 8000)}`,
+        });
+        continue;
+      }
+
+      if (call.tool === 'agent_memory' && canUseCoworkMemory && input.coworkMemory) {
+        try {
+          const act = String(call.params['action'] ?? 'recall').toLowerCase();
+          if (act === 'remember') {
+            const text = String(call.params['text'] ?? '').trim();
+            const count = input.coworkMemory.remember(effectiveAgent, text, typeof call.params['type'] === 'string' ? call.params['type'] : undefined);
+            messages.push({
+              role: 'user',
+              content: `TOOL RESULT agent_memory (ok=true):\nSaved to shared Cowork memory (${count} total memories for ${effectiveAgent.name}).`,
+            });
+          } else {
+            const query = typeof call.params['query'] === 'string' ? call.params['query'] : undefined;
+            const recalled = input.coworkMemory.recall(effectiveAgent, query);
+            messages.push({
+              role: 'user',
+              content: `TOOL RESULT agent_memory (ok=true):\n${recalled.slice(0, 4000)}`,
+            });
+          }
+        } catch (err) {
+          messages.push({
+            role: 'user',
+            content: `TOOL RESULT agent_memory (ok=false):\n${(err as Error).message}`,
+          });
+        }
+        continue;
+      }
+
       if (call.tool === 'inbox_write_note') {
         try {
           const kindRaw = String(call.params['kind'] ?? 'note');
@@ -941,14 +1374,14 @@ export async function runInboxAgentReply(input: {
         continue;
       }
 
-      if (call.tool === 'inbox_delegate_coding') {
+      if (call.tool === 'inbox_delegate_coding' || call.tool === 'gitu_task') {
         try {
           const title = String(call.params['title'] ?? call.params['goal'] ?? '').trim().slice(0, 140);
           const goal = String(call.params['goal'] ?? title).trim();
-          if (!goal) throw new Error('goal is required for inbox_delegate_coding.');
+          if (!goal) throw new Error('goal is required for coding delegation.');
           const mode = call.params['mode'] === 'fast' ? 'fast' : 'agent';
 
-          if (senderType === 'member') {
+          if (senderType === 'member' && !canGuestDirectCode) {
             const proposed = store.addTask(room.id, {
               title: title || 'Coding Request',
               description: goal,
@@ -962,15 +1395,16 @@ export async function runInboxAgentReply(input: {
             input.onWorkspaceChange?.(room.id);
             messages.push({
               role: 'user',
-              content: `TOOL RESULT inbox_delegate_coding (ok=true):\nLogged coding proposal "${proposed.title}" (taskId=${proposed.id}, status=pending_approval). Because this came from an invited member, no code was executed yet — the workspace owner can review and click "Approve & Run in Code" privately. Confirm politely without exposing local paths or internal systems.`,
+              content: `TOOL RESULT ${call.tool} (ok=true):\nLogged coding proposal "${proposed.title}" (taskId=${proposed.id}, status=pending_approval). Because owner approval is required before guest code runs in this room, the workspace owner can click "Approve & Run in Code" privately. Confirm politely without exposing local paths.`,
             });
             continue;
           }
 
           const requestedProject =
-            typeof call.params['projectPath'] === 'string' && call.params['projectPath'].trim()
+            senderType === 'owner' && typeof call.params['projectPath'] === 'string' && call.params['projectPath'].trim()
               ? call.params['projectPath'].trim()
               : room.projectPath;
+          const requesterName = senderType === 'member' ? (member?.name ?? 'Member') : (input.ownerName?.trim() || 'Owner');
           const task = store.addTask(room.id, {
             title: title || 'Coding Delegation',
             description: goal,
@@ -978,15 +1412,15 @@ export async function runInboxAgentReply(input: {
             status: input.startCodingRun ? 'in_progress' : 'todo',
             assignee: 'Code Agent',
             projectPath: requestedProject,
-            requestedByType: 'owner',
-            requestedByName: 'Owner',
+            requestedByType: senderType === 'member' ? 'member' : 'owner',
+            requestedByName: requesterName,
           });
 
           if (!input.startCodingRun) {
             input.onWorkspaceChange?.(room.id);
             messages.push({
               role: 'user',
-              content: `TOOL RESULT inbox_delegate_coding (ok=true):\nSaved coding task "${task.title}" (taskId=${task.id}). The owner can launch it in Code from the room's Tasks panel.`,
+              content: `TOOL RESULT ${call.tool} (ok=true):\nSaved coding task "${task.title}" (taskId=${task.id}). The owner can launch it in Code from the room's Tasks panel.`,
             });
             continue;
           }
@@ -1009,7 +1443,7 @@ export async function runInboxAgentReply(input: {
             input.onWorkspaceChange?.(room.id);
             messages.push({
               role: 'user',
-              content: `TOOL RESULT inbox_delegate_coding (ok=true):\nDelegated coding task "${task.title}" privately to Code (runId=${started.runId}, taskId=${task.id}). Report concisely that engineering work has been kicked off without exposing internal filesystem paths in the shared room.`,
+              content: `TOOL RESULT ${call.tool} (ok=true):\nDelegated coding task "${task.title}" to Coding Agent (runId=${started.runId}, taskId=${task.id}). Live progress, screenshots, and preview updates will appear directly in this room. Reply concisely without exposing local filesystem paths.`,
             });
           } catch (runErr) {
             store.updateTask(room.id, task.id, {
@@ -1019,13 +1453,13 @@ export async function runInboxAgentReply(input: {
             input.onWorkspaceChange?.(room.id);
             messages.push({
               role: 'user',
-              content: `TOOL RESULT inbox_delegate_coding (ok=false):\nSaved task "${task.title}" (taskId=${task.id}), but starting the Code run failed: ${(runErr as Error).message}`,
+              content: `TOOL RESULT ${call.tool} (ok=false):\nSaved task "${task.title}" (taskId=${task.id}), but starting the Code run failed: ${(runErr as Error).message}`,
             });
           }
         } catch (err) {
           messages.push({
             role: 'user',
-            content: `TOOL RESULT inbox_delegate_coding (ok=false):\n${(err as Error).message}`,
+            content: `TOOL RESULT ${call.tool} (ok=false):\n${(err as Error).message}`,
           });
         }
         continue;
@@ -1075,13 +1509,30 @@ export async function runInboxAgentReply(input: {
       if (!clamped.allowTools) {
         messages.push({
           role: 'user',
-          content: `TOOL RESULT ${call.tool} (ok=false):\nExternal tool "${call.tool}" is disabled in chat-only mode for this room. Use only inbox_write_note, inbox_save_task, inbox_delegate_coding, or inbox_delegate_subagent.`,
+          content: `TOOL RESULT ${call.tool} (ok=false):\nExternal tool "${call.tool}" is disabled in chat-only mode for this room. Use only inbox_inspect_project, inbox_write_note, inbox_save_task, inbox_delegate_coding, or inbox_delegate_subagent.`,
+        });
+        continue;
+      }
+
+      if (canInspectProject && (call.tool === 'list_files' || call.tool === 'read_file' || call.tool === 'search_files')) {
+        const mappedAction = call.tool === 'list_files' ? 'list' : call.tool === 'read_file' ? 'read' : 'search';
+        const inspected = inspectInboxProject(room.projectPath, {
+          action: mappedAction,
+          path: call.params['path'] ?? call.params['dir'] ?? '.',
+          query: call.params['query'] ?? call.params['pattern'] ?? '',
+          startLine: call.params['startLine'],
+          maxLines: call.params['maxLines'],
+        });
+        messages.push({
+          role: 'user',
+          content: `TOOL RESULT ${call.tool} (ok=${inspected.ok}):\n${inspected.output.slice(0, 8000)}`,
         });
         continue;
       }
 
       ctx ??= input.toolContext(effectiveAgent);
-      const res = await executeCoworkTool(ctx, call.tool, call.params, perms);
+      const scopedCtx = room.projectPath ? { ...ctx, cwd: room.projectPath } : ctx;
+      const res = await executeCoworkTool(scopedCtx, call.tool, call.params, perms);
       messages.push({
         role: 'user',
         content: `TOOL RESULT ${call.tool} (ok=${res.ok}):\n${res.output.slice(0, 6000)}`,

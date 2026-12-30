@@ -58,12 +58,26 @@ export const COWORK_CSS = String.raw`
   .cw-desktop-dialog .box:fullscreen { width: 100vw; height: 100dvh; max-height: none; border-radius: 0; }
   @media(max-width:720px),(pointer:coarse) { .cw-desktop-dialog { padding:0;align-items:stretch; }.cw-desktop-dialog .box { width:100%;height:var(--desktop-visible-height,100dvh);max-height:var(--desktop-visible-height,100dvh);max-width:none;margin:0;border:0;border-radius:0; }.cw-desktop-dialog .bar { padding:6px max(8px,env(safe-area-inset-right)) 6px max(8px,env(safe-area-inset-left));gap:6px; }.cw-desktop-dialog .bar b { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px; }.cw-desktop-dialog .btn { min-height:44px;min-width:44px;font-size:13px;touch-action:manipulation; }.cw-desktop-toolbar { flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding:6px 8px max(6px,env(safe-area-inset-bottom)); }.cw-desktop-toolbar::-webkit-scrollbar{display:none}.cw-desktop-toolbar > * { flex:none;white-space:nowrap; }.cw-desktop-status { min-width:0;max-width:180px;overflow:hidden;text-overflow:ellipsis; }.cw-desktop-dialog .chip { display:none; }.cw-desktop-handoff { font-size:12px;padding:6px 10px;max-height:64px;overflow:auto; } }
   .cw-message-refs { margin-top: 8px; padding: 5px 9px; border-radius: 8px; border-left: 2px solid var(--cw-agent-color, var(--accent)); background: color-mix(in srgb, var(--card2) 72%, transparent); overflow-wrap: anywhere; }
-  .cw-learned-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding-top: 7px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
-  .cw-learned-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; line-height: 1.3; padding: 3px 8px; border-radius: 999px; background: color-mix(in srgb, #8b5cf6 14%, var(--card2)); border: 1px solid color-mix(in srgb, #8b5cf6 35%, transparent); color: var(--text); max-width: 100%; }
-  .cw-learned-pill[data-kind="skill_created"], .cw-learned-pill[data-kind="skill_updated"] { background: color-mix(in srgb, #10b981 14%, var(--card2)); border-color: color-mix(in srgb, #10b981 38%, transparent); }
-  .cw-learned-pill[data-kind="skill_staged"] { background: color-mix(in srgb, #f59e0b 14%, var(--card2)); border-color: color-mix(in srgb, #f59e0b 38%, transparent); }
-  .cw-learned-pill strong { font-weight: 600; white-space: nowrap; }
-  .cw-learned-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cw-learned-hint { margin-top: 6px; font-size: 11px; color: var(--muted); }
+  .cw-learned-hint > summary { list-style: none; display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; margin-left: -7px; border-radius: 999px; cursor: pointer; user-select: none; color: var(--muted); transition: background .15s, color .15s; }
+  .cw-learned-hint > summary::-webkit-details-marker { display: none; }
+  .cw-learned-hint > summary:hover, .cw-learned-hint[open] > summary { background: color-mix(in srgb, #8b5cf6 12%, transparent); color: var(--text); }
+  .cw-learned-hint[data-kind="skill_created"] > summary:hover, .cw-learned-hint[data-kind="skill_created"][open] > summary,
+  .cw-learned-hint[data-kind="skill_updated"] > summary:hover, .cw-learned-hint[data-kind="skill_updated"][open] > summary { background: color-mix(in srgb, #10b981 12%, transparent); }
+  .cw-learned-hint[data-kind="skill_staged"] > summary:hover, .cw-learned-hint[data-kind="skill_staged"][open] > summary { background: color-mix(in srgb, #f59e0b 12%, transparent); }
+  .cw-learned-dot { width: 6px; height: 6px; border-radius: 999px; background: #8b5cf6; opacity: .75; flex: none; }
+  .cw-learned-hint[data-kind="skill_created"] .cw-learned-dot, .cw-learned-hint[data-kind="skill_updated"] .cw-learned-dot { background: #10b981; }
+  .cw-learned-hint[data-kind="skill_staged"] .cw-learned-dot { background: #f59e0b; }
+  .cw-learned-chev { opacity: .65; font-size: 10px; transition: transform .15s; display: inline-block; }
+  .cw-learned-hint[open] .cw-learned-chev { transform: rotate(90deg); }
+  .cw-learned-body { margin-top: 5px; padding: 7px 10px; border-radius: 8px; border-left: 2px solid color-mix(in srgb, #8b5cf6 65%, transparent); background: color-mix(in srgb, #8b5cf6 8%, var(--card2)); display: flex; flex-direction: column; gap: 6px; }
+  .cw-learned-hint[data-kind="skill_created"] .cw-learned-body, .cw-learned-hint[data-kind="skill_updated"] .cw-learned-body { border-left-color: color-mix(in srgb, #10b981 65%, transparent); background: color-mix(in srgb, #10b981 8%, var(--card2)); }
+  .cw-learned-hint[data-kind="skill_staged"] .cw-learned-body { border-left-color: color-mix(in srgb, #f59e0b 65%, transparent); background: color-mix(in srgb, #f59e0b 8%, var(--card2)); }
+  .cw-learned-entry { display: flex; flex-direction: column; gap: 2px; }
+  .cw-learned-entry-head { display: flex; align-items: center; gap: 6px; font-size: 10px; }
+  .cw-learned-entry-head strong { font-weight: 600; color: var(--text); }
+  .cw-learned-entry-head span { color: var(--muted); }
+  .cw-learned-entry-text { font-size: 11.5px; line-height: 1.45; color: var(--text); white-space: normal; overflow-wrap: anywhere; }
   .cw-references > span { max-width: 280px; }
 
   /* ---- Cowork mode ---- */
@@ -215,7 +229,7 @@ export const COWORK_CSS = String.raw`
   .cw-row.me { align-self: flex-end; flex-direction: row-reverse; justify-items: end; max-width: min(74%, 680px); }
   /* Chat bubbles: tactile sculpted surfaces with layered depth, subtle
      sheen, per-agent tints, connected grouped corners, and prose rhythm. */
-  .cw-bubble { position: relative; min-width: 0; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.64; letter-spacing: -.005em; text-wrap: pretty;
+  .cw-bubble { position: relative; min-width: 0; overflow-wrap: anywhere; font-family: var(--sans); font-size: 14.5px; font-weight: 400; line-height: 1.5; letter-spacing: -.01em; color: var(--cw-body-ink, var(--text)); text-wrap: pretty; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
     background: var(--cw-bubble-bg, var(--card));
     border: 1px solid var(--cw-bubble-border, var(--border));
     border-radius: 6px 20px 20px 20px; padding: 13px 17px;
@@ -229,21 +243,22 @@ export const COWORK_CSS = String.raw`
   .cw-row[style*="--cw-agent-color"]:not(.me) > .cw-bubble:not(.cw-result-bubble):not(:has(>.chat-question)):hover {
     border-color: color-mix(in srgb, var(--cw-agent-color) 36%, var(--border2));
   }
-  .cw-row.me .cw-bubble { background: var(--chat-user-surface);
+  .cw-row.me .cw-bubble { background: var(--chat-user-surface); font-size: 14.5px; font-weight: 500; line-height: 1.5; letter-spacing: -.01em;
     border-color: var(--chat-user-border, var(--border)); box-shadow: var(--chat-user-shadow);
     border-radius: 20px 20px 6px 20px; padding: 11px 16px; }
   .cw-row.me .cw-bubble:hover { border-color: var(--chat-user-hover-border, var(--border2)); box-shadow: var(--chat-user-hover-shadow, var(--chat-user-shadow)); }
   /* Rich reply content: one rhythm for headings, lists, quotes and code so a
      long agent answer reads like prose instead of a wall of text. */
-  .cw-bubble .cw-h { margin: 12px 0 6px; }
+  .cw-bubble .cw-h { margin: 14px 0 7px; font-weight: 600; color: var(--cw-strong-ink, var(--text)); letter-spacing: -.015em; }
   .cw-bubble .cw-h:first-child { margin-top: 0; }
-  .cw-bubble p { margin: 0 0 8px; }
+  .cw-bubble p { margin: 0 0 11px; }
   .cw-bubble p:last-child { margin-bottom: 0; }
-  .cw-bubble ul, .cw-bubble ol { margin: 6px 0 8px; padding-left: 20px; }
-  .cw-bubble li { margin: 2px 0; }
-  .cw-bubble li::marker { color: var(--muted); }
-  .cw-bubble blockquote { margin: 10px 0; padding: 8px 13px; border-left: 3px solid var(--cw-agent-color, var(--accent)); border-radius: 0 10px 10px 0; background: color-mix(in srgb, var(--cw-agent-color, var(--accent)) 6%, var(--card2)); color: var(--text); }
-  .cw-bubble b, .cw-bubble strong { font-weight: 600; }
+  .cw-bubble ul, .cw-bubble ol { margin: 8px 0 11px; padding-left: 20px; }
+  .cw-bubble li { margin: 5px 0; }
+  .cw-bubble li::marker { color: var(--cw-meta-ink, var(--muted)); }
+  .cw-bubble blockquote { margin: 10px 0; padding: 8px 13px; border-left: 3px solid var(--cw-agent-color, var(--accent)); border-radius: 0 10px 10px 0; background: color-mix(in srgb, var(--cw-agent-color, var(--accent)) 6%, var(--card2)); color: var(--cw-body-ink, var(--text)); }
+  .cw-bubble b, .cw-bubble strong { font-weight: 600; color: var(--cw-strong-ink, var(--text)); }
+  .cw-row.me .cw-bubble b, .cw-row.me .cw-bubble strong { color: inherit; }
   .cw-row > .cw-message-actions { grid-column: 1; grid-row: 2; justify-self: start; flex: none; display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 0 2px; }
   .cw-row:has(> .cw-ava):has(> .cw-bubble) > .cw-message-actions { grid-column: 2; }
   .cw-row.me > .cw-message-actions { flex-direction: row-reverse; justify-self: end; align-items: center; margin: 0 2px 0 0; }
@@ -251,12 +266,12 @@ export const COWORK_CSS = String.raw`
   .cw-row > .cw-message-actions .cw-message-status { max-width: none; line-height: 1.25; }
   .cw-row.me > .cw-message-actions .cw-message-status { text-align: right; }
   .cw-bubble > .cw-message-refs { margin-top: 8px; }
-  .cw-bubble .cw-meta { display: flex; align-items: center; gap: 8px; min-height: 20px; font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+  .cw-bubble .cw-meta { display: flex; align-items: center; gap: 8px; min-height: 20px; font-size: 12px; font-weight: 400; letter-spacing: 0; color: var(--cw-meta-ink, var(--muted)); margin-bottom: 6px; }
   .cw-row.me .cw-meta { justify-content: flex-end; }
-  .cw-bubble .cw-meta .nm { font-weight: 600; color: var(--text); }
+  .cw-bubble .cw-meta .nm { font-weight: 500; color: var(--cw-meta-ink, var(--muted)); }
   .cw-row:not(.me) .cw-bubble .cw-meta .nm { display: inline-flex; align-items: center; gap: 7px; }
   .cw-row:not(.me) .cw-bubble .cw-meta .nm::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--cw-agent-color, var(--cw-control-color, var(--accent))); box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--cw-agent-color, var(--cw-control-color, var(--accent))) 18%, transparent); flex: none; }
-  .cw-bubble .cw-meta .tg { margin-left: auto; color: var(--faint); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .cw-bubble .cw-meta .tg { margin-left: auto; color: var(--cw-meta-ink, var(--muted)); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
   .cw-sys { align-self: center; text-align: left; font-size: 12px; line-height: 1.6; color: var(--muted); background: transparent; border: 0; padding: 4px 12px; max-width: 90%; overflow-wrap: anywhere; }
   .cw-sys summary { cursor: pointer; font-weight: 600; }
   .cw-sys .cw-sys-detail { white-space: pre-wrap; margin-top: 8px; max-height: 280px; overflow: auto; }
@@ -348,22 +363,22 @@ export const COWORK_CSS = String.raw`
      lines were REMOVED, which is the half of the change the user needs most. */
   .cw-code .cw-dl.add { color: var(--ok); background: var(--ok-dim); display: inline-block; width: 100%; }
   .cw-code .cw-dl.remove { color: var(--err); background: var(--err-dim); display: inline-block; width: 100%; }
-  .cw-bubble code { font-family: var(--mono); font-size: 12.5px; background: color-mix(in srgb, var(--card2) 86%, transparent); border: 1px solid color-mix(in srgb, var(--border) 90%, transparent); border-radius: 6px; padding: 2px 6px; }
+  .cw-bubble code { font-family: var(--mono); font-size: 0.9em; letter-spacing: 0; line-height: 1.35; background: color-mix(in srgb, var(--card2) 86%, transparent); border: 1px solid color-mix(in srgb, var(--border) 90%, transparent); border-radius: 5px; padding: 1.5px 5.5px; }
   .cw-bubble .cw-mention { color: var(--accent); font-weight: 600; padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 13%, transparent); }
   .cw-bubble a { color: var(--run); }
   .cw-table { border-collapse: collapse; margin: 8px 0; font-size: 12.5px; display: block; overflow-x: auto; max-width: 100%; border-radius: 10px; border: 1px solid var(--border); }
   .cw-table th, .cw-table td { border: 1px solid var(--border2); padding: 5px 10px; text-align: left; vertical-align: top; }
   .cw-table th { background: var(--card2); font-weight: 600; }
   .cw-table tbody tr:nth-child(even) { background: var(--card2); }
-  .cw-h { margin: 8px 0 4px; font-weight: 700; line-height: 1.35; letter-spacing: -.01em; }
-  .cw-h1 { font-size: 17px; }
-  .cw-h2 { font-size: 15.5px; }
-  .cw-h3 { font-size: 14.5px; }
-  .cw-h4, .cw-h5, .cw-h6 { font-size: 14px; color: var(--muted); }
+  .cw-h { margin: 14px 0 7px; font-weight: 600; line-height: 1.35; letter-spacing: -.015em; color: var(--cw-strong-ink, var(--text)); }
+  .cw-h1 { font-size: 18px; }
+  .cw-h2 { font-size: 16.5px; }
+  .cw-h3 { font-size: 15px; }
+  .cw-h4, .cw-h5, .cw-h6 { font-size: 14.5px; font-weight: 600; color: var(--cw-strong-ink, var(--text)); }
   .cw-embed { margin: 8px 0 4px; }
   .cw-embed iframe { display: block; width: 100%; max-width: 520px; aspect-ratio: 16 / 9; height: auto; border: 1px solid var(--border2); border-radius: 10px; background: #000; }
   .cw-progress-activity { margin-left: auto; }
-  .cw-progress-activity .wtext { font-size: 11px; }
+  .cw-progress-activity .wtext { font-size: 12px; font-weight: 400; color: var(--cw-meta-ink, var(--muted)); }
   #cwLive { display: flex; flex-direction: column; gap: 10px; }
   #cwLive[hidden] { display: none; }
   .cw-live-row { width: 100%; max-width: min(94%, 820px); }
@@ -3233,18 +3248,42 @@ export const COWORK_JS = PROACTIVITY_JS + String.raw`
 
   function cwLearnedHtml(items) {
     if (!Array.isArray(items) || !items.length) return '';
-    return '<div class="cw-learned-strip">' + items.map(function (it) {
-      var kind = String(it && it.kind || 'memory');
-      var label = kind === 'skill_created' ? 'Skill created'
+    function labelFor(kind) {
+      return kind === 'skill_created' ? 'Skill created'
         : kind === 'skill_updated' ? 'Skill improved'
         : kind === 'skill_staged' ? 'Skill staged'
         : kind === 'pattern_promoted' ? 'Pattern learned'
         : kind === 'pattern_recorded' ? 'Learned'
         : 'Remembered';
-      var title = String(it && it.title || '').trim();
-      var detail = String(it && it.detail || '').trim();
-      return '<span class="cw-learned-pill" data-kind="' + esc(kind) + '" title="' + esc(detail || title) + '"><strong>' + esc(label) + '</strong><span>' + esc(title) + '</span></span>';
-    }).join('') + '</div>';
+    }
+    var notable = items.find(function (it) {
+      var k = String(it && it.kind || '');
+      return k === 'skill_created' || k === 'skill_updated' || k === 'skill_staged';
+    }) || items[0];
+    var primaryKind = String(notable && notable.kind || 'memory');
+    var primaryTitle = String(notable && notable.title || '').trim();
+    var extra = items.length - 1;
+    var shortTitle = primaryTitle.length > 34 ? primaryTitle.slice(0, 33) + '…' : primaryTitle;
+    var summaryText = primaryKind === 'skill_created' ? ('Skill created · ' + shortTitle + (extra > 0 ? ' (+' + extra + ')' : ''))
+      : primaryKind === 'skill_updated' ? ('Skill improved · ' + shortTitle + (extra > 0 ? ' (+' + extra + ')' : ''))
+      : primaryKind === 'skill_staged' ? ('Skill ready to review · ' + shortTitle + (extra > 0 ? ' (+' + extra + ')' : ''))
+      : extra > 0 ? ('Learned ' + items.length + ' things')
+      : primaryKind === 'pattern_promoted' ? 'Learned a reusable pattern'
+      : primaryKind === 'pattern_recorded' ? 'Learned something new'
+      : 'Saved to memory';
+    var tip = items.map(function (it) {
+      var lbl = labelFor(String(it && it.kind || 'memory'));
+      var t = String(it && it.title || '').trim();
+      var d = String(it && it.detail || '').trim();
+      return lbl + ': ' + t + (d ? ' (' + d + ')' : '');
+    }).join('\n');
+    var body = items.map(function (it) {
+      var lbl = labelFor(String(it && it.kind || 'memory'));
+      var t = String(it && it.title || '').trim();
+      var d = String(it && it.detail || '').trim();
+      return '<div class="cw-learned-entry"><div class="cw-learned-entry-head"><strong>' + esc(lbl) + '</strong>' + (d ? '<span>' + esc(d) + '</span>' : '') + '</div><div class="cw-learned-entry-text">' + esc(t) + '</div></div>';
+    }).join('');
+    return '<details class="cw-learned-hint" data-kind="' + esc(primaryKind) + '"><summary title="' + esc(tip) + '"><span class="cw-learned-dot"></span><span>' + esc(summaryText) + '</span><span class="cw-learned-chev">&#8250;</span></summary><div class="cw-learned-body">' + body + '</div></details>';
   }
 
   // Shared by Cowork replies and the main agent's completion report.

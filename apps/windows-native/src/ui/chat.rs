@@ -6,12 +6,12 @@ use crate::models::{
 use crate::theme::{
     auto_contrast_ink, bold_font, highlight_text_bg, is_light_mode, medium_font, mono_font, paint_curved_canvas,
     paint_status_pill, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_COBALT,
-    ACCENT_GREEN, ACCENT_PURPLE, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD,
+    ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD,
     BG_ELEVATED,
     BG_HOVER, BG_INPUT, BG_RAIL, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE,
     COWORK_BUBBLE, COWORK_BUBBLE_EDGE, COWORK_CANVAS, COWORK_COMPOSER_BORDER, COWORK_LINK,
-    COWORK_MUTED, COWORK_SIDEBAR, COWORK_SOFT, COWORK_TEXT, SHELL_GUTTER, TEXT_FAINT,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    COWORK_MUTED, COWORK_SIDEBAR, COWORK_SOFT, COWORK_STRONG, COWORK_TEXT, SHELL_GUTTER,
+    TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::a2ui::{
     doc_badge_for_name, format_bytes_short, parse_cowork_rich_blocks, show_image_preview_card,
@@ -21,10 +21,10 @@ use crate::ui::app_logos::{extract_host_domain, AppLogoCache};
 use crate::ui::computer::{show_computer_panel, ComputerPanelAction, ComputerPanelState};
 use crate::ui::cowork_cards::{show_cowork_request_card, CardAction, CardInteractionState};
 use crate::ui::icons::{
-    paint_check, paint_chevron_down, paint_close, paint_code_brackets, paint_eye, paint_folder,
-    paint_globe, paint_key, paint_mail, paint_mic, paint_monitor, paint_pencil, paint_plug,
-    paint_plus, paint_search, paint_send_arrow, paint_sparkle, paint_stop_square, paint_terminal,
-    paint_user, paint_wand, paint_waveform,
+    paint_check, paint_chevron_down, paint_close, paint_code_brackets, paint_copy, paint_eye,
+    paint_folder, paint_globe, paint_key, paint_mail, paint_mic, paint_monitor, paint_pencil,
+    paint_plug, paint_plus, paint_search, paint_send_arrow, paint_sparkle, paint_stop_square,
+    paint_terminal, paint_user, paint_wand, paint_waveform,
 };
 use crate::ui::lang_icons::{
     detect_lang_from_command, detect_lang_from_path, paint_lang_icon_mono, LangKind,
@@ -47,6 +47,7 @@ use std::path::PathBuf;
 pub struct ChatState {
     pub composer_text: String,
     pub model_picker_open: bool,
+    pub model_search: String,
     pub plus_menu_open: bool,
     pub refining_prompt: bool,
     pub slash_selected_idx: usize,
@@ -505,17 +506,29 @@ pub fn show_chat(
 ) -> ChatAction {
     let mut action = ChatAction::default();
 
+    // Stage files dragged and dropped onto the Cowork Chat window.
+    let dropped_paths: Vec<PathBuf> = ctx.input(|i| {
+        i.raw
+            .dropped_files
+            .iter()
+            .filter_map(|file| file.path.clone())
+            .collect()
+    });
+    if !dropped_paths.is_empty() {
+        crate::ui::coding::stage_attachments(&mut state.attachments, dropped_paths);
+    }
+
     // Files copied in Explorer land on the clipboard as CF_HDROP (or an image as
-    // PNG/DIB), which egui's text-only paste event ignores. Catch the paste
-    // gesture here and stage those files in the composer.
-    let window_focused = ctx.input(|i| i.focused);
-    if window_focused && crate::ui::coding::clipboard_paste_gesture(ctx) {
+    // PNG/DIBV5/DIB), which egui's text-only paste event drops. Catch the paste
+    // gesture unconditionally so focus state stays in sync, then stage files into
+    // the composer whenever it is focused or no other text input owns focus.
+    if crate::ui::coding::clipboard_paste_gesture(ctx) {
         let composer_focused = ctx.memory(|m| m.has_focus(Id::new("chat_composer_input")));
-        let nothing_focused = ctx.memory(|m| m.focused().is_none());
-        if composer_focused || nothing_focused {
+        if composer_focused || !ctx.wants_keyboard_input() {
             let clipboard_paths = crate::ui::coding::clipboard_attachment_paths();
             if crate::ui::coding::stage_attachments(&mut state.attachments, clipboard_paths) > 0 {
                 state.plus_menu_open = false;
+                ctx.memory_mut(|m| m.request_focus(Id::new("chat_composer_input")));
             }
         }
     }
@@ -636,7 +649,7 @@ pub fn show_chat(
             let chat_rows = crate::ui::wrapped_text_rows(ctx, &state.composer_text, chat_text_width).clamp(1, 8);
             let pill_h = 56.0 + chat_rows as f32 * 20.0;
             let composer_h = pill_h + 30.0
-                + if state.attachments.is_empty() { 0.0 } else { 30.0 }
+                + if state.attachments.is_empty() { 0.0 } else { 36.0 }
                 + if state.referenced_messages.is_empty() { 0.0 } else { 32.0 }
                 + if voice_h > 0.0 { voice_h + 8.0 } else { 0.0 };
             model_btn_anchor = pos2(chat_col.center().x - composer_col_w * 0.5 + 48.0, chat_col.max.y - 60.0);
@@ -1169,16 +1182,17 @@ pub fn show_chat(
                                         if has_streaming_prose {
                                             ui.add_space(5.0);
                                             let live_md_style = MarkdownStyle {
-                                                body_size: 14.0,
+                                                body_size: 14.5,
                                                 text_color: COWORK_TEXT(),
+                                                strong_color: COWORK_STRONG(),
                                                 muted_color: COWORK_SOFT(),
                                                 accent_color: COWORK_SOFT(),
                                                 code_bg: BG_ELEVATED(),
-                                                code_fg: COWORK_TEXT(),
+                                                code_fg: COWORK_STRONG(),
                                                 quote_bg: BG_CARD(),
                                                 link_color: COWORK_LINK(),
                                                 highlight_bg: highlight_text_bg(),
-                                                highlight_fg: COWORK_TEXT(),
+                                                highlight_fg: COWORK_STRONG(),
                                                 thick_body: false,
                                             };
                                             let blocks = parse_cowork_rich_blocks(&cleaned_prog, true);
@@ -1223,7 +1237,7 @@ pub fn show_chat(
 
                                         if let Some(reason) = prog.reasoning.as_deref().filter(|s| !s.trim().is_empty()) {
                                             if ui
-                                                .add(egui::Button::new(egui::RichText::new(if state.show_reasoning { "Hide reasoning" } else { "Show reasoning" }).font(regular_font(11.0)).color(TEXT_FAINT())).frame(false))
+                                                .add(egui::Button::new(egui::RichText::new(if state.show_reasoning { "Hide reasoning" } else { "Show reasoning" }).font(regular_font(12.0)).color(COWORK_MUTED())).frame(false))
                                                 .clicked()
                                             {
                                                 state.show_reasoning = !state.show_reasoning;
@@ -1268,7 +1282,7 @@ pub fn show_chat(
                             });
                         }
 
-                        ui.add_space(20.0);
+                        ui.add_space(28.0);
                     });
             });
 
@@ -1279,7 +1293,7 @@ pub fn show_chat(
                         pos2(composer_rect.min.x + 20.0, composer_rect.min.y + 4.0),
                         pos2(
                             composer_rect.max.x - 20.0,
-                            composer_rect.max.y - pill_h - 12.0 - 8.0 - if state.attachments.is_empty() { 0.0 } else { 30.0 },
+                            composer_rect.max.y - pill_h - 12.0 - 8.0 - if state.attachments.is_empty() { 0.0 } else { 36.0 },
                         ),
                     );
                     let mut va = VoiceAction::default();
@@ -1327,34 +1341,25 @@ pub fn show_chat(
                     });
                     ui.add_space(4.0);
                 }
+                let comp_left = composer_rect.center().x - composer_col_w * 0.5;
                 if !state.attachments.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.add_space(22.0);
-                        let mut remove_idx = None;
-                        for (i, path) in state.attachments.iter().enumerate() {
-                            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-                            egui::Frame::NONE
-                                .fill(BG_CARD())
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(egui::Margin::symmetric(8, 3))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(egui::RichText::new(name).font(regular_font(11.0)).color(TEXT_SECONDARY()));
-                                        if ui.add(egui::Button::new("×").frame(false)).clicked() {
-                                            remove_idx = Some(i);
-                                        }
-                                    });
+                    let chip_y = composer_rect.max.y - 18.0 - pill_h - 34.0;
+                    let chip_rect = Rect::from_min_max(
+                        pos2(comp_left, chip_y),
+                        pos2(comp_left + composer_col_w, chip_y + 32.0),
+                    );
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(chip_rect), |ui| {
+                        egui::ScrollArea::horizontal()
+                            .id_salt("chat_staged_attach_scroll")
+                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    crate::ui::coding::show_staged_attachment_chips(ui, &mut state.attachments);
                                 });
-                        }
-                        if let Some(idx) = remove_idx {
-                            state.attachments.remove(idx);
-                        }
+                            });
                     });
-                    ui.add_space(4.0);
                 }
 
-                let comp_left = composer_rect.center().x - composer_col_w * 0.5;
                 let pill_rect = Rect::from_min_max(
                     pos2(comp_left, composer_rect.max.y - 18.0 - pill_h),
                     pos2(comp_left + composer_col_w, composer_rect.max.y - 18.0),
@@ -1402,11 +1407,22 @@ pub fn show_chat(
                     }
                 }
 
-                // Model & Effort selector with cobalt sparkle icon matching design spec.
+                // Model & Effort selector with true model lab icon.
                 let model_display = current_model_label(models, active_agent);
+                let active_model_id = active_agent
+                    .and_then(|a| a.model.as_deref())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(String::from)
+                    .or_else(|| models.and_then(ModelsCatalogResponse::effective_model))
+                    .unwrap_or_default();
+                let active_prov_id = active_agent
+                    .and_then(|a| a.provider.as_deref())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(String::from)
+                    .or_else(|| models.and_then(ModelsCatalogResponse::effective_provider));
                 let selector_text = format!("{model_display}  {}", state.selected_effort);
-                let sel_max_w = (pill_rect.width() - 208.0).clamp(112.0, 250.0);
-                let sel_w = (selector_text.len() as f32 * 5.9 + 42.0).clamp(112.0, sel_max_w);
+                let sel_max_w = (pill_rect.width() - 208.0).clamp(118.0, 260.0);
+                let sel_w = (selector_text.len() as f32 * 5.9 + 46.0).clamp(118.0, sel_max_w);
                 let sr = Rect::from_min_size(pos2(plus_r.max.x + 6.0, toolbar_y - 12.0), vec2(sel_w, 24.0));
                 model_btn_rect = sr;
                 model_btn_anchor = pos2(sr.min.x, pill_rect.min.y - 8.0);
@@ -1414,15 +1430,25 @@ pub fn show_chat(
                 if state.model_picker_open || sresp.hovered() {
                     ui.painter().rect_filled(sr, CornerRadius::same(8), BG_ELEVATED());
                 }
-                paint_sparkle(ui.painter(), pos2(sr.min.x + 11.0, sr.center().y), 11.0, ACCENT_COBALT());
-                let max_mc = ((sr.width() - 36.0) / 5.9).max(8.0) as usize;
+                let icon_rect = Rect::from_center_size(pos2(sr.min.x + 12.0, sr.center().y), vec2(15.0, 15.0));
+                if let Some(cat) = models {
+                    if !active_model_id.is_empty() {
+                        let (bid, iurl) = cat.resolve_model_brand(active_prov_id.as_deref(), &active_model_id);
+                        app_logos.paint_model_brand_icon(ui.painter(), icon_rect, &bid, &iurl, &mut action.fetch_logo_urls);
+                    } else {
+                        paint_sparkle(ui.painter(), icon_rect.center(), 11.0, ACCENT_COBALT());
+                    }
+                } else {
+                    paint_sparkle(ui.painter(), icon_rect.center(), 11.0, ACCENT_COBALT());
+                }
+                let max_mc = ((sr.width() - 40.0) / 5.9).max(8.0) as usize;
                 let clip_sel: String = if selector_text.chars().count() > max_mc {
                     format!("{}…", selector_text.chars().take(max_mc.saturating_sub(1)).collect::<String>())
                 } else {
                     selector_text
                 };
                 ui.painter().text(
-                    pos2(sr.min.x + 22.0, sr.center().y),
+                    pos2(sr.min.x + 25.0, sr.center().y),
                     Align2::LEFT_CENTER,
                     clip_sel,
                     medium_font(11.5),
@@ -1614,6 +1640,25 @@ pub fn show_chat(
                         });
                 });
             });
+
+            // Drag-and-drop affordance: highlight the composer while files hover the window.
+            if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+                let drop_rect = composer_rect.expand2(vec2(6.0, 6.0));
+                ui.painter().rect_filled(drop_rect, CornerRadius::same(20), with_alpha(ACCENT_COBALT(), 26));
+                ui.painter().rect_stroke(
+                    drop_rect,
+                    CornerRadius::same(20),
+                    Stroke::new(1.5, ACCENT_COBALT()),
+                    StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    drop_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "Drop files or images to attach",
+                    bold_font(13.0),
+                    TEXT_PRIMARY(),
+                );
+            }
 
             // 4. Right Pane: Docked Computer Panel OR Inspector Drawer in a curved frame.
             if comp_docked {
@@ -2005,7 +2050,24 @@ pub fn show_chat(
                             let mention = crate::ui::tag_picker::format_tag_mention(&f.to_string_lossy(), &[]);
                             crate::ui::tag_picker::insert_tag_mention(&mut state.composer_text, &mention);
                         }
-                        state.attachments.extend(files);
+                        crate::ui::coding::stage_attachments(&mut state.attachments, files);
+                    }
+                    close_now = true;
+                }
+
+                // Paste image or file from clipboard
+                let (pr, presp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                if presp.hovered() {
+                    ui.painter().rect_filled(pr, CornerRadius::same(8), BG_HOVER());
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                paint_copy(ui.painter(), pos2(pr.min.x + 14.0, pr.center().y), 10.5, ACCENT_BLUE());
+                ui.painter().text(pos2(pr.min.x + 28.0, pr.center().y), Align2::LEFT_CENTER, "Paste from clipboard", medium_font(12.0), TEXT_PRIMARY());
+                ui.painter().text(pos2(pr.max.x - 10.0, pr.center().y), Align2::RIGHT_CENTER, "Ctrl+V", mono_font(10.0), TEXT_MUTED());
+                if presp.clicked() {
+                    let paths = crate::ui::coding::clipboard_attachment_paths();
+                    if crate::ui::coding::stage_attachments(&mut state.attachments, paths) > 0 {
+                        ctx.memory_mut(|m| m.request_focus(Id::new("chat_composer_input")));
                     }
                     close_now = true;
                 }
@@ -2191,7 +2253,7 @@ pub fn show_chat(
                     }),
             )
             .show(ctx, |ui| {
-                ui.set_width(304.0);
+                ui.set_width(332.0);
                 // Header
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Model & Effort").font(bold_font(13.0)).color(TEXT_PRIMARY()));
@@ -2255,10 +2317,45 @@ pub fn show_chat(
                 ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE());
                 ui.add_space(10.0);
 
-                ui.label(egui::RichText::new("MODELS").font(bold_font(9.5)).color(TEXT_FAINT()));
-                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("MODELS").font(bold_font(9.5)).color(TEXT_FAINT()));
+                    if let Some(cat) = models {
+                        let total: usize = cat.connected_providers().iter().map(|p| p.models.len()).sum();
+                        if total > 0 {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new(format!("{total} available")).font(regular_font(10.0)).color(TEXT_FAINT()));
+                            });
+                        }
+                    }
+                });
+                ui.add_space(5.0);
+                egui::Frame::NONE
+                    .fill(BG_INPUT())
+                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (icon_r, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                            paint_search(ui.painter(), icon_r.center(), 10.0, TEXT_FAINT());
+                            ui.add(
+                                TextEdit::singleline(&mut state.model_search)
+                                    .hint_text(egui::RichText::new("Filter models or providers…").color(TEXT_FAINT()))
+                                    .frame(false)
+                                    .desired_width(ui.available_width() - 18.0),
+                            );
+                            if !state.model_search.is_empty() {
+                                let (clr, clresp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::click());
+                                paint_close(ui.painter(), clr.center(), 7.5, TEXT_MUTED());
+                                if clresp.clicked() {
+                                    state.model_search.clear();
+                                }
+                            }
+                        });
+                    });
+                ui.add_space(6.0);
 
-                egui::ScrollArea::vertical().id_salt("chat_models_list_scroll").max_height(280.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("chat_models_list_scroll").max_height(300.0).show(ui, |ui| {
                     if let Some(cat) = models {
                         let connected = cat.connected_providers();
                         if connected.is_empty() {
@@ -2283,33 +2380,78 @@ pub fn show_chat(
                             }
                         } else {
                             let cur_model = cat.effective_model();
+                            let q = state.model_search.trim().to_ascii_lowercase();
+                            let mut any_shown = false;
                             for (p_idx, prov) in connected.iter().enumerate() {
+                                let prov_matches = !q.is_empty()
+                                    && (prov.label.to_ascii_lowercase().contains(&q)
+                                        || prov.id.to_ascii_lowercase().contains(&q));
+                                let matching_models: Vec<_> = prov
+                                    .models
+                                    .iter()
+                                    .filter(|m| {
+                                        q.is_empty()
+                                            || prov_matches
+                                            || m.id.to_ascii_lowercase().contains(&q)
+                                            || m.display_label().to_ascii_lowercase().contains(&q)
+                                            || m.resolved_brand_id(&prov.id).contains(&q)
+                                    })
+                                    .collect();
+                                if matching_models.is_empty() {
+                                    continue;
+                                }
+                                any_shown = true;
                                 if p_idx > 0 {
                                     ui.add_space(8.0);
                                 }
-                                ui.label(
-                                    egui::RichText::new(prov.label.to_uppercase())
-                                        .font(bold_font(9.5))
-                                        .color(TEXT_MUTED()),
-                                );
-                                ui.add_space(3.0);
-                                for m in &prov.models {
+                                // Provider group header with TRUE provider icon!
+                                ui.horizontal(|ui| {
+                                    let (pr, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                    let p_brand = prov.resolved_brand_id();
+                                    let p_icon = prov.resolved_icon_url();
+                                    app_logos.paint_model_brand_icon(ui.painter(), pr, &p_brand, &p_icon, &mut action.fetch_logo_urls);
+                                    ui.label(
+                                        egui::RichText::new(&prov.label)
+                                            .font(bold_font(10.5))
+                                            .color(TEXT_MUTED()),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!("{}", matching_models.len()))
+                                                .font(mono_font(9.5))
+                                                .color(TEXT_FAINT()),
+                                        );
+                                    });
+                                });
+                                ui.add_space(4.0);
+                                let cap = if q.is_empty() { 40 } else { 80 };
+                                for m in matching_models.iter().take(cap) {
                                     let label = m.display_label();
                                     let is_cur = cur_model.as_deref() == Some(m.id.as_str());
                                     let row_w = ui.available_width();
-                                    let (rr, rresp) = ui.allocate_exact_size(vec2(row_w, 28.0), Sense::click());
+                                    let (rr, rresp) = ui.allocate_exact_size(vec2(row_w, 30.0), Sense::click());
                                     if is_cur {
-                                        ui.painter().rect_filled(rr, CornerRadius::same(7), BG_ELEVATED());
-                                        ui.painter().rect_stroke(rr, CornerRadius::same(7), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
+                                        ui.painter().rect_filled(rr, CornerRadius::same(8), BG_ELEVATED());
+                                        ui.painter().rect_stroke(rr, CornerRadius::same(8), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
                                     } else if rresp.hovered() {
-                                        ui.painter().rect_filled(rr, CornerRadius::same(7), crate::theme::hover_tint());
+                                        ui.painter().rect_filled(rr, CornerRadius::same(8), crate::theme::hover_tint());
                                     }
                                     if rresp.hovered() {
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                     }
-                                    let clip_label: String = label.chars().take(34).collect();
+                                    // True model lab icon on every model row!
+                                    let m_icon_rect = Rect::from_center_size(pos2(rr.min.x + 15.0, rr.center().y), vec2(18.0, 18.0));
+                                    let m_brand = m.resolved_brand_id(&prov.id);
+                                    let m_icon = m.resolved_icon_url(&prov.id);
+                                    app_logos.paint_model_brand_icon(ui.painter(), m_icon_rect, &m_brand, &m_icon, &mut action.fetch_logo_urls);
+
+                                    let clip_label: String = if label.chars().count() > 30 {
+                                        format!("{}…", label.chars().take(29).collect::<String>())
+                                    } else {
+                                        label
+                                    };
                                     ui.painter().text(
-                                        pos2(rr.min.x + 10.0, rr.center().y),
+                                        pos2(rr.min.x + 30.0, rr.center().y),
                                         Align2::LEFT_CENTER,
                                         clip_label,
                                         if is_cur { medium_font(12.0) } else { regular_font(12.0) },
@@ -2324,6 +2466,17 @@ pub fn show_chat(
                                     }
                                     ui.add_space(2.0);
                                 }
+                                if matching_models.len() > cap {
+                                    ui.label(
+                                        egui::RichText::new(format!("+{} more — type above to filter", matching_models.len() - cap))
+                                            .font(regular_font(10.0))
+                                            .color(TEXT_FAINT()),
+                                    );
+                                }
+                            }
+                            if !any_shown {
+                                ui.add_space(8.0);
+                                ui.label(egui::RichText::new("No models match your filter.").font(regular_font(11.5)).color(TEXT_MUTED()));
                             }
                         }
                     } else {
@@ -2790,8 +2943,9 @@ fn show_message_bubble(
         };
 
         let md_style = MarkdownStyle {
-            body_size: 14.0,
+            body_size: 14.5,
             text_color: ink,
+            strong_color: ink,
             muted_color: with_alpha(ink, 195),
             accent_color: ink,
             code_bg: bubble_code_bg,
@@ -2800,7 +2954,7 @@ fn show_message_bubble(
             link_color: ink,
             highlight_bg: with_alpha(ink, 30),
             highlight_fg: ink,
-            thick_body: false,
+            thick_body: true,
         };
         let max_text_w = (row_w * 0.62).clamp(160.0, 540.0);
         let user_arts: &[String] = msg.artifact_ids.as_deref().unwrap_or(&[]);
@@ -3041,9 +3195,9 @@ fn show_message_bubble(
                             }
                         }
                         if is_copied {
-                            ui.label(egui::RichText::new("Copied").font(medium_font(10.0)).color(ACCENT_GREEN()));
+                            ui.label(egui::RichText::new("Copied").font(medium_font(11.0)).color(ACCENT_GREEN()));
                         } else if !short_ts.is_empty() {
-                            ui.label(egui::RichText::new(&short_ts).font(mono_font(10.5)).color(COWORK_MUTED()));
+                            ui.label(egui::RichText::new(&short_ts).font(regular_font(12.0)).color(COWORK_MUTED()));
                         }
                     },
                 );
@@ -3081,16 +3235,17 @@ fn show_message_bubble(
         };
 
         let md_style = MarkdownStyle {
-            body_size: 14.0,
+            body_size: 14.5,
             text_color: COWORK_TEXT(),
+            strong_color: COWORK_STRONG(),
             muted_color: COWORK_SOFT(),
             accent_color: COWORK_SOFT(),
             code_bg: BG_ELEVATED(),
-            code_fg: COWORK_TEXT(),
+            code_fg: COWORK_STRONG(),
             quote_bg: BG_CARD(),
             link_color: COWORK_LINK(),
             highlight_bg: highlight_text_bg(),
-            highlight_fg: COWORK_TEXT(),
+            highlight_fg: COWORK_STRONG(),
             thick_body: false,
         };
 
@@ -3103,7 +3258,7 @@ fn show_message_bubble(
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(egui::RichText::new(sender_name).font(medium_font(12.0)).color(COWORK_MUTED()));
                     if !short_ts.is_empty() {
-                        ui.label(egui::RichText::new(&short_ts).font(mono_font(12.0)).color(COWORK_MUTED()));
+                        ui.label(egui::RichText::new(&short_ts).font(regular_font(12.0)).color(COWORK_MUTED()));
                     }
                 });
                 ui.add_space(4.0);
@@ -3210,44 +3365,12 @@ fn show_message_bubble(
 
                             if !msg.learned.is_empty() {
                                 ui.add_space(6.0);
-                                ui.separator();
-                                ui.add_space(4.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
-                                    for item in &msg.learned {
-                                        let (badge, accent) = match item.kind.as_str() {
-                                            "skill_created" => ("Skill created", ACCENT_GREEN()),
-                                            "skill_updated" => ("Skill improved", ACCENT_GREEN()),
-                                            "skill_staged" => ("Skill staged", ACCENT_AMBER()),
-                                            "pattern_promoted" => ("Pattern learned", ACCENT_PURPLE()),
-                                            "pattern_recorded" => ("Learned", ACCENT_PURPLE()),
-                                            _ => ("Remembered", ACCENT_BLUE()),
-                                        };
-                                        let tip = item
-                                            .detail
-                                            .as_deref()
-                                            .filter(|s| !s.trim().is_empty())
-                                            .unwrap_or(item.title.as_str());
-                                        egui::Frame::NONE
-                                            .fill(with_alpha(accent, 22))
-                                            .stroke(Stroke::new(1.0, with_alpha(accent, 72)))
-                                            .corner_radius(CornerRadius::same(12))
-                                            .inner_margin(egui::Margin::symmetric(8, 3))
-                                            .show(ui, |ui| {
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                                    ui.label(egui::RichText::new(badge).font(bold_font(10.5)).color(accent));
-                                                    ui.label(
-                                                        egui::RichText::new(&item.title)
-                                                            .font(regular_font(10.8))
-                                                            .color(TEXT_PRIMARY()),
-                                                    );
-                                                });
-                                            })
-                                            .response
-                                            .on_hover_text(tip);
-                                    }
-                                });
+                                crate::ui::coding::show_learned_hint(
+                                    ui,
+                                    ("chat_learned", &msg.id),
+                                    &msg.learned,
+                                    inner_w,
+                                );
                             }
                         });
                     });
@@ -3623,7 +3746,7 @@ fn show_system_event_row(
                         ui.painter().circle_filled(dr.center(), 2.6, TEXT_FAINT());
                         ui.label(egui::RichText::new(&summary).font(medium_font(11.5)).color(TEXT_MUTED()));
                         if !short_ts.is_empty() {
-                            ui.label(egui::RichText::new(&short_ts).font(mono_font(11.0)).color(COWORK_MUTED()));
+                            ui.label(egui::RichText::new(&short_ts).font(regular_font(12.0)).color(COWORK_MUTED()));
                         }
                         if is_collapsible {
                             let lbl = if is_expanded { "Hide" } else { "Details" };
@@ -3737,7 +3860,7 @@ fn show_mission_notice_card(
                     ui.painter().circle_filled(dr.center(), 3.4, accent);
                     ui.label(egui::RichText::new(title).font(bold_font(12.5)).color(accent));
                     if !short_ts.is_empty() {
-                        ui.label(egui::RichText::new(&short_ts).font(mono_font(10.5)).color(COWORK_MUTED()));
+                        ui.label(egui::RichText::new(&short_ts).font(regular_font(12.0)).color(COWORK_MUTED()));
                     }
                 });
                 if !body.trim().is_empty() {
@@ -4239,6 +4362,7 @@ fn widget_markdown_style(body_size: f32) -> MarkdownStyle {
     MarkdownStyle {
         body_size,
         text_color: TEXT_PRIMARY(),
+        strong_color: COWORK_STRONG(),
         muted_color: TEXT_MUTED(),
         accent_color: TEXT_SECONDARY(),
         code_bg: BG_ELEVATED(),
@@ -4979,9 +5103,9 @@ fn silver_shimmer_palette() -> (Color32, Color32, Color32) {
         )
     } else {
         (
-            Color32::from_rgb(0x78, 0x81, 0x90), // brushed gunmetal silver
-            Color32::from_rgb(0xC6, 0xCF, 0xDC), // bright sterling silver
-            Color32::from_rgb(0xF8, 0xFA, 0xFD), // specular white-silver highlight
+            Color32::from_rgb(0x85, 0x85, 0x8E), // subordinate muted silver base
+            Color32::from_rgb(0xC2, 0xC6, 0xD2), // bright sterling silver
+            Color32::from_rgb(0xF4, 0xF6, 0xFA), // specular white-silver highlight
         )
     }
 }
@@ -5034,7 +5158,7 @@ fn paint_silver_shimmer_activity_row(
         Some(name) => format!("{name} · {label}"),
         None => label.to_string(),
     };
-    let font = medium_font(12.5);
+    let font = medium_font(12.0);
     let avail_text_w = (max_width - 34.0).max(100.0);
     // Clip text neatly so it never overflows the timeline column.
     let mut display_text = full_text.clone();

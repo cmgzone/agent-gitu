@@ -558,6 +558,85 @@ body.cowork .gitu-desktop-agent-bar--floating {
   border-color: var(--dark, var(--color-text-primary));
 }
 
+@keyframes gituInboxShimmer {
+  0% {
+    background-position: -220% 0;
+  }
+  100% {
+    background-position: 220% 0;
+  }
+}
+
+.gitu-inbox-coding-card {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--border2, var(--color-border-emphasized));
+  background: var(--card, var(--color-background-card));
+}
+
+.gitu-inbox-coding-card[data-running='true'] {
+  border-color: var(--color-accent-primary);
+  background-image: linear-gradient(
+    110deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.08) 45%,
+    rgba(192, 206, 226, 0.14) 50%,
+    rgba(255, 255, 255, 0.08) 55%,
+    transparent 80%
+  );
+  background-size: 220% 100%;
+  animation: gituInboxShimmer 2.4s linear infinite;
+}
+
+.gitu-inbox-shot-img {
+  display: block;
+  width: 220px;
+  max-width: 100%;
+  height: 132px;
+  object-fit: cover;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border, var(--color-border));
+  cursor: pointer;
+}
+
+.gitu-inbox-lightbox-img {
+  display: block;
+  max-width: 100%;
+  max-height: 70dvh;
+  object-fit: contain;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border, var(--color-border));
+}
+
+.gitu-inbox-preview-frame {
+  display: block;
+  width: 100%;
+  height: 440px;
+  border: 1px solid var(--border, var(--color-border));
+  border-radius: var(--radius-md, 12px);
+  background: #ffffff;
+}
+
+.gitu-inbox-preview-frame[data-viewport='mobile'] {
+  max-width: 375px;
+  margin: 0 auto;
+}
+
+.gitu-inbox-code-pre {
+  margin: 0;
+  padding: 12px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border, var(--color-border));
+  background: var(--card2, var(--color-background-muted));
+  color: var(--text, var(--color-text-primary));
+  max-height: 380px;
+  overflow: auto;
+  font-family: var(--font-family-code);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
 .gitu-inbox-composer textarea {
   border: 0 !important;
   background: transparent !important;

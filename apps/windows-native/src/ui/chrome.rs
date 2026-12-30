@@ -537,56 +537,41 @@ pub fn show_title_bar(
                             }
 
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.spacing_mut().item_spacing.x = 6.0;
                                 let (div_r, _) = ui.allocate_exact_size(vec2(2.0, 14.0), Sense::hover());
                                 ui.painter().line_segment(
                                     [pos2(div_r.center().x, div_r.min.y), pos2(div_r.center().x, div_r.max.y)],
                                     Stroke::new(1.0, BORDER_HAIRLINE()),
                                 );
 
-                                let br_sel = *drawer_open && *drawer_tab == RightDrawerTab::Browser;
-                                let br_lbl = if *browser_live { "● Browser" } else { "Browser" };
-                                if ui
-                                    .add(
-                                        egui::Button::new(egui::RichText::new(br_lbl).font(regular_font(11.0)).color(if br_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
-                                            .fill(if br_sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
-                                            .stroke(Stroke::NONE)
-                                            .corner_radius(CornerRadius::same(6))
-                                            .min_size(vec2(54.0, 24.0)),
-                                    )
-                                    .on_hover_text("Toggle live browser")
-                                    .clicked()
-                                {
-                                    action.toggle_coding_drawer = Some(RightDrawerTab::Browser);
+                                // Single clean right-panel toggle (matching Cowork) so Git / Checkpoints / Browser
+                                // tabs live once inside the right inspector drawer without duplicating top-bar buttons.
+                                let (ir, iresp) = ui.allocate_exact_size(vec2(28.0, 26.0), Sense::click());
+                                if iresp.hovered() || *drawer_open {
+                                    ui.painter().rect_filled(ir, CornerRadius::same(7), if *drawer_open { BG_ELEVATED() } else { BG_CARD() });
+                                    ui.painter().rect_stroke(ir, CornerRadius::same(7), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
                                 }
-
-                                let cp_sel = *drawer_open && *drawer_tab == RightDrawerTab::Checkpoints;
-                                if ui
-                                    .add(
-                                        egui::Button::new(egui::RichText::new("Saves").font(regular_font(11.0)).color(if cp_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
-                                            .fill(if cp_sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
-                                            .stroke(Stroke::NONE)
-                                            .corner_radius(CornerRadius::same(6))
-                                            .min_size(vec2(44.0, 24.0)),
-                                    )
-                                    .on_hover_text("Checkpoints")
-                                    .clicked()
-                                {
-                                    action.toggle_coding_drawer = Some(RightDrawerTab::Checkpoints);
+                                if iresp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                 }
-
-                                let git_sel = *drawer_open && *drawer_tab == RightDrawerTab::Git;
-                                if ui
-                                    .add(
-                                        egui::Button::new(egui::RichText::new("Git").font(regular_font(11.0)).color(if git_sel { TEXT_PRIMARY() } else { TEXT_MUTED() }))
-                                            .fill(if git_sel { BG_ELEVATED() } else { Color32::TRANSPARENT })
-                                            .stroke(Stroke::NONE)
-                                            .corner_radius(CornerRadius::same(6))
-                                            .min_size(vec2(34.0, 24.0)),
-                                    )
+                                paint_inspector_toggle(
+                                    ui.painter(),
+                                    ir.center(),
+                                    13.5,
+                                    if *drawer_open || iresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() },
+                                );
+                                if *browser_live && !*drawer_open {
+                                    ui.painter().circle_filled(pos2(ir.max.x - 5.0, ir.min.y + 5.0), 2.8, ACCENT_GREEN());
+                                }
+                                if iresp
+                                    .on_hover_text(if *drawer_open {
+                                        "Hide inspector panel"
+                                    } else {
+                                        "Show inspector panel (Git, Checkpoints, Browser, Specialists)"
+                                    })
                                     .clicked()
                                 {
-                                    action.toggle_coding_drawer = Some(RightDrawerTab::Git);
+                                    action.toggle_coding_drawer = Some(*drawer_tab);
                                 }
                             });
                         });

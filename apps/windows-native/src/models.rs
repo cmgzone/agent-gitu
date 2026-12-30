@@ -920,12 +920,22 @@ pub struct SaveTeammateResponse {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct ModelBrandInfo {
+    pub id: String,
+    pub kind: String,
+    pub icon_url: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ModelOption {
     pub id: String,
     pub label: Option<String>,
     pub name: Option<String>,
     pub provider: Option<String>,
     pub vision: bool,
+    pub free: bool,
+    pub brand: Option<ModelBrandInfo>,
 }
 
 impl ModelOption {
@@ -937,6 +947,91 @@ impl ModelOption {
             .unwrap_or(&self.id)
             .to_string()
     }
+
+    pub fn resolved_brand_id(&self, fallback_provider: &str) -> String {
+        if let Some(b) = self.brand.as_ref().filter(|b| !b.id.trim().is_empty()) {
+            return b.id.clone();
+        }
+        infer_brand_id_from_model(&self.id, fallback_provider)
+    }
+
+    pub fn resolved_icon_url(&self, fallback_provider: &str) -> String {
+        if let Some(b) = self.brand.as_ref().filter(|b| !b.icon_url.trim().is_empty()) {
+            return b.icon_url.clone();
+        }
+        let bid = self.resolved_brand_id(fallback_provider);
+        format!("/api/model-icons/lab/{bid}.svg")
+    }
+}
+
+pub fn normalize_provider_brand_id(provider_id: &str) -> String {
+    match provider_id.trim().to_ascii_lowercase().as_str() {
+        "chatgpt" | "codex-cli" | "openai" => "openai",
+        "claude-code" | "claude-cli" | "anthropic" => "anthropic",
+        "gemini" | "gemini-cli" | "google" | "antigravity" => "google",
+        "opencode-cli" | "opencode-zen" | "opencode-go" | "opencode" => "opencode",
+        "github-copilot" => "github-copilot",
+        "deepseek" => "deepseek",
+        "alibaba" | "qwen" => "alibaba",
+        "openrouter" => "openrouter",
+        "pikrouter" | "pikpam" => "pikrouter",
+        "xai" | "x-ai" => "xai",
+        "groq" => "groq",
+        "mistral" | "mistralai" => "mistral",
+        "together" => "together",
+        "fireworks" => "fireworks",
+        "nvidia" => "nvidia",
+        "ollama" => "ollama",
+        "moonshot" | "moonshotai" => "moonshotai",
+        "zhipu" | "zai" => "zai",
+        "minimax" => "minimax",
+        other => other,
+    }
+    .to_string()
+}
+
+pub fn infer_brand_id_from_model(model_id: &str, fallback_provider: &str) -> String {
+    let lc = model_id.trim().to_ascii_lowercase();
+    let leaf = lc.rsplit('/').next().unwrap_or(lc.as_str());
+    if leaf.starts_with("claude") {
+        "anthropic".into()
+    } else if leaf.starts_with("gpt")
+        || leaf.starts_with("chatgpt")
+        || leaf.starts_with("o1")
+        || leaf.starts_with("o3")
+        || leaf.starts_with("o4")
+        || leaf.contains("codex")
+    {
+        "openai".into()
+    } else if leaf.starts_with("gemini") || leaf.starts_with("gemma") {
+        "google".into()
+    } else if leaf.starts_with("deepseek") {
+        "deepseek".into()
+    } else if leaf.starts_with("qwen") || leaf.starts_with("qwq") {
+        "alibaba".into()
+    } else if leaf.starts_with("glm") {
+        "zai".into()
+    } else if leaf.starts_with("kimi") {
+        "moonshotai".into()
+    } else if leaf.starts_with("grok") {
+        "xai".into()
+    } else if leaf.starts_with("llama") {
+        "meta".into()
+    } else if leaf.starts_with("mistral")
+        || leaf.starts_with("codestral")
+        || leaf.starts_with("pixtral")
+        || leaf.starts_with("devstral")
+    {
+        "mistral".into()
+    } else if leaf.starts_with("minimax") {
+        "minimax".into()
+    } else if leaf.starts_with("subq") {
+        "pikrouter".into()
+    } else if leaf.starts_with("amazon") || leaf.starts_with("nova") {
+        "amazon-bedrock".into()
+    } else {
+        normalize_provider_brand_id(fallback_provider)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -944,6 +1039,7 @@ impl ModelOption {
 pub struct ModelProviderInfo {
     pub id: String,
     pub label: String,
+    pub brand: Option<ModelBrandInfo>,
     pub default_model: String,
     pub has_key: bool,
     pub auth: String,
@@ -981,6 +1077,21 @@ impl ModelProviderInfo {
                 | "antigravity-subscription"
                 | "cli-harness"
         )
+    }
+
+    pub fn resolved_brand_id(&self) -> String {
+        if let Some(b) = self.brand.as_ref().filter(|b| !b.id.trim().is_empty()) {
+            return b.id.clone();
+        }
+        normalize_provider_brand_id(&self.id)
+    }
+
+    pub fn resolved_icon_url(&self) -> String {
+        if let Some(b) = self.brand.as_ref().filter(|b| !b.icon_url.trim().is_empty()) {
+            return b.icon_url.clone();
+        }
+        let bid = self.resolved_brand_id();
+        format!("/api/model-icons/provider/{bid}.svg")
     }
 
     pub fn primary_env_var(&self) -> Option<&str> {
@@ -1022,6 +1133,25 @@ impl ModelsCatalogResponse {
         self.providers
             .iter()
             .any(|p| p.id == provider_id && p.is_connected())
+    }
+
+    /// Resolve `(brand_id, icon_url)` for a model ID (optionally scoped to a provider ID).
+    pub fn resolve_model_brand(&self, provider_hint: Option<&str>, model_id: &str) -> (String, String) {
+        if let Some(pid) = provider_hint.filter(|s| !s.trim().is_empty()) {
+            if let Some(prov) = self.providers.iter().find(|p| p.id == pid) {
+                if let Some(m) = prov.models.iter().find(|m| m.id == model_id) {
+                    return (m.resolved_brand_id(&prov.id), m.resolved_icon_url(&prov.id));
+                }
+            }
+        }
+        for prov in &self.providers {
+            if let Some(m) = prov.models.iter().find(|m| m.id == model_id) {
+                return (m.resolved_brand_id(&prov.id), m.resolved_icon_url(&prov.id));
+            }
+        }
+        let fallback_prov = provider_hint.unwrap_or("pikrouter");
+        let bid = infer_brand_id_from_model(model_id, fallback_prov);
+        (bid.clone(), format!("/api/model-icons/lab/{bid}.svg"))
     }
 
     pub fn effective_provider(&self) -> Option<String> {
@@ -1199,6 +1329,52 @@ pub struct SchedulesResponse {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct InboxMessageImage {
+    pub url: String,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InboxCodingCard {
+    pub run_id: String,
+    pub project_name: String,
+    pub title: String,
+    pub status: String,
+    pub files_changed: Vec<String>,
+    pub preview_url: Option<String>,
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InboxFileEntry {
+    pub name: String,
+    pub path: String,
+    pub kind: String,
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InboxFilesListResponse {
+    pub project_name: String,
+    pub path: String,
+    pub entries: Vec<InboxFileEntry>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InboxFileReadResponse {
+    pub project_name: String,
+    pub path: String,
+    pub content: String,
+    pub line_count: usize,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct InboxRoom {
     pub id: String,
     pub kind: String,
@@ -1210,6 +1386,11 @@ pub struct InboxRoom {
     pub project_path: Option<String>,
     pub project_name: Option<String>,
     pub project_collaboration: bool,
+    pub memory_mode: String,
+    pub guest_can_run_code: bool,
+    pub guest_can_view_files: bool,
+    pub has_web_preview: bool,
+    pub preview_url: Option<String>,
     pub active_project_run_count: i32,
     pub open_task_count: i32,
     pub pending_approval_count: i32,
@@ -1277,6 +1458,8 @@ pub struct InboxMessage {
     pub sender_name: String,
     pub text: String,
     pub visibility: Option<String>,
+    pub images: Vec<InboxMessageImage>,
+    pub coding_card: Option<InboxCodingCard>,
     pub ts: String,
 }
 
@@ -1808,6 +1991,11 @@ pub struct RunCheckpoint {
     pub r#ref: String,
     pub created_at: String,
     pub step: Option<i64>,
+    pub files: Option<usize>,
+    pub changed_files: Option<usize>,
+    pub changed_file_names: Vec<String>,
+    pub sealed_at: Option<String>,
+    pub restored_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2451,6 +2639,8 @@ pub struct InboxLiveProjectRun {
     pub recent_steps: Vec<String>,
     pub files_changed: Vec<String>,
     pub summary: String,
+    pub screenshots: Vec<InboxMessageImage>,
+    pub preview_url: Option<String>,
     pub error: Option<String>,
 }
 
@@ -2458,9 +2648,17 @@ pub struct InboxLiveProjectRun {
 #[serde(rename_all = "camelCase", default)]
 pub struct InboxWorkspaceResponse {
     pub notes_visibility: String,
+    pub memory_mode: String,
+    pub guest_can_run_code: bool,
+    pub guest_can_view_files: bool,
+    pub can_view_files: bool,
+    pub can_run_code: bool,
     pub project_path: Option<String>,
     pub project_name: Option<String>,
     pub project_collaboration: bool,
+    pub has_web_preview: bool,
+    pub preview_url: Option<String>,
+    pub screenshots: Vec<InboxMessageImage>,
     pub live_runs: Vec<InboxLiveProjectRun>,
     pub notes: Vec<InboxRoomNote>,
     pub tasks: Vec<InboxRoomTask>,
@@ -2512,6 +2710,18 @@ pub struct WorkflowNode {
     pub days_label: String,
     pub at_time: String,
     pub test_input: String,
+    pub trigger_app_slug: String,
+    pub trigger_app_name: String,
+    pub trigger_app_account_id: String,
+    pub trigger_app_event: String,
+    pub trigger_app_tool: String,
+    pub trigger_poll_minutes: u32,
+    pub trigger_filter: String,
+    pub trigger_mail_account_id: String,
+    pub trigger_inbox_room_id: String,
+    pub trigger_project_path: String,
+    pub trigger_webhook_token: String,
+    pub trigger_webhook_url: String,
     // Agent fields
     pub prompt: String,
     pub agent_id: String,
@@ -2557,6 +2767,18 @@ impl Default for WorkflowNode {
             days_label: "Every day".to_string(),
             at_time: "08:00".to_string(),
             test_input: String::new(),
+            trigger_app_slug: String::new(),
+            trigger_app_name: String::new(),
+            trigger_app_account_id: String::new(),
+            trigger_app_event: String::new(),
+            trigger_app_tool: String::new(),
+            trigger_poll_minutes: 5,
+            trigger_filter: String::new(),
+            trigger_mail_account_id: String::new(),
+            trigger_inbox_room_id: String::new(),
+            trigger_project_path: String::new(),
+            trigger_webhook_token: String::new(),
+            trigger_webhook_url: String::new(),
             prompt: String::new(),
             agent_id: String::new(),
             agent_name: "Assistant".to_string(),
@@ -2624,6 +2846,83 @@ pub enum CanvasAnnotationKind {
 pub struct CanvasAnnotation {
     pub id: String,
     pub kind: CanvasAnnotationKind,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkflowAppEventPreset {
+    pub id: String,
+    pub app_slug: String,
+    pub app_name: String,
+    pub event_key: String,
+    pub label: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkflowTriggerRecord {
+    pub id: String,
+    pub workflow_id: String,
+    pub workflow_name: String,
+    pub trigger_type: String,
+    pub enabled: bool,
+    pub app_slug: Option<String>,
+    pub app_name: Option<String>,
+    pub account_id: Option<String>,
+    pub app_event: Option<String>,
+    pub tool_slug: Option<String>,
+    pub poll_interval_minutes: u32,
+    pub mail_account_id: Option<String>,
+    pub inbox_room_id: Option<String>,
+    pub project_path: Option<String>,
+    pub webhook_token: Option<String>,
+    pub webhook_url: Option<String>,
+    pub filter_text: Option<String>,
+    pub agent_id: Option<String>,
+    pub goal: Option<String>,
+    pub initialized: bool,
+    pub last_checked_at: Option<String>,
+    pub last_triggered_at: Option<String>,
+    pub last_error: Option<String>,
+    pub trigger_count: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkflowTriggerEventRecord {
+    pub id: String,
+    pub trigger_id: String,
+    pub workflow_id: String,
+    pub workflow_name: String,
+    pub trigger_type: String,
+    pub source_label: String,
+    pub summary: String,
+    pub payload_text: String,
+    pub fired_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkflowTriggersResponse {
+    pub triggers: Vec<WorkflowTriggerRecord>,
+    pub events: Vec<WorkflowTriggerEventRecord>,
+    pub presets: Vec<WorkflowAppEventPreset>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkflowTriggerUpsertResponse {
+    pub trigger: WorkflowTriggerRecord,
+    pub triggers: Vec<WorkflowTriggerRecord>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkflowTriggerTestResponse {
+    pub ok: bool,
+    pub event: Option<WorkflowTriggerEventRecord>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

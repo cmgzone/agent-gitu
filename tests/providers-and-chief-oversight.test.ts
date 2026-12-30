@@ -1,8 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { piProviderConfig } from '../src/llm/pi-native.js';
+import {
+  cliHarnessInfo,
+  configureCliHarnesses,
+  discoverCodexCliModelsFromDisk,
+} from '../src/llm/cli-harnesses.js';
+import { modelBrandFor, providerBrandFor } from '../src/llm/model-brand.js';
+import { modelIcon } from '../src/server/model-icons.js';
 import {
   configurePiChatgpt,
   startChatgptLogin,
@@ -26,6 +33,7 @@ const folders: string[] = [];
 afterEach(() => {
   configurePiChatgpt();
   configurePiCopilot();
+  configureCliHarnesses();
   for (const folder of folders.splice(0)) rmSync(folder, { force: true, recursive: true });
 });
 
@@ -296,5 +304,88 @@ describe('Chief of Staff delegation tracking, live dispatch & oversight tools', 
     const scoutHist = await executeCoworkTool(ctx, 'conversation_history', { teammate: 'P.A', limit: 10 }, scoutPerms, scoutScope);
     expect(scoutHist.ok).toBe(true);
     expect(scoutHist.output).not.toContain('Private note for Chief only.');
+  });
+});
+
+describe('Dynamic CLI model discovery & true lab/provider brand icons', () => {
+  it('discovers all models dynamically from opencode models without an 80-model cap', async () => {
+    const many = Array.from({ length: 120 }, (_, i) => `opencode/claude-sonnet-${i + 1}`).concat([
+      'opencode/gpt-5-codex',
+      'opencode/gemini-4-neon',
+      'opencode/deepseek-v4-pro',
+    ]);
+    configureCliHarnesses({
+      findBinary: () => '/usr/local/bin/opencode',
+      execBinary: async () => ({ exitCode: 0, stdout: many.join('\n'), stderr: '' }),
+    });
+    const info = await cliHarnessInfo('opencode-cli', true);
+    expect(info.available).toBe(true);
+    expect(info.models.length).toBe(123);
+    expect(info.models.find((m) => m.id === 'opencode/gpt-5-codex')?.displayName).toContain('GPT');
+  });
+
+  it('discovers Codex CLI models dynamically from ~/.codex/models_cache.json and config.toml', () => {
+    const fakeHome = makeTempDir('gitu-codex-cache-');
+    const codexDir = path.join(fakeHome, '.codex');
+    mkdirSync(codexDir, { recursive: true });
+    writeFileSync(path.join(codexDir, 'config.toml'), 'model = "gpt-5.4-codex"\n');
+    writeFileSync(
+      path.join(codexDir, 'models_cache.json'),
+      JSON.stringify({
+        models: [
+          {
+            slug: 'gpt-reserve',
+            display_name: 'GPT-Reserve',
+            context_window: 272000,
+            input_modalities: ['text', 'image'],
+            supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'xhigh' }],
+          },
+          {
+            slug: 'gpt-5.4-codex',
+            display_name: 'GPT-5.4 Codex',
+            context_window: 400000,
+            input_modalities: ['text', 'image'],
+            supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }, { effort: 'high' }],
+          },
+        ],
+      }),
+    );
+    const models = discoverCodexCliModelsFromDisk(fakeHome);
+    expect(models.map((m) => m.id)).toEqual(['gpt-reserve', 'gpt-5.4-codex']);
+    expect(models.find((m) => m.id === 'gpt-5.4-codex')?.isDefault).toBe(true);
+    expect(models.find((m) => m.id === 'gpt-reserve')?.effortLevels).toContain('max');
+  });
+
+  it('resolves true lab icons for harness-prefixed models and true provider icons for every provider', async () => {
+    expect(modelBrandFor(undefined, 'opencode-cli', { id: 'opencode/claude-opus-5-6' })).toMatchObject({
+      id: 'anthropic',
+      kind: 'lab',
+      iconUrl: '/api/model-icons/lab/anthropic.svg',
+    });
+    expect(modelBrandFor(undefined, 'opencode-cli', { id: 'opencode/gpt-5-codex' })).toMatchObject({
+      id: 'openai',
+      kind: 'lab',
+    });
+    expect(modelBrandFor(undefined, 'opencode-cli', { id: 'opencode/gemini-4-neon' })).toMatchObject({
+      id: 'google',
+      kind: 'lab',
+    });
+    expect(modelBrandFor(undefined, 'opencode-cli', { id: 'opencode/deepseek-v4-pro' })).toMatchObject({
+      id: 'deepseek',
+      kind: 'lab',
+    });
+    expect(modelBrandFor(undefined, 'pikrouter', { id: 'subq-savant-1.4' })).toMatchObject({
+      id: 'pikrouter',
+      kind: 'lab',
+    });
+
+    expect(providerBrandFor('chatgpt')).toMatchObject({ id: 'openai', iconUrl: '/api/model-icons/provider/openai.svg' });
+    expect(providerBrandFor('claude-code')).toMatchObject({ id: 'anthropic', iconUrl: '/api/model-icons/provider/anthropic.svg' });
+    expect(providerBrandFor('gemini-cli')).toMatchObject({ id: 'google', iconUrl: '/api/model-icons/provider/google.svg' });
+    expect(providerBrandFor('opencode-cli')).toMatchObject({ id: 'opencode', iconUrl: '/api/model-icons/provider/opencode.svg' });
+    expect(providerBrandFor('github-copilot')).toMatchObject({ id: 'github-copilot', iconUrl: '/api/model-icons/provider/github-copilot.svg' });
+
+    const pikSvg = await modelIcon('provider', 'pikrouter');
+    expect(pikSvg?.toString('utf8')).toContain('<svg');
   });
 });

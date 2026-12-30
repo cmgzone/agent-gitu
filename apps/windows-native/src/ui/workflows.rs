@@ -1,7 +1,8 @@
 use crate::models::{
-    CanvasAnnotation, CanvasAnnotationKind, CanvasTool, InboxRoom, MailAccountInfo,
-    ModelsCatalogResponse, Project, TeamConversation, Teammate, WorkflowEdge, WorkflowGraph,
-    WorkflowNode, WorkflowNodeKind, WorkflowNodeRunState, WorkflowStepLog,
+    CanvasAnnotation, CanvasAnnotationKind, CanvasTool, ConnectedAppsResponse, InboxRoom,
+    MailAccountInfo, ModelsCatalogResponse, Project, TeamConversation, Teammate, WorkflowEdge,
+    WorkflowGraph, WorkflowNode, WorkflowNodeKind, WorkflowNodeRunState, WorkflowStepLog,
+    WorkflowTriggerRecord,
 };
 use crate::theme::{
     bold_font, medium_font, mono_font, paint_curved_canvas, paint_status_pill, regular_font,
@@ -10,6 +11,7 @@ use crate::theme::{
     BG_NODE_HEADER, BG_RAIL, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, PORT_TEAL,
     SHELL_GUTTER, TABBAR_HEIGHT, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
+use crate::ui::app_logos::AppLogoCache;
 use crate::ui::icons::{
     paint_arrow_left, paint_arrow_right, paint_bell_badge, paint_calendar_badge, paint_chevron_up,
     paint_close, paint_comment, paint_copy, paint_fit_view, paint_grid, paint_hand,
@@ -83,10 +85,13 @@ pub struct WorkflowAction {
     pub dirty: bool,
     pub toggle_enabled: Option<(usize, bool)>,
     pub sync_schedule_index: Option<usize>,
+    pub test_trigger_index: Option<usize>,
     pub delete_schedule: Option<(String, String)>,
+    pub delete_trigger_workflow_id: Option<String>,
     pub run_workflow_graph: Option<(usize, Option<String>)>,
     pub run_single_node: Option<(usize, String)>,
     pub stop_run: bool,
+    pub fetch_logo_urls: Vec<String>,
 }
 
 pub fn sample_cubic_bezier(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, segments: usize) -> Vec<Pos2> {
@@ -107,9 +112,14 @@ pub fn sample_cubic_bezier(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, segments: usi
     pts
 }
 
-fn node_size(kind: WorkflowNodeKind) -> Vec2 {
-    match kind {
-        WorkflowNodeKind::Trigger => vec2(276.0, 198.0),
+fn node_size(node: &WorkflowNode) -> Vec2 {
+    match node.kind {
+        WorkflowNodeKind::Trigger => match crate::workflow_runner::canonical_trigger_type(&node.trigger_type) {
+            "app_event" => vec2(314.0, 294.0),
+            "webhook" => vec2(308.0, 266.0),
+            "mail_received" | "inbox_message" | "coding_finished" => vec2(302.0, 256.0),
+            _ => vec2(276.0, 206.0),
+        },
         WorkflowNodeKind::Agent => vec2(310.0, 272.0),
         WorkflowNodeKind::Output => vec2(284.0, 236.0),
         WorkflowNodeKind::Condition => vec2(270.0, 174.0),
@@ -118,6 +128,39 @@ fn node_size(kind: WorkflowNodeKind) -> Vec2 {
         WorkflowNodeKind::CodingTask => vec2(308.0, 248.0),
         WorkflowNodeKind::Delay => vec2(252.0, 152.0),
     }
+}
+
+fn app_event_options_for(app_slug: &str) -> &'static [(&'static str, &'static str)] {
+    match app_slug.trim().to_ascii_lowercase().as_str() {
+        "gmail" => &[("new_email", "New email received"), ("custom", "Custom read tool")],
+        "slack" => &[("new_message", "New channel message"), ("custom", "Custom read tool")],
+        "github" => &[
+            ("new_issue", "New issue opened"),
+            ("new_pr", "New pull request"),
+            ("custom", "Custom read tool"),
+        ],
+        "googlecalendar" => &[("new_event", "New / upcoming event"), ("custom", "Custom read tool")],
+        "notion" => &[("page_updated", "Page or DB updated"), ("custom", "Custom read tool")],
+        "linear" => &[("new_issue", "New Linear issue"), ("custom", "Custom read tool")],
+        "shopify" => &[("new_order", "New store order"), ("custom", "Custom read tool")],
+        "hubspot" => &[("new_contact", "New CRM contact"), ("custom", "Custom read tool")],
+        "discord" => &[("new_message", "New Discord message"), ("custom", "Custom read tool")],
+        "googledrive" => &[("new_file", "New / updated file"), ("custom", "Custom read tool")],
+        "mail" => &[("new_email", "New mailbox email"), ("custom", "Custom read tool")],
+        _ => &[("new_item", "New item / update"), ("custom", "Custom read tool")],
+    }
+}
+
+fn default_app_event_for(app_slug: &str) -> &'static str {
+    app_event_options_for(app_slug)[0].0
+}
+
+fn app_event_label(app_slug: &str, event_key: &str) -> &'static str {
+    let opts = app_event_options_for(app_slug);
+    opts.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(event_key))
+        .map(|(_, l)| *l)
+        .unwrap_or(opts[0].1)
 }
 
 fn auto_layout_workflow(wf: &mut WorkflowGraph) {
@@ -161,6 +204,140 @@ fn build_workflow_template(
     let first_proj = projects.first().map(|p| p.path.clone()).unwrap_or_default();
     let first_room = inbox_rooms.first().map(|r| r.id.clone()).unwrap_or_default();
     match template_id {
+        "app_event_triage" => {
+            let t = tid();
+            let a = tid();
+            let c = tid();
+            let o = tid();
+            WorkflowGraph {
+                id: format!("wf-{}", uuid::Uuid::new_v4().simple()),
+                name: "Connected App Event Triage".into(),
+                enabled: false,
+                source: None,
+                source_id: None,
+                nodes: vec![
+                    WorkflowNode {
+                        id: t.clone(),
+                        kind: WorkflowNodeKind::Trigger,
+                        title: "App Trigger".into(),
+                        x: 64.0,
+                        y: 120.0,
+                        trigger_type: "App Event".into(),
+                        trigger_app_slug: "gmail".into(),
+                        trigger_app_name: "Gmail".into(),
+                        trigger_app_event: "new_email".into(),
+                        trigger_poll_minutes: 5,
+                        ..Default::default()
+                    },
+                    WorkflowNode {
+                        id: a.clone(),
+                        kind: WorkflowNodeKind::Agent,
+                        title: "Agent".into(),
+                        x: 430.0,
+                        y: 120.0,
+                        prompt: "Triage this incoming app event, extract key details and priority, and draft a concise action summary:\n\n{{input}}".into(),
+                        agent_id: first_ag.map(|x| x.id.clone()).unwrap_or_default(),
+                        agent_name: first_ag.map(|x| x.name.clone()).unwrap_or_else(|| "Assistant".into()),
+                        agent_color: first_ag.and_then(|x| x.avatar.color.clone()).unwrap_or_else(|| "#60a5fa".into()),
+                        agent_shape: first_ag.and_then(|x| x.avatar.shape.clone()).unwrap_or_else(|| "pill".into()),
+                        model_provider: default_provider.to_string(),
+                        model_label: default_model.to_string(),
+                        ..Default::default()
+                    },
+                    WorkflowNode {
+                        id: c.clone(),
+                        kind: WorkflowNodeKind::Condition,
+                        title: "Condition".into(),
+                        x: 795.0,
+                        y: 165.0,
+                        condition_expr: "not_empty".into(),
+                        ..Default::default()
+                    },
+                    WorkflowNode {
+                        id: o.clone(),
+                        kind: WorkflowNodeKind::Output,
+                        title: "Output".into(),
+                        x: 1130.0,
+                        y: 135.0,
+                        output_type: if first_room.is_empty() { "Notification".into() } else { "Shared Inbox".into() },
+                        output_inbox_room_id: first_room,
+                        output_title: "App Event Alert".into(),
+                        ..Default::default()
+                    },
+                ],
+                edges: vec![
+                    WorkflowEdge { id: eid(), from_node: t, to_node: a.clone() },
+                    WorkflowEdge { id: eid(), from_node: a, to_node: c.clone() },
+                    WorkflowEdge { id: eid(), from_node: c, to_node: o },
+                ],
+                annotations: Vec::new(),
+            }
+        }
+        "webhook_automation" => {
+            let t = tid();
+            let tr = tid();
+            let a = tid();
+            let o = tid();
+            WorkflowGraph {
+                id: format!("wf-{}", uuid::Uuid::new_v4().simple()),
+                name: "Webhook Automation".into(),
+                enabled: false,
+                source: None,
+                source_id: None,
+                nodes: vec![
+                    WorkflowNode {
+                        id: t.clone(),
+                        kind: WorkflowNodeKind::Trigger,
+                        title: "Webhook Trigger".into(),
+                        x: 64.0,
+                        y: 130.0,
+                        trigger_type: "Webhook".into(),
+                        ..Default::default()
+                    },
+                    WorkflowNode {
+                        id: tr.clone(),
+                        kind: WorkflowNodeKind::Transform,
+                        title: "Transform".into(),
+                        x: 425.0,
+                        y: 165.0,
+                        transform_op: "Template".into(),
+                        transform_arg: "Incoming webhook payload ({{date}}):\n\n{{input}}".into(),
+                        ..Default::default()
+                    },
+                    WorkflowNode {
+                        id: a.clone(),
+                        kind: WorkflowNodeKind::Agent,
+                        title: "Agent".into(),
+                        x: 770.0,
+                        y: 120.0,
+                        prompt: "Analyze this incoming webhook event and produce a clean actionable summary:\n\n{{input}}".into(),
+                        agent_id: first_ag.map(|x| x.id.clone()).unwrap_or_default(),
+                        agent_name: first_ag.map(|x| x.name.clone()).unwrap_or_else(|| "Assistant".into()),
+                        agent_color: first_ag.and_then(|x| x.avatar.color.clone()).unwrap_or_else(|| "#34d399".into()),
+                        agent_shape: first_ag.and_then(|x| x.avatar.shape.clone()).unwrap_or_else(|| "orb".into()),
+                        model_provider: default_provider.to_string(),
+                        model_label: default_model.to_string(),
+                        ..Default::default()
+                    },
+                    WorkflowNode {
+                        id: o.clone(),
+                        kind: WorkflowNodeKind::Output,
+                        title: "Output".into(),
+                        x: 1135.0,
+                        y: 135.0,
+                        output_type: "Notification".into(),
+                        output_title: "Webhook Processed".into(),
+                        ..Default::default()
+                    },
+                ],
+                edges: vec![
+                    WorkflowEdge { id: eid(), from_node: t, to_node: tr.clone() },
+                    WorkflowEdge { id: eid(), from_node: tr, to_node: a.clone() },
+                    WorkflowEdge { id: eid(), from_node: a, to_node: o },
+                ],
+                annotations: Vec::new(),
+            }
+        }
         "api_alert" => {
             let t = tid();
             let h = tid();
@@ -301,6 +478,9 @@ pub fn show_workflows(
     mail_accounts: &[MailAccountInfo],
     projects: &[Project],
     inbox_rooms: &[InboxRoom],
+    connected_apps: Option<&ConnectedAppsResponse>,
+    workflow_triggers: &[WorkflowTriggerRecord],
+    app_logos: &mut AppLogoCache,
     time: f64,
 ) -> WorkflowAction {
     let mut action = WorkflowAction::default();
@@ -522,6 +702,9 @@ pub fn show_workflows(
                             .clicked()
                         {
                             let removed = workflows.remove(state.active_index);
+                            if workflow_triggers.iter().any(|t| t.workflow_id == removed.id) {
+                                action.delete_trigger_workflow_id = Some(removed.id.clone());
+                            }
                             if let (Some(src), Some(sid)) = (removed.source, removed.source_id) {
                                 action.delete_schedule = Some((src, sid));
                             }
@@ -618,16 +801,35 @@ pub fn show_workflows(
                             state.show_run_log = !state.show_run_log;
                         }
 
-                        // Sync / Save schedule to server button
+                        // Sync / Save trigger or schedule to server button
                         let wf = &mut workflows[state.active_index];
-                        let is_synced = wf.source.is_some() && wf.source_id.is_some();
-                        let sync_lbl = if is_synced { "Update schedule" } else { "Save schedule" };
+                        let is_event_wf = crate::workflow_runner::is_event_trigger_workflow(wf);
+                        let is_manual_wf = wf
+                            .nodes
+                            .iter()
+                            .find(|n| n.kind == WorkflowNodeKind::Trigger)
+                            .is_some_and(|n| crate::workflow_runner::canonical_trigger_type(&n.trigger_type) == "manual");
+                        let server_trig = workflow_triggers.iter().find(|t| t.workflow_id == wf.id);
+                        let is_synced = if is_event_wf {
+                            server_trig.is_some()
+                        } else {
+                            wf.source.is_some() && wf.source_id.is_some()
+                        };
+                        let sync_lbl = if is_manual_wf {
+                            "Manual only"
+                        } else if is_event_wf {
+                            if is_synced { "Update trigger" } else { "Save trigger" }
+                        } else if is_synced {
+                            "Update schedule"
+                        } else {
+                            "Save schedule"
+                        };
                         let (sr, sresp) = ui.allocate_exact_size(vec2(106.0, 26.0), Sense::click());
-                        ui.painter().rect_filled(sr, CornerRadius::same(8), if sresp.hovered() { BG_HOVER() } else { BG_CARD() });
+                        ui.painter().rect_filled(sr, CornerRadius::same(8), if !is_manual_wf && sresp.hovered() { BG_HOVER() } else { BG_CARD() });
                         ui.painter().rect_stroke(
                             sr,
                             CornerRadius::same(8),
-                            Stroke::new(1.0, if is_synced { with_alpha(ACCENT_GREEN(), 95) } else { BORDER_SUBTLE() }),
+                            Stroke::new(1.0, if is_synced && !is_manual_wf { with_alpha(ACCENT_GREEN(), 95) } else { BORDER_SUBTLE() }),
                             StrokeKind::Inside,
                         );
                         ui.painter().text(
@@ -635,12 +837,17 @@ pub fn show_workflows(
                             Align2::CENTER_CENTER,
                             sync_lbl,
                             medium_font(11.0),
-                            if is_synced { ACCENT_GREEN() } else { TEXT_SECONDARY() },
+                            if is_manual_wf { TEXT_FAINT() } else if is_synced { ACCENT_GREEN() } else { TEXT_SECONDARY() },
                         );
-                        if sresp.hovered() {
+                        if !is_manual_wf && sresp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        if sresp.on_hover_text("Sync this workflow's trigger & prompt to the server scheduler").clicked() {
+                        let tip = if is_event_wf {
+                            "Save & activate this event trigger on the server"
+                        } else {
+                            "Sync this workflow's trigger & prompt to the server scheduler"
+                        };
+                        if !is_manual_wf && sresp.on_hover_text(tip).clicked() {
                             action.sync_schedule_index = Some(state.active_index);
                         }
 
@@ -866,7 +1073,7 @@ pub fn show_workflows(
                 .iter()
                 .map(|n| {
                     let sp = world_to_screen(pos2(n.x, n.y), origin, state.pan, state.zoom);
-                    (n.id.clone(), Rect::from_min_size(sp, node_size(n.kind) * state.zoom))
+                    (n.id.clone(), Rect::from_min_size(sp, node_size(n) * state.zoom))
                 })
                 .collect();
 
@@ -938,8 +1145,66 @@ pub fn show_workflows(
 
             {
                 let wf_mut = &mut workflows[active_idx];
+                let wf_id_cur = wf_mut.id.clone();
+                let server_trigger_for_wf = workflow_triggers
+                    .iter()
+                    .find(|t| t.workflow_id == wf_id_cur)
+                    .cloned();
+                // Build connected app choices (live connected accounts first, then popular presets)
+                let mut app_choices: Vec<(String, String, String, Option<String>, bool)> = Vec::new();
+                let mut seen_app_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+                if let Some(ca) = connected_apps {
+                    for acc in ca.accounts.iter().chain(ca.available_accounts.iter()).chain(ca.mail.accounts.iter()) {
+                        if acc.disabled {
+                            continue;
+                        }
+                        let slug = acc.toolkit.trim().to_ascii_lowercase();
+                        if slug.is_empty() {
+                            continue;
+                        }
+                        let key = format!("{slug}:{}", acc.id);
+                        if !seen_app_keys.insert(key) {
+                            continue;
+                        }
+                        let svc = ca.services.iter().find(|s| s.slug.eq_ignore_ascii_case(&slug));
+                        let base_name = svc
+                            .map(|s| s.name.clone())
+                            .or_else(|| acc.label.clone())
+                            .unwrap_or_else(|| slug.clone());
+                        let display = match acc.label.as_deref().or(acc.address.as_deref()) {
+                            Some(lbl) if !lbl.trim().is_empty() && !lbl.eq_ignore_ascii_case(&base_name) => {
+                                format!("{base_name} ({lbl})")
+                            }
+                            _ => base_name,
+                        };
+                        let logo = svc.and_then(|s| s.logo.clone());
+                        app_choices.push((slug, display, acc.id.clone(), logo, true));
+                    }
+                }
+                for (pslug, pname) in [
+                    ("gmail", "Gmail"),
+                    ("slack", "Slack"),
+                    ("github", "GitHub"),
+                    ("googlecalendar", "Google Calendar"),
+                    ("notion", "Notion"),
+                    ("linear", "Linear"),
+                    ("shopify", "Shopify"),
+                    ("hubspot", "HubSpot"),
+                    ("discord", "Discord"),
+                    ("googledrive", "Google Drive"),
+                ] {
+                    if !app_choices.iter().any(|(s, _, _, _, _)| s == pslug) {
+                        let logo = connected_apps.and_then(|ca| {
+                            ca.services
+                                .iter()
+                                .find(|s| s.slug.eq_ignore_ascii_case(pslug))
+                                .and_then(|s| s.logo.clone())
+                        });
+                        app_choices.push((pslug.to_string(), pname.to_string(), String::new(), logo, false));
+                    }
+                }
                 for node in &mut wf_mut.nodes {
-                    let sz = node_size(node.kind) * state.zoom;
+                    let sz = node_size(node) * state.zoom;
                     let sp = world_to_screen(pos2(node.x, node.y), origin, state.pan, state.zoom);
                     let nrect = Rect::from_min_size(sp, sz);
 
@@ -1061,6 +1326,7 @@ pub fn show_workflows(
                         ui.set_width(inner.width());
                         match node.kind {
                             WorkflowNodeKind::Trigger => {
+                                let trig_canon = crate::workflow_runner::canonical_trigger_type(&node.trigger_type);
                                 egui::Frame::NONE
                                     .fill(BG_NODE_HEADER())
                                     .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
@@ -1069,15 +1335,53 @@ pub fn show_workflows(
                                     .show(ui, |ui| {
                                         ui.set_width((inner.width() - 16.0).max(120.0));
                                         ui.horizontal(|ui| {
-                                            let (cr, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                                            paint_calendar_badge(ui.painter(), cr.center(), 13.0);
+                                            let (cr, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                            if trig_canon == "app_event" && !node.trigger_app_slug.trim().is_empty() {
+                                                let explicit_logo = app_choices
+                                                    .iter()
+                                                    .find(|(s, _, _, _, _)| s.eq_ignore_ascii_case(&node.trigger_app_slug))
+                                                    .and_then(|(_, _, _, l, _)| l.as_deref());
+                                                app_logos.paint_logo_tile(
+                                                    ui.painter(),
+                                                    cr,
+                                                    if node.trigger_app_name.is_empty() {
+                                                        &node.trigger_app_slug
+                                                    } else {
+                                                        &node.trigger_app_name
+                                                    },
+                                                    &node.trigger_app_slug,
+                                                    explicit_logo,
+                                                    None,
+                                                    &mut action.fetch_logo_urls,
+                                                );
+                                            } else if trig_canon == "schedule" {
+                                                paint_calendar_badge(ui.painter(), cr.center(), 13.0);
+                                            } else {
+                                                paint_lightning(ui.painter(), cr.center(), 13.0, ACCENT_AMBER());
+                                            }
                                             egui::ComboBox::from_id_salt(("wf_trig_type", &node.id))
                                                 .selected_text(egui::RichText::new(&node.trigger_type).font(bold_font(11.5)).color(TEXT_PRIMARY()))
-                                                .width(110.0)
+                                                .width((inner.width() - 54.0).max(130.0))
                                                 .show_ui(ui, |ui| {
-                                                    for tt in ["Schedule", "Manual"] {
-                                                        if ui.selectable_label(node.trigger_type == tt, tt).clicked() {
+                                                    for tt in [
+                                                        "App Event",
+                                                        "Email Received",
+                                                        "Webhook",
+                                                        "Shared Inbox",
+                                                        "Coding Run",
+                                                        "Schedule",
+                                                        "Manual",
+                                                    ] {
+                                                        if ui.selectable_label(node.trigger_type.eq_ignore_ascii_case(tt), tt).clicked() {
                                                             node.trigger_type = tt.to_string();
+                                                            if tt == "App Event" && node.trigger_app_slug.is_empty() {
+                                                                if let Some((slug, name, aid, _, _)) = app_choices.first() {
+                                                                    node.trigger_app_slug = slug.clone();
+                                                                    node.trigger_app_name = name.clone();
+                                                                    node.trigger_app_account_id = aid.clone();
+                                                                    node.trigger_app_event = default_app_event_for(slug).to_string();
+                                                                }
+                                                            }
                                                             action.dirty = true;
                                                         }
                                                     }
@@ -1085,71 +1389,444 @@ pub fn show_workflows(
                                         });
                                     });
                                 ui.add_space(6.0);
-                                if node.trigger_type.eq_ignore_ascii_case("Schedule") {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        egui::ComboBox::from_id_salt(("wf_trig_rec", &node.id))
-                                            .selected_text(egui::RichText::new(&node.recurrence).font(regular_font(11.0)))
-                                            .width(74.0)
-                                            .show_ui(ui, |ui| {
-                                                for rec in ["Daily", "Weekdays", "Weekly", "Interval", "Once"] {
-                                                    if ui.selectable_label(node.recurrence == rec, rec).clicked() {
-                                                        node.recurrence = rec.to_string();
-                                                        node.days_label = match rec {
-                                                            "Weekdays" => "Mon–Fri".to_string(),
-                                                            "Weekly" => "Mon/Wed/Fri".to_string(),
-                                                            "Interval" => "1h".to_string(),
-                                                            "Once" => "Today".to_string(),
-                                                            _ => "Every day".to_string(),
-                                                        };
-                                                        action.dirty = true;
-                                                    }
+
+                                match trig_canon {
+                                    "app_event" => {
+                                        let cur_app_slug = if node.trigger_app_slug.trim().is_empty() {
+                                            app_choices.first().map(|c| c.0.as_str()).unwrap_or("gmail")
+                                        } else {
+                                            node.trigger_app_slug.as_str()
+                                        };
+                                        let cur_app_entry = app_choices
+                                            .iter()
+                                            .find(|(s, _, aid, _, _)| {
+                                                s.eq_ignore_ascii_case(cur_app_slug)
+                                                    && (node.trigger_app_account_id.is_empty() || aid == &node.trigger_app_account_id)
+                                            })
+                                            .or_else(|| app_choices.iter().find(|(s, _, _, _, _)| s.eq_ignore_ascii_case(cur_app_slug)));
+                                        let cur_app_lbl = cur_app_entry
+                                            .map(|(_, n, _, _, conn)| {
+                                                if *conn { n.clone() } else { format!("{n} (connect app)") }
+                                            })
+                                            .unwrap_or_else(|| {
+                                                if node.trigger_app_name.is_empty() {
+                                                    cur_app_slug.to_string()
+                                                } else {
+                                                    node.trigger_app_name.clone()
                                                 }
                                             });
-                                        if node.recurrence == "Weekly" {
-                                            egui::ComboBox::from_id_salt(("wf_trig_days", &node.id))
-                                                .selected_text(egui::RichText::new(&node.days_label).font(regular_font(10.8)))
-                                                .width(82.0)
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("App").font(regular_font(10.5)).color(TEXT_MUTED()));
+                                            egui::ComboBox::from_id_salt(("wf_trig_app", &node.id))
+                                                .selected_text(egui::RichText::new(&cur_app_lbl).font(medium_font(10.8)))
+                                                .width((inner.width() - 44.0).max(150.0))
                                                 .show_ui(ui, |ui| {
-                                                    for d in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Mon/Wed/Fri", "Weekends"] {
-                                                        if ui.selectable_label(node.days_label == d, d).clicked() {
-                                                            node.days_label = d.to_string();
+                                                    for (slug, name, aid, _, conn) in &app_choices {
+                                                        let lbl = if *conn {
+                                                            format!("{name} · Connected")
+                                                        } else {
+                                                            format!("{name} (not connected)")
+                                                        };
+                                                        let sel = node.trigger_app_slug.eq_ignore_ascii_case(slug)
+                                                            && node.trigger_app_account_id == *aid;
+                                                        if ui.selectable_label(sel, lbl).clicked() {
+                                                            node.trigger_app_slug = slug.clone();
+                                                            node.trigger_app_name = name.clone();
+                                                            node.trigger_app_account_id = aid.clone();
+                                                            node.trigger_app_event = default_app_event_for(slug).to_string();
                                                             action.dirty = true;
                                                         }
                                                     }
                                                 });
-                                        } else if node.recurrence == "Interval" {
-                                            ui.label(egui::RichText::new("every").font(regular_font(10.5)).color(TEXT_MUTED()));
-                                            egui::ComboBox::from_id_salt(("wf_trig_iv", &node.id))
-                                                .selected_text(egui::RichText::new(&node.days_label).font(regular_font(10.8)))
-                                                .width(64.0)
+                                        });
+                                        ui.add_space(4.0);
+                                        let ev_opts = app_event_options_for(&node.trigger_app_slug);
+                                        let ev_lbl = app_event_label(&node.trigger_app_slug, &node.trigger_app_event);
+                                        ui.horizontal(|ui| {
+                                            egui::ComboBox::from_id_salt(("wf_trig_ev", &node.id))
+                                                .selected_text(egui::RichText::new(ev_lbl).font(regular_font(10.5)))
+                                                .width((inner.width() - 88.0).max(120.0))
                                                 .show_ui(ui, |ui| {
-                                                    for iv in ["15m", "30m", "1h", "2h", "6h", "12h"] {
-                                                        if ui.selectable_label(node.days_label == iv, iv).clicked() {
-                                                            node.days_label = iv.to_string();
+                                                    for (ek, el) in ev_opts {
+                                                        if ui.selectable_label(node.trigger_app_event == *ek, *el).clicked() {
+                                                            node.trigger_app_event = (*ek).to_string();
                                                             action.dirty = true;
                                                         }
                                                     }
                                                 });
-                                        } else {
-                                            pill_chip(ui, &node.days_label);
-                                        }
-                                        if node.recurrence != "Interval" {
+                                            let poll_m = node.trigger_poll_minutes.max(1);
+                                            let poll_txt = if poll_m >= 60 { format!("{}h", poll_m / 60) } else { format!("{poll_m}m") };
+                                            egui::ComboBox::from_id_salt(("wf_trig_poll", &node.id))
+                                                .selected_text(egui::RichText::new(format!("↻ {poll_txt}")).font(regular_font(10.2)).color(TEXT_MUTED()))
+                                                .width(62.0)
+                                                .show_ui(ui, |ui| {
+                                                    for (mins, lbl) in [(1u32, "1m"), (5, "5m"), (15, "15m"), (30, "30m"), (60, "1h")] {
+                                                        if ui.selectable_label(node.trigger_poll_minutes == mins, format!("Every {lbl}")).clicked() {
+                                                            node.trigger_poll_minutes = mins;
+                                                            action.dirty = true;
+                                                        }
+                                                    }
+                                                });
+                                        });
+                                        if node.trigger_app_event == "custom" {
+                                            ui.add_space(4.0);
                                             egui::Frame::NONE
                                                 .fill(BG_INPUT())
                                                 .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                                 .corner_radius(CornerRadius::same(6))
-                                                .inner_margin(egui::Margin::symmetric(5, 2))
+                                                .inner_margin(egui::Margin::symmetric(6, 3))
                                                 .show(ui, |ui| {
-                                                    if ui.add(TextEdit::singleline(&mut node.at_time).frame(false).desired_width(36.0)).changed() {
+                                                    if ui
+                                                        .add(
+                                                            TextEdit::singleline(&mut node.trigger_app_tool)
+                                                                .hint_text("Read-only tool slug (e.g. GITHUB_LIST_ISSUES)")
+                                                                .frame(false)
+                                                                .desired_width((inner.width() - 12.0).max(120.0)),
+                                                        )
+                                                        .changed()
+                                                    {
                                                         action.dirty = true;
                                                     }
                                                 });
                                         }
-                                    });
-                                } else {
-                                    ui.label(egui::RichText::new("Runs on demand when you click Run.").font(regular_font(11.0)).color(TEXT_MUTED()));
+                                        ui.add_space(4.0);
+                                        egui::Frame::NONE
+                                            .fill(BG_INPUT())
+                                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(egui::Margin::symmetric(6, 3))
+                                            .show(ui, |ui| {
+                                                if ui
+                                                    .add(
+                                                        TextEdit::singleline(&mut node.trigger_filter)
+                                                            .hint_text("Filter keywords (e.g. invoice, urgent)…")
+                                                            .frame(false)
+                                                            .desired_width((inner.width() - 12.0).max(120.0)),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    action.dirty = true;
+                                                }
+                                            });
+                                        if let Some(st_tr) = server_trigger_for_wf.as_ref() {
+                                            ui.add_space(4.0);
+                                            if let Some(err) = st_tr.last_error.as_deref().filter(|s| !s.is_empty()) {
+                                                let short_err: String = err.chars().take(48).collect();
+                                                ui.label(egui::RichText::new(short_err).font(regular_font(9.6)).color(ACCENT_RED()))
+                                                    .on_hover_text(err);
+                                            } else {
+                                                let status_txt = if st_tr.enabled {
+                                                    format!("Watching live · {} fired", st_tr.trigger_count)
+                                                } else {
+                                                    "Saved (paused on server)".to_string()
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(status_txt)
+                                                        .font(regular_font(9.8))
+                                                        .color(if st_tr.enabled { ACCENT_GREEN() } else { TEXT_MUTED() }),
+                                                );
+                                            }
+                                        } else {
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                egui::RichText::new("Click Save trigger above to start watching.")
+                                                    .font(regular_font(9.8))
+                                                    .color(TEXT_FAINT()),
+                                            );
+                                        }
+                                    }
+                                    "mail_received" => {
+                                        let sel_mail = if node.trigger_mail_account_id.is_empty() {
+                                            "Any connected mailbox".to_string()
+                                        } else {
+                                            mail_accounts
+                                                .iter()
+                                                .find(|m| m.id == node.trigger_mail_account_id)
+                                                .map(|m| if m.label.is_empty() { m.address.clone() } else { m.label.clone() })
+                                                .unwrap_or_else(|| "Selected mailbox".to_string())
+                                        };
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("Mailbox").font(regular_font(10.5)).color(TEXT_MUTED()));
+                                            egui::ComboBox::from_id_salt(("wf_trig_mail", &node.id))
+                                                .selected_text(egui::RichText::new(sel_mail).font(regular_font(10.5)))
+                                                .width((inner.width() - 62.0).max(120.0))
+                                                .show_ui(ui, |ui| {
+                                                    if ui.selectable_label(node.trigger_mail_account_id.is_empty(), "Any connected mailbox").clicked() {
+                                                        node.trigger_mail_account_id.clear();
+                                                        action.dirty = true;
+                                                    }
+                                                    for ma in mail_accounts {
+                                                        let lbl = if ma.label.is_empty() { ma.address.clone() } else { format!("{} ({})", ma.label, ma.address) };
+                                                        if ui.selectable_label(node.trigger_mail_account_id == ma.id, lbl).clicked() {
+                                                            node.trigger_mail_account_id = ma.id.clone();
+                                                            action.dirty = true;
+                                                        }
+                                                    }
+                                                });
+                                        });
+                                        ui.add_space(4.0);
+                                        egui::Frame::NONE
+                                            .fill(BG_INPUT())
+                                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(egui::Margin::symmetric(6, 3))
+                                            .show(ui, |ui| {
+                                                if ui
+                                                    .add(
+                                                        TextEdit::singleline(&mut node.trigger_filter)
+                                                            .hint_text("Filter sender/subject (e.g. invoice, @client)…")
+                                                            .frame(false)
+                                                            .desired_width((inner.width() - 12.0).max(120.0)),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    action.dirty = true;
+                                                }
+                                            });
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new("Real-time IMAP IDLE push — zero polling delay.")
+                                                .font(regular_font(9.8))
+                                                .color(ACCENT_GREEN()),
+                                        );
+                                    }
+                                    "webhook" => {
+                                        let hook_url = server_trigger_for_wf
+                                            .as_ref()
+                                            .and_then(|t| t.webhook_url.as_deref())
+                                            .filter(|s| !s.is_empty())
+                                            .unwrap_or(node.trigger_webhook_url.as_str());
+                                        if !hook_url.is_empty() {
+                                            egui::Frame::NONE
+                                                .fill(BG_INPUT())
+                                                .stroke(Stroke::new(1.0, with_alpha(ACCENT_GREEN(), 85)))
+                                                .corner_radius(CornerRadius::same(6))
+                                                .inner_margin(egui::Margin::symmetric(6, 4))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        let clipped: String = if hook_url.chars().count() > 28 {
+                                                            format!("…{}", hook_url.chars().rev().take(26).collect::<String>().chars().rev().collect::<String>())
+                                                        } else {
+                                                            hook_url.to_string()
+                                                        };
+                                                        ui.label(egui::RichText::new(clipped).font(mono_font(9.8)).color(ACCENT_GREEN()))
+                                                            .on_hover_text(hook_url);
+                                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                            if ui.small_button("Copy").clicked() {
+                                                                ctx.copy_text(hook_url.to_string());
+                                                            }
+                                                        });
+                                                    });
+                                                });
+                                        } else {
+                                            ui.label(
+                                                egui::RichText::new("Click Save trigger above to generate your secret webhook URL.")
+                                                    .font(regular_font(10.2))
+                                                    .color(TEXT_MUTED()),
+                                            );
+                                        }
+                                        ui.add_space(4.0);
+                                        egui::Frame::NONE
+                                            .fill(BG_INPUT())
+                                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(egui::Margin::symmetric(6, 3))
+                                            .show(ui, |ui| {
+                                                if ui
+                                                    .add(
+                                                        TextEdit::singleline(&mut node.trigger_filter)
+                                                            .hint_text("Optional payload keyword filter…")
+                                                            .frame(false)
+                                                            .desired_width((inner.width() - 12.0).max(120.0)),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    action.dirty = true;
+                                                }
+                                            });
+                                        ui.add_space(3.0);
+                                        ui.label(
+                                            egui::RichText::new("Accepts POST JSON/text from Stripe, GitHub, Shopify, Zapier…")
+                                                .font(regular_font(9.6))
+                                                .color(TEXT_FAINT()),
+                                        );
+                                    }
+                                    "inbox_message" => {
+                                        let sel_room = if node.trigger_inbox_room_id.is_empty() {
+                                            "Any Shared Inbox room".to_string()
+                                        } else {
+                                            inbox_rooms
+                                                .iter()
+                                                .find(|r| r.id == node.trigger_inbox_room_id)
+                                                .map(|r| r.title.clone())
+                                                .unwrap_or_else(|| "Selected room".to_string())
+                                        };
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("Room").font(regular_font(10.5)).color(TEXT_MUTED()));
+                                            egui::ComboBox::from_id_salt(("wf_trig_room", &node.id))
+                                                .selected_text(egui::RichText::new(sel_room).font(regular_font(10.5)))
+                                                .width((inner.width() - 52.0).max(120.0))
+                                                .show_ui(ui, |ui| {
+                                                    if ui.selectable_label(node.trigger_inbox_room_id.is_empty(), "Any Shared Inbox room").clicked() {
+                                                        node.trigger_inbox_room_id.clear();
+                                                        action.dirty = true;
+                                                    }
+                                                    for r in inbox_rooms {
+                                                        if ui.selectable_label(node.trigger_inbox_room_id == r.id, &r.title).clicked() {
+                                                            node.trigger_inbox_room_id = r.id.clone();
+                                                            action.dirty = true;
+                                                        }
+                                                    }
+                                                });
+                                        });
+                                        ui.add_space(4.0);
+                                        egui::Frame::NONE
+                                            .fill(BG_INPUT())
+                                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(egui::Margin::symmetric(6, 3))
+                                            .show(ui, |ui| {
+                                                if ui
+                                                    .add(
+                                                        TextEdit::singleline(&mut node.trigger_filter)
+                                                            .hint_text("Filter message text (optional)…")
+                                                            .frame(false)
+                                                            .desired_width((inner.width() - 12.0).max(120.0)),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    action.dirty = true;
+                                                }
+                                            });
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new("Fires instantly when a human posts in Shared Inbox.")
+                                                .font(regular_font(9.8))
+                                                .color(TEXT_FAINT()),
+                                        );
+                                    }
+                                    "coding_finished" => {
+                                        let sel_proj = if node.trigger_project_path.is_empty() {
+                                            "Any Coding project".to_string()
+                                        } else {
+                                            projects
+                                                .iter()
+                                                .find(|p| p.path == node.trigger_project_path)
+                                                .map(|p| p.name.clone())
+                                                .unwrap_or_else(|| node.trigger_project_path.clone())
+                                        };
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("Project").font(regular_font(10.5)).color(TEXT_MUTED()));
+                                            egui::ComboBox::from_id_salt(("wf_trig_proj", &node.id))
+                                                .selected_text(egui::RichText::new(sel_proj).font(regular_font(10.5)))
+                                                .width((inner.width() - 60.0).max(120.0))
+                                                .show_ui(ui, |ui| {
+                                                    if ui.selectable_label(node.trigger_project_path.is_empty(), "Any Coding project").clicked() {
+                                                        node.trigger_project_path.clear();
+                                                        action.dirty = true;
+                                                    }
+                                                    for p in projects {
+                                                        if ui.selectable_label(node.trigger_project_path == p.path, &p.name).clicked() {
+                                                            node.trigger_project_path = p.path.clone();
+                                                            action.dirty = true;
+                                                        }
+                                                    }
+                                                });
+                                        });
+                                        ui.add_space(4.0);
+                                        egui::Frame::NONE
+                                            .fill(BG_INPUT())
+                                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(egui::Margin::symmetric(6, 3))
+                                            .show(ui, |ui| {
+                                                if ui
+                                                    .add(
+                                                        TextEdit::singleline(&mut node.trigger_filter)
+                                                            .hint_text("Filter status (e.g. completed, failed, blocked)…")
+                                                            .frame(false)
+                                                            .desired_width((inner.width() - 12.0).max(120.0)),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    action.dirty = true;
+                                                }
+                                            });
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new("Fires when a Coding Agent run finishes.")
+                                                .font(regular_font(9.8))
+                                                .color(TEXT_FAINT()),
+                                        );
+                                    }
+                                    "schedule" => {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            egui::ComboBox::from_id_salt(("wf_trig_rec", &node.id))
+                                                .selected_text(egui::RichText::new(&node.recurrence).font(regular_font(11.0)))
+                                                .width(74.0)
+                                                .show_ui(ui, |ui| {
+                                                    for rec in ["Daily", "Weekdays", "Weekly", "Interval", "Once"] {
+                                                        if ui.selectable_label(node.recurrence == rec, rec).clicked() {
+                                                            node.recurrence = rec.to_string();
+                                                            node.days_label = match rec {
+                                                                "Weekdays" => "Mon–Fri".to_string(),
+                                                                "Weekly" => "Mon/Wed/Fri".to_string(),
+                                                                "Interval" => "1h".to_string(),
+                                                                "Once" => "Today".to_string(),
+                                                                _ => "Every day".to_string(),
+                                                            };
+                                                            action.dirty = true;
+                                                        }
+                                                    }
+                                                });
+                                            if node.recurrence == "Weekly" {
+                                                egui::ComboBox::from_id_salt(("wf_trig_days", &node.id))
+                                                    .selected_text(egui::RichText::new(&node.days_label).font(regular_font(10.8)))
+                                                    .width(82.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for d in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Mon/Wed/Fri", "Weekends"] {
+                                                            if ui.selectable_label(node.days_label == d, d).clicked() {
+                                                                node.days_label = d.to_string();
+                                                                action.dirty = true;
+                                                            }
+                                                        }
+                                                    });
+                                            } else if node.recurrence == "Interval" {
+                                                ui.label(egui::RichText::new("every").font(regular_font(10.5)).color(TEXT_MUTED()));
+                                                egui::ComboBox::from_id_salt(("wf_trig_iv", &node.id))
+                                                    .selected_text(egui::RichText::new(&node.days_label).font(regular_font(10.8)))
+                                                    .width(64.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for iv in ["15m", "30m", "1h", "2h", "6h", "12h"] {
+                                                            if ui.selectable_label(node.days_label == iv, iv).clicked() {
+                                                                node.days_label = iv.to_string();
+                                                                action.dirty = true;
+                                                            }
+                                                        }
+                                                    });
+                                            } else {
+                                                pill_chip(ui, &node.days_label);
+                                            }
+                                            if node.recurrence != "Interval" {
+                                                egui::Frame::NONE
+                                                    .fill(BG_INPUT())
+                                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                                    .corner_radius(CornerRadius::same(6))
+                                                    .inner_margin(egui::Margin::symmetric(5, 2))
+                                                    .show(ui, |ui| {
+                                                        if ui.add(TextEdit::singleline(&mut node.at_time).frame(false).desired_width(36.0)).changed() {
+                                                            action.dirty = true;
+                                                        }
+                                                    });
+                                            }
+                                        });
+                                    }
+                                    _ => {
+                                        ui.label(egui::RichText::new("Runs on demand when you click Run.").font(regular_font(11.0)).color(TEXT_MUTED()));
+                                    }
                                 }
+
                                 ui.add_space(6.0);
                                 egui::Frame::NONE
                                     .fill(BG_INPUT())
@@ -1160,7 +1837,7 @@ pub fn show_workflows(
                                         if ui
                                             .add(
                                                 TextEdit::singleline(&mut node.test_input)
-                                                    .hint_text("Optional input passed as {{input}}…")
+                                                    .hint_text("Test payload passed as {{input}}…")
                                                     .frame(false)
                                                     .desired_width((inner.width() - 12.0).max(100.0)),
                                             )
@@ -1170,10 +1847,32 @@ pub fn show_workflows(
                                         }
                                     });
                                 ui.add_space(8.0);
-                                if node_run_button(ui, "Run now", true, !is_running) {
-                                    state.show_run_log = true;
-                                    action.run_workflow_graph = Some((active_idx, Some(node.id.clone())));
-                                }
+                                ui.horizontal(|ui| {
+                                    if node_run_button(ui, "Run now", true, !is_running) {
+                                        state.show_run_log = true;
+                                        action.run_workflow_graph = Some((active_idx, Some(node.id.clone())));
+                                    }
+                                    if matches!(trig_canon, "app_event" | "mail_received" | "webhook" | "inbox_message" | "coding_finished") {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    egui::RichText::new("Test trigger")
+                                                        .font(medium_font(10.5))
+                                                        .color(TEXT_PRIMARY()),
+                                                )
+                                                .fill(BG_ELEVATED())
+                                                .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                                .corner_radius(CornerRadius::same(7))
+                                                .min_size(vec2(82.0, 26.0)),
+                                            )
+                                            .on_hover_text("Save & pull a live test event from the server")
+                                            .clicked()
+                                        {
+                                            state.show_run_log = true;
+                                            action.test_trigger_index = Some(active_idx);
+                                        }
+                                    }
+                                });
                             }
                             WorkflowNodeKind::Agent => {
                                 egui::Frame::NONE
@@ -1822,6 +2521,8 @@ pub fn show_workflows(
                             .show(ui, |ui| {
                                 ui.set_min_width(230.0);
                                 for (tid, title, desc) in [
+                                    ("app_event_triage", "Connected App Event Triage", "App Event (Gmail/Slack/GitHub…) → Agent → Condition → Inbox"),
+                                    ("webhook_automation", "Webhook Automation", "Incoming Webhook → Transform → Agent → Notification"),
                                     ("api_alert", "API Check & Alert", "Trigger → HTTP / API → Condition → Notification"),
                                     ("code_review_inbox", "Code Review → Shared Inbox", "Trigger → Coding Agent → Transform → Shared Inbox"),
                                     ("research_widget", "Research → Pinned Widget", "Trigger → Agent → Delay → Pinned widget"),

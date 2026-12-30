@@ -12,15 +12,17 @@ import {
   StackItem,
   VStack,
 } from '@astryxdesign/core/Layout';
+import { List, ListItem } from '@astryxdesign/core/List';
 import { Selector } from '@astryxdesign/core/Selector';
 import { StatusDot } from '@astryxdesign/core/StatusDot';
 import { Switch } from '@astryxdesign/core/Switch';
 import { Text } from '@astryxdesign/core/Text';
 import { TextArea } from '@astryxdesign/core/TextArea';
 import { TextInput } from '@astryxdesign/core/TextInput';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppIcon,
+  ArrowLeft,
   Bot,
   CheckCircle2,
   Circle,
@@ -28,18 +30,65 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  Folder,
   ListTodo,
   Lock,
+  Monitor,
   Plus,
+  RefreshCw,
   Send,
   Sparkles,
   Trash2,
 } from '../components/AppIcons';
 
 export type InboxNotesVisibility = 'owner_only' | 'shared_readonly';
+export type InboxMemoryMode = 'isolated' | 'project' | 'cowork';
 export type InboxNoteKind = 'note' | 'summary' | 'decision';
 export type InboxTaskKind = 'action' | 'coding' | 'research';
 export type InboxTaskStatus = 'pending_approval' | 'todo' | 'in_progress' | 'done';
+export type InboxWorkspaceTab = 'notes' | 'tasks' | 'preview' | 'files';
+
+export interface InboxMessageImageRecord {
+  url: string;
+  label?: string;
+}
+
+export interface InboxCodingCardRecord {
+  runId: string;
+  projectName: string;
+  title: string;
+  status: string;
+  filesChanged?: string[];
+  previewUrl?: string;
+  summary?: string;
+}
+
+export interface InboxLiveRunRecord {
+  runId: string;
+  taskId?: string;
+  title: string;
+  goal: string;
+  projectName: string;
+  projectPath?: string;
+  status: string;
+  startedAt: string;
+  finishedAt?: string;
+  startedByName: string;
+  liveStep: string;
+  recentSteps: string[];
+  filesChanged: string[];
+  summary: string;
+  screenshots?: InboxMessageImageRecord[];
+  previewUrl?: string;
+  error?: string;
+}
+
+interface InboxFileEntry {
+  name: string;
+  path: string;
+  kind: 'dir' | 'file';
+  size?: number;
+}
 
 export interface InboxRoomNoteRecord {
   id: string;
@@ -83,19 +132,27 @@ export interface InboxProjectSummary {
 interface InboxWorkspaceDrawerProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
+  roomId: string;
   roomTitle: string;
   isOwner: boolean;
   messageCount: number;
   notesVisibility: InboxNotesVisibility;
   projectPath?: string | null;
+  projectName?: string | null;
+  projectCollaboration: boolean;
+  hasWebPreview: boolean;
+  previewUrl?: string | null;
+  canViewFiles: boolean;
+  screenshots: InboxMessageImageRecord[];
+  liveRuns: InboxLiveRunRecord[];
   projects: InboxProjectSummary[];
   notes: InboxRoomNoteRecord[];
   tasks: InboxRoomTaskRecord[];
   loading: boolean;
   summarizing: boolean;
   delegatingTaskId: string | null;
-  activeTab: 'notes' | 'tasks';
-  onTabChange: (tab: 'notes' | 'tasks') => void;
+  activeTab: InboxWorkspaceTab;
+  onTabChange: (tab: InboxWorkspaceTab) => void;
   onChangeVisibility: (visibility: InboxNotesVisibility) => Promise<void>;
   onChangeProject: (projectPath: string) => Promise<void>;
   onSummarizeMeeting: () => Promise<void>;
@@ -113,6 +170,7 @@ interface InboxWorkspaceDrawerProps {
   onDelegateTaskCode: (taskId: string) => Promise<void>;
   onDelegateTaskSubAgent: (taskId: string) => Promise<void>;
   onOpenCodeRun: (runId: string, projectPath?: string) => void;
+  onInspectImage?: (img: InboxMessageImageRecord) => void;
 }
 
 function noteKindLabel(kind: InboxNoteKind): string {
@@ -153,11 +211,19 @@ function formatShortTime(iso: string): string {
 export function InboxWorkspaceDrawer({
   isOpen,
   onOpenChange,
+  roomId,
   roomTitle,
   isOwner,
   messageCount,
   notesVisibility,
   projectPath,
+  projectName,
+  projectCollaboration,
+  hasWebPreview,
+  previewUrl,
+  canViewFiles,
+  screenshots,
+  liveRuns,
   projects,
   notes,
   tasks,
@@ -178,6 +244,7 @@ export function InboxWorkspaceDrawer({
   onDelegateTaskCode,
   onDelegateTaskSubAgent,
   onOpenCodeRun,
+  onInspectImage,
 }: InboxWorkspaceDrawerProps) {
   const [composerOpen, setComposerOpen] = useState(false);
   const [noteKind, setNoteKind] = useState<InboxNoteKind>('note');
@@ -196,6 +263,101 @@ export function InboxWorkspaceDrawer({
   const [shareText, setShareText] = useState('');
   const [shareIncludeTasks, setShareIncludeTasks] = useState(true);
   const [sharing, setSharing] = useState(false);
+
+  const [previewViewport, setPreviewViewport] = useState<'desktop' | 'mobile'>('desktop');
+  const [previewReloadSeq, setPreviewReloadSeq] = useState(0);
+
+  const [filePath, setFilePath] = useState('');
+  const [fileEntries, setFileEntries] = useState<InboxFileEntry[]>([]);
+  const [filesLoading, setFilesLoading] = useState(false);
+  const [filesError, setFilesError] = useState<string | null>(null);
+  const [selectedFile, setSelectedFile] = useState<{
+    path: string;
+    content: string;
+    lineCount: number;
+    truncated: boolean;
+  } | null>(null);
+
+  const loadFiles = useCallback(
+    async (relDir: string) => {
+      if (!roomId || !canViewFiles) return;
+      setFilesLoading(true);
+      setFilesError(null);
+      try {
+        const qs = relDir ? `?path=${encodeURIComponent(relDir)}` : '';
+        const res = await fetch(`/api/inbox/rooms/${encodeURIComponent(roomId)}/files${qs}`, {
+          credentials: 'same-origin',
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          path?: string;
+          entries?: InboxFileEntry[];
+          error?: string;
+        };
+        if (!res.ok) throw new Error(data.error || `Failed to load files (${res.status})`);
+        setFilePath(data.path ?? '');
+        setFileEntries(data.entries ?? []);
+      } catch (err) {
+        setFilesError(err instanceof Error ? err.message : 'Could not load project files.');
+      } finally {
+        setFilesLoading(false);
+      }
+    },
+    [roomId, canViewFiles],
+  );
+
+  const openFile = useCallback(
+    async (relFile: string) => {
+      if (!roomId || !canViewFiles) return;
+      setFilesLoading(true);
+      setFilesError(null);
+      try {
+        const res = await fetch(
+          `/api/inbox/rooms/${encodeURIComponent(roomId)}/file?path=${encodeURIComponent(relFile)}`,
+          { credentials: 'same-origin' },
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          path?: string;
+          content?: string;
+          lineCount?: number;
+          truncated?: boolean;
+          error?: string;
+        };
+        if (!res.ok) throw new Error(data.error || `Failed to read file (${res.status})`);
+        setSelectedFile({
+          path: data.path ?? relFile,
+          content: data.content ?? '',
+          lineCount: data.lineCount ?? 0,
+          truncated: Boolean(data.truncated),
+        });
+      } catch (err) {
+        setFilesError(err instanceof Error ? err.message : 'Could not open file.');
+      } finally {
+        setFilesLoading(false);
+      }
+    },
+    [roomId, canViewFiles],
+  );
+
+  useEffect(() => {
+    setFilePath('');
+    setFileEntries([]);
+    setSelectedFile(null);
+    setFilesError(null);
+  }, [roomId]);
+
+  useEffect(() => {
+    if (isOpen && activeTab === 'files' && canViewFiles) {
+      void loadFiles(filePath);
+    }
+  }, [isOpen, activeTab, canViewFiles, loadFiles]);
+
+  const showPreviewTab = Boolean(hasWebPreview || screenshots.length > 0 || liveRuns.length > 0 || projectCollaboration);
+  const showNotesAndTasks = isOwner || notesVisibility === 'shared_readonly';
+  const resolvedPreviewSrc = useMemo(() => {
+    if (!previewUrl) return '';
+    const sep = previewUrl.includes('?') ? '&' : '?';
+    return `${previewUrl}${sep}r=${previewReloadSeq}`;
+  }, [previewUrl, previewReloadSeq]);
 
   const pendingApprovals = useMemo(
     () => tasks.filter((t) => t.status === 'pending_approval'),
@@ -302,20 +464,20 @@ export function InboxWorkspaceDrawer({
         isOpen={isOpen}
         onOpenChange={onOpenChange}
         side="end"
-        width={440}
-        label="Room Notes and Tasks"
+        width={activeTab === 'preview' || activeTab === 'files' ? 560 : 440}
+        label="Room Workspace"
       >
         <Layout
           height="fill"
           header={
             <DrawerHeader
               hasDivider
-              title={isOwner ? 'Notes & Tasks' : 'Meeting Notes'}
+              title={projectName ? `${projectName} · Workspace` : isOwner ? 'Room Workspace' : 'Shared Workspace'}
               subtitle={
                 isOwner
                   ? notesVisibility === 'owner_only'
-                    ? `${roomTitle} · Owner-private`
-                    : `${roomTitle} · Shared read-only`
+                    ? `${roomTitle} · Notes owner-private`
+                    : `${roomTitle} · Notes shared read-only`
                   : `${roomTitle} · Shared by owner`
               }
               onOpenChange={onOpenChange}
@@ -450,27 +612,55 @@ export function InboxWorkspaceDrawer({
                   </Card>
                 ) : null}
 
-                <HStack gap={2} width="100%">
-                  <StackItem size="fill">
-                    <Button
-                      label={`Notes & Summaries (${notes.length})`}
-                      variant={activeTab === 'notes' ? 'secondary' : 'ghost'}
-                      size="sm"
-                      width="100%"
-                      icon={<AppIcon icon={FileText} size="xsm" />}
-                      onClick={() => onTabChange('notes')}
-                    />
-                  </StackItem>
-                  <StackItem size="fill">
-                    <Button
-                      label={`Tasks (${regularTasks.length})`}
-                      variant={activeTab === 'tasks' ? 'secondary' : 'ghost'}
-                      size="sm"
-                      width="100%"
-                      icon={<AppIcon icon={ListTodo} size="xsm" />}
-                      onClick={() => onTabChange('tasks')}
-                    />
-                  </StackItem>
+                <HStack gap={2} width="100%" wrap="wrap">
+                  {showPreviewTab ? (
+                    <StackItem size="fill">
+                      <Button
+                        label={hasWebPreview ? 'Live Preview' : `Visuals (${screenshots.length})`}
+                        variant={activeTab === 'preview' ? 'secondary' : 'ghost'}
+                        size="sm"
+                        width="100%"
+                        icon={<AppIcon icon={Monitor} size="xsm" />}
+                        onClick={() => onTabChange('preview')}
+                      />
+                    </StackItem>
+                  ) : null}
+                  {canViewFiles ? (
+                    <StackItem size="fill">
+                      <Button
+                        label="Files"
+                        variant={activeTab === 'files' ? 'secondary' : 'ghost'}
+                        size="sm"
+                        width="100%"
+                        icon={<AppIcon icon={Folder} size="xsm" />}
+                        onClick={() => onTabChange('files')}
+                      />
+                    </StackItem>
+                  ) : null}
+                  {showNotesAndTasks ? (
+                    <>
+                      <StackItem size="fill">
+                        <Button
+                          label={`Notes (${notes.length})`}
+                          variant={activeTab === 'notes' ? 'secondary' : 'ghost'}
+                          size="sm"
+                          width="100%"
+                          icon={<AppIcon icon={FileText} size="xsm" />}
+                          onClick={() => onTabChange('notes')}
+                        />
+                      </StackItem>
+                      <StackItem size="fill">
+                        <Button
+                          label={`Tasks (${regularTasks.length})`}
+                          variant={activeTab === 'tasks' ? 'secondary' : 'ghost'}
+                          size="sm"
+                          width="100%"
+                          icon={<AppIcon icon={ListTodo} size="xsm" />}
+                          onClick={() => onTabChange('tasks')}
+                        />
+                      </StackItem>
+                    </>
+                  ) : null}
                 </HStack>
 
                 <Divider />
@@ -479,6 +669,246 @@ export function InboxWorkspaceDrawer({
                   <Text size="sm" color="secondary">
                     Loading room workspace…
                   </Text>
+                ) : activeTab === 'preview' ? (
+                  <VStack gap={3}>
+                    {hasWebPreview && resolvedPreviewSrc ? (
+                      <VStack gap={2}>
+                        <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+                          <HStack gap={1} vAlign="center">
+                            <Button
+                              label="Desktop"
+                              size="sm"
+                              variant={previewViewport === 'desktop' ? 'secondary' : 'ghost'}
+                              onClick={() => setPreviewViewport('desktop')}
+                            />
+                            <Button
+                              label="Mobile"
+                              size="sm"
+                              variant={previewViewport === 'mobile' ? 'secondary' : 'ghost'}
+                              onClick={() => setPreviewViewport('mobile')}
+                            />
+                          </HStack>
+                          <HStack gap={1} vAlign="center">
+                            <IconButton
+                              label="Reload live preview"
+                              tooltip="Reload preview"
+                              variant="ghost"
+                              size="sm"
+                              icon={<AppIcon icon={RefreshCw} size="xsm" />}
+                              onClick={() => setPreviewReloadSeq((n) => n + 1)}
+                            />
+                            <Button
+                              label="Open Tab"
+                              size="sm"
+                              variant="secondary"
+                              icon={<AppIcon icon={ExternalLink} size="xsm" />}
+                              onClick={() => window.open(resolvedPreviewSrc, '_blank', 'noopener')}
+                            />
+                          </HStack>
+                        </HStack>
+                        <iframe
+                          key={resolvedPreviewSrc}
+                          src={resolvedPreviewSrc}
+                          sandbox="allow-scripts allow-forms"
+                          title={`Live preview for ${projectName || roomTitle}`}
+                          className="gitu-inbox-preview-frame"
+                          data-viewport={previewViewport}
+                        />
+                      </VStack>
+                    ) : (
+                      <EmptyState
+                        isCompact
+                        title="No static web entry detected yet"
+                        description={
+                          projectName
+                            ? `Once "${projectName}" has an index.html (or dist/index.html) or Coding Agent captures a UI screenshot, it will render right here.`
+                            : 'Link a project in Room Settings to enable live visual previews and screenshots.'
+                        }
+                      />
+                    )}
+
+                    {screenshots.length > 0 ? (
+                      <VStack gap={2}>
+                        <Text size="sm" weight="semibold">
+                          Latest Coding Agent Screenshots ({screenshots.length})
+                        </Text>
+                        <HStack gap={2} wrap="wrap">
+                          {screenshots.map((shot) => (
+                            <img
+                              key={shot.url}
+                              src={shot.url}
+                              alt={shot.label || 'Coding Agent screenshot'}
+                              className="gitu-inbox-shot-img"
+                              onClick={() => onInspectImage?.(shot)}
+                            />
+                          ))}
+                        </HStack>
+                      </VStack>
+                    ) : null}
+
+                    {liveRuns.length > 0 ? (
+                      <VStack gap={2}>
+                        <Text size="sm" weight="semibold">
+                          Project Coding Runs ({liveRuns.length})
+                        </Text>
+                        {liveRuns.slice(0, 6).map((run) => {
+                          const isRunning = run.status === 'running' || run.status === 'waiting_for_model';
+                          return (
+                            <Card
+                              key={run.runId}
+                              padding={3}
+                              className="gitu-inbox-coding-card"
+                              data-running={isRunning ? 'true' : undefined}
+                            >
+                              <VStack gap={2}>
+                                <HStack hAlign="between" vAlign="center" gap={2}>
+                                  <VStack gap={0}>
+                                    <Text size="sm" weight="semibold">
+                                      {run.title}
+                                    </Text>
+                                    <Text type="supporting" color="secondary">
+                                      {run.projectName} · requested by {run.startedByName}
+                                    </Text>
+                                  </VStack>
+                                  <StatusDot
+                                    variant={
+                                      isRunning
+                                        ? 'accent'
+                                        : run.status === 'completed'
+                                          ? 'success'
+                                          : 'warning'
+                                    }
+                                    isPulsing={isRunning}
+                                    label={isRunning ? 'Working' : run.status}
+                                  />
+                                </HStack>
+                                {isRunning && run.liveStep ? (
+                                  <Text size="sm" color="secondary">
+                                    {run.liveStep}
+                                  </Text>
+                                ) : run.summary ? (
+                                  <Text size="sm" color="secondary" className="gitu-inbox-note-body">
+                                    {run.summary}
+                                  </Text>
+                                ) : null}
+                                {run.filesChanged.length > 0 ? (
+                                  <Text type="supporting" color="secondary">
+                                    Changed: {run.filesChanged.slice(0, 6).join(', ')}
+                                    {run.filesChanged.length > 6 ? ` (+${run.filesChanged.length - 6} more)` : ''}
+                                  </Text>
+                                ) : null}
+                                {isOwner ? (
+                                  <HStack hAlign="end">
+                                    <Button
+                                      label="Open in Code"
+                                      size="sm"
+                                      variant="secondary"
+                                      icon={<AppIcon icon={ExternalLink} size="xsm" />}
+                                      onClick={() => onOpenCodeRun(run.runId, run.projectPath)}
+                                    />
+                                  </HStack>
+                                ) : null}
+                              </VStack>
+                            </Card>
+                          );
+                        })}
+                      </VStack>
+                    ) : null}
+                  </VStack>
+                ) : activeTab === 'files' ? (
+                  <VStack gap={3}>
+                    <HStack hAlign="between" vAlign="center" gap={2}>
+                      <HStack gap={2} vAlign="center">
+                        {filePath ? (
+                          <Button
+                            label="Up"
+                            size="sm"
+                            variant="ghost"
+                            icon={<AppIcon icon={ArrowLeft} size="xsm" />}
+                            onClick={() => {
+                              const parent = filePath.split('/').slice(0, -1).join('/');
+                              setSelectedFile(null);
+                              void loadFiles(parent);
+                            }}
+                          />
+                        ) : null}
+                        <Text size="sm" weight="semibold">
+                          {projectName || 'Project'}{filePath ? `/${filePath}` : ''}
+                        </Text>
+                      </HStack>
+                      <IconButton
+                        label="Refresh files"
+                        tooltip="Refresh"
+                        variant="ghost"
+                        size="sm"
+                        icon={<AppIcon icon={RefreshCw} size="xsm" />}
+                        onClick={() => void loadFiles(filePath)}
+                      />
+                    </HStack>
+
+                    {filesError ? (
+                      <Card padding={2}>
+                        <Text size="sm" weight="semibold">{filesError}</Text>
+                      </Card>
+                    ) : null}
+
+                    {selectedFile ? (
+                      <VStack gap={2}>
+                        <HStack hAlign="between" vAlign="center">
+                          <Text type="code" size="sm">
+                            {selectedFile.path} ({selectedFile.lineCount} lines{selectedFile.truncated ? ', showing first 400' : ''})
+                          </Text>
+                          <Button
+                            label="Back to list"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setSelectedFile(null)}
+                          />
+                        </HStack>
+                        <pre className="gitu-inbox-code-pre">{selectedFile.content}</pre>
+                      </VStack>
+                    ) : filesLoading ? (
+                      <Text size="sm" color="secondary">
+                        Loading files…
+                      </Text>
+                    ) : fileEntries.length === 0 ? (
+                      <EmptyState
+                        isCompact
+                        title="Folder is empty"
+                        description="No visible files in this directory."
+                      />
+                    ) : (
+                      <List density="compact" hasDividers edge="flush">
+                        {fileEntries.map((entry) => (
+                          <ListItem
+                            key={entry.path}
+                            label={entry.name}
+                            description={
+                              entry.kind === 'dir'
+                                ? 'Folder'
+                                : entry.size !== undefined
+                                  ? `${Math.max(1, Math.round(entry.size / 1024))} KB`
+                                  : 'File'
+                            }
+                            startContent={
+                              <AppIcon
+                                icon={entry.kind === 'dir' ? Folder : FileText}
+                                size="sm"
+                                color={entry.kind === 'dir' ? 'accent' : 'secondary'}
+                              />
+                            }
+                            onClick={() => {
+                              if (entry.kind === 'dir') {
+                                void loadFiles(entry.path);
+                              } else {
+                                void openFile(entry.path);
+                              }
+                            }}
+                          />
+                        ))}
+                      </List>
+                    )}
+                  </VStack>
                 ) : activeTab === 'notes' ? (
                   <VStack gap={3}>
                     {isOwner ? (

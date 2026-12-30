@@ -29,13 +29,16 @@ import {
   ArrowLeft,
   ArrowUp,
   ChevronDown,
+  Code2,
   ExternalLink,
   Eye,
   FileText,
+  Folder,
   Home,
   Link2,
   Lock,
   MessageSquare,
+  Monitor,
   MoreHorizontal,
   Plus,
   Settings,
@@ -49,6 +52,10 @@ import {
 import { PlushPortrait } from '../components/PlushPortrait';
 import {
   InboxWorkspaceDrawer,
+  type InboxCodingCardRecord,
+  type InboxLiveRunRecord,
+  type InboxMemoryMode,
+  type InboxMessageImageRecord,
   type InboxNoteKind,
   type InboxNotesVisibility,
   type InboxProjectSummary,
@@ -56,6 +63,7 @@ import {
   type InboxRoomTaskRecord,
   type InboxTaskKind,
   type InboxTaskStatus,
+  type InboxWorkspaceTab,
 } from './InboxWorkspaceDrawer';
 
 type InboxToolPolicy = 'chat_only' | 'read_only' | 'standard' | 'custom';
@@ -107,6 +115,14 @@ interface InboxRoomRecord {
   toolPolicyOverride?: InboxToolPolicy;
   notesVisibility?: InboxNotesVisibility;
   projectPath?: string;
+  projectName?: string;
+  projectCollaboration?: boolean;
+  memoryMode?: InboxMemoryMode;
+  guestCanRunCode?: boolean;
+  guestCanViewFiles?: boolean;
+  hasWebPreview?: boolean;
+  previewUrl?: string;
+  activeProjectRunCount?: number;
   noteCount?: number;
   openTaskCount?: number;
   pendingApprovalCount?: number;
@@ -125,6 +141,8 @@ interface InboxMessageRecord {
   senderName: string;
   text: string;
   visibility?: InboxMessageVisibility;
+  images?: InboxMessageImageRecord[];
+  codingCard?: InboxCodingCardRecord;
   ts: string;
 }
 
@@ -144,10 +162,27 @@ interface InboxStateResponse {
 
 interface InboxWorkspaceResponse {
   notesVisibility: InboxNotesVisibility;
+  memoryMode?: InboxMemoryMode;
+  guestCanRunCode?: boolean;
+  guestCanViewFiles?: boolean;
+  canViewFiles?: boolean;
+  canRunCode?: boolean;
   projectPath?: string | null;
+  projectName?: string | null;
+  projectCollaboration?: boolean;
+  hasWebPreview?: boolean;
+  previewUrl?: string | null;
+  screenshots?: InboxMessageImageRecord[];
+  liveRuns?: InboxLiveRunRecord[];
   notes: InboxRoomNoteRecord[];
   tasks: InboxRoomTaskRecord[];
 }
+
+const MEMORY_MODE_OPTIONS: Array<{ value: InboxMemoryMode; label: string }> = [
+  { value: 'project', label: 'Room + Project Memory (recommended)' },
+  { value: 'cowork', label: 'Full Cowork Memory (shared with your Cowork)' },
+  { value: 'isolated', label: 'Room-Only Isolated (strictest privacy)' },
+];
 
 const TOOL_POLICY_OPTIONS: Array<{ value: InboxToolPolicy; label: string }> = [
   { value: 'chat_only', label: 'Chat only (no tools)' },
@@ -216,9 +251,16 @@ export function InboxView({
   const [sending, setSending] = useState(false);
 
   const [workspaceDrawerOpen, setWorkspaceDrawerOpen] = useState(false);
-  const [workspaceTab, setWorkspaceTab] = useState<'notes' | 'tasks'>('notes');
+  const [workspaceTab, setWorkspaceTab] = useState<InboxWorkspaceTab>('notes');
   const [roomNotes, setRoomNotes] = useState<InboxRoomNoteRecord[]>([]);
   const [roomTasks, setRoomTasks] = useState<InboxRoomTaskRecord[]>([]);
+  const [roomScreenshots, setRoomScreenshots] = useState<InboxMessageImageRecord[]>([]);
+  const [roomLiveRuns, setRoomLiveRuns] = useState<InboxLiveRunRecord[]>([]);
+  const [roomPreviewUrl, setRoomPreviewUrl] = useState<string | null>(null);
+  const [roomHasWebPreview, setRoomHasWebPreview] = useState(false);
+  const [roomCanViewFiles, setRoomCanViewFiles] = useState(false);
+  const [roomProjectName, setRoomProjectName] = useState<string | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<InboxMessageImageRecord | null>(null);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
   const [delegatingTaskId, setDelegatingTaskId] = useState<string | null>(null);
@@ -237,6 +279,10 @@ export function InboxView({
   const [newRoomAgents, setNewRoomAgents] = useState<string[]>([]);
   const [newRoomVisibility, setNewRoomVisibility] = useState<InboxNotesVisibility>('owner_only');
   const [newRoomProject, setNewRoomProject] = useState('');
+  const [newRoomMemoryMode, setNewRoomMemoryMode] = useState<InboxMemoryMode>('project');
+  const [newRoomProjectCollab, setNewRoomProjectCollab] = useState(false);
+  const [newRoomGuestCode, setNewRoomGuestCode] = useState(false);
+  const [newRoomGuestFiles, setNewRoomGuestFiles] = useState(false);
 
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteLabel, setInviteLabel] = useState('');
@@ -303,6 +349,12 @@ export function InboxView({
     if (!roomId) {
       setRoomNotes([]);
       setRoomTasks([]);
+      setRoomScreenshots([]);
+      setRoomLiveRuns([]);
+      setRoomPreviewUrl(null);
+      setRoomHasWebPreview(false);
+      setRoomCanViewFiles(false);
+      setRoomProjectName(null);
       return;
     }
     if (!silent) setWorkspaceLoading(true);
@@ -313,6 +365,12 @@ export function InboxView({
       if (selectedRoomIdRef.current !== roomId) return;
       setRoomNotes(data.notes ?? []);
       setRoomTasks(data.tasks ?? []);
+      setRoomScreenshots(data.screenshots ?? []);
+      setRoomLiveRuns(data.liveRuns ?? []);
+      setRoomPreviewUrl(data.previewUrl ?? null);
+      setRoomHasWebPreview(Boolean(data.hasWebPreview));
+      setRoomCanViewFiles(Boolean(data.canViewFiles));
+      setRoomProjectName(data.projectName ?? null);
     } catch {
       // ignore transient errors
     } finally {
@@ -332,6 +390,12 @@ export function InboxView({
     setWatchingNow(false);
     setRoomNotes([]);
     setRoomTasks([]);
+    setRoomScreenshots([]);
+    setRoomLiveRuns([]);
+    setRoomPreviewUrl(null);
+    setRoomHasWebPreview(false);
+    setRoomCanViewFiles(false);
+    setRoomProjectName(null);
     setWorkspaceLoading(Boolean(selectedRoomId));
     void loadMessages(selectedRoomId);
     void loadWorkspace(selectedRoomId);
@@ -480,7 +544,15 @@ export function InboxView({
           activeAgentIds: newRoomAgents,
           agentTriggerMode: newRoomTrigger,
           notesVisibility: newRoomVisibility,
+          memoryMode: newRoomMemoryMode,
           ...(newRoomProject ? { projectPath: newRoomProject } : {}),
+          ...(newRoomProject && newRoomProjectCollab
+            ? {
+                projectCollaboration: true,
+                guestCanRunCode: newRoomGuestCode,
+                guestCanViewFiles: newRoomGuestFiles,
+              }
+            : {}),
         }),
       });
       setNewRoomOpen(false);
@@ -489,6 +561,10 @@ export function InboxView({
       setNewRoomAgents([]);
       setNewRoomVisibility('owner_only');
       setNewRoomProject('');
+      setNewRoomMemoryMode('project');
+      setNewRoomProjectCollab(false);
+      setNewRoomGuestCode(false);
+      setNewRoomGuestFiles(false);
       await loadState();
       setSelectedRoomId(res.room.id);
       setOwnerTab('chat');
@@ -505,6 +581,10 @@ export function InboxView({
       notesVisibility?: InboxNotesVisibility;
       projectPath?: string;
       agentTriggerMode?: InboxTriggerMode;
+      memoryMode?: InboxMemoryMode;
+      projectCollaboration?: boolean;
+      guestCanRunCode?: boolean;
+      guestCanViewFiles?: boolean;
     },
   ) => {
     try {
@@ -852,7 +932,16 @@ export function InboxView({
     [roomTasks],
   );
   const canViewWorkspace = Boolean(
-    selectedRoom && (isOwner || selectedRoom.notesVisibility === 'shared_readonly'),
+    selectedRoom &&
+      (isOwner ||
+        selectedRoom.notesVisibility === 'shared_readonly' ||
+        selectedRoom.projectCollaboration),
+  );
+  const hasVisualPreviewStage = Boolean(
+    roomHasWebPreview ||
+      selectedRoom?.hasWebPreview ||
+      roomScreenshots.length > 0 ||
+      roomLiveRuns.length > 0,
   );
   const thinkingAgents = useMemo(() => {
     const ids = activeAgentTurnIds.length
@@ -957,16 +1046,41 @@ export function InboxView({
       return items;
     }
     const guestItems: DropdownMenuOption[] = [];
-    if (selectedRoom && selectedRoom.notesVisibility === 'shared_readonly') {
-      guestItems.push(
-        {
+    if (selectedRoom && canViewWorkspace) {
+      if (hasVisualPreviewStage) {
+        guestItems.push({
+          id: 'shared-preview',
+          label: roomHasWebPreview || selectedRoom.hasWebPreview ? 'Live Web Preview' : 'Project Visuals',
+          icon: <AppIcon icon={Monitor} size="sm" />,
+          onClick: () => {
+            setWorkspaceTab('preview');
+            setWorkspaceDrawerOpen(true);
+          },
+        });
+      }
+      if (roomCanViewFiles) {
+        guestItems.push({
+          id: 'shared-files',
+          label: 'Project Files',
+          icon: <AppIcon icon={Folder} size="sm" />,
+          onClick: () => {
+            setWorkspaceTab('files');
+            setWorkspaceDrawerOpen(true);
+          },
+        });
+      }
+      if (selectedRoom.notesVisibility === 'shared_readonly') {
+        guestItems.push({
           id: 'shared-notes',
           label: `Meeting Notes (${roomNotes.length})`,
           icon: <AppIcon icon={FileText} size="sm" />,
-          onClick: () => setWorkspaceDrawerOpen(true),
-        },
-        { type: 'divider' },
-      );
+          onClick: () => {
+            setWorkspaceTab('notes');
+            setWorkspaceDrawerOpen(true);
+          },
+        });
+      }
+      guestItems.push({ type: 'divider' });
     }
     guestItems.push(
       {
@@ -1482,6 +1596,10 @@ export function InboxView({
 
                   const agentObj =
                     msg.senderType === 'agent' ? agentById.get(msg.senderId) : undefined;
+                  const codingCard = msg.codingCard;
+                  const isCodingRunning =
+                    codingCard?.status === 'running' || codingCard?.status === 'waiting_for_model';
+                  const cardPreviewUrl = codingCard?.previewUrl || roomPreviewUrl || selectedRoom.previewUrl;
 
                   return (
                     <HStack
@@ -1517,7 +1635,7 @@ export function InboxView({
                             ? 'gitu-inbox-bubble is-other is-private'
                             : 'gitu-inbox-bubble is-other'
                         }
-                        gap={1}
+                        gap={2}
                       >
                         {!isGrouped || isPrivateMsg ? (
                           <HStack gap={2} vAlign="center" wrap="wrap">
@@ -1543,7 +1661,119 @@ export function InboxView({
                             )}
                           </HStack>
                         ) : null}
-                        <Text className="gitu-inbox-msg-text">{msg.text}</Text>
+
+                        {codingCard ? (
+                          <Card
+                            padding={3}
+                            className="gitu-inbox-coding-card"
+                            data-running={isCodingRunning ? 'true' : undefined}
+                          >
+                            <VStack gap={2}>
+                              <HStack hAlign="between" vAlign="center" gap={2} wrap="wrap">
+                                <HStack gap={2} vAlign="center">
+                                  <AppIcon icon={Code2} size="sm" color="accent" />
+                                  <VStack gap={0}>
+                                    <Text size="sm" weight="semibold">
+                                      {codingCard.title}
+                                    </Text>
+                                    <Text type="supporting" color="secondary">
+                                      Project: {codingCard.projectName}
+                                    </Text>
+                                  </VStack>
+                                </HStack>
+                                <StatusDot
+                                  variant={
+                                    isCodingRunning
+                                      ? 'accent'
+                                      : codingCard.status === 'completed'
+                                        ? 'success'
+                                        : 'warning'
+                                  }
+                                  isPulsing={isCodingRunning}
+                                  label={
+                                    isCodingRunning
+                                      ? 'Working…'
+                                      : codingCard.status === 'completed'
+                                        ? 'Done'
+                                        : codingCard.status === 'blocked'
+                                          ? 'Needs review'
+                                          : codingCard.status
+                                  }
+                                />
+                              </HStack>
+                              {codingCard.summary ? (
+                                <Text size="sm" className="gitu-inbox-msg-text">
+                                  {codingCard.summary}
+                                </Text>
+                              ) : isCodingRunning ? (
+                                <Text size="sm" color="secondary">
+                                  Coding Agent is inspecting and updating {codingCard.projectName}…
+                                </Text>
+                              ) : null}
+                              {codingCard.filesChanged && codingCard.filesChanged.length > 0 ? (
+                                <Text type="supporting" color="secondary">
+                                  Changed: {codingCard.filesChanged.slice(0, 8).join(', ')}
+                                  {codingCard.filesChanged.length > 8
+                                    ? ` (+${codingCard.filesChanged.length - 8} more)`
+                                    : ''}
+                                </Text>
+                              ) : null}
+                              <HStack gap={2} wrap="wrap">
+                                {cardPreviewUrl ? (
+                                  <Button
+                                    label="Live Preview"
+                                    size="sm"
+                                    variant="primary"
+                                    icon={<AppIcon icon={Monitor} size="xsm" />}
+                                    onClick={() => {
+                                      setWorkspaceTab('preview');
+                                      setWorkspaceDrawerOpen(true);
+                                    }}
+                                  />
+                                ) : null}
+                                {roomCanViewFiles ? (
+                                  <Button
+                                    label="Browse Files"
+                                    size="sm"
+                                    variant="secondary"
+                                    icon={<AppIcon icon={Folder} size="xsm" />}
+                                    onClick={() => {
+                                      setWorkspaceTab('files');
+                                      setWorkspaceDrawerOpen(true);
+                                    }}
+                                  />
+                                ) : null}
+                                {isOwner ? (
+                                  <Button
+                                    label="Open in Code"
+                                    size="sm"
+                                    variant="ghost"
+                                    icon={<AppIcon icon={ExternalLink} size="xsm" />}
+                                    onClick={() =>
+                                      handleOpenCodeRun(codingCard.runId, selectedRoom.projectPath)
+                                    }
+                                  />
+                                ) : null}
+                              </HStack>
+                            </VStack>
+                          </Card>
+                        ) : (
+                          <Text className="gitu-inbox-msg-text">{msg.text}</Text>
+                        )}
+
+                        {msg.images && msg.images.length > 0 ? (
+                          <HStack gap={2} wrap="wrap">
+                            {msg.images.map((img) => (
+                              <img
+                                key={img.url}
+                                src={img.url}
+                                alt={img.label || 'Project preview screenshot'}
+                                className="gitu-inbox-shot-img"
+                                onClick={() => setLightboxImage(img)}
+                              />
+                            ))}
+                          </HStack>
+                        ) : null}
                       </VStack>
                     </HStack>
                   );
@@ -1630,7 +1860,37 @@ export function InboxView({
                     }
                   />
                 ) : null}
-                {canViewWorkspace ? (
+                {canViewWorkspace && hasVisualPreviewStage ? (
+                  <Button
+                    className="gitu-inbox-pill-btn"
+                    label={
+                      roomHasWebPreview || selectedRoom.hasWebPreview
+                        ? 'Live Preview'
+                        : `Visuals (${roomScreenshots.length || roomLiveRuns.length})`
+                    }
+                    variant="ghost"
+                    size="sm"
+                    icon={<AppIcon icon={Monitor} size="xsm" color="accent" />}
+                    onClick={() => {
+                      setWorkspaceTab('preview');
+                      setWorkspaceDrawerOpen(true);
+                    }}
+                  />
+                ) : null}
+                {canViewWorkspace && roomCanViewFiles ? (
+                  <Button
+                    className="gitu-inbox-pill-btn"
+                    label="Files"
+                    variant="ghost"
+                    size="sm"
+                    icon={<AppIcon icon={Folder} size="xsm" color="secondary" />}
+                    onClick={() => {
+                      setWorkspaceTab('files');
+                      setWorkspaceDrawerOpen(true);
+                    }}
+                  />
+                ) : null}
+                {canViewWorkspace && (isOwner || selectedRoom.notesVisibility === 'shared_readonly') ? (
                   <Button
                     className="gitu-inbox-pill-btn"
                     data-alert={isOwner && pendingApprovalCount > 0 ? 'true' : undefined}
@@ -1649,7 +1909,7 @@ export function InboxView({
                     size="sm"
                     icon={<AppIcon icon={FileText} size="xsm" color={isOwner && pendingApprovalCount > 0 ? 'accent' : 'secondary'} />}
                     onClick={() => {
-                      if (isOwner && pendingApprovalCount > 0) setWorkspaceTab('tasks');
+                      setWorkspaceTab(isOwner && pendingApprovalCount > 0 ? 'tasks' : 'notes');
                       setWorkspaceDrawerOpen(true);
                     }}
                   />
@@ -1964,6 +2224,47 @@ export function InboxView({
                   }
                 />
 
+                <Selector
+                  label="Agent memory scope"
+                  value={selectedRoom.memoryMode || (selectedRoom.projectPath ? 'project' : 'isolated')}
+                  options={MEMORY_MODE_OPTIONS}
+                  onChange={(val) =>
+                    void handleUpdateRoom(selectedRoom.id, { memoryMode: val as InboxMemoryMode })
+                  }
+                />
+
+                {selectedRoom.projectPath ? (
+                  <Card padding={3}>
+                    <VStack gap={2}>
+                      <Switch
+                        label="Share live project previews, screenshots & runs with guests"
+                        value={Boolean(selectedRoom.projectCollaboration)}
+                        onChange={(checked) =>
+                          void handleUpdateRoom(selectedRoom.id, { projectCollaboration: checked })
+                        }
+                      />
+                      {selectedRoom.projectCollaboration ? (
+                        <VStack gap={2}>
+                          <Switch
+                            label="Allow guests to run coding tasks directly"
+                            value={Boolean(selectedRoom.guestCanRunCode)}
+                            onChange={(checked) =>
+                              void handleUpdateRoom(selectedRoom.id, { guestCanRunCode: checked })
+                            }
+                          />
+                          <Switch
+                            label="Allow guests to browse read-only project files"
+                            value={Boolean(selectedRoom.guestCanViewFiles)}
+                            onChange={(checked) =>
+                              void handleUpdateRoom(selectedRoom.id, { guestCanViewFiles: checked })
+                            }
+                          />
+                        </VStack>
+                      ) : null}
+                    </VStack>
+                  </Card>
+                ) : null}
+
                 <VStack gap={2}>
                   <Text size="sm" weight="semibold">
                     Active agents in this room
@@ -2032,16 +2333,24 @@ export function InboxView({
         </Dialog>
       ) : null}
 
-      {/* Room Notes, Meeting Summaries, Tasks & Safe Delegations Drawer */}
+      {/* Room Notes, Live Preview, Files, Tasks & Safe Delegations Drawer */}
       {selectedRoom && canViewWorkspace ? (
         <InboxWorkspaceDrawer
           isOpen={workspaceDrawerOpen}
           onOpenChange={setWorkspaceDrawerOpen}
+          roomId={selectedRoom.id}
           roomTitle={selectedRoom.title}
           isOwner={isOwner}
           messageCount={messages.length}
           notesVisibility={selectedRoom.notesVisibility || 'owner_only'}
           projectPath={selectedRoom.projectPath}
+          projectName={roomProjectName ?? selectedRoom.projectName}
+          projectCollaboration={Boolean(selectedRoom.projectCollaboration)}
+          hasWebPreview={roomHasWebPreview || Boolean(selectedRoom.hasWebPreview)}
+          previewUrl={roomPreviewUrl ?? selectedRoom.previewUrl}
+          canViewFiles={roomCanViewFiles}
+          screenshots={roomScreenshots}
+          liveRuns={roomLiveRuns}
           projects={state?.projects ?? []}
           notes={roomNotes}
           tasks={roomTasks}
@@ -2066,8 +2375,57 @@ export function InboxView({
           onDelegateTaskCode={handleDelegateTaskCode}
           onDelegateTaskSubAgent={handleDelegateTaskSubAgent}
           onOpenCodeRun={handleOpenCodeRun}
+          onInspectImage={setLightboxImage}
         />
       ) : null}
+
+      {/* Screenshot Lightbox Dialog */}
+      <Dialog
+        isOpen={Boolean(lightboxImage)}
+        onOpenChange={(open) => {
+          if (!open) setLightboxImage(null);
+        }}
+        purpose="info"
+        width={820}
+        maxHeight="90dvh"
+        padding={4}
+      >
+        <Layout
+          header={
+            <DialogHeader
+              hasDivider
+              title={lightboxImage?.label || 'Project Screenshot'}
+              onOpenChange={() => setLightboxImage(null)}
+            />
+          }
+          content={
+            lightboxImage ? (
+              <VStack gap={3} hAlign="center">
+                <img
+                  src={lightboxImage.url}
+                  alt={lightboxImage.label || 'Project screenshot'}
+                  className="gitu-inbox-lightbox-img"
+                />
+                <HStack hAlign="end" width="100%" gap={2}>
+                  <Button
+                    label="Open Original"
+                    variant="secondary"
+                    size="sm"
+                    icon={<AppIcon icon={ExternalLink} size="xsm" />}
+                    onClick={() => window.open(lightboxImage.url, '_blank', 'noopener')}
+                  />
+                  <Button
+                    label="Close"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => setLightboxImage(null)}
+                  />
+                </HStack>
+              </VStack>
+            ) : null
+          }
+        />
+      </Dialog>
 
       {/* Owner: New Room Dialog */}
       <Dialog
@@ -2140,6 +2498,37 @@ export function InboxView({
                 options={projectOptions}
                 onChange={(val) => setNewRoomProject(String(val))}
               />
+              <Selector
+                label="Agent memory scope"
+                value={newRoomMemoryMode}
+                options={MEMORY_MODE_OPTIONS}
+                onChange={(val) => setNewRoomMemoryMode(val as InboxMemoryMode)}
+              />
+              {newRoomProject ? (
+                <Card padding={3}>
+                  <VStack gap={2}>
+                    <Switch
+                      label="Share live project previews, screenshots & runs with guests"
+                      value={newRoomProjectCollab}
+                      onChange={setNewRoomProjectCollab}
+                    />
+                    {newRoomProjectCollab ? (
+                      <VStack gap={2}>
+                        <Switch
+                          label="Allow guests to run coding tasks directly"
+                          value={newRoomGuestCode}
+                          onChange={setNewRoomGuestCode}
+                        />
+                        <Switch
+                          label="Allow guests to browse read-only project files"
+                          value={newRoomGuestFiles}
+                          onChange={setNewRoomGuestFiles}
+                        />
+                      </VStack>
+                    ) : null}
+                  </VStack>
+                </Card>
+              ) : null}
               {state?.agents.length ? (
                 <VStack gap={1}>
                   <Text size="sm" color="secondary">

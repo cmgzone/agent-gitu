@@ -3,7 +3,7 @@ import { claudeSubscriptionInfo } from './pi-claude.js';
 import { githubCopilotSubscriptionInfo } from './pi-copilot.js';
 import { antigravitySubscriptionInfo } from './antigravity-subscription.js';
 import { cliHarnessInfo, isCliHarnessId } from './cli-harnesses.js';
-import { modelBrandFor } from './model-brand.js';
+import { modelBrandFor, providerBrandFor } from './model-brand.js';
 import {
   allProviderSpecs,
   cachedLiveModels,
@@ -142,6 +142,7 @@ export async function resolveModelCatalog(deps: ResolveModelCatalogOptions = {})
   const providers = providerRows.map(({ spec, keyInfo, subscription, models, live, defaultModel, isPiNativeSub }) => ({
     id: spec.id,
     label: spec.label,
+    ...(spec.custom ? {} : { brand: providerBrandFor(spec.id) }),
     defaultModel,
     hasKey: Boolean(keyInfo),
     auth: spec.auth ?? 'api-key',

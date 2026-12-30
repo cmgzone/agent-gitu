@@ -5,7 +5,7 @@ use crate::models::{
 use crate::system::open_url;
 use crate::theme::{
     auto_contrast_ink, bold_font, highlight_text_bg, is_light_mode, medium_font, mono_font, paint_curved_canvas,
-    paint_curved_surface, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_COBALT,
+    paint_curved_surface, paint_status_pill, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE, ACCENT_COBALT,
     ACCENT_GREEN, ACCENT_PURPLE, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_APP,
     BG_CARD, BG_ELEVATED, BG_HOVER, BG_INPUT, BG_RAIL, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG,
     BORDER_SUBTLE, SHELL_GUTTER, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -14,6 +14,7 @@ use crate::ui::a2ui::{
     doc_badge_for_name, format_bytes_short, parse_coding_rich_blocks, show_rich_block,
     A2uiRuntimeState, PreviewAction, RichBlock,
 };
+use crate::ui::app_logos::AppLogoCache;
 use crate::ui::icons::{
     paint_arrow_left, paint_arrow_right, paint_check, paint_chevron_down, paint_close,
     paint_code_brackets, paint_comment, paint_copy, paint_eye, paint_file_text, paint_folder,
@@ -174,6 +175,7 @@ pub struct CodingState {
     pub connection_show_key: bool,
     pub connection_submitting: bool,
     pub model_picker_open: bool,
+    pub model_search: String,
     pub plus_menu_open: bool,
     pub specialist_picker_open: bool,
     pub refining_prompt: bool,
@@ -264,6 +266,7 @@ impl Default for CodingState {
             connection_show_key: false,
             connection_submitting: false,
             model_picker_open: false,
+            model_search: String::new(),
             plus_menu_open: false,
             specialist_picker_open: false,
             refining_prompt: false,
@@ -425,6 +428,7 @@ pub struct CodingAction {
     pub browser_fetch: bool,
     pub browser_cmd: Option<CodingBrowserCommand>,
     pub fetch_images: Vec<(String, String)>, // (cache_key, src_or_url)
+    pub fetch_logo_urls: Vec<String>,
 }
 
 const MAX_CODING_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
@@ -473,19 +477,145 @@ pub fn add_coding_attachments(
     stage_attachments(&mut state.attachments, paths)
 }
 
-fn save_clipboard_png(png: &[u8]) -> Option<PathBuf> {
-    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+fn save_clipboard_image(bytes: &[u8], ext: &str) -> Option<PathBuf> {
+    if bytes.is_empty() {
         return None;
     }
     let dir = std::env::temp_dir().join("pikpam-clipboard");
     std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join(format!("pasted-image-{}.png", uuid::Uuid::new_v4().simple()));
-    std::fs::write(&path, png).ok()?;
+    let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    let path = dir.join(format!("pasted-image-{short_id}.{ext}"));
+    std::fs::write(&path, bytes).ok()?;
     Some(path)
 }
 
-/// Decodes an uncompressed 24/32-bit clipboard DIB (`CF_DIB`/`CF_DIBV5`) to RGBA pixels.
+#[allow(dead_code)]
+fn save_clipboard_png(png: &[u8]) -> Option<PathBuf> {
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    save_clipboard_image(png, "png")
+}
+
+fn is_image_attachment(path: &std::path::Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp")
+    )
+}
+
+fn load_staged_attachment_thumb(
+    ctx: &egui::Context,
+    path: &std::path::Path,
+) -> Option<egui::TextureHandle> {
+    if !is_image_attachment(path) {
+        return None;
+    }
+    let key = attachment_key(path);
+    let cache_id = Id::new("pikpam_staged_attach_thumbs");
+    if let Some(cached) = ctx.data(|d| {
+        d.get_temp::<HashMap<String, Option<egui::TextureHandle>>>(cache_id)
+            .and_then(|m| m.get(&key).cloned())
+    }) {
+        return cached;
+    }
+    let thumb = image::open(path).ok().map(|img| {
+        let small = img.thumbnail(64, 64).to_rgba8();
+        let size = [small.width() as usize, small.height() as usize];
+        let color_image = egui::ColorImage::from_rgba_unmultiplied(size, small.as_raw());
+        ctx.load_texture(
+            format!("attach-thumb-{key}"),
+            color_image,
+            egui::TextureOptions::LINEAR,
+        )
+    });
+    ctx.data_mut(|d| {
+        let map = d.get_temp_mut_or_default::<HashMap<String, Option<egui::TextureHandle>>>(cache_id);
+        if map.len() >= 64 {
+            map.clear();
+        }
+        map.insert(key, thumb.clone());
+    });
+    thumb
+}
+
+/// Renders staged file & image attachment chips (with live image thumbnails)
+/// inside a horizontal strip above a composer.
+pub fn show_staged_attachment_chips(ui: &mut egui::Ui, attachments: &mut Vec<PathBuf>) {
+    let mut remove_idx = None;
+    for (i, path) in attachments.iter().enumerate() {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file");
+        let display_name: String = if name.chars().count() > 26 {
+            format!("{}…", name.chars().take(25).collect::<String>())
+        } else {
+            name.to_string()
+        };
+        let thumb = load_staged_attachment_thumb(ui.ctx(), path);
+        let hover_text = std::fs::metadata(path)
+            .map(|m| format!("{} ({})", path.display(), format_bytes_short(m.len())))
+            .unwrap_or_else(|_| path.display().to_string());
+        let resp = egui::Frame::NONE
+            .fill(BG_CARD())
+            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(7, 3))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    if let Some(tex) = thumb {
+                        let [w, h] = tex.size();
+                        let aspect = if h > 0 { (w as f32 / h as f32).clamp(0.65, 1.8) } else { 1.0 };
+                        let img_h = 20.0;
+                        let img_w = (img_h * aspect).clamp(16.0, 32.0);
+                        ui.add(
+                            egui::Image::new((tex.id(), vec2(img_w, img_h)))
+                                .corner_radius(CornerRadius::same(4)),
+                        );
+                    }
+                    ui.label(
+                        egui::RichText::new(display_name)
+                            .font(regular_font(11.0))
+                            .color(TEXT_SECONDARY()),
+                    );
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("×")
+                                    .font(medium_font(12.0))
+                                    .color(TEXT_MUTED()),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text("Remove attachment")
+                        .clicked()
+                    {
+                        remove_idx = Some(i);
+                    }
+                });
+            })
+            .response;
+        resp.on_hover_text(hover_text);
+    }
+    if let Some(idx) = remove_idx {
+        attachments.remove(idx);
+    }
+}
+
+/// Decodes a Windows clipboard DIB (`CF_DIB`/`CF_DIBV5`) — including `BI_RGB`,
+/// `BI_BITFIELDS`, `BI_ALPHABITFIELDS`, `BI_PNG`, and `BI_JPEG` — to RGBA pixels.
 fn dib_to_rgba(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    const BI_RGB: u32 = 0;
+    const BI_BITFIELDS: u32 = 3;
+    const BI_JPEG: u32 = 4;
+    const BI_PNG: u32 = 5;
+    const BI_ALPHABITFIELDS: u32 = 6;
+
     fn u16_at(data: &[u8], off: usize) -> Option<u16> {
         Some(u16::from_le_bytes(data.get(off..off + 2)?.try_into().ok()?))
     }
@@ -495,6 +625,23 @@ fn dib_to_rgba(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     fn i32_at(data: &[u8], off: usize) -> Option<i32> {
         Some(i32::from_le_bytes(data.get(off..off + 4)?.try_into().ok()?))
     }
+    fn extract_masked_u8(px: u32, mask: u32) -> u8 {
+        if mask == 0 {
+            return 0;
+        }
+        let shift = mask.trailing_zeros();
+        let bits = mask.count_ones();
+        let val = (px & mask) >> shift;
+        if bits == 8 {
+            val as u8
+        } else if bits > 8 {
+            (val >> (bits - 8)) as u8
+        } else {
+            let max_val = (1u32 << bits) - 1;
+            ((val * 255 + max_val / 2) / max_val) as u8
+        }
+    }
+
     if dib.len() < 40 {
         return None;
     }
@@ -506,42 +653,132 @@ fn dib_to_rgba(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let height_i = i32_at(dib, 8)?;
     let bpp = u16_at(dib, 14)?;
     let compression = u32_at(dib, 16)?;
-    if width_i <= 0 || height_i == 0 || compression != 0 || !matches!(bpp, 24 | 32) {
+    let clr_used = u32_at(dib, 32).unwrap_or(0) as usize;
+
+    if compression == BI_PNG || compression == BI_JPEG {
+        let img = image::load_from_memory(dib.get(header_size..)?) .ok()?.to_rgba8();
+        return Some((img.width(), img.height(), img.into_raw()));
+    }
+
+    if width_i <= 0 || height_i == 0 {
         return None;
     }
+    if !matches!(compression, BI_RGB | BI_BITFIELDS | BI_ALPHABITFIELDS) {
+        return None;
+    }
+    if !matches!(bpp, 16 | 24 | 32) {
+        return None;
+    }
+    if matches!(compression, BI_BITFIELDS | BI_ALPHABITFIELDS) && !matches!(bpp, 16 | 32) {
+        return None;
+    }
+
     let width = width_i as usize;
     let height = height_i.unsigned_abs() as usize;
-    if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
+    if width == 0 || height == 0 || width > 16_384 || height > 16_384 || clr_used > 16_384 {
         return None;
     }
+
+    let (r_mask, g_mask, b_mask, a_mask, extra_mask_bytes) = match compression {
+        BI_BITFIELDS | BI_ALPHABITFIELDS => {
+            let r = u32_at(dib, 40)?;
+            let g = u32_at(dib, 44)?;
+            let b = u32_at(dib, 48)?;
+            let a = if header_size >= 56 || compression == BI_ALPHABITFIELDS {
+                u32_at(dib, 52).unwrap_or(0)
+            } else {
+                0
+            };
+            let extra = if header_size == 40 {
+                if compression == BI_ALPHABITFIELDS { 16 } else { 12 }
+            } else {
+                0
+            };
+            (r, g, b, a, extra)
+        }
+        _ => match bpp {
+            16 => (0x7C00u32, 0x03E0u32, 0x001Fu32, 0u32, 0usize),
+            32 => (0x00FF_0000u32, 0x0000_FF00u32, 0x0000_00FFu32, 0xFF00_0000u32, 0usize),
+            _ => (0, 0, 0, 0, 0),
+        },
+    };
+
     let top_down = height_i < 0;
     let bytes_per_px = (bpp / 8) as usize;
     let stride = (width * bytes_per_px + 3) & !3;
-    let pixel_offset = header_size;
-    let needed = pixel_offset.checked_add(stride.checked_mul(height)?)?;
+    let image_bytes = stride.checked_mul(height)?;
+    let color_table_bytes = clr_used.checked_mul(4)?;
+    let mut pixel_offset = header_size
+        .checked_add(extra_mask_bytes)?
+        .checked_add(color_table_bytes)?;
+
+    // Rare BITMAPV5HEADER case where an embedded ICC profile is placed right
+    // after the 124-byte header before the pixel array.
+    if header_size >= 124 {
+        let profile_data = u32_at(dib, 112).unwrap_or(0) as usize;
+        let profile_size = u32_at(dib, 116).unwrap_or(0) as usize;
+        if profile_data == pixel_offset && profile_size > 0 {
+            if let Some(after_profile) = pixel_offset.checked_add(profile_size) {
+                if after_profile
+                    .checked_add(image_bytes)
+                    .is_some_and(|end| end <= dib.len())
+                {
+                    pixel_offset = after_profile;
+                }
+            }
+        }
+    }
+
+    let needed = pixel_offset.checked_add(image_bytes)?;
     if dib.len() < needed {
         return None;
     }
+
     let mut rgba = vec![0u8; width * height * 4];
     let mut any_alpha = false;
     for y in 0..height {
         let src_y = if top_down { y } else { height - 1 - y };
-        let row = &dib[pixel_offset + src_y * stride..pixel_offset + src_y * stride + width * bytes_per_px];
+        let row_start = pixel_offset + src_y * stride;
+        let row = &dib[row_start..row_start + width * bytes_per_px];
         for x in 0..width {
             let px = &row[x * bytes_per_px..x * bytes_per_px + bytes_per_px];
             let dst = (y * width + x) * 4;
-            rgba[dst] = px[2]; // R
-            rgba[dst + 1] = px[1]; // G
-            rgba[dst + 2] = px[0]; // B
-            let alpha = if bpp == 32 { px[3] } else { 255 };
+            let (r, g, b, alpha) = match bpp {
+                24 => (px[2], px[1], px[0], 255u8),
+                16 => {
+                    let raw = u16::from_le_bytes([px[0], px[1]]) as u32;
+                    let a = if a_mask != 0 { extract_masked_u8(raw, a_mask) } else { 255 };
+                    (
+                        extract_masked_u8(raw, r_mask),
+                        extract_masked_u8(raw, g_mask),
+                        extract_masked_u8(raw, b_mask),
+                        a,
+                    )
+                }
+                32 => {
+                    let raw = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+                    let a = if a_mask != 0 { extract_masked_u8(raw, a_mask) } else { 255 };
+                    (
+                        extract_masked_u8(raw, r_mask),
+                        extract_masked_u8(raw, g_mask),
+                        extract_masked_u8(raw, b_mask),
+                        a,
+                    )
+                }
+                _ => return None,
+            };
             if alpha != 0 {
                 any_alpha = true;
             }
+            rgba[dst] = r;
+            rgba[dst + 1] = g;
+            rgba[dst + 2] = b;
             rgba[dst + 3] = alpha;
         }
     }
-    if bpp == 32 && !any_alpha {
-        // Many CF_DIB producers leave the reserved byte at zero; treat it as opaque.
+    if matches!(bpp, 16 | 32) && a_mask != 0 && !any_alpha {
+        // Many CF_DIB / CF_DIBV5 producers (e.g. Snipping Tool / GDI) leave
+        // the alpha byte at zero for opaque screenshots; treat them as opaque.
         for px in rgba.chunks_exact_mut(4) {
             px[3] = 255;
         }
@@ -549,35 +786,267 @@ fn dib_to_rgba(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((width as u32, height as u32, rgba))
 }
 
-fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
+fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     use image::ImageEncoder as _;
-    let (width, height, rgba) = dib_to_rgba(dib)?;
     let mut out = Vec::new();
     image::codecs::png::PngEncoder::new(&mut out)
-        .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+        .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
         .ok()?;
     Some(out)
 }
 
-/// True when the user just triggered a paste gesture in the focused window
-/// (Ctrl+V key press or a paste event). Uses egui's buffered input events so a
-/// fast key tap is not missed before the frame is drawn.
-pub fn clipboard_paste_gesture(ctx: &egui::Context) -> bool {
-    ctx.input(|i| {
-        i.events.iter().any(|event| match event {
-            egui::Event::Paste(_) => true,
-            egui::Event::Key {
-                key: Key::V,
-                pressed: true,
-                modifiers,
-                ..
-            } => modifiers.command || modifiers.ctrl,
-            _ => false,
-        })
-    })
+fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
+    let (width, height, rgba) = dib_to_rgba(dib)?;
+    encode_rgba_png(width, height, &rgba)
 }
 
-/// Reads files (CF_HDROP) or a copied image (PNG / DIB) from the Windows clipboard.
+#[cfg(windows)]
+fn paste_monotonic_ms() -> u64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// True when the user just triggered a paste gesture in the focused window
+/// (`Ctrl+V`, `Shift+Insert`, `Win+V` clipboard history, or a paste event).
+///
+/// NOTE: `egui-winit 0.31` intercepts `Ctrl+V` on key-down, asks its text-only
+/// clipboard (`arboard::get_text`) for UTF-8 text, and returns early WITHOUT
+/// emitting either `Event::Paste` or `Event::Key { key: Key::V, pressed: true }`
+/// whenever the clipboard holds an image or Explorer file. On Windows we
+/// combine live Win32 rising-edge key detection (`GetAsyncKeyState`, 0ms
+/// latency on key-down) with swallowed-press detection on the `Key::V` release
+/// event (catching ultra-fast taps and `Win+V` `SendInput` pastes).
+pub fn clipboard_paste_gesture(ctx: &egui::Context) -> bool {
+    let window_focused = ctx.input(|i| i.focused);
+
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_CONTROL, VK_INSERT, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+        };
+        const VK_V: i32 = 0x56;
+
+        #[derive(Clone, Copy)]
+        struct PasteGestureState {
+            last_pass: u64,
+            window_was_focused: bool,
+            paste_combo_was_down: bool,
+            handled_current_press: bool,
+            saw_unmodified_v_down: bool,
+            last_ctrl_down_ms: u64,
+        }
+        impl Default for PasteGestureState {
+            fn default() -> Self {
+                Self {
+                    last_pass: u64::MAX,
+                    window_was_focused: false,
+                    paste_combo_was_down: false,
+                    handled_current_press: false,
+                    saw_unmodified_v_down: false,
+                    last_ctrl_down_ms: 0,
+                }
+            }
+        }
+
+        let state_id = Id::new("pikpam_clipboard_paste_gesture_state");
+        let pass_nr = ctx.cumulative_pass_nr();
+        let mut st = ctx.data(|d| d.get_temp::<PasteGestureState>(state_id)).unwrap_or_default();
+
+        if st.last_pass == pass_nr {
+            return false;
+        }
+        let prev_pass = st.last_pass;
+        st.last_pass = pass_nr;
+
+        if !window_focused {
+            st.window_was_focused = false;
+            st.paste_combo_was_down = false;
+            st.handled_current_press = false;
+            st.saw_unmodified_v_down = false;
+            ctx.data_mut(|d| d.insert_temp(state_id, st));
+            return false;
+        }
+
+        let (ctrl_down, alt_down, shift_down, win_down, v_down, ins_down) = unsafe {
+            (
+                GetAsyncKeyState(VK_CONTROL as i32) < 0,
+                GetAsyncKeyState(VK_MENU as i32) < 0,
+                GetAsyncKeyState(VK_SHIFT as i32) < 0,
+                GetAsyncKeyState(VK_LWIN as i32) < 0 || GetAsyncKeyState(VK_RWIN as i32) < 0,
+                GetAsyncKeyState(VK_V) < 0,
+                GetAsyncKeyState(VK_INSERT as i32) < 0,
+            )
+        };
+        let now_ms = paste_monotonic_ms();
+        // Exclude AltGr (Ctrl+Alt on FR/EU layouts) and Win+V (Clipboard History popup).
+        let ctrl_effective = ctrl_down && !alt_down && !win_down;
+        if ctrl_effective {
+            st.last_ctrl_down_ms = now_ms;
+        }
+        let combo_down = (ctrl_effective && v_down)
+            || (shift_down && !ctrl_down && !alt_down && !win_down && ins_down);
+
+        let mut saw_paste_event = false;
+        let mut saw_mod_v_press = false;
+        let mut saw_unmod_v_press = false;
+        let mut saw_v_release_mod = false;
+        let mut saw_v_release_any = false;
+        let mut saw_shift_ins_press = false;
+        let mut saw_shift_ins_release = false;
+        ctx.input(|i| {
+            for event in &i.events {
+                match event {
+                    egui::Event::Paste(_) => saw_paste_event = true,
+                    egui::Event::Key {
+                        key: Key::V,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => {
+                        if (modifiers.command || modifiers.ctrl) && !modifiers.alt {
+                            saw_mod_v_press = true;
+                        } else {
+                            saw_unmod_v_press = true;
+                        }
+                    }
+                    egui::Event::Key {
+                        key: Key::V,
+                        pressed: false,
+                        modifiers,
+                        ..
+                    } => {
+                        saw_v_release_any = true;
+                        if (modifiers.command || modifiers.ctrl) && !modifiers.alt {
+                            saw_v_release_mod = true;
+                        }
+                    }
+                    egui::Event::Key {
+                        key: Key::Insert,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.shift && !modifiers.ctrl && !modifiers.alt => {
+                        saw_shift_ins_press = true;
+                    }
+                    egui::Event::Key {
+                        key: Key::Insert,
+                        pressed: false,
+                        modifiers,
+                        ..
+                    } if modifiers.shift && !modifiers.ctrl && !modifiers.alt => {
+                        saw_shift_ins_release = true;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let was_focused = st.window_was_focused;
+        st.window_was_focused = true;
+        let skipped_passes = prev_pass != u64::MAX && pass_nr > prev_pass.saturating_add(2);
+
+        if saw_unmod_v_press {
+            st.saw_unmodified_v_down = true;
+        }
+
+        let was_down = st.paste_combo_was_down;
+        st.paste_combo_was_down = combo_down;
+
+        let mut triggered = false;
+
+        // 1. Live Win32 rising-edge detection (skip when first entering focus/tab
+        //    so a combo already held in another window cannot misfire).
+        if !was_focused || skipped_passes {
+            if combo_down {
+                st.handled_current_press = true;
+            }
+        } else if combo_down && !was_down {
+            st.handled_current_press = true;
+            st.saw_unmodified_v_down = false;
+            triggered = true;
+        }
+
+        // 2. Explicit egui Paste / modified press event (covers non-keyboard
+        //    paste and clipboards that carry both text and an image).
+        if !triggered && (saw_paste_event || saw_mod_v_press || saw_shift_ins_press) {
+            let already = st.handled_current_press;
+            if saw_mod_v_press || saw_shift_ins_press || combo_down {
+                st.handled_current_press = true;
+            }
+            if saw_v_release_any || saw_shift_ins_release {
+                st.handled_current_press = false;
+            }
+            st.saw_unmodified_v_down = false;
+            if !already {
+                triggered = true;
+            }
+        }
+
+        // 3. Swallowed-press fallback: egui-winit drops `Key::V` key-down when
+        //    the clipboard has an image/file, but still delivers `Key::V` release.
+        //    This catches fast key taps and `Win+V` Clipboard History `SendInput`.
+        if !triggered && (saw_v_release_any || saw_shift_ins_release) {
+            let was_unmod = st.saw_unmodified_v_down;
+            let already_handled = st.handled_current_press;
+            st.saw_unmodified_v_down = false;
+            st.handled_current_press = false;
+            if !was_unmod && !already_handled {
+                let ctrl_recent = st.last_ctrl_down_ms != 0
+                    && now_ms.saturating_sub(st.last_ctrl_down_ms) <= 250;
+                if saw_v_release_mod
+                    || saw_shift_ins_release
+                    || (saw_v_release_any && (ctrl_effective || ctrl_recent))
+                {
+                    triggered = true;
+                }
+            }
+        }
+
+        ctx.data_mut(|d| d.insert_temp(state_id, st));
+        triggered
+    }
+
+    #[cfg(not(windows))]
+    {
+        if !window_focused {
+            return false;
+        }
+        ctx.input(|i| {
+            let saw_unmod_v_down = i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: Key::V,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if !modifiers.command && !modifiers.ctrl
+                )
+            });
+            i.events.iter().any(|event| match event {
+                egui::Event::Paste(_) => true,
+                egui::Event::Key {
+                    key: Key::V,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => (modifiers.command || modifiers.ctrl) && !modifiers.alt,
+                egui::Event::Key {
+                    key: Key::V,
+                    pressed: false,
+                    modifiers,
+                    ..
+                } => !saw_unmod_v_down && (modifiers.command || modifiers.ctrl) && !modifiers.alt,
+                _ => false,
+            })
+        })
+    }
+}
+
+/// Reads files (`CF_HDROP`) or a copied image (PNG / WebP / JPEG / GIF / BMP /
+/// `CF_DIBV5` / `CF_DIB`) from the Windows clipboard.
 #[cfg(windows)]
 pub fn clipboard_attachment_paths() -> Vec<PathBuf> {
     use windows_sys::Win32::Foundation::HANDLE;
@@ -611,7 +1080,7 @@ pub fn clipboard_attachment_paths() -> Vec<PathBuf> {
 
     unsafe {
         let mut opened = false;
-        for _ in 0..6 {
+        for _ in 0..8 {
             if OpenClipboard(std::ptr::null_mut()) != 0 {
                 opened = true;
                 break;
@@ -646,36 +1115,95 @@ pub fn clipboard_attachment_paths() -> Vec<PathBuf> {
             }
         }
 
-        // Copied images: registered "PNG" first, then raw CF_DIBV5 / CF_DIB.
-        let mut image_png: Option<Vec<u8>> = None;
-        let png_format = RegisterClipboardFormatW(wide_null("PNG").as_ptr());
-        if png_format != 0 {
-            let handle = GetClipboardData(png_format);
-            if !handle.is_null() {
-                let bytes = handle_bytes(handle);
-                if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-                    image_png = Some(bytes);
+        // If the user copied actual file(s) in Explorer, prefer those directly
+        // so we don't attach both `photo.png` and a duplicate pasted-image.
+        if !paths.is_empty() {
+            let _ = CloseClipboard();
+            return paths;
+        }
+
+        // Copied images: registered encoded formats first, then CF_DIBV5 / CF_DIB.
+        let mut clipboard_image: Option<(Vec<u8>, &'static str)> = None;
+        for (format_name, preferred_ext) in [
+            ("PNG", "png"),
+            ("image/png", "png"),
+            ("image/webp", "webp"),
+            ("JFIF", "jpg"),
+            ("image/jpeg", "jpg"),
+            ("GIF", "gif"),
+            ("image/gif", "gif"),
+            ("image/bmp", "png"),
+        ] {
+            let fmt = RegisterClipboardFormatW(wide_null(format_name).as_ptr());
+            if fmt == 0 {
+                continue;
+            }
+            let handle = GetClipboardData(fmt);
+            if handle.is_null() {
+                continue;
+            }
+            let bytes = handle_bytes(handle);
+            if bytes.is_empty() {
+                continue;
+            }
+            if preferred_ext == "png" && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                clipboard_image = Some((bytes, "png"));
+                break;
+            }
+            if preferred_ext == "jpg" && bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                clipboard_image = Some((bytes, "jpg"));
+                break;
+            }
+            if preferred_ext == "webp"
+                && bytes.len() >= 12
+                && &bytes[0..4] == b"RIFF"
+                && &bytes[8..12] == b"WEBP"
+            {
+                let riff_size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+                let exact_len = riff_size.saturating_add(8).min(bytes.len());
+                clipboard_image = Some((bytes[..exact_len].to_vec(), "webp"));
+                break;
+            }
+            if preferred_ext == "gif"
+                && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"))
+            {
+                clipboard_image = Some((bytes, "gif"));
+                break;
+            }
+            if let Ok(img) = image::load_from_memory(&bytes) {
+                let rgba = img.to_rgba8();
+                if let Some(png) = encode_rgba_png(rgba.width(), rgba.height(), rgba.as_raw()) {
+                    clipboard_image = Some((png, "png"));
+                    break;
                 }
             }
         }
-        if image_png.is_none() {
+
+        if clipboard_image.is_none() {
             for format in [17u32, 8u32] {
-                // CF_DIBV5, CF_DIB
+                // CF_DIBV5 (17), CF_DIB (8) — Windows also auto-synthesizes these from CF_BITMAP.
                 let handle = GetClipboardData(format);
                 if handle.is_null() {
                     continue;
                 }
                 let bytes = handle_bytes(handle);
                 if let Some(png) = dib_to_png(&bytes) {
-                    image_png = Some(png);
+                    clipboard_image = Some((png, "png"));
                     break;
+                }
+                if let Ok(img) = image::load_from_memory(&bytes) {
+                    let rgba = img.to_rgba8();
+                    if let Some(png) = encode_rgba_png(rgba.width(), rgba.height(), rgba.as_raw()) {
+                        clipboard_image = Some((png, "png"));
+                        break;
+                    }
                 }
             }
         }
         let _ = CloseClipboard();
 
-        if let Some(png) = image_png {
-            if let Some(saved) = save_clipboard_png(&png) {
+        if let Some((bytes, ext)) = clipboard_image {
+            if let Some(saved) = save_clipboard_image(&bytes, ext) {
                 paths.push(saved);
             }
         }
@@ -2031,6 +2559,237 @@ fn paint_evidence_check_row(
     }
 }
 
+fn learned_item_meta(kind: &str) -> (&'static str, Color32) {
+    match kind {
+        "skill_created" => ("Skill created", ACCENT_GREEN()),
+        "skill_updated" => ("Skill improved", ACCENT_GREEN()),
+        "skill_staged" => ("Skill staged", ACCENT_AMBER()),
+        "pattern_promoted" => ("Pattern learned", ACCENT_PURPLE()),
+        "pattern_recorded" => ("Learned", ACCENT_PURPLE()),
+        _ => ("Remembered", ACCENT_BLUE()),
+    }
+}
+
+/// Builds a compact, hint-style label and soft accent color for learned items
+/// so long learned notes never stretch across or clip inside a message bubble.
+pub fn learned_hint_summary(items: &[LearnedItem]) -> (String, Color32) {
+    if items.is_empty() {
+        return (String::new(), TEXT_MUTED());
+    }
+    let notable = items
+        .iter()
+        .find(|it| matches!(it.kind.as_str(), "skill_created" | "skill_updated" | "skill_staged"))
+        .unwrap_or(&items[0]);
+    let (_, accent) = learned_item_meta(&notable.kind);
+    let extra = items.len().saturating_sub(1);
+    let label = match notable.kind.as_str() {
+        "skill_created" => {
+            let slug = clip_chars(notable.title.trim(), if extra > 0 { 26 } else { 36 });
+            if extra > 0 {
+                format!("Skill created · {slug} (+{extra})")
+            } else {
+                format!("Skill created · {slug}")
+            }
+        }
+        "skill_updated" => {
+            let slug = clip_chars(notable.title.trim(), if extra > 0 { 26 } else { 36 });
+            if extra > 0 {
+                format!("Skill improved · {slug} (+{extra})")
+            } else {
+                format!("Skill improved · {slug}")
+            }
+        }
+        "skill_staged" => {
+            let slug = clip_chars(notable.title.trim(), if extra > 0 { 24 } else { 32 });
+            if extra > 0 {
+                format!("Skill ready to review · {slug} (+{extra})")
+            } else {
+                format!("Skill ready to review · {slug}")
+            }
+        }
+        "pattern_promoted" => {
+            if extra > 0 {
+                format!("Learned {} things", items.len())
+            } else {
+                "Learned a reusable pattern".to_string()
+            }
+        }
+        "pattern_recorded" => {
+            if extra > 0 {
+                format!("Learned {} things", items.len())
+            } else {
+                "Learned something new".to_string()
+            }
+        }
+        _ => {
+            if extra > 0 {
+                format!("Saved {} memory notes", items.len())
+            } else {
+                "Saved to memory".to_string()
+            }
+        }
+    };
+    (label, accent)
+}
+
+/// Renders learned items as a quiet, low-profile inline hint (sparkle + short
+/// muted text + subtle chevron). Hovering peeks at the full learned text in a
+/// tooltip; clicking toggles a clean, fully-wrapped detail note below.
+pub fn show_learned_hint(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    items: &[LearnedItem],
+    max_width: f32,
+) {
+    if items.is_empty() {
+        return;
+    }
+    let toggle_id = ui.make_persistent_id(("pikpam_learned_hint", id_salt));
+    let mut expanded = ui.ctx().data(|d| d.get_temp::<bool>(toggle_id).unwrap_or(false));
+    let (label, accent) = learned_hint_summary(items);
+
+    let tooltip = items
+        .iter()
+        .map(|it| {
+            let (badge, _) = learned_item_meta(&it.kind);
+            match it.detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(detail) => format!("{badge}: {}\n{detail}", it.title.trim()),
+                None => format!("{badge}: {}", it.title.trim()),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    let text_galley = ui.painter().layout_no_wrap(
+        label.clone(),
+        regular_font(11.0),
+        TEXT_MUTED(),
+    );
+    let pad_x = 7.0;
+    let trigger_w = (pad_x + 12.0 + 5.0 + text_galley.size().x + 6.0 + 8.0 + pad_x)
+        .min(max_width.max(120.0));
+    let (rect, resp) = ui.allocate_exact_size(vec2(trigger_w, 22.0), Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if hovered || expanded {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(11),
+            with_alpha(accent, if expanded { 16 } else { 14 }),
+        );
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(11),
+            Stroke::new(1.0, with_alpha(accent, if expanded { 48 } else { 38 })),
+            StrokeKind::Inside,
+        );
+    }
+
+    let sparkle_col = if hovered || expanded {
+        accent
+    } else {
+        with_alpha(accent, 175)
+    };
+    let text_col = if hovered || expanded {
+        TEXT_SECONDARY()
+    } else {
+        TEXT_MUTED()
+    };
+    let chev_col = if hovered || expanded {
+        TEXT_SECONDARY()
+    } else {
+        TEXT_FAINT()
+    };
+
+    paint_sparkle(
+        ui.painter(),
+        pos2(rect.min.x + pad_x + 5.0, rect.center().y),
+        9.5,
+        sparkle_col,
+    );
+    let text_x = rect.min.x + pad_x + 15.0;
+    ui.painter().text(
+        pos2(text_x, rect.center().y),
+        Align2::LEFT_CENTER,
+        &label,
+        regular_font(11.0),
+        text_col,
+    );
+    paint_prompt_chevron(
+        ui.painter(),
+        pos2((text_x + text_galley.size().x + 8.0).min(rect.max.x - pad_x - 3.0), rect.center().y),
+        expanded,
+        chev_col,
+    );
+
+    if resp.clicked() {
+        expanded = !expanded;
+        ui.ctx().data_mut(|d| d.insert_temp(toggle_id, expanded));
+    }
+    if !expanded {
+        resp.on_hover_text(tooltip);
+    }
+
+    if expanded {
+        ui.add_space(4.0);
+        let note_w = max_width.max(160.0);
+        let frame_resp = egui::Frame::NONE
+            .fill(with_alpha(accent, 10))
+            .stroke(Stroke::new(1.0, with_alpha(accent, 36)))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin { left: 12, right: 10, top: 7, bottom: 7 })
+            .show(ui, |ui| {
+                ui.set_max_width((note_w - 22.0).max(120.0));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 5.0;
+                    for (idx, item) in items.iter().enumerate() {
+                        if idx > 0 {
+                            ui.add_space(2.0);
+                        }
+                        let (badge, item_col) = learned_item_meta(&item.kind);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(
+                                egui::RichText::new(badge)
+                                    .font(bold_font(10.0))
+                                    .color(item_col),
+                            );
+                            if let Some(detail) = item
+                                .detail
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                ui.label(
+                                    egui::RichText::new(detail)
+                                        .font(regular_font(10.0))
+                                        .color(TEXT_FAINT()),
+                                );
+                            }
+                        });
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(item.title.trim())
+                                    .font(regular_font(11.2))
+                                    .color(TEXT_SECONDARY()),
+                            )
+                            .wrap(),
+                        );
+                    }
+                });
+            })
+            .response;
+        let bar = Rect::from_min_max(
+            pos2(frame_resp.rect.min.x + 1.0, frame_resp.rect.min.y + 6.0),
+            pos2(frame_resp.rect.min.x + 3.0, frame_resp.rect.max.y - 6.0),
+        );
+        ui.painter().rect_filled(bar, CornerRadius::same(1), with_alpha(accent, 145));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_run_evidence_card(
     ui: &mut egui::Ui,
@@ -2049,50 +2808,22 @@ fn render_run_evidence_card(
         return;
     }
 
-    // Surface created skills and learned patterns directly beneath the reply so
-    // the user sees them immediately without having to expand the Evidence card.
+    // Surface created skills and learned patterns as a subtle expandable hint
+    // beneath the reply so learning stays quiet until hovered or clicked.
     if !summary.learned.is_empty() {
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.add_space(left_pad);
             ui.allocate_ui_with_layout(
                 vec2(content_w, 0.0),
-                egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
-                    for item in &summary.learned {
-                        let (badge, col) = match item.kind.as_str() {
-                            "skill_created" => ("Skill created", ACCENT_GREEN()),
-                            "skill_updated" => ("Skill improved", ACCENT_GREEN()),
-                            "skill_staged" => ("Skill staged", ACCENT_AMBER()),
-                            "pattern_promoted" => ("Pattern learned", ACCENT_PURPLE()),
-                            "pattern_recorded" => ("Learned", ACCENT_PURPLE()),
-                            _ => ("Remembered", ACCENT_BLUE()),
-                        };
-                        let tip = item
-                            .detail
-                            .as_deref()
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or(item.title.as_str());
-                        egui::Frame::NONE
-                            .fill(with_alpha(col, 22))
-                            .stroke(Stroke::new(1.0, with_alpha(col, 78)))
-                            .corner_radius(CornerRadius::same(12))
-                            .inner_margin(egui::Margin::symmetric(9, 3))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    ui.label(egui::RichText::new(badge).font(bold_font(10.5)).color(col));
-                                    ui.label(
-                                        egui::RichText::new(clip_chars(&item.title, 72))
-                                            .font(regular_font(10.8))
-                                            .color(TEXT_PRIMARY()),
-                                    );
-                                });
-                            })
-                            .response
-                            .on_hover_text(tip);
-                    }
+                    show_learned_hint(
+                        ui,
+                        ("coding_learned", run.run_id.as_str()),
+                        &summary.learned,
+                        content_w,
+                    );
                 },
             );
         });
@@ -4276,7 +5007,9 @@ fn paint_coding_feed_item(
                     txt
                 };
                 let user_md_style = MarkdownStyle {
+                    body_size: 14.5,
                     text_color: ink,
+                    strong_color: ink,
                     muted_color: with_alpha(ink, 195),
                     accent_color: ink,
                     code_bg: with_alpha(ink, if is_light_mode() { 18 } else { 38 }),
@@ -4285,7 +5018,7 @@ fn paint_coding_feed_item(
                     link_color: ink,
                     highlight_bg: with_alpha(ink, 30),
                     highlight_fg: ink,
-                    ..md_style.clone()
+                    thick_body: true,
                 };
                 let max_bubble_w = (content_w * 0.78).clamp(180.0, 560.0);
                 let min_w = if is_collapsible { 196.0_f32.min(max_bubble_w) } else { 44.0 };
@@ -5285,8 +6018,9 @@ fn coding_prose_colors(light: bool, theme_primary: Color32, theme_muted: Color32
 fn coding_markdown_style() -> MarkdownStyle {
     let (prose_col, muted_col) = coding_prose_colors(is_light_mode(), TEXT_PRIMARY(), TEXT_MUTED());
     MarkdownStyle {
-        body_size: 14.0,
+        body_size: 14.5,
         text_color: prose_col,
+        strong_color: if is_light_mode() { TEXT_PRIMARY() } else { Color32::WHITE },
         muted_color: muted_col,
         accent_color: prose_col,
         code_bg: BG_CARD(),
@@ -5299,7 +6033,7 @@ fn coding_markdown_style() -> MarkdownStyle {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn show_coding_view(
     ctx: &egui::Context,
     state: &mut CodingState,
@@ -5313,6 +6047,46 @@ pub fn show_coding_view(
     checkpoints: &[RunCheckpoint],
     models: Option<&ModelsCatalogResponse>,
     specialists: &[SpecialistDef],
+    server_url: &str,
+    server_mode: &str,
+    time: f64,
+) -> CodingAction {
+    let mut fallback_logos = AppLogoCache::default();
+    show_coding_view_with_logos(
+        ctx,
+        state,
+        projects,
+        runs,
+        active_run,
+        events,
+        frames,
+        git_status,
+        git_diff,
+        checkpoints,
+        models,
+        specialists,
+        &mut fallback_logos,
+        server_url,
+        server_mode,
+        time,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn show_coding_view_with_logos(
+    ctx: &egui::Context,
+    state: &mut CodingState,
+    projects: &[Project],
+    runs: &[Run],
+    active_run: Option<&Run>,
+    events: &[RunEvent],
+    frames: &[RunFrame],
+    git_status: Option<&GitStatus>,
+    git_diff: &str,
+    checkpoints: &[RunCheckpoint],
+    models: Option<&ModelsCatalogResponse>,
+    specialists: &[SpecialistDef],
+    app_logos: &mut AppLogoCache,
     server_url: &str,
     server_mode: &str,
     time: f64,
@@ -5332,16 +6106,16 @@ pub fn show_coding_view(
     }
 
     // Files copied in Explorer land on the clipboard as CF_HDROP (or an image as
-    // PNG/DIB), which egui's text-only paste event ignores. Catch the paste
-    // gesture here and stage those files in the composer instead of dropping it.
-    let window_focused = ctx.input(|i| i.focused);
-    if window_focused && clipboard_paste_gesture(ctx) {
+    // PNG/DIBV5/DIB), which egui's text-only paste event drops. Catch the paste
+    // gesture unconditionally so focus state stays in sync, then stage files into
+    // the composer whenever it is focused or no other text input owns focus.
+    if clipboard_paste_gesture(ctx) {
         let composer_focused = ctx.memory(|m| m.has_focus(Id::new("code_composer_input")));
-        let nothing_focused = ctx.memory(|m| m.focused().is_none());
-        if composer_focused || nothing_focused {
+        if composer_focused || !ctx.wants_keyboard_input() {
             let clipboard_paths = clipboard_attachment_paths();
             if !clipboard_paths.is_empty() && add_coding_attachments(state, clipboard_paths) > 0 {
                 state.plus_menu_open = false;
+                ctx.memory_mut(|m| m.request_focus(Id::new("code_composer_input")));
             }
         }
     }
@@ -5928,7 +6702,7 @@ pub fn show_coding_view(
             let est_lines = crate::ui::wrapped_text_rows(ctx, &state.composer_text, code_text_width).clamp(1, 10);
             let pill_h = 62.0 + est_lines as f32 * 19.0;
             let has_staged_tags = state.active_run_id.is_none() && !state.pending_tagged_folders.is_empty();
-            let attach_h = if state.attachments.is_empty() && !has_staged_tags { 0.0 } else { 30.0 };
+            let attach_h = if state.attachments.is_empty() && !has_staged_tags { 0.0 } else { 36.0 };
             let composer_h = pill_h + 28.0 + attach_h;
             model_btn_anchor = pos2(chat_canvas_rect.center().x - composer_col_w * 0.5 + 42.0, chat_canvas_rect.max.y - composer_h);
             let composer_rect = Rect::from_min_max(pos2(chat_canvas_rect.min.x, chat_canvas_rect.max.y - composer_h), chat_canvas_rect.max);
@@ -6509,58 +7283,44 @@ pub fn show_coding_view(
                 if !state.attachments.is_empty() || has_staged_tags {
                     let chip_rect = Rect::from_min_max(
                         pos2(comp_left, composer_rect.min.y + 4.0),
-                        pos2(comp_left + composer_col_w, composer_rect.min.y + 30.0),
+                        pos2(comp_left + composer_col_w, composer_rect.min.y + 36.0),
                     );
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(chip_rect), |ui| {
-                        ui.horizontal(|ui| {
-                            let mut remove_idx = None;
-                            for (i, path) in state.attachments.iter().enumerate() {
-                                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-                                egui::Frame::NONE
-                                    .fill(BG_CARD())
-                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-                                    .corner_radius(CornerRadius::same(8))
-                                    .inner_margin(egui::Margin::symmetric(8, 3))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(name).font(regular_font(11.0)).color(TEXT_SECONDARY()));
-                                            if ui.add(egui::Button::new("×").frame(false)).clicked() {
-                                                remove_idx = Some(i);
-                                            }
-                                        });
-                                    });
-                            }
-                            if let Some(idx) = remove_idx {
-                                state.attachments.remove(idx);
-                            }
-                            if has_staged_tags {
-                                let mut remove_tag_idx = None;
-                                for (i, tagged) in state.pending_tagged_folders.iter().enumerate() {
-                                    let leaf = tagged
-                                        .split(|c| c == '\\' || c == '/')
-                                        .filter(|s| !s.is_empty())
-                                        .last()
-                                        .unwrap_or(tagged.as_str());
-                                    egui::Frame::NONE
-                                        .fill(with_alpha(ACCENT_GREEN(), 22))
-                                        .stroke(Stroke::new(1.0, with_alpha(ACCENT_GREEN(), 80)))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(egui::Margin::symmetric(8, 3))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new(format!("Tag: {leaf}")).font(medium_font(11.0)).color(ACCENT_GREEN()))
-                                                    .on_hover_text(tagged);
-                                                if ui.add(egui::Button::new("×").frame(false)).clicked() {
-                                                    remove_tag_idx = Some(i);
-                                                }
-                                            });
-                                        });
-                                }
-                                if let Some(idx) = remove_tag_idx {
-                                    state.pending_tagged_folders.remove(idx);
-                                }
-                            }
-                        });
+                        egui::ScrollArea::horizontal()
+                            .id_salt("code_staged_attach_scroll")
+                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    show_staged_attachment_chips(ui, &mut state.attachments);
+                                    if has_staged_tags {
+                                        let mut remove_tag_idx = None;
+                                        for (i, tagged) in state.pending_tagged_folders.iter().enumerate() {
+                                            let leaf = tagged
+                                                .split(|c| c == '\\' || c == '/')
+                                                .filter(|s| !s.is_empty())
+                                                .last()
+                                                .unwrap_or(tagged.as_str());
+                                            egui::Frame::NONE
+                                                .fill(with_alpha(ACCENT_GREEN(), 22))
+                                                .stroke(Stroke::new(1.0, with_alpha(ACCENT_GREEN(), 80)))
+                                                .corner_radius(CornerRadius::same(8))
+                                                .inner_margin(egui::Margin::symmetric(8, 3))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(egui::RichText::new(format!("Tag: {leaf}")).font(medium_font(11.0)).color(ACCENT_GREEN()))
+                                                            .on_hover_text(tagged);
+                                                        if ui.add(egui::Button::new("×").frame(false)).clicked() {
+                                                            remove_tag_idx = Some(i);
+                                                        }
+                                                    });
+                                                });
+                                        }
+                                        if let Some(idx) = remove_tag_idx {
+                                            state.pending_tagged_folders.remove(idx);
+                                        }
+                                    }
+                                });
+                            });
                     });
                 }
 
@@ -6609,8 +7369,8 @@ pub fn show_coding_view(
                     .or_else(|| models.and_then(ModelsCatalogResponse::effective_model))
                     .unwrap_or_else(|| "Model".into());
                 let selector_txt = format!("{cur_model}  {}", state.effort);
-                let sel_max_w = (pill_rect.width() - 180.0).clamp(112.0, 250.0);
-                let sel_w = (selector_txt.len() as f32 * 5.9 + 42.0).clamp(112.0, sel_max_w);
+                let sel_max_w = (pill_rect.width() - 180.0).clamp(118.0, 260.0);
+                let sel_w = (selector_txt.len() as f32 * 5.9 + 46.0).clamp(118.0, sel_max_w);
                 let mr = Rect::from_min_size(pos2(tx, toolbar_y - 12.0), vec2(sel_w, 24.0));
                 model_btn_rect = mr;
                 model_btn_anchor = pos2(mr.min.x, pill_rect.min.y - 8.0);
@@ -6618,14 +7378,28 @@ pub fn show_coding_view(
                 if state.model_picker_open || mresp.hovered() {
                     ui.painter().rect_filled(mr, CornerRadius::same(8), BG_ELEVATED());
                 }
-                paint_sparkle(ui.painter(), pos2(mr.min.x + 11.0, mr.center().y), 11.0, ACCENT_COBALT());
-                let max_mc = ((mr.width() - 36.0) / 5.9).max(8.0) as usize;
+                let m_icon_r = Rect::from_center_size(pos2(mr.min.x + 12.0, mr.center().y), vec2(15.0, 15.0));
+                if let Some(cat) = models {
+                    if cur_model != "Model" {
+                        let prov_hint = state
+                            .selected_provider
+                            .as_deref()
+                            .or_else(|| active_run.and_then(|r| r.provider.as_deref()));
+                        let (bid, iurl) = cat.resolve_model_brand(prov_hint, &cur_model);
+                        app_logos.paint_model_brand_icon(ui.painter(), m_icon_r, &bid, &iurl, &mut action.fetch_logo_urls);
+                    } else {
+                        paint_sparkle(ui.painter(), m_icon_r.center(), 11.0, ACCENT_COBALT());
+                    }
+                } else {
+                    paint_sparkle(ui.painter(), m_icon_r.center(), 11.0, ACCENT_COBALT());
+                }
+                let max_mc = ((mr.width() - 40.0) / 5.9).max(8.0) as usize;
                 let clip_m: String = if selector_txt.chars().count() > max_mc {
                     format!("{}…", selector_txt.chars().take(max_mc.saturating_sub(1)).collect::<String>())
                 } else {
                     selector_txt
                 };
-                ui.painter().text(pos2(mr.min.x + 22.0, mr.center().y), Align2::LEFT_CENTER, clip_m, medium_font(11.5), TEXT_PRIMARY());
+                ui.painter().text(pos2(mr.min.x + 25.0, mr.center().y), Align2::LEFT_CENTER, clip_m, medium_font(11.5), TEXT_PRIMARY());
                 paint_chevron_down(ui.painter(), pos2(mr.max.x - 10.0, mr.center().y), 8.0, TEXT_MUTED());
                 if mresp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -6902,11 +7676,24 @@ pub fn show_coding_view(
                                 .clicked()
                             {
                                 state.drawer_tab = tab;
-                                if tab == RightDrawerTab::Browser {
-                                    if state.right_width < 460.0 {
-                                        state.right_width = 480.0;
+                                match tab {
+                                    RightDrawerTab::Browser => {
+                                        if state.right_width < 460.0 {
+                                            state.right_width = 480.0;
+                                        }
+                                        state.browser.last_fetch_at = -10.0;
                                     }
-                                    state.browser.last_fetch_at = -10.0;
+                                    RightDrawerTab::Checkpoints => {
+                                        if let Some(rid) = state.active_run_id.clone() {
+                                            action.load_checkpoints = Some(rid);
+                                        }
+                                    }
+                                    RightDrawerTab::Git => {
+                                        if !proj_path.is_empty() {
+                                            action.refresh_git = Some(proj_path.clone());
+                                        }
+                                    }
+                                    RightDrawerTab::Specialists => {}
                                 }
                             }
                         }
@@ -7036,24 +7823,190 @@ pub fn show_coding_view(
                             }
                         }
                         RightDrawerTab::Checkpoints => {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(if checkpoints.is_empty() {
+                                        "Checkpoints".to_string()
+                                    } else {
+                                        format!("Checkpoints ({})", checkpoints.len())
+                                    })
+                                    .font(bold_font(12.0))
+                                    .color(TEXT_PRIMARY()),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if let Some(rid) = state.active_run_id.clone() {
+                                        if ui
+                                            .add(egui::Button::new(egui::RichText::new("Refresh").font(regular_font(10.5)).color(TEXT_MUTED())).frame(false))
+                                            .clicked()
+                                        {
+                                            action.load_checkpoints = Some(rid);
+                                        }
+                                    }
+                                });
+                            });
+                            ui.add_space(6.0);
                             if checkpoints.is_empty() {
                                 ui.label(egui::RichText::new("No checkpoints recorded for this run yet.").font(regular_font(11.5)).color(TEXT_MUTED()));
                             } else {
+                                let total_cps = checkpoints.len();
+                                // Detect legacy duplicate labels (e.g. older runs where every checkpoint shared "Before coding · <goal>")
+                                let clean_cp_title = |raw: &str| -> String {
+                                    let s = raw.trim();
+                                    let s = s.strip_prefix("Before coding · ").or_else(|| s.strip_prefix("Before coding - ")).unwrap_or(s);
+                                    // Strip leading "#N · " since we render a dedicated #N badge pill.
+                                    let stripped = if let Some(rest) = s.strip_prefix('#') {
+                                        let digits_end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(0);
+                                        if digits_end > 0 {
+                                            let after = rest[digits_end..].trim_start();
+                                            after.strip_prefix('·').or_else(|| after.strip_prefix('-')).map(str::trim).unwrap_or(s)
+                                        } else {
+                                            s
+                                        }
+                                    } else {
+                                        s
+                                    };
+                                    stripped.trim().to_string()
+                                };
+                                let fmt_cp_time = |iso: &str| -> String {
+                                    let s = iso.trim();
+                                    if s.len() >= 16 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' {
+                                        let mon = match &s[5..7] {
+                                            "01" => "Jan", "02" => "Feb", "03" => "Mar", "04" => "Apr",
+                                            "05" => "May", "06" => "Jun", "07" => "Jul", "08" => "Aug",
+                                            "09" => "Sep", "10" => "Oct", "11" => "Nov", "12" => "Dec",
+                                            _ => &s[5..7],
+                                        };
+                                        let day = s[8..10].trim_start_matches('0');
+                                        let hm = &s[11..16];
+                                        format!("{mon} {day} · {hm}")
+                                    } else {
+                                        s.to_string()
+                                    }
+                                };
+                                let mut title_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+                                for cp in checkpoints {
+                                    *title_counts.entry(clean_cp_title(&cp.label).to_ascii_lowercase()).or_insert(0) += 1;
+                                }
+
                                 egui::ScrollArea::vertical().id_salt("cp_scroll").auto_shrink([false, false]).show(ui, |ui| {
-                                    for cp in checkpoints {
+                                    for (idx, cp) in checkpoints.iter().enumerate() {
+                                        let cp_num = cp.step.unwrap_or((total_cps - idx) as i64).max(1);
+                                        let cleaned = clean_cp_title(&cp.label);
+                                        let is_dup_legacy = title_counts
+                                            .get(&cleaned.to_ascii_lowercase())
+                                            .copied()
+                                            .unwrap_or(0) > 1;
+                                        let display_title = if cleaned.is_empty() {
+                                            format!("Snapshot #{cp_num}")
+                                        } else if is_dup_legacy {
+                                            if !cp.changed_file_names.is_empty() {
+                                                let first = cp.changed_file_names[0]
+                                                    .rsplit('/')
+                                                    .next()
+                                                    .unwrap_or(&cp.changed_file_names[0]);
+                                                if cp.changed_file_names.len() > 1 {
+                                                    format!("Updated {first} (+{} files)", cp.changed_file_names.len() - 1)
+                                                } else {
+                                                    format!("Updated {first}")
+                                                }
+                                            } else if cp_num == 1 {
+                                                format!("Initial · {cleaned}")
+                                            } else {
+                                                format!("Turn #{cp_num} · {cleaned}")
+                                            }
+                                        } else {
+                                            cleaned
+                                        };
+                                        let short_title: String = if display_title.chars().count() > 78 {
+                                            format!("{}…", display_title.chars().take(77).collect::<String>())
+                                        } else {
+                                            display_title.clone()
+                                        };
+
                                         egui::Frame::NONE
                                             .fill(BG_CARD())
                                             .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                             .corner_radius(CornerRadius::same(8))
                                             .inner_margin(egui::Margin::same(10))
                                             .show(ui, |ui| {
-                                                ui.label(egui::RichText::new(&cp.label).font(bold_font(11.5)).color(TEXT_PRIMARY()));
-                                                if !cp.created_at.is_empty() {
-                                                    ui.label(egui::RichText::new(&cp.created_at).font(mono_font(10.0)).color(TEXT_FAINT()));
-                                                }
+                                                ui.set_width((ui.available_width() - 2.0).max(160.0));
+                                                ui.horizontal(|ui| {
+                                                    paint_status_pill(ui, &format!("#{cp_num}"), ACCENT_BLUE());
+                                                    if cp.restored_at.is_some() {
+                                                        paint_status_pill(ui, "Restored", ACCENT_AMBER());
+                                                    } else if let Some(cf) = cp.changed_files {
+                                                        let lbl = if cf == 0 {
+                                                            "No edits".to_string()
+                                                        } else if cf == 1 {
+                                                            "1 file".to_string()
+                                                        } else {
+                                                            format!("{cf} files")
+                                                        };
+                                                        paint_status_pill(ui, &lbl, if cf > 0 { ACCENT_GREEN() } else { TEXT_MUTED() });
+                                                    }
+                                                    if !cp.created_at.is_empty() {
+                                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                            ui.label(
+                                                                egui::RichText::new(fmt_cp_time(&cp.created_at))
+                                                                    .font(regular_font(10.0))
+                                                                    .color(TEXT_FAINT()),
+                                                            )
+                                                            .on_hover_text(&cp.created_at);
+                                                        });
+                                                    }
+                                                });
                                                 ui.add_space(4.0);
+                                                ui.label(
+                                                    egui::RichText::new(&short_title)
+                                                        .font(bold_font(11.5))
+                                                        .color(TEXT_PRIMARY()),
+                                                )
+                                                .on_hover_text(&display_title);
+
+                                                if !cp.changed_file_names.is_empty() {
+                                                    ui.add_space(4.0);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
+                                                        for fname in cp.changed_file_names.iter().take(3) {
+                                                            let short_f = fname.rsplit('/').next().unwrap_or(fname);
+                                                            egui::Frame::NONE
+                                                                .fill(BG_ELEVATED())
+                                                                .corner_radius(CornerRadius::same(4))
+                                                                .inner_margin(egui::Margin::symmetric(5, 1))
+                                                                .show(ui, |ui| {
+                                                                    ui.label(
+                                                                        egui::RichText::new(short_f)
+                                                                            .font(mono_font(9.5))
+                                                                            .color(TEXT_SECONDARY()),
+                                                                    )
+                                                                    .on_hover_text(fname);
+                                                                });
+                                                        }
+                                                        if cp.changed_file_names.len() > 3 {
+                                                            ui.label(
+                                                                egui::RichText::new(format!("+{}", cp.changed_file_names.len() - 3))
+                                                                    .font(regular_font(9.5))
+                                                                    .color(TEXT_FAINT()),
+                                                            );
+                                                        }
+                                                    });
+                                                }
+
+                                                ui.add_space(6.0);
                                                 if let Some(rid) = state.active_run_id.clone() {
-                                                    if ui.add(egui::Button::new("Restore").corner_radius(CornerRadius::same(6))).clicked() {
+                                                    let already_restored = cp.restored_at.is_some();
+                                                    if ui
+                                                        .add_enabled(
+                                                            !already_restored,
+                                                            egui::Button::new(
+                                                                egui::RichText::new(if already_restored { "Restored" } else { "Restore" })
+                                                                    .font(medium_font(10.8)),
+                                                            )
+                                                            .fill(BG_ELEVATED())
+                                                            .corner_radius(CornerRadius::same(6)),
+                                                        )
+                                                        .clicked()
+                                                    {
                                                         action.restore_checkpoint = Some((rid, cp.id.clone()));
                                                     }
                                                 }
@@ -7447,6 +8400,24 @@ pub fn show_coding_view(
                     close_now = true;
                 }
 
+                // Paste image or file from clipboard
+                let (pr, presp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+                if presp.hovered() {
+                    ui.painter().rect_filled(pr, CornerRadius::same(8), BG_HOVER());
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                paint_copy(ui.painter(), pos2(pr.min.x + 14.0, pr.center().y), 11.0, ACCENT_BLUE());
+                ui.painter().text(pos2(pr.min.x + 28.0, pr.min.y + 12.0), Align2::LEFT_CENTER, "Paste from clipboard", medium_font(12.0), TEXT_PRIMARY());
+                ui.painter().text(pos2(pr.max.x - 10.0, pr.min.y + 12.0), Align2::RIGHT_CENTER, "Ctrl+V", mono_font(10.0), TEXT_MUTED());
+                ui.painter().text(pos2(pr.min.x + 28.0, pr.min.y + 25.0), Align2::LEFT_CENTER, "Screenshot, copied image, or file", regular_font(10.0), TEXT_MUTED());
+                if presp.clicked() {
+                    let paths = clipboard_attachment_paths();
+                    if add_coding_attachments(state, paths) > 0 {
+                        ctx.memory_mut(|m| m.request_focus(Id::new("code_composer_input")));
+                    }
+                    close_now = true;
+                }
+
                 // Tag added project folder or file
                 let (tr, tresp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
                 if tresp.hovered() {
@@ -7559,7 +8530,7 @@ pub fn show_coding_view(
                     }),
             )
             .show(ctx, |ui| {
-                ui.set_width(296.0);
+                ui.set_width(332.0);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Model & Effort").font(bold_font(13.0)).color(TEXT_PRIMARY()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -7637,8 +8608,33 @@ pub fn show_coding_view(
                         }
                     });
                 });
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical().id_salt("coding_models_list_scroll").max_height(260.0).show(ui, |ui| {
+                ui.add_space(5.0);
+                egui::Frame::NONE
+                    .fill(BG_INPUT())
+                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (icon_r, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                            paint_search(ui.painter(), icon_r.center(), 10.0, TEXT_FAINT());
+                            ui.add(
+                                TextEdit::singleline(&mut state.model_search)
+                                    .hint_text(egui::RichText::new("Filter models or providers…").color(TEXT_FAINT()))
+                                    .frame(false)
+                                    .desired_width(ui.available_width() - 18.0),
+                            );
+                            if !state.model_search.is_empty() {
+                                let (clr, clresp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::click());
+                                paint_close(ui.painter(), clr.center(), 7.5, TEXT_MUTED());
+                                if clresp.clicked() {
+                                    state.model_search.clear();
+                                }
+                            }
+                        });
+                    });
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().id_salt("coding_models_list_scroll").max_height(290.0).show(ui, |ui| {
                     if let Some(cat) = models {
                         let connected: Vec<_> = cat.providers.iter().filter(|p| p.is_connected()).collect();
                         if connected.is_empty() {
@@ -7662,12 +8658,41 @@ pub fn show_coding_view(
                                 close_now = true;
                             }
                         } else {
+                            let q = state.model_search.trim().to_ascii_lowercase();
+                            let mut any_shown = false;
                             for (p_idx, prov) in connected.iter().enumerate() {
+                                let prov_matches = !q.is_empty()
+                                    && (prov.label.to_ascii_lowercase().contains(&q)
+                                        || prov.id.to_ascii_lowercase().contains(&q));
+                                let matching_models: Vec<_> = prov
+                                    .models
+                                    .iter()
+                                    .filter(|m| {
+                                        q.is_empty()
+                                            || prov_matches
+                                            || m.id.to_ascii_lowercase().contains(&q)
+                                            || m.display_label().to_ascii_lowercase().contains(&q)
+                                            || m.resolved_brand_id(&prov.id).contains(&q)
+                                    })
+                                    .collect();
+                                if matching_models.is_empty() && !(q.is_empty() && prov.models.is_empty()) {
+                                    continue;
+                                }
+                                any_shown = true;
                                 if p_idx > 0 {
                                     ui.add_space(8.0);
                                 }
-                                ui.label(egui::RichText::new(prov.label.to_uppercase()).font(bold_font(9.5)).color(TEXT_MUTED()));
-                                ui.add_space(3.0);
+                                ui.horizontal(|ui| {
+                                    let (pr, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                    let p_brand = prov.resolved_brand_id();
+                                    let p_icon = prov.resolved_icon_url();
+                                    app_logos.paint_model_brand_icon(ui.painter(), pr, &p_brand, &p_icon, &mut action.fetch_logo_urls);
+                                    ui.label(egui::RichText::new(&prov.label).font(bold_font(10.5)).color(TEXT_MUTED()));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(egui::RichText::new(format!("{}", matching_models.len())).font(mono_font(9.5)).color(TEXT_FAINT()));
+                                    });
+                                });
+                                ui.add_space(4.0);
                                 if prov.models.is_empty() {
                                     ui.label(
                                         egui::RichText::new("No models loaded for this provider yet. Use Refresh or edit it in Settings.")
@@ -7676,22 +8701,32 @@ pub fn show_coding_view(
                                     );
                                     ui.add_space(4.0);
                                 }
-                                for m in &prov.models {
+                                let cap = if q.is_empty() { 40 } else { 80 };
+                                for m in matching_models.iter().take(cap) {
                                     let sel = state.selected_model.as_deref() == Some(m.id.as_str());
                                     let row_w = ui.available_width();
-                                    let (rr, rresp) = ui.allocate_exact_size(vec2(row_w, 28.0), Sense::click());
+                                    let (rr, rresp) = ui.allocate_exact_size(vec2(row_w, 30.0), Sense::click());
                                     if sel {
-                                        ui.painter().rect_filled(rr, CornerRadius::same(7), BG_ELEVATED());
-                                        ui.painter().rect_stroke(rr, CornerRadius::same(7), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
+                                        ui.painter().rect_filled(rr, CornerRadius::same(8), BG_ELEVATED());
+                                        ui.painter().rect_stroke(rr, CornerRadius::same(8), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
                                     } else if rresp.hovered() {
-                                        ui.painter().rect_filled(rr, CornerRadius::same(7), crate::theme::hover_tint());
+                                        ui.painter().rect_filled(rr, CornerRadius::same(8), crate::theme::hover_tint());
                                     }
                                     if rresp.hovered() {
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                     }
-                                    let clip_label: String = m.display_label().chars().take(34).collect();
+                                    let m_icon_r = Rect::from_center_size(pos2(rr.min.x + 15.0, rr.center().y), vec2(18.0, 18.0));
+                                    let m_brand = m.resolved_brand_id(&prov.id);
+                                    let m_icon = m.resolved_icon_url(&prov.id);
+                                    app_logos.paint_model_brand_icon(ui.painter(), m_icon_r, &m_brand, &m_icon, &mut action.fetch_logo_urls);
+                                    let disp = m.display_label();
+                                    let clip_label: String = if disp.chars().count() > 30 {
+                                        format!("{}…", disp.chars().take(29).collect::<String>())
+                                    } else {
+                                        disp
+                                    };
                                     ui.painter().text(
-                                        pos2(rr.min.x + 10.0, rr.center().y),
+                                        pos2(rr.min.x + 30.0, rr.center().y),
                                         Align2::LEFT_CENTER,
                                         clip_label,
                                         if sel { medium_font(12.0) } else { regular_font(12.0) },
@@ -7707,6 +8742,17 @@ pub fn show_coding_view(
                                     }
                                     ui.add_space(2.0);
                                 }
+                                if matching_models.len() > cap {
+                                    ui.label(
+                                        egui::RichText::new(format!("+{} more — type above to filter", matching_models.len() - cap))
+                                            .font(regular_font(10.0))
+                                            .color(TEXT_FAINT()),
+                                    );
+                                }
+                            }
+                            if !any_shown {
+                                ui.add_space(8.0);
+                                ui.label(egui::RichText::new("No models match your filter.").font(regular_font(11.5)).color(TEXT_MUTED()));
                             }
                         }
                     } else {
@@ -9039,6 +10085,109 @@ mod tests {
     }
 
     #[test]
+    fn dib_to_rgba_decodes_32bit_bitfields_dibv5_and_restores_opaque_alpha() {
+        // Simulates Windows Snipping Tool / Chrome CF_DIBV5 (124-byte BITMAPV5HEADER
+        // with BI_BITFIELDS compression = 3 and zeroed alpha bytes).
+        let mut dib = vec![0u8; 124 + 8];
+        dib[0..4].copy_from_slice(&124u32.to_le_bytes()); // bV5Size
+        dib[4..8].copy_from_slice(&2i32.to_le_bytes()); // bV5Width
+        dib[8..12].copy_from_slice(&(-1i32).to_le_bytes()); // bV5Height (top-down)
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes()); // bV5Planes
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes()); // bV5BitCount
+        dib[16..20].copy_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
+        dib[40..44].copy_from_slice(&0x00FF_0000u32.to_le_bytes()); // R mask
+        dib[44..48].copy_from_slice(&0x0000_FF00u32.to_le_bytes()); // G mask
+        dib[48..52].copy_from_slice(&0x0000_00FFu32.to_le_bytes()); // B mask
+        dib[52..56].copy_from_slice(&0xFF00_0000u32.to_le_bytes()); // A mask
+        // Pixel 0: orange (R=250, G=120, B=10, A=0), Pixel 1: cyan (R=0, G=200, B=240, A=0)
+        dib[124..128].copy_from_slice(&[10, 120, 250, 0]);
+        dib[128..132].copy_from_slice(&[240, 200, 0, 0]);
+
+        let (w, h, rgba) = dib_to_rgba(&dib).expect("BI_BITFIELDS CF_DIBV5 must decode");
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(&rgba[0..4], &[250, 120, 10, 255]);
+        assert_eq!(&rgba[4..8], &[0, 200, 240, 255]);
+        let png = dib_to_png(&dib).expect("PNG encode");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn dib_to_rgba_decodes_40byte_bitfields_dib_with_trailing_masks() {
+        // Simulates Windows GDI CF_DIB (40-byte BITMAPINFOHEADER + 12-byte bitfield
+        // masks at offsets 40..52, pixels starting at offset 52).
+        let mut dib = vec![0u8; 40 + 12 + 8];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes()); // biSize
+        dib[4..8].copy_from_slice(&2i32.to_le_bytes()); // biWidth
+        dib[8..12].copy_from_slice(&(-1i32).to_le_bytes()); // biHeight (top-down)
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes()); // biBitCount
+        dib[16..20].copy_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
+        // Trailing RGB masks in RGBX order (R in low byte to verify mask shifts!)
+        dib[40..44].copy_from_slice(&0x0000_00FFu32.to_le_bytes()); // R mask
+        dib[44..48].copy_from_slice(&0x0000_FF00u32.to_le_bytes()); // G mask
+        dib[48..52].copy_from_slice(&0x00FF_0000u32.to_le_bytes()); // B mask
+        // Pixels at offset 52: [R=40, G=80, B=160, 0] and [R=255, G=0, B=128, 0]
+        dib[52..56].copy_from_slice(&[40, 80, 160, 0]);
+        dib[56..60].copy_from_slice(&[255, 0, 128, 0]);
+
+        let (w, h, rgba) = dib_to_rgba(&dib).expect("40-byte BI_BITFIELDS CF_DIB must decode");
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(&rgba[0..4], &[40, 80, 160, 255]);
+        assert_eq!(&rgba[4..8], &[255, 0, 128, 255]);
+    }
+
+    #[test]
+    fn clipboard_paste_gesture_catches_swallowed_ctrl_v_without_false_positives() {
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput {
+            focused: true,
+            ..Default::default()
+        };
+
+        // Frame 1: egui-winit swallowed Key::V pressed:true for an image clipboard,
+        // so only Key::V pressed:false with ctrl=true reaches egui.
+        raw.events = vec![egui::Event::Key {
+            key: Key::V,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        }];
+        let mut triggered = false;
+        let _ = ctx.run(raw.clone(), |ctx| {
+            triggered = clipboard_paste_gesture(ctx);
+        });
+        assert!(triggered, "swallowed Ctrl+V image paste must be detected on release");
+
+        // Frame 2: typing a normal unmodified 'v' (pressed + released) must NOT trigger paste.
+        raw.events = vec![
+            egui::Event::Key {
+                key: Key::V,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Key {
+                key: Key::V,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let mut normal_v_triggered = true;
+        let _ = ctx.run(raw, |ctx| {
+            normal_v_triggered = clipboard_paste_gesture(ctx);
+        });
+        assert!(!normal_v_triggered, "typing normal letter v must not trigger paste");
+    }
+
+    #[test]
     fn coding_feed_and_evidence_surface_learned_skills_and_patterns() {
         let mut run = Run::default();
         run.run_id = "r-learn".into();
@@ -9064,5 +10213,21 @@ mod tests {
         assert_eq!(summary.learned[0].kind, "skill_created");
         assert_eq!(summary.learned[0].title, "deploy-landing");
         assert_eq!(summary.learned[1].kind, "pattern_promoted");
+
+        let (long_hint, _) = learned_hint_summary(&[LearnedItem {
+            kind: "pattern_recorded".into(),
+            title: "Visual check of a local static HTML page: serve with python http.server in the background, then browse 127.0.0.1; treat a claimed Chrome launch as unverified unless a window appears.".into(),
+            detail: Some("Observation 1/3".into()),
+            ..Default::default()
+        }]);
+        assert_eq!(long_hint, "Learned something new");
+
+        let (skill_hint, _) = learned_hint_summary(&[LearnedItem {
+            kind: "skill_created".into(),
+            title: "deploy-landing".into(),
+            detail: None,
+            ..Default::default()
+        }]);
+        assert_eq!(skill_hint, "Skill created · deploy-landing");
     }
 }

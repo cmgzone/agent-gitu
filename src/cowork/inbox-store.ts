@@ -8,9 +8,25 @@ export type InboxToolPolicy = 'chat_only' | 'read_only' | 'standard' | 'custom';
 export type InboxAgentTriggerMode = 'mention' | 'auto' | 'watch';
 export type InboxMessageVisibility = 'public' | 'owner_only';
 export type InboxNotesVisibility = 'owner_only' | 'shared_readonly';
+export type InboxMemoryMode = 'isolated' | 'project' | 'cowork';
 export type InboxNoteKind = 'note' | 'summary' | 'decision';
 export type InboxTaskKind = 'action' | 'coding' | 'research';
 export type InboxTaskStatus = 'pending_approval' | 'todo' | 'in_progress' | 'done';
+
+export interface InboxMessageImage {
+  url: string;
+  label?: string;
+}
+
+export interface InboxCodingCard {
+  runId: string;
+  projectName: string;
+  title: string;
+  status: string;
+  filesChanged?: string[];
+  previewUrl?: string;
+  summary?: string;
+}
 
 export interface InboxRoomNote {
   id: string;
@@ -106,6 +122,12 @@ export interface InboxRoom {
   projectPath?: string;
   /** When true, all room members can see live project coding runs & outputs and collaborate on the linked project. */
   projectCollaboration?: boolean;
+  /** Memory sharing scope for agents in this room ('isolated' | 'project' | 'cowork'). */
+  memoryMode?: InboxMemoryMode;
+  /** When true (and projectCollaboration is enabled), guests can ask the room agent to launch coding runs directly. */
+  guestCanRunCode?: boolean;
+  /** When true (and projectCollaboration is enabled), guests can browse read-only project files & diffs. */
+  guestCanViewFiles?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -121,6 +143,10 @@ export interface InboxMessage {
   /** 'owner_only' messages are private owner <-> agent whispers, never sent to invited guests. */
   visibility?: InboxMessageVisibility;
   mentionedAgentIds?: string[];
+  /** Auto-attached visual screenshots or images rendered inline in the room feed. */
+  images?: InboxMessageImage[];
+  /** Structured live/completed Coding Agent visual card metadata. */
+  codingCard?: InboxCodingCard;
   ts: string;
 }
 
@@ -166,7 +192,15 @@ export function sanitizeInboxRoomForMember(room: InboxRoom): InboxRoom & { proje
     ...rest,
     agentTriggerMode: room.agentTriggerMode === 'watch' ? 'mention' : room.agentTriggerMode,
     notesVisibility: room.notesVisibility ?? 'owner_only',
-    ...(projectCollaboration ? { projectCollaboration: true, projectName } : { projectCollaboration: false }),
+    memoryMode: room.memoryMode ?? (projectPath ? 'project' : 'isolated'),
+    ...(projectCollaboration
+      ? {
+          projectCollaboration: true,
+          projectName,
+          guestCanRunCode: Boolean(room.guestCanRunCode),
+          guestCanViewFiles: Boolean(room.guestCanViewFiles),
+        }
+      : { projectCollaboration: false, guestCanRunCode: false, guestCanViewFiles: false }),
   };
 }
 
@@ -481,9 +515,13 @@ export class InboxStore {
     notesVisibility?: InboxNotesVisibility;
     projectPath?: string;
     projectCollaboration?: boolean;
+    memoryMode?: InboxMemoryMode;
+    guestCanRunCode?: boolean;
+    guestCanViewFiles?: boolean;
   }): InboxRoom {
     const data = this.load();
     const now = new Date().toISOString();
+    const trimmedProject = input.projectPath?.trim() || undefined;
     const room: InboxRoom = {
       id: makeId('irm'),
       kind: input.kind,
@@ -494,8 +532,11 @@ export class InboxStore {
       ...(input.toolPolicyOverride ? { toolPolicyOverride: input.toolPolicyOverride } : {}),
       ...(input.customPermsOverride ? { customPermsOverride: input.customPermsOverride } : {}),
       notesVisibility: input.notesVisibility ?? 'owner_only',
-      ...(input.projectPath?.trim() ? { projectPath: input.projectPath.trim() } : {}),
+      ...(trimmedProject ? { projectPath: trimmedProject } : {}),
       ...(input.projectCollaboration !== undefined ? { projectCollaboration: Boolean(input.projectCollaboration) } : {}),
+      memoryMode: input.memoryMode ?? (trimmedProject ? 'project' : 'isolated'),
+      ...(input.guestCanRunCode !== undefined ? { guestCanRunCode: Boolean(input.guestCanRunCode) } : {}),
+      ...(input.guestCanViewFiles !== undefined ? { guestCanViewFiles: Boolean(input.guestCanViewFiles) } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -521,6 +562,9 @@ export class InboxStore {
         | 'notesVisibility'
         | 'projectPath'
         | 'projectCollaboration'
+        | 'memoryMode'
+        | 'guestCanRunCode'
+        | 'guestCanViewFiles'
       >
     >,
   ): InboxRoom | undefined {
@@ -540,6 +584,15 @@ export class InboxStore {
     }
     if (patch.projectCollaboration !== undefined) {
       room.projectCollaboration = Boolean(patch.projectCollaboration);
+    }
+    if (patch.memoryMode === 'isolated' || patch.memoryMode === 'project' || patch.memoryMode === 'cowork') {
+      room.memoryMode = patch.memoryMode;
+    }
+    if (patch.guestCanRunCode !== undefined) {
+      room.guestCanRunCode = Boolean(patch.guestCanRunCode);
+    }
+    if (patch.guestCanViewFiles !== undefined) {
+      room.guestCanViewFiles = Boolean(patch.guestCanViewFiles);
     }
     room.updatedAt = new Date().toISOString();
     this.save();
@@ -621,12 +674,32 @@ export class InboxStore {
       text: input.text,
       ...(input.visibility === 'owner_only' ? { visibility: 'owner_only' } : {}),
       ...(input.mentionedAgentIds?.length ? { mentionedAgentIds: input.mentionedAgentIds } : {}),
+      ...(input.images?.length ? { images: input.images } : {}),
+      ...(input.codingCard ? { codingCard: input.codingCard } : {}),
       ts: new Date().toISOString(),
     };
     list.push(message);
     room.updatedAt = message.ts;
     this.save();
     return message;
+  }
+
+  updateMessage(
+    roomId: string,
+    messageId: string,
+    patch: Partial<Pick<InboxMessage, 'text' | 'images' | 'codingCard'>>,
+  ): InboxMessage | undefined {
+    const data = this.load();
+    const list = data.messages[roomId];
+    const msg = list?.find((m) => m.id === messageId);
+    if (!msg) return undefined;
+    if (patch.text !== undefined) msg.text = patch.text;
+    if (patch.images !== undefined) msg.images = patch.images;
+    if (patch.codingCard !== undefined) msg.codingCard = patch.codingCard;
+    const room = data.rooms.find((r) => r.id === roomId);
+    if (room) room.updatedAt = new Date().toISOString();
+    this.save();
+    return msg;
   }
 
   // ─── Room Notes & Summaries ────────────────────────────────────────────────

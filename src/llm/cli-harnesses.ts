@@ -10,12 +10,13 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { LlmError, type LlmClient, type LlmDeltaHandler, type LlmMessage, type LlmOptions } from './llm.js';
 import type { NativeTaskRuntime } from './native-task.js';
 import { findAgyBinary } from './antigravity-subscription.js';
+import { piModelRuntime } from './pi-chatgpt.js';
 
 export type CliHarnessId = 'opencode-cli' | 'gemini-cli' | 'codex-cli' | 'claude-cli';
 
@@ -153,7 +154,7 @@ export interface CliHarnessDeps {
 function searchBinaryOnHost(names: string[]): string | undefined {
   const expanded =
     process.platform === 'win32'
-      ? names.flatMap((n) => [`${n}.cmd`, `${n}.exe`, `${n}.bat`, n])
+      ? names.flatMap((n) => [`${n}.cmd`, `${n}.exe`, `${n}.bat`, `${n}.ps1`, n])
       : names;
   const pathDirs = (process.env['PATH'] ?? '').split(path.delimiter).filter(Boolean);
   const home = os.homedir();
@@ -180,6 +181,12 @@ function searchBinaryOnHost(names: string[]): string | undefined {
 }
 
 function spawnHarnessProcess(binary: string, args: string[]): ChildProcess {
+  if (process.platform === 'win32' && /\.ps1$/i.test(binary)) {
+    return spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', binary, ...args], {
+      shell: false,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  }
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(binary)) {
     return spawn(process.env['ComSpec'] || 'cmd.exe', ['/d', '/s', '/c', binary, ...args], {
       shell: false,
@@ -296,26 +303,234 @@ export function invalidateCliHarnessCache(id?: CliHarnessId): void {
   else infoCache.clear();
 }
 
+function humanizeCliModelName(id: string): string {
+  const leaf = id.includes('/') ? id.split('/').slice(1).join('/') : id;
+  return leaf
+    .replace(/[-_]+/g, ' ')
+    .replace(/\b(gpt|glm|vl|ai|pro|max|mini|nano|lite|fast|flash|free|codex|opus|sonnet|haiku|fable|claude|gemini|deepseek|qwen|kimi|grok|llama|mistral|minimax|amazon|openai|anthropic|google)\b/gi, (m) => {
+      const lc = m.toLowerCase();
+      if (lc === 'gpt') return 'GPT';
+      if (lc === 'glm') return 'GLM';
+      if (lc === 'vl') return 'VL';
+      if (lc === 'ai') return 'AI';
+      if (lc === 'deepseek') return 'DeepSeek';
+      if (lc === 'openai') return 'OpenAI';
+      if (lc === 'minimax') return 'MiniMax';
+      return lc.charAt(0).toUpperCase() + lc.slice(1);
+    })
+    .trim();
+}
+
+function parseOpenCodeModelsOutput(stdout: string): CliHarnessModel[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim().replace(/^[-*•]\s*/, '');
+    if (!line || line.startsWith('#')) continue;
+    const token = line.split(/\s+/)[0] ?? '';
+    if (!/^[a-z0-9._-]+\/[a-z0-9._:/-]+$/i.test(token)) continue;
+    if (seen.has(token)) continue;
+    seen.add(token);
+    ids.push(token);
+  }
+  if (!ids.length) return [];
+  const defaultIdx = Math.max(
+    0,
+    ids.findIndex((id) => /claude-sonnet|gpt-5|gemini-2\.5-pro|gemini-3/i.test(id)),
+  );
+  return ids.map((id, idx) => ({
+    id,
+    displayName: humanizeCliModelName(id),
+    vision: /claude|gpt-5|gpt-4|o3|o4|gemini|vision|vl|pixtral|qwen.*vl|kimi-k2\.5/i.test(id),
+    effortLevels: ['low', 'medium', 'high', 'max'],
+    isDefault: idx === defaultIdx,
+  }));
+}
+
 async function discoverOpenCodeModels(binary: string): Promise<CliHarnessModel[]> {
   try {
-    const res = await deps.execBinary(binary, ['models'], { timeoutMs: 8_000 });
+    const res = await deps.execBinary(binary, ['models'], { timeoutMs: 12_000 });
     if (res.exitCode !== 0 || !res.stdout.trim()) return CLI_HARNESS_DEFINITIONS['opencode-cli'].models;
-    const ids = res.stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => /^[a-z0-9._-]+\/[a-z0-9._:/-]+$/i.test(line))
-      .slice(0, 80);
-    if (!ids.length) return CLI_HARNESS_DEFINITIONS['opencode-cli'].models;
-    return ids.map((id, idx) => ({
-      id,
-      displayName: id,
-      vision: /claude|gpt-5|gpt-4|gemini|vision|vl/i.test(id),
-      effortLevels: ['low', 'medium', 'high', 'max'],
-      isDefault: idx === 0,
-    }));
+    const parsed = parseOpenCodeModelsOutput(res.stdout);
+    return parsed.length > 0 ? parsed : CLI_HARNESS_DEFINITIONS['opencode-cli'].models;
   } catch {
     return CLI_HARNESS_DEFINITIONS['opencode-cli'].models;
   }
+}
+
+export function discoverCodexCliModelsFromDisk(homeDir = os.homedir()): CliHarnessModel[] {
+  const codexDir = path.join(homeDir, '.codex');
+  const cachePath = path.join(codexDir, 'models_cache.json');
+  const configPath = path.join(codexDir, 'config.toml');
+  let configuredModel: string | undefined;
+  try {
+    if (existsSync(configPath)) {
+      const toml = readFileSync(configPath, 'utf8');
+      const m = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(toml);
+      if (m?.[1]?.trim()) configuredModel = m[1].trim();
+    }
+  } catch {
+    /* ignore config parse errors */
+  }
+  const models: CliHarnessModel[] = [];
+  const seen = new Set<string>();
+  try {
+    if (existsSync(cachePath)) {
+      const raw = JSON.parse(readFileSync(cachePath, 'utf8')) as {
+        models?: Array<{
+          slug?: string;
+          id?: string;
+          display_name?: string;
+          name?: string;
+          visibility?: string;
+          context_window?: number;
+          input_modalities?: string[];
+          supported_reasoning_levels?: Array<{ effort?: string } | string>;
+        }>;
+      };
+      for (const entry of raw.models ?? []) {
+        const slug = String(entry.slug ?? entry.id ?? '').trim();
+        if (!slug || seen.has(slug)) continue;
+        if (entry.visibility === 'hide' || entry.visibility === 'hidden') continue;
+        seen.add(slug);
+        const levels = (entry.supported_reasoning_levels ?? [])
+          .map((item) => (typeof item === 'string' ? item : String(item?.effort ?? '')).trim().toLowerCase())
+          .filter((lv) => ['low', 'medium', 'high', 'max', 'xhigh'].includes(lv))
+          .map((lv) => (lv === 'xhigh' ? 'max' : lv));
+        const uniqueLevels = [...new Set(levels)];
+        const modalities = (entry.input_modalities ?? []).map((m) => String(m).toLowerCase());
+        const vision = modalities.length ? modalities.includes('image') : /gpt-|codex|o3|o4|vision/i.test(slug);
+        models.push({
+          id: slug,
+          displayName: String(entry.display_name ?? entry.name ?? '').trim() || humanizeCliModelName(slug),
+          vision,
+          effortLevels: uniqueLevels.length ? uniqueLevels : ['low', 'medium', 'high', 'max'],
+          isDefault: configuredModel ? slug === configuredModel : models.length === 0,
+          ...(typeof entry.context_window === 'number' && entry.context_window > 0 ? { contextTokens: entry.context_window } : {}),
+        });
+      }
+    }
+  } catch {
+    /* ignore cache errors */
+  }
+  if (configuredModel && !seen.has(configuredModel)) {
+    models.unshift({
+      id: configuredModel,
+      displayName: humanizeCliModelName(configuredModel),
+      vision: true,
+      effortLevels: ['low', 'medium', 'high', 'max'],
+      isDefault: true,
+    });
+  }
+  if (models.length > 0 && !models.some((m) => m.isDefault)) {
+    models[0]!.isDefault = true;
+  }
+  return models.length > 0 ? models : CLI_HARNESS_DEFINITIONS['codex-cli'].models;
+}
+
+async function discoverClaudeCliModels(homeDir = os.homedir()): Promise<CliHarnessModel[]> {
+  const models: CliHarnessModel[] = [];
+  const seen = new Set<string>();
+  let configuredModel: string | undefined;
+  for (const cfg of [path.join(homeDir, '.claude', 'settings.json'), path.join(homeDir, '.claude.json')]) {
+    try {
+      if (existsSync(cfg)) {
+        const parsed = JSON.parse(readFileSync(cfg, 'utf8')) as { model?: string };
+        if (typeof parsed.model === 'string' && parsed.model.trim()) {
+          configuredModel = parsed.model.trim();
+          break;
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  try {
+    const runtime = await piModelRuntime();
+    const piModels = runtime.getModels?.('anthropic') ?? [];
+    for (const m of piModels) {
+      if (!m.id || seen.has(m.id)) continue;
+      seen.add(m.id);
+      models.push({
+        id: m.id,
+        displayName: m.name || humanizeCliModelName(m.id),
+        vision: (m.input ?? ['text', 'image']).includes('image'),
+        effortLevels: ['low', 'medium', 'high', 'max'],
+        isDefault: configuredModel ? m.id === configuredModel : /claude-sonnet/i.test(m.id) && !models.some((x) => x.isDefault),
+        ...(typeof m.contextWindow === 'number' && m.contextWindow > 0 ? { contextTokens: m.contextWindow } : {}),
+      });
+    }
+  } catch {
+    /* fall back to seeds */
+  }
+  for (const seed of CLI_HARNESS_DEFINITIONS['claude-cli'].models) {
+    if (!seen.has(seed.id)) {
+      seen.add(seed.id);
+      models.push({ ...seed, isDefault: configuredModel ? seed.id === configuredModel : seed.isDefault && !models.some((x) => x.isDefault) });
+    }
+  }
+  if (configuredModel && !seen.has(configuredModel)) {
+    models.unshift({
+      id: configuredModel,
+      displayName: humanizeCliModelName(configuredModel),
+      vision: true,
+      effortLevels: ['low', 'medium', 'high', 'max'],
+      isDefault: true,
+    });
+  }
+  if (models.length > 0 && !models.some((m) => m.isDefault)) models[0]!.isDefault = true;
+  return models;
+}
+
+async function discoverGeminiCliModels(homeDir = os.homedir()): Promise<CliHarnessModel[]> {
+  const models: CliHarnessModel[] = [];
+  const seen = new Set<string>();
+  let configuredModel: string | undefined;
+  try {
+    const cfg = path.join(homeDir, '.gemini', 'settings.json');
+    if (existsSync(cfg)) {
+      const parsed = JSON.parse(readFileSync(cfg, 'utf8')) as { model?: string | { name?: string } };
+      const raw = typeof parsed.model === 'string' ? parsed.model : parsed.model?.name;
+      if (typeof raw === 'string' && raw.trim()) configuredModel = raw.trim();
+    }
+  } catch {
+    /* ignore */
+  }
+  try {
+    const runtime = await piModelRuntime();
+    const piModels = runtime.getModels?.('google') ?? [];
+    for (const m of piModels) {
+      if (!m.id || !/^gemini-/i.test(m.id) || seen.has(m.id)) continue;
+      seen.add(m.id);
+      models.push({
+        id: m.id,
+        displayName: m.name || humanizeCliModelName(m.id),
+        vision: (m.input ?? ['text', 'image']).includes('image'),
+        effortLevels: ['low', 'medium', 'high', 'max'],
+        isDefault: configuredModel ? m.id === configuredModel : /gemini-2\.5-pro|gemini-3/i.test(m.id) && !models.some((x) => x.isDefault),
+        ...(typeof m.contextWindow === 'number' && m.contextWindow > 0 ? { contextTokens: m.contextWindow } : {}),
+      });
+    }
+  } catch {
+    /* fall back to seeds */
+  }
+  for (const seed of CLI_HARNESS_DEFINITIONS['gemini-cli'].models) {
+    if (!seen.has(seed.id)) {
+      seen.add(seed.id);
+      models.push({ ...seed, isDefault: configuredModel ? seed.id === configuredModel : seed.isDefault && !models.some((x) => x.isDefault) });
+    }
+  }
+  if (configuredModel && !seen.has(configuredModel)) {
+    models.unshift({
+      id: configuredModel,
+      displayName: humanizeCliModelName(configuredModel),
+      vision: true,
+      effortLevels: ['low', 'medium', 'high', 'max'],
+      isDefault: true,
+    });
+  }
+  if (models.length > 0 && !models.some((m) => m.isDefault)) models[0]!.isDefault = true;
+  return models;
 }
 
 export async function cliHarnessInfo(id: CliHarnessId, refresh = false): Promise<CliHarnessInfo> {
@@ -339,7 +554,16 @@ export async function cliHarnessInfo(id: CliHarnessId, refresh = false): Promise
     return value;
   }
 
-  const models = id === 'opencode-cli' ? await discoverOpenCodeModels(binaryPath) : def.models;
+  const models =
+    id === 'opencode-cli'
+      ? await discoverOpenCodeModels(binaryPath)
+      : id === 'codex-cli'
+        ? discoverCodexCliModelsFromDisk()
+        : id === 'claude-cli'
+          ? await discoverClaudeCliModels()
+          : id === 'gemini-cli'
+            ? await discoverGeminiCliModels()
+            : def.models;
   const value: CliHarnessInfo = {
     id,
     available: true,

@@ -1,6 +1,6 @@
 [package]
 name = "pikpam-windows"
-version = "0.4.24"
+version = "0.4.25"
 edition = "2021"
 description = "Pikpam native desktop application (Windows & Linux) built with Rust and egui/eframe"
 license = "Apache-2.0"

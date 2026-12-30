@@ -7,6 +7,7 @@ export const UI_THEME_CSS = String.raw`
     --bg: #111113; --workspace: #0C0C0D; --sidebar-faded: #111113; --card: #19191C; --card2: #141416; --sidebar: #111113; --elevated: #242428;
     --border: #27272A; --border2: #3F3F46; --line: #27272A;
     --text: #F4F5F7; --muted: #A1A8B8; --faint: #8E95A5;
+    --cw-body-ink: #F0F0F4; --cw-strong-ink: #FFFFFF; --cw-meta-ink: #85858E;
     --accent: #60A5FA; --on-accent: #0C0C0D; --dark: #F4F4F5; --on-dark: #111113;
     --hover: #1F1F24; --selected: #242428; --selection: #162642;
     --ok: #34D399; --err: #F87171; --run: #60A5FA; --evidence: #EAB308; --primary-accent: #FF6B2C; --violet: #C084FC; --amber-avatar: #EAB308;
@@ -25,6 +26,7 @@ export const UI_THEME_CSS = String.raw`
     --bg: #F4F4F6; --workspace: #FFFFFF; --sidebar-faded: #F4F4F6; --card: #F8F8FA; --card2: #EBECF0; --sidebar: #F4F4F6; --elevated: #EBECF0;
     --border: #E4E4E7; --border2: #A1A1AA; --line: #E4E4E7;
     --text: #09090B; --muted: #52525B; --faint: #62626B;
+    --cw-body-ink: #09090B; --cw-strong-ink: #09090B; --cw-meta-ink: #52525B;
     --accent: #1D4ED8; --on-accent: #FFFFFF; --dark: #111113; --on-dark: #FFFFFF;
     --hover: #E4E4EA; --selected: #E4E4EA; --selection: #DBEAFE;
     --ok: #146C43; --err: #B42318; --run: #1D4ED8; --evidence: #854D0E; --primary-accent: #EA580C; --violet: #9333EA; --amber-avatar: #CA8A04;
@@ -42,9 +44,9 @@ export const UI_THEME_CSS = String.raw`
   .sb .foot { display: flex; align-items: center; gap: 8px; }
   .sb .foot .project-chip { flex: 1; min-width: 0; }
   .cw-rail-foot .theme-toggle { align-self: center; }
-  /* Quiet Pikpam Neutral surfaces, Geist typography, and crisp Astryx button motion. */
-  body { background: var(--bg); font-family: Geist, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-  code, pre, kbd, .mono { font-family: "Geist Mono", "JetBrains Mono", ui-monospace, "SF Mono", Monaco, Consolas, monospace; }
+  /* Quiet Pikpam Neutral surfaces, Inter/Geist typography, and crisp Astryx button motion. */
+  body { background: var(--bg); font-family: Inter, Geist, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility; }
+  code, pre, kbd, .mono { font-family: "JetBrains Mono", "Cascadia Code", ui-monospace, "SF Mono", Monaco, Consolas, monospace; }
   button.btn, .home-sidebar nav button, .home-sidebar-foot button, .cw-top-nav button, .cw-tool-item {
     border-radius: var(--radius-el);
     transition: transform 140ms cubic-bezier(.2,.8,.2,1), background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
@@ -70,7 +72,7 @@ export const UI_THEME_CSS = String.raw`
   .cw-composer .cw-send:not(.stop):not(:disabled):hover, .composer .send:not(.stop):not(:disabled):hover { filter: brightness(0.92); }
   .cw-item.cur { background: var(--selected); }
   .cw-item.cur { border-color: transparent; }
-  .cw-bubble .cw-meta .nm, .usermsg .umeta .nm { font-weight: 600; }
+  .cw-bubble .cw-meta .nm, .usermsg .umeta .nm { font-weight: 500; }
   .cw-chat-head .cw-tt .t1 { font-weight: 600; }
   .cw-item:hover .cw-ava { transform: none; }
   .cw-flag.gold, .cw-chat-head .cw-tt .t1 svg { color: var(--muted); }

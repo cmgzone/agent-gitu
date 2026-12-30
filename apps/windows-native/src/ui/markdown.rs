@@ -9,6 +9,7 @@ use eframe::egui::{
 pub struct MarkdownStyle {
     pub body_size: f32,
     pub text_color: Color32,
+    pub strong_color: Color32,
     pub muted_color: Color32,
     pub accent_color: Color32,
     pub code_bg: Color32,
@@ -101,6 +102,59 @@ pub fn parse_inline_spans(input: &str) -> Vec<InlineSpan> {
                             continue;
                         }
                     }
+                }
+            }
+        }
+
+        // 2b. Bare URL: https://... or http://...
+        if (i + 7 < len && chars[i..i + 7] == ['h', 't', 't', 'p', ':', '/', '/'])
+            || (i + 8 < len && chars[i..i + 8] == ['h', 't', 't', 'p', 's', ':', '/', '/'])
+        {
+            let prev_ok = i == 0 || !chars[i - 1].is_alphanumeric();
+            if prev_ok {
+                let mut end = i;
+                while end < len
+                    && !chars[end].is_whitespace()
+                    && !matches!(chars[end], '<' | '>' | '"' | '\'' | '`')
+                {
+                    end += 1;
+                }
+                while end > i {
+                    let tail = chars[end - 1];
+                    if matches!(tail, '.' | ',' | ';' | ':' | '!' | '?') {
+                        end -= 1;
+                    } else if tail == ')' {
+                        let slice = &chars[i..end];
+                        let opens = slice.iter().filter(|&&c| c == '(').count();
+                        let closes = slice.iter().filter(|&&c| c == ')').count();
+                        if closes > opens {
+                            end -= 1;
+                        } else {
+                            break;
+                        }
+                    } else if tail == ']' {
+                        let slice = &chars[i..end];
+                        let opens = slice.iter().filter(|&&c| c == '[').count();
+                        let closes = slice.iter().filter(|&&c| c == ']').count();
+                        if closes > opens {
+                            end -= 1;
+                        } else {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                let scheme_len = if chars[i + 4] == 's' { 8 } else { 7 };
+                if end > i + scheme_len {
+                    flush_plain(&mut plain, &mut out);
+                    let url: String = chars[i..end].iter().collect();
+                    out.push(InlineSpan::Link {
+                        label: url.clone(),
+                        url,
+                    });
+                    i = end;
+                    continue;
                 }
             }
         }
@@ -250,7 +304,9 @@ pub fn build_inline_layout_job(
     wrap_width: f32,
 ) -> (LayoutJob, Vec<InlineLink>) {
     let size = size_override.unwrap_or(style.body_size);
-    let line_height = size * 1.5;
+    let line_height = (size * 1.5).round();
+    let body_tracking = if size >= 13.5 { -(size * 0.01) } else { 0.0 };
+    let code_size = (size * 0.9).max(10.5);
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap_width.max(40.0);
     let mut links = Vec::new();
@@ -265,7 +321,8 @@ pub fn build_inline_layout_job(
                     0.0,
                     TextFormat {
                         font_id: if force_bold { bold_font(size) } else { body_font(style, size) },
-                        color: style.text_color,
+                        color: if force_bold { style.strong_color } else { style.text_color },
+                        extra_letter_spacing: body_tracking,
                         line_height: Some(line_height),
                         ..Default::default()
                     },
@@ -279,7 +336,7 @@ pub fn build_inline_layout_job(
                         &text,
                         0.0,
                         TextFormat {
-                            font_id: mono_font((size - 1.5).max(10.5)),
+                            font_id: mono_font(code_size),
                             color: style.code_fg,
                             background: style.code_bg,
                             line_height: Some(line_height),
@@ -293,7 +350,8 @@ pub fn build_inline_layout_job(
                         0.0,
                         TextFormat {
                             font_id: bold_font(size),
-                            color: style.text_color,
+                            color: style.strong_color,
+                            extra_letter_spacing: body_tracking,
                             line_height: Some(line_height),
                             ..Default::default()
                         },
@@ -307,7 +365,8 @@ pub fn build_inline_layout_job(
                     0.0,
                     TextFormat {
                         font_id: if force_bold { bold_font(size) } else { body_font(style, size) },
-                        color: style.text_color,
+                        color: if force_bold { style.strong_color } else { style.text_color },
+                        extra_letter_spacing: body_tracking,
                         italics: true,
                         line_height: Some(line_height),
                         ..Default::default()
@@ -321,7 +380,8 @@ pub fn build_inline_layout_job(
                     0.0,
                     TextFormat {
                         font_id: bold_font(size),
-                        color: style.text_color,
+                        color: style.strong_color,
+                        extra_letter_spacing: body_tracking,
                         italics: true,
                         line_height: Some(line_height),
                         ..Default::default()
@@ -335,7 +395,7 @@ pub fn build_inline_layout_job(
                     &text,
                     0.0,
                     TextFormat {
-                        font_id: mono_font((size - 1.5).max(10.5)),
+                        font_id: mono_font(code_size),
                         color: style.code_fg,
                         background: style.code_bg,
                         line_height: Some(line_height),
@@ -353,6 +413,7 @@ pub fn build_inline_layout_job(
                         font_id: medium_font(size),
                         color: style.highlight_fg,
                         background: style.highlight_bg,
+                        extra_letter_spacing: body_tracking,
                         line_height: Some(line_height),
                         ..Default::default()
                     },
@@ -366,6 +427,7 @@ pub fn build_inline_layout_job(
                     TextFormat {
                         font_id: if force_bold { bold_font(size) } else { body_font(style, size) },
                         color: style.muted_color,
+                        extra_letter_spacing: body_tracking,
                         strikethrough: Stroke::new(1.1, style.muted_color),
                         line_height: Some(line_height),
                         ..Default::default()
@@ -381,6 +443,7 @@ pub fn build_inline_layout_job(
                     TextFormat {
                         font_id: medium_font(size),
                         color: style.link_color,
+                        extra_letter_spacing: body_tracking,
                         underline: Stroke::new(1.0, with_alpha(style.link_color, 190)),
                         line_height: Some(line_height),
                         ..Default::default()
@@ -591,8 +654,12 @@ pub fn render_rich_markdown(
     while i < lines.len() {
         let trimmed = lines[i].trim_start();
         if trimmed.is_empty() {
-            ui.add_space(5.0);
-            i += 1;
+            while i < lines.len() && lines[i].trim().is_empty() {
+                i += 1;
+            }
+            if i < lines.len() {
+                ui.add_space(8.0);
+            }
             continue;
         }
 
@@ -671,12 +738,14 @@ pub fn render_rich_markdown(
             None
         };
         if let Some((h_text, h_size)) = heading {
-            ui.add_space(3.0);
+            if i > 0 {
+                ui.add_space(6.0);
+            }
             let link = render_inline_line(ui, h_text, style, Some(h_size), true, wrap_w);
             if clicked.is_none() {
                 clicked = link;
             }
-            ui.add_space(2.0);
+            ui.add_space(4.0);
             i += 1;
             continue;
         }
@@ -685,11 +754,12 @@ pub fn render_rich_markdown(
         if let Some(item) = trimmed
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("* "))
-            .or_else(|| trimmed.strip_prefix("? "))
+            .or_else(|| trimmed.strip_prefix("• "))
         {
+            let row_h = (style.body_size * 1.5).round();
             ui.horizontal_top(|ui| {
-                let (dr, _) = ui.allocate_exact_size(vec2(12.0, style.body_size * 1.5), Sense::hover());
-                ui.painter().circle_filled(pos2(dr.center().x - 1.0, dr.min.y + style.body_size * 0.72), 2.3, style.accent_color);
+                let (dr, _) = ui.allocate_exact_size(vec2(12.0, row_h), Sense::hover());
+                ui.painter().circle_filled(pos2(dr.center().x - 1.0, dr.min.y + row_h * 0.50), 2.3, style.accent_color);
                 ui.add_space(2.0);
                 let item_w = (wrap_w - 18.0).max(50.0);
                 ui.vertical(|ui| {
@@ -699,17 +769,18 @@ pub fn render_rich_markdown(
                     }
                 });
             });
-            ui.add_space(10.0);
+            ui.add_space(6.0);
             i += 1;
             continue;
         }
 
         // Ordered list item
         if let Some((num, item)) = parse_ordered_item(trimmed) {
+            let row_h = (style.body_size * 1.5).round();
             ui.horizontal_top(|ui| {
                 let prefix = format!("{num}.");
                 let num_w = (prefix.len() as f32 * 8.0 + 6.0).max(18.0);
-                ui.allocate_ui_with_layout(vec2(num_w, style.body_size * 1.5), egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                ui.allocate_ui_with_layout(vec2(num_w, row_h), egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                     ui.label(egui::RichText::new(prefix).font(medium_font(style.body_size - 0.5)).color(style.muted_color));
                 });
                 ui.add_space(4.0);
@@ -721,7 +792,7 @@ pub fn render_rich_markdown(
                     }
                 });
             });
-            ui.add_space(10.0);
+            ui.add_space(6.0);
             i += 1;
             continue;
         }
@@ -865,8 +936,9 @@ mod tests {
     #[test]
     fn records_inline_link_ranges_for_click_targets() {
         let style = MarkdownStyle {
-            body_size: 14.0,
-            text_color: Color32::WHITE,
+            body_size: 14.5,
+            text_color: Color32::from_rgb(0xF0, 0xF0, 0xF4),
+            strong_color: Color32::WHITE,
             muted_color: Color32::GRAY,
             accent_color: Color32::GRAY,
             code_bg: Color32::BLACK,
@@ -889,6 +961,27 @@ mod tests {
         assert_eq!(links[0].start_char, 4);
         assert_eq!(links[0].end_char, 13);
         assert_eq!(links[0].url, "#run=r1");
+
+        // Verify typography tokens: bold uses strong_color (#FFFFFF), inline code scales to ~0.9em (~13px),
+        // and bare URLs are cleanly linkified without trailing sentence punctuation.
+        let (rich_job, rich_links) = build_inline_layout_job(
+            "**Lead-in:** open http://127.0.0.1:8124/ and run `npm test`.",
+            &style,
+            None,
+            false,
+            400.0,
+        );
+        assert_eq!(rich_links.len(), 1);
+        assert_eq!(rich_links[0].url, "http://127.0.0.1:8124/");
+        assert_eq!(rich_job.sections[0].format.color, Color32::WHITE);
+        assert!((rich_job.sections[0].format.extra_letter_spacing + 0.145).abs() < 0.01);
+        let code_sec = rich_job
+            .sections
+            .iter()
+            .find(|s| s.format.font_id.family == egui::FontFamily::Monospace)
+            .expect("inline code section");
+        assert!((code_sec.format.font_id.size - 13.05).abs() < 0.1);
+        assert_eq!(code_sec.format.extra_letter_spacing, 0.0);
     }
 
     #[test]
@@ -954,5 +1047,60 @@ mod tests {
         assert_eq!(h, vec!["Plan", "Price"]);
         assert_eq!(r.len(), 2);
         assert_eq!(r[1][1], "$29");
+    }
+
+    #[test]
+    fn renders_short_and_long_chat_markdown_without_layout_regression() {
+        let ctx = egui::Context::default();
+        crate::theme::configure_style_and_fonts(&ctx);
+        let assistant_style = MarkdownStyle {
+            body_size: 14.5,
+            text_color: crate::theme::COWORK_TEXT(),
+            strong_color: crate::theme::COWORK_STRONG(),
+            muted_color: crate::theme::COWORK_SOFT(),
+            accent_color: crate::theme::COWORK_SOFT(),
+            code_bg: crate::theme::BG_ELEVATED(),
+            code_fg: crate::theme::COWORK_STRONG(),
+            quote_bg: crate::theme::BG_CARD(),
+            link_color: crate::theme::COWORK_LINK(),
+            highlight_bg: crate::theme::highlight_text_bg(),
+            highlight_fg: crate::theme::COWORK_STRONG(),
+            thick_body: false,
+        };
+        let user_style = MarkdownStyle {
+            thick_body: true,
+            text_color: Color32::WHITE,
+            strong_color: Color32::WHITE,
+            ..assistant_style.clone()
+        };
+        let long_md = "## Deployment Summary\n\n\
+            **Server ready:** local preview is live at http://127.0.0.1:8124/ with zero errors.\n\n\
+            - **Build:** ran `npm run build` and verified `dist/bundle/cli.js`.\n\
+            - **Docs:** see [API Reference](https://pikpam.com/docs) for route details.\n\n\
+            1. Check the preview in your browser.\n\
+            2. Confirm the `pikpam.exe` installer boots cleanly.";
+
+        let mut short_w = 0.0_f32;
+        let mut long_w = 0.0_f32;
+        let mut long_rect = Rect::NOTHING;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                short_w = measure_markdown_width(ui, "run the app", &user_style, 540.0);
+                long_w = measure_markdown_width(ui, long_md, &assistant_style, 724.0);
+                let resp = ui.allocate_ui_with_layout(
+                    vec2(724.0, 0.0),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        render_rich_markdown(ui, long_md, &assistant_style, 724.0);
+                    },
+                );
+                long_rect = resp.response.rect;
+            });
+        });
+
+        assert!(short_w > 40.0 && short_w < 140.0, "short user bubble should hug text tightly, got {short_w}");
+        assert!(long_w <= 724.0 && long_w > 220.0, "long markdown width should stay bounded, got {long_w}");
+        assert!(long_rect.width() <= 726.0, "rendered markdown must not overflow bubble width: {}", long_rect.width());
+        assert!(long_rect.height() > 120.0, "long markdown should render full multi-block height: {}", long_rect.height());
     }
 }

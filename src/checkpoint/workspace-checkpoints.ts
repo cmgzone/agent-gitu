@@ -3,11 +3,13 @@ export interface WorkspaceCheckpoint {
   key: string;
   root: string;
   label: string;
+  step?: number;
   createdAt: string;
   sealedAt?: string;
   restoredAt?: string;
   files: number;
   changedFiles?: number;
+  changedFileNames?: string[];
 }
 
 /** Self-contained so the same implementation runs on a private/cloud computer.
@@ -399,9 +401,32 @@ export async function workspaceCheckpoint(
   checkAborted();
   await fs.mkdir(blobs, { recursive: true, mode: 0o700 });
   if (operation === 'create') {
+    const existing = await records();
+    const step = existing.reduce((max, r) => Math.max(max, typeof r.step === 'number' ? r.step : 0), existing.length) + 1;
+    const rawLabel = (options.label || '')
+      .replace(/^Before coding\s*[·:-]\s*/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const cleanBase = rawLabel.slice(0, 120);
+    const hasDuplicateBase = Boolean(
+      cleanBase &&
+        existing.some((r) => {
+          const prevClean = r.label
+            .replace(/^(?:Before coding|Checkpoint #\d+|Turn #\d+|#\d+)\s*[·:-]\s*/i, '')
+            .replace(/^Follow-up\s*[·:-]\s*/i, '')
+            .trim()
+            .toLowerCase();
+          return prevClean === cleanBase.toLowerCase();
+        }),
+    );
+    const finalLabel = cleanBase
+      ? hasDuplicateBase
+        ? `#${step} · Follow-up: ${cleanBase}`
+        : `#${step} · ${cleanBase}`
+      : `Checkpoint #${step}`;
     const before = await scan(true);
     checkAborted();
-    const checkpoint: Record = { id: 'cp_' + crypto.randomUUID(), key: options.key, root, label: (options.label || 'Before coding').slice(0, 160), createdAt: new Date().toISOString(), files: Object.keys(before).length, before };
+    const checkpoint: Record = { id: 'cp_' + crypto.randomUUID(), key: options.key, root, label: finalLabel.slice(0, 160), step, createdAt: new Date().toISOString(), files: Object.keys(before).length, before };
     report('save', checkpoint.files, undefined, true);
     try {
       await save(checkpoint, checkAborted);
@@ -421,7 +446,24 @@ export async function workspaceCheckpoint(
       checkAborted();
       record.after = await scan(false);
       checkAborted();
-      record.changedFiles = [...new Set([...Object.keys(record.before), ...Object.keys(record.after)])].filter(name => !same(record.before[name], record.after![name])).length;
+      const changedList = [...new Set([...Object.keys(record.before), ...Object.keys(record.after)])]
+        .filter(name => !same(record.before[name], record.after![name]))
+        .sort();
+      record.changedFiles = changedList.length;
+      record.changedFileNames = changedList.slice(0, 12);
+      // If this checkpoint had a generic or duplicate follow-up label, enrich it with the files touched
+      // so every checkpoint in the history is immediately distinguishable at a glance.
+      if (
+        changedList.length > 0 &&
+        (/^#\d+\s*·\s*Follow-up:/i.test(record.label) ||
+          /^#\d+\s*·\s*(?:continue|retry|resume|fix it|yes|ok|go ahead)$/i.test(record.label) ||
+          /^Checkpoint #\d+$/i.test(record.label))
+      ) {
+        const firstFile = path.basename(changedList[0]!);
+        const extra = changedList.length > 1 ? ` (+${changedList.length - 1} files)` : '';
+        const stepTag = typeof record.step === 'number' ? `#${record.step}` : 'Checkpoint';
+        record.label = `${stepTag} · Updated ${firstFile}${extra}`.slice(0, 160);
+      }
       record.sealedAt = new Date().toISOString();
       report('save', Object.keys(record.after).length, undefined, true);
       await save(record, checkAborted);

@@ -579,7 +579,7 @@ export function delegationResultSummary(result: CodingRunResult): string {
     `Summary: ${report.summary || '(none)'}`,
   ];
   if (report.filesChanged.length > 0) lines.push(`Files changed (${report.filesChanged.length}): ${report.filesChanged.slice(0, 12).join(', ')}${report.filesChanged.length > 12 ? ', …' : ''}`);
-  if (report.verification.length > 0) lines.push(`Verification: ${report.verification.slice(0, 8).join('; ')}`);
+  if (report.verification.length > 0) lines.push(`Verification: ${report.verification.slice(0, 8).map((v) => { const c = v.replace(/\s+/g, ' ').trim(); return c.length > 120 ? c.slice(0, 117) + '…' : c; }).join('; ')}`);
   if (report.remainingRisks.length > 0) lines.push(`Remaining risks: ${report.remainingRisks.slice(0, 6).join('; ')}`);
   if (report.followUps.length > 0) lines.push(`Follow-ups: ${report.followUps.slice(0, 6).join('; ')}`);
   lines.push('Verify the work with your own tools before reporting it as done.');

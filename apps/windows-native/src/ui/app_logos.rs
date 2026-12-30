@@ -16,8 +16,21 @@ pub fn decode_image_or_svg(bytes: &[u8]) -> Result<egui::ColorImage, String> {
         || head.contains("<svg");
 
     if looks_svg {
+        // Normalize `currentColor` in monochrome brand SVGs (such as models.dev logos)
+        // to crisp obsidian ink so resvg renders them vividly inside frosted icon wells.
+        let svg_owned: Vec<u8>;
+        let svg_bytes: &[u8] = if let Ok(raw_str) = std::str::from_utf8(bytes) {
+            if raw_str.contains("currentColor") {
+                svg_owned = raw_str.replace("currentColor", "#111318").into_bytes();
+                &svg_owned
+            } else {
+                bytes
+            }
+        } else {
+            bytes
+        };
         if let Ok(img) = egui_extras::image::load_svg_bytes_with_size(
-            bytes,
+            svg_bytes,
             Some(SizeHint::Size(96, 96)),
         ) {
             return Ok(img);
@@ -493,6 +506,187 @@ impl AppLogoCache {
     pub fn has_texture(&self, slug: &str, explicit_logo: Option<&str>, fallback_domain: Option<&str>) -> bool {
         self.resolve_logo_url(slug, explicit_logo, fallback_domain)
             .is_some_and(|u| self.textures.contains_key(&u))
+    }
+
+    /// Returns a loaded image texture (`TextureId`, `[width, height]`) for a server-relative
+    /// `/api/...` or `https://` image URL, queueing an authenticated background fetch if needed.
+    pub fn get_or_fetch_image(
+        &mut self,
+        url: &str,
+        fetch_queue: &mut Vec<String>,
+    ) -> Option<(egui::TextureId, [usize; 2])> {
+        let key = url.trim();
+        if key.is_empty() {
+            return None;
+        }
+        if let Some((tex, size)) = self.textures.get(key) {
+            return Some((tex.id(), *size));
+        }
+        if (key.starts_with("/api/") || key.starts_with("https://"))
+            && !self.loading.contains(key)
+            && !self.failed.contains(key)
+        {
+            self.loading.insert(key.to_string());
+            fetch_queue.push(key.to_string());
+        }
+        None
+    }
+
+    /// Paints a CueDesign-inspired AI model or provider brand icon badge inside `rect`
+    /// using the real SVG from `/api/model-icons/...` inside a crisp frosted squircle well,
+    /// with instant vector brand marks while loading or offline.
+    pub fn paint_model_brand_icon(
+        &mut self,
+        painter: &egui::Painter,
+        rect: Rect,
+        brand_id: &str,
+        icon_url: &str,
+        fetch_queue: &mut Vec<String>,
+    ) {
+        let rounding = CornerRadius::same(((rect.width() * 0.28).round() as u8).clamp(4, 10));
+        let key = icon_url.trim();
+        let brand_lc = brand_id.trim().to_ascii_lowercase();
+
+        if !key.is_empty() {
+            if let Some((tex, size)) = self.textures.get(key) {
+                let is_full_bleed = brand_lc == "pikrouter" || brand_lc == "pikpam";
+                if !is_full_bleed {
+                    painter.rect_filled(rect, rounding, Color32::from_rgb(248, 249, 252));
+                    painter.rect_stroke(
+                        rect,
+                        rounding,
+                        Stroke::new(1.0, Color32::from_black_alpha(28)),
+                        StrokeKind::Inside,
+                    );
+                }
+                let pad = if is_full_bleed { 0.0 } else { (rect.width() * 0.17).max(2.0) };
+                let inner = rect.shrink(pad);
+                let iw = (size[0].max(1)) as f32;
+                let ih = (size[1].max(1)) as f32;
+                let scale = (inner.width() / iw).min(inner.height() / ih);
+                let draw_rect = Rect::from_center_size(inner.center(), egui::vec2(iw * scale, ih * scale));
+                painter.image(
+                    tex.id(),
+                    draw_rect,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                return;
+            }
+            if (key.starts_with("/api/") || key.starts_with("https://"))
+                && !self.loading.contains(key)
+                && !self.failed.contains(key)
+            {
+                self.loading.insert(key.to_string());
+                fetch_queue.push(key.to_string());
+            }
+        }
+
+        paint_model_brand_fallback(painter, rect, rounding, &brand_lc);
+    }
+}
+
+fn paint_model_brand_fallback(
+    painter: &egui::Painter,
+    rect: Rect,
+    rounding: CornerRadius,
+    brand_lc: &str,
+) {
+    let c = rect.center();
+    let r = (rect.width().min(rect.height()) * 0.34).max(3.5);
+    match brand_lc {
+        "anthropic" | "claude" | "claude-code" | "claude-cli" => {
+            painter.rect_filled(rect, rounding, Color32::from_rgb(252, 245, 241));
+            painter.rect_stroke(
+                rect,
+                rounding,
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(217, 119, 87, 90)),
+                StrokeKind::Inside,
+            );
+            let rust_col = Color32::from_rgb(0xD9, 0x77, 0x57);
+            let sw = (rect.width() * 0.095).clamp(1.2, 2.2);
+            for i in 0..8 {
+                let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+                let dx = ang.cos() * r;
+                let dy = ang.sin() * r;
+                painter.line_segment(
+                    [pos2(c.x - dx * 0.2, c.y - dy * 0.2), pos2(c.x + dx, c.y + dy)],
+                    Stroke::new(sw, rust_col),
+                );
+            }
+        }
+        "google" | "gemini" | "gemini-cli" | "antigravity" => {
+            painter.rect_filled(rect, rounding, Color32::from_rgb(245, 248, 255));
+            painter.rect_stroke(
+                rect,
+                rounding,
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(66, 133, 244, 80)),
+                StrokeKind::Inside,
+            );
+            let star_pts = vec![
+                pos2(c.x, c.y - r),
+                pos2(c.x + r * 0.28, c.y - r * 0.28),
+                pos2(c.x + r, c.y),
+                pos2(c.x + r * 0.28, c.y + r * 0.28),
+                pos2(c.x, c.y + r),
+                pos2(c.x - r * 0.28, c.y + r * 0.28),
+                pos2(c.x - r, c.y),
+                pos2(c.x - r * 0.28, c.y - r * 0.28),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                star_pts,
+                Color32::from_rgb(0x42, 0x85, 0xF4),
+                Stroke::NONE,
+            ));
+        }
+        "openai" | "chatgpt" | "codex-cli" => {
+            painter.rect_filled(rect, rounding, Color32::from_rgb(248, 249, 252));
+            painter.rect_stroke(
+                rect,
+                rounding,
+                Stroke::new(1.0, Color32::from_black_alpha(30)),
+                StrokeKind::Inside,
+            );
+            let ink = Color32::from_rgb(0x11, 0x13, 0x18);
+            let sw = (rect.width() * 0.085).clamp(1.1, 1.8);
+            painter.circle_stroke(c, r * 0.82, Stroke::new(sw, ink));
+            for i in 0..3 {
+                let ang = (i as f32) * std::f32::consts::FRAC_PI_3;
+                let dx = ang.cos() * r * 0.82;
+                let dy = ang.sin() * r * 0.82;
+                painter.line_segment([pos2(c.x - dx, c.y - dy), pos2(c.x + dx, c.y + dy)], Stroke::new(sw * 0.85, ink));
+            }
+        }
+        "deepseek" => {
+            painter.rect_filled(rect, rounding, Color32::from_rgb(0x4D, 0x6B, 0xFE));
+            painter.text(c, Align2::CENTER_CENTER, "D", bold_font((rect.height() * 0.56).clamp(9.0, 17.0)), Color32::WHITE);
+        }
+        "pikrouter" | "pikpam" => {
+            painter.rect_filled(rect, rounding, Color32::from_rgb(0x3B, 0x82, 0xF6));
+            painter.text(c, Align2::CENTER_CENTER, "P", bold_font((rect.height() * 0.56).clamp(9.0, 17.0)), Color32::WHITE);
+        }
+        "opencode" | "opencode-cli" | "opencode-zen" | "opencode-go" => {
+            painter.rect_filled(rect, rounding, Color32::from_rgb(0x16, 0x18, 0x1D));
+            painter.rect_stroke(rect, rounding, Stroke::new(1.0, Color32::from_white_alpha(38)), StrokeKind::Inside);
+            let inner = Rect::from_center_size(c, egui::vec2(r * 1.15, r * 1.15));
+            painter.rect_stroke(inner, CornerRadius::same(2), Stroke::new(1.6, Color32::WHITE), StrokeKind::Inside);
+        }
+        "github-copilot" => {
+            painter.rect_filled(rect, rounding, Color32::from_rgb(0x18, 0x1B, 0x22));
+            painter.rect_stroke(rect, rounding, Stroke::new(1.0, Color32::from_white_alpha(36)), StrokeKind::Inside);
+            painter.text(c, Align2::CENTER_CENTER, "C", bold_font((rect.height() * 0.54).clamp(9.0, 16.0)), Color32::WHITE);
+        }
+        _ => {
+            let accent = monogram_accent(brand_lc);
+            painter.rect_filled(rect, rounding, with_alpha(accent, 34));
+            painter.rect_stroke(rect, rounding, Stroke::new(1.0, with_alpha(accent, 85)), StrokeKind::Inside);
+            let initial = brand_lc
+                .chars()
+                .next()
+                .map(|ch| ch.to_uppercase().to_string())
+                .unwrap_or_else(|| "M".to_string());
+            painter.text(c, Align2::CENTER_CENTER, initial, bold_font((rect.height() * 0.52).clamp(9.0, 16.0)), TEXT_PRIMARY());
+        }
     }
 }
 

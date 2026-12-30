@@ -6,7 +6,8 @@ use crate::models::{
     AgentComputerStatus, AgentMemoryEntry, ChiefDecisionItem, ChiefSettingsResponse,
     CodingPermissions, ConnectedAppsResponse, CoworkHubSnapshot, CoworkLearningResponse,
     CoworkSpace, CustomConnectionProfile, CustomProviderProfile, EventPage, FileListing, GitStatus,
-    HostDesktopSettingsResponse, InboxMessage, InboxRoom, InboxStateResponse,
+    HostDesktopSettingsResponse, InboxFileReadResponse, InboxFilesListResponse, InboxMessage,
+    InboxRoom, InboxStateResponse,
     InboxWorkspaceResponse, LocalLinkPairCodeResponse, LocalLinkStatusResponse,
     MailAccountsResponse, MailFoldersResponse, MailMessageDetail, MailMessagesResponse,
     MailSendResult, McpResponse,
@@ -15,7 +16,8 @@ use crate::models::{
     ProviderOAuthStartResponse, CliInstallResult, Run, RunCheckpoint, RunFoldersResponse, SchedulesResponse,
     ServerBrowserState, SkillItem,
     SpacesResponse, SpecialistDef, TeamConversation, TeamProfileData, TeamStreamFrame, TeamThread, TeamView,
-    TeamWidget, Teammate, UsageSummaryResponse,
+    TeamWidget, Teammate, UsageSummaryResponse, WorkflowTriggerEventRecord, WorkflowTriggerRecord,
+    WorkflowTriggerTestResponse, WorkflowTriggersResponse,
 };
 
 #[allow(dead_code)]
@@ -261,6 +263,18 @@ pub enum AppEvent {
         ok: bool,
         summary: String,
     },
+    WorkflowTriggersLoaded(Result<WorkflowTriggersResponse, String>),
+    WorkflowTriggerSynced {
+        workflow_id: String,
+        trigger: WorkflowTriggerRecord,
+        triggers: Vec<WorkflowTriggerRecord>,
+        message: String,
+    },
+    WorkflowTriggerTested {
+        workflow_id: String,
+        result: Result<WorkflowTriggerTestResponse, String>,
+    },
+    WorkflowTriggerFired(WorkflowTriggerEventRecord),
     InboxStateLoaded(Result<InboxStateResponse, String>),
     InboxMessagesLoaded {
         room_id: String,
@@ -269,6 +283,14 @@ pub enum AppEvent {
     InboxWorkspaceLoaded {
         room_id: String,
         result: Result<InboxWorkspaceResponse, String>,
+    },
+    InboxFilesLoaded {
+        room_id: String,
+        result: Result<InboxFilesListResponse, String>,
+    },
+    InboxFileLoaded {
+        room_id: String,
+        result: Result<InboxFileReadResponse, String>,
     },
     InboxRoomCreated(Result<InboxRoom, String>),
     InboxRoomDeleted {

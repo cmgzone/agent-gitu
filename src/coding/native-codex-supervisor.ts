@@ -35,6 +35,26 @@ import { COMMAND_RECOVERY_CONTRACT } from '../agent/command-recovery.js';
 import { runNativeTurnWithRecovery } from '../agent/task-recovery.js';
 import { isDeploymentAction, DEPLOYMENT_OWNERSHIP } from './deployment-authority.js';
 
+function summarizeCommandLabel(command: string): string {
+  const trimmed = command.trim();
+  if (!trimmed) return 'command';
+  // Collapse multi-line PowerShell/shell heredoc inline scripts into a crisp human label.
+  if (trimmed.includes('\n') || trimmed.includes('\r')) {
+    const pipedRunner = /\|\s*(node|python3?|pwsh|powershell|bash|sh|deno|bun|tsx)\b/i.exec(trimmed);
+    if (/^@['"]/.test(trimmed) && pipedRunner) {
+      return `${pipedRunner[1]!.toLowerCase()} inline verification script`;
+    }
+    const firstLine = trimmed
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line && !/^@['"]$/.test(line)) ?? trimmed;
+    const compact = firstLine.replace(/\s+/g, ' ');
+    return compact.length > 96 ? compact.slice(0, 93) + '…' : compact;
+  }
+  const compact = trimmed.replace(/\s+/g, ' ');
+  return compact.length > 100 ? compact.slice(0, 97) + '…' : compact;
+}
+
 function object(value: unknown): NativeRecord {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as NativeRecord) : {};
 }
@@ -151,6 +171,7 @@ export async function runNativeCodexTask(input: {
     sawAssistantText = false,
     continuations = 0,
     missingAnswerRecoveries = 0,
+    visualInspectionRecoveries = 0,
     exited: 'complete' | 'blocked' | 'aborted' = 'blocked';
   let planReviewed = !config.requirePlanReview || ledger.data.planApproved === true;
   let runtimeResult: 'completed' | 'interrupted' | undefined;
@@ -209,7 +230,7 @@ export async function runNativeCodexTask(input: {
     const fingerprint = await workspaceFingerprint();
     const ev = evidence.record(ledger.data, {
       kind: classifyEvidenceKind(command),
-      label: command,
+      label: summarizeCommandLabel(command),
       command,
       exitCode: result.exitCode,
       passed: result.ok,
@@ -598,7 +619,9 @@ export async function runNativeCodexTask(input: {
       'For nontrivial work, call gitu_task({operation:"update_plan",plan:[{step:"...",status:"inProgress"},{step:"...",status:"pending"}]}). Update the same checklist as work proceeds; mark each completed step with status:"completed". Small edits need no formal plan or criteria. Choose the smallest meaningful check; substantial work benefits from acceptance criteria with exact verification commands. Use state to recover saved facts and link_criterion only with real recorded evidence. Finish with a final answer reporting changes, checks, and concrete limitations.',
       'A criterion verification field pins an exact executable command, never a description such as "run focused tests". Discover available project commands. Bind a missing or invalid check with gitu_service({tool:"bind_criterion_verification",params:{criterionId:"ac-N",verification:"exact command"}}). An unsuitable model-selected command can be replaced with replacementReason explaining how the new check covers the unchanged requirement and evidence type. Explicit user-pinned commands stay fixed. Binding never supplies passing evidence.',
       'Verification scales with consequences and changed scope. Reuse fresh passing evidence and finish; do not add test/lint/typecheck/build runs merely because those scripts exist. For focused commands, verificationScope:{paths:["src/module","tests/module.test.ts"],reason:"dependency coverage"} allows host-validated reuse after unrelated edits. Include all source, data, and shared dependencies; omit scope when uncertain. Project configuration is always included. Required failing checks still need a repair or a concrete dependency report.',
-      'When you change user-facing UI, look at the result yourself before you finish: start the app or dev server with gitu_run_command, open it with gitu_service({tool:"browse",params:{action:"navigate",url:"http://localhost:PORT"}}), then call action "screenshot" (the user sees that image in the chat) or action "evidence" when you cannot see images. Take the look AFTER your last edit. Gitu blocks completion of a UI task until the final state was seen.',
+      config.supportsImages === false
+        ? 'When you change user-facing UI, look at the result yourself before you finish: start the app or dev server with gitu_run_command, open it with gitu_service({tool:"browse",params:{action:"navigate",url:"http://localhost:PORT"}}), then call action "evidence" after your last edit and fix any high-severity findings. Gitu blocks completion of a UI task until the final state was inspected.'
+        : 'When you change user-facing UI, you CAN see images — after your last edit, open the running page with gitu_service({tool:"browse",params:{action:"navigate",url:"http://localhost:PORT"}}) and take a final screenshot with gitu_service({tool:"browse",params:{action:"screenshot"}}) BEFORE stopping any dev server (structured browse evidence alone does NOT satisfy completion when vision is enabled). Gitu blocks completion of a UI task until the final state screenshot was seen.',
       unresolvedVerification.length ? 'CRITERIA NEED EXECUTABLE VERIFICATION:\n' + unresolvedVerification.join('\n') : '',
       'Direct built-in shell and patch tools are unavailable. Use gitu_read_file, gitu_write_file, gitu_apply_edit, gitu_search_files, gitu_list_files, and gitu_run_command. These are real callable tools in THIS turn, not text actions. Do not claim tools are missing without trying the provided function.',
       'Avoid unchanged repeated reads and checks. For a running command, use gitu_run_command({action:"status",id:"<returned cmd-N>"}). Status retrieves that same process, including a result after it exited. Never use Get-Job or start another compiler to retrieve a result.',
@@ -1036,12 +1059,106 @@ export async function runNativeCodexTask(input: {
       // final UI was already verified before Gitu's own post-turn acceptance
       // commands ran, preserve that verified status.
       if (config.browser?.available() && config.mode !== 'chat' && !isConversationalTurn) {
-        const visual = preVerifyVisual?.verified
+        let visual = preVerifyVisual?.verified
           ? preVerifyVisual
           : uiVisualGate(
               { ...ledger.data, filesChanged: changedFiles },
               { browserAvailable: true, visionAvailable: config.supportsImages, workspaceFingerprint: fingerprint, diff: visualDiff },
             );
+
+        const tryHostOpenPageScreenshot = async (fp: string): Promise<boolean> => {
+          if (!config.browser?.available()) return false;
+          // Only auto-capture when a clean structured evidence pass already
+          // verified this exact workspace AND the browser is already displaying
+          // a real HTTP(S) page (e.g., model navigated & ran browse evidence
+          // but forgot the final screenshot before stopping its dev server).
+          const cleanEvidenceOk = uiVisualGate(
+            { ...ledger.data, filesChanged: changedFiles },
+            { browserAvailable: true, visionAvailable: false, workspaceFingerprint: fp, diff: visualDiff },
+          ).verified;
+          const liveUrl = config.browser.state?.()?.url ?? '';
+          if (!cleanEvidenceOk || !/^https?:\/\//i.test(liveUrl)) return false;
+          try {
+            emit(`verify   Capturing final UI screenshot from open browser (${liveUrl})…`);
+            const shot = await executor.execute({
+              tool: 'browse',
+              params: { action: 'screenshot' },
+              reason: 'Capture final UI screenshot after clean browser evidence',
+              expected: 'Final rendered UI screenshot',
+            });
+            if (shot.result.ok) {
+              shot.record.verifiedWorkspaceFingerprint = fp;
+              ledger.save();
+              if (shot.result.image) emit(`browseshot ${shot.result.image}`);
+              return true;
+            }
+          } catch {
+            /* fall back to model continuation or blocker */
+          }
+          return false;
+        };
+
+        if (visual.required && !visual.verified && !signal.aborted) {
+          if (await tryHostOpenPageScreenshot(fingerprint)) {
+            visual = uiVisualGate(
+              { ...ledger.data, filesChanged: changedFiles },
+              { browserAvailable: true, visionAvailable: config.supportsImages, workspaceFingerprint: fingerprint, diff: visualDiff },
+            );
+          }
+        }
+
+        if (
+          visual.required &&
+          !visual.verified &&
+          visualInspectionRecoveries === 0 &&
+          !signal.aborted
+        ) {
+          continuations += 1;
+          visualInspectionRecoveries += 1;
+          const neededAction = config.supportsImages === false ? 'evidence' : 'screenshot';
+          emit(`recover  Final UI was not visually inspected (${visual.reason ?? 'missing browser look'}). Prompting one automatic continuation to capture ${neededAction}.`);
+          const visualTurnInput: NativeTaskInput = {
+            ...turnInput,
+            effort: 'low',
+            threadId: ledger.data.execution?.native?.threadId ?? result.threadId,
+            text:
+              `Your edits and checks are saved, but Gitu's visual UI inspection gate failed: ${visual.reason ?? 'the final UI state was not inspected'}.\n` +
+              `Inspect the final rendered page right now using gitu_service({tool:"browse",params:{action:"${neededAction}"}})` +
+              ` (if the page is not open or you stopped the local preview server, start it briefly first, navigate to it, take the ${neededAction}, then stop any temporary server if appropriate). ` +
+              `If the page looks broken, fix it and re-inspect; otherwise reply concisely confirming the final UI.`,
+          };
+          const previousAnswer = finalAnswer;
+          finalAnswer = '';
+          const visualResult = await runNativeTurnWithRecovery({
+            turn: () => runtime.runTurn(visualTurnInput),
+            hasActed: () => acted,
+            signal,
+            ...(config.providerRecoveryDelayMs !== undefined ? { baseDelayMs: config.providerRecoveryDelayMs } : {}),
+            ...(config.recoverySleep ? { sleep: (ms: number) => config.recoverySleep!(ms) } : {}),
+            onRetry: ({ attempt, maxAttempts, delayMs, error }) =>
+              emit(`recover  ${error.message.slice(0, 120)} — retry ${attempt}/${maxAttempts} in ${(delayMs / 1000).toFixed(1)}s`),
+          });
+          runtimeResult = visualResult.status;
+          ledger.data.execution!.native!.status = visualResult.status;
+          ledger.save();
+          if (!finalAnswer) finalAnswer = previousAnswer;
+          invalidateWorkspaceFingerprint();
+          const postVisualFp = await workspaceFingerprint();
+          await refreshScopedVerification(ledger.data, guard.activeWritableRoot, postVisualFp);
+          visual = uiVisualGate(
+            { ...ledger.data, filesChanged: changedFiles },
+            { browserAvailable: true, visionAvailable: config.supportsImages, workspaceFingerprint: postVisualFp, diff: visualDiff },
+          );
+          if (visual.required && !visual.verified && !signal.aborted) {
+            if (await tryHostOpenPageScreenshot(postVisualFp)) {
+              visual = uiVisualGate(
+                { ...ledger.data, filesChanged: changedFiles },
+                { browserAvailable: true, visionAvailable: config.supportsImages, workspaceFingerprint: postVisualFp, diff: visualDiff },
+              );
+            }
+          }
+        }
+
         if (visual.required && !visual.verified)
           ledger.addBlocker('The final UI state was not inspected after the last edit: ' + (visual.reason ?? 'look at the page with browse screenshot or browse evidence'));
       }

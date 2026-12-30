@@ -106,6 +106,99 @@ pub fn schedule_spec_from_workflow(wf: &WorkflowGraph) -> WorkflowScheduleSpec {
     }
 }
 
+/// Normalize a Trigger node's UI label into the server's canonical `triggerType`.
+pub fn canonical_trigger_type(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "app event" | "app_event" | "connected app" | "app" => "app_event",
+        "email received" | "mail_received" | "email" | "mail" => "mail_received",
+        "webhook" | "incoming webhook" => "webhook",
+        "shared inbox" | "inbox_message" | "inbox" => "inbox_message",
+        "coding run" | "coding_finished" | "coding" => "coding_finished",
+        "manual" => "manual",
+        _ => "schedule",
+    }
+}
+
+/// Returns true when the workflow's trigger node uses a server event trigger
+/// (Connected App, Email Received, Webhook, Shared Inbox, or Coding Run).
+pub fn is_event_trigger_workflow(wf: &WorkflowGraph) -> bool {
+    let raw = wf
+        .nodes
+        .iter()
+        .find(|n| n.kind == WorkflowNodeKind::Trigger)
+        .map(|n| n.trigger_type.as_str())
+        .unwrap_or("Schedule");
+    matches!(
+        canonical_trigger_type(raw),
+        "app_event" | "mail_received" | "webhook" | "inbox_message" | "coding_finished"
+    )
+}
+
+/// Build the JSON body for `PUT /api/workflows/triggers/:workflowId`.
+pub fn trigger_payload_from_workflow(
+    wf: &WorkflowGraph,
+    override_enabled: Option<bool>,
+) -> serde_json::Value {
+    let trig = wf.nodes.iter().find(|n| n.kind == WorkflowNodeKind::Trigger);
+    let agent = wf.nodes.iter().find(|n| n.kind == WorkflowNodeKind::Agent);
+    let trigger_type = trig
+        .map(|t| canonical_trigger_type(&t.trigger_type))
+        .unwrap_or("schedule");
+    let enabled = override_enabled.unwrap_or(wf.enabled);
+    let goal = agent
+        .map(|a| a.prompt.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| wf.name.trim().to_string());
+    let agent_id = agent
+        .map(|a| a.agent_id.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "workflowName".into(),
+        json!(if wf.name.trim().is_empty() { "Workflow" } else { wf.name.trim() }),
+    );
+    map.insert("triggerType".into(), json!(trigger_type));
+    map.insert("enabled".into(), json!(enabled));
+    if !goal.is_empty() {
+        map.insert("goal".into(), json!(goal));
+    }
+    if let Some(aid) = agent_id {
+        map.insert("agentId".into(), json!(aid));
+    }
+    if let Some(t) = trig {
+        if !t.trigger_app_slug.trim().is_empty() {
+            map.insert("appSlug".into(), json!(t.trigger_app_slug.trim().to_ascii_lowercase()));
+        }
+        if !t.trigger_app_name.trim().is_empty() {
+            map.insert("appName".into(), json!(t.trigger_app_name.trim()));
+        }
+        if !t.trigger_app_account_id.trim().is_empty() {
+            map.insert("accountId".into(), json!(t.trigger_app_account_id.trim()));
+        }
+        if !t.trigger_app_event.trim().is_empty() {
+            map.insert("appEvent".into(), json!(t.trigger_app_event.trim()));
+        }
+        if !t.trigger_app_tool.trim().is_empty() {
+            map.insert("toolSlug".into(), json!(t.trigger_app_tool.trim()));
+        }
+        map.insert("pollIntervalMinutes".into(), json!(t.trigger_poll_minutes.clamp(1, 1440)));
+        if !t.trigger_mail_account_id.trim().is_empty() {
+            map.insert("mailAccountId".into(), json!(t.trigger_mail_account_id.trim()));
+        }
+        if !t.trigger_inbox_room_id.trim().is_empty() {
+            map.insert("inboxRoomId".into(), json!(t.trigger_inbox_room_id.trim()));
+        }
+        if !t.trigger_project_path.trim().is_empty() {
+            map.insert("projectPath".into(), json!(t.trigger_project_path.trim()));
+        }
+        if !t.trigger_filter.trim().is_empty() {
+            map.insert("filterText".into(), json!(t.trigger_filter.trim()));
+        }
+    }
+    serde_json::Value::Object(map)
+}
+
 pub fn parse_days_of_week(label: &str) -> Vec<i32> {
     let lc = label.to_ascii_lowercase();
     if lc.contains("weekend") {
@@ -745,10 +838,12 @@ pub async fn execute_workflow_async(ctx: WorkflowExecutionContext) {
 
         let step_result: Result<(bool, String), String> = match node.kind {
             WorkflowNodeKind::Trigger => {
-                let initial = if !node.test_input.trim().is_empty() {
-                    node.test_input.trim().to_string()
-                } else if !input_text.trim().is_empty() {
+                let initial = if !input_text.trim().is_empty() {
                     input_text.clone()
+                } else if !node.test_input.trim().is_empty() {
+                    node.test_input.trim().to_string()
+                } else if is_event_trigger_workflow(&wf) {
+                    format!("Triggered '{}' ({})", wf.name, node.trigger_type)
                 } else {
                     format!("Triggered '{}' ({} {})", wf.name, node.recurrence, node.at_time)
                 };

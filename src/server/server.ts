@@ -7342,9 +7342,11 @@ export class GituServer {
       if (!artifact || !filePath) continue;
       const item: CoworkTriggerMedia = { name: artifact.name, mime: artifact.mime };
       if (/^image\/(png|jpeg|gif|webp)$/i.test(artifact.mime)) {
-        // Vision input is bounded far below the storage cap: a huge image would
-        // only burn context, so bigger ones are named for the agent to fetch.
-        if (artifact.size <= 2_000_000) item.dataUrl = `data:${artifact.mime};base64,${readFileSync(filePath).toString('base64')}`;
+        // Vision input is bounded below the storage cap; Pi's Photon resizer
+        // automatically downscales large screenshots (e.g. 4K PNGs) to fit
+        // within provider inline limits, while oversized raw images (>10 MB)
+        // stay named for receive_file.
+        if (artifact.size <= 10_000_000) item.dataUrl = `data:${artifact.mime};base64,${readFileSync(filePath).toString('base64')}`;
       } else if (isTextLikeFile(artifact.name, artifact.mime)) {
         const slice = readFilePrefix(filePath, Math.min(12_000, textBudget)).toString('utf8');
         textBudget -= slice.length;

@@ -537,6 +537,67 @@ describe('pi mapping helpers', () => {
     });
   });
 
+  it('disables pi image autoResize when Photon image resizer is unavailable so attached images are not omitted', async () => {
+    const dir = workspace();
+    const overrides: Record<string, unknown>[] = [];
+    const runtime = new PiNativeRuntime({
+      agentDir: dir,
+      target: {
+        providerId: 'gitu-pikrouter',
+        baseUrl: 'https://pikpam.com/api',
+        apiKey: 'k',
+        modelId: 'subq-savant-1.4',
+        vision: true,
+      },
+      probeImageResizer: async () => false,
+      loadSdk: async () => ({
+        ModelRuntime: {
+          create: async () => ({
+            registerProvider: vi.fn(),
+            getModel: () => ({ id: 'subq-savant-1.4', contextWindow: 128_000, maxTokens: 32_768 }),
+          }) as unknown as PiModelRuntime,
+        },
+        SettingsManager: {
+          create: () => ({
+            applyOverrides: (o: Record<string, unknown>) => overrides.push(o),
+          }),
+        },
+        SessionManager: {
+          create: () => ({ getSessionId: () => 'img-fallback', getSessionFile: () => '' }),
+          open: (file) => ({ getSessionId: () => 'img-fallback', getSessionFile: () => file }),
+          findById: () => undefined,
+        },
+        DefaultResourceLoader: class { async reload(): Promise<void> {} },
+        createAgentSession: async () => ({ session: new FakeSession('img-fallback', async () => {}) }),
+      }),
+    });
+
+    await runtime.runTurn(input());
+    expect(overrides[0]).toEqual({
+      compaction: {
+        enabled: true,
+        reserveTokens: 40_960,
+      },
+      images: {
+        autoResize: false,
+      },
+    });
+  });
+
+  it('loads Photon via pi resizeImage and preserves valid PNG attachments instead of returning null', async () => {
+    const { resizeImage } = await import('@earendil-works/pi-coding-agent');
+    // Minimal valid 1x1 PNG
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const result = await resizeImage(tinyPng, 'image/png');
+    expect(result).not.toBeNull();
+    expect(result?.mimeType).toBe('image/png');
+    expect(result?.width).toBe(1);
+    expect(result?.height).toBe(1);
+  });
+
   it('reports a failed turn without naming the runtime or the registration namespace', async () => {
     const h = harness(async () => {
       throw new Error('gitu-deepseek rejected the credential for gitu-deepseek');

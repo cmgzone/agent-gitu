@@ -68,6 +68,7 @@ const result = await build({
   },
   external: [
     'node:*',
+    '@silvia-odwyer/photon-node',
     'playwright',
     'playwright-core',
     'ssh2',
@@ -101,6 +102,9 @@ if (result.metafile) {
 const bundleText = readFileSync(outfile, 'utf8');
 if (bundleText.includes('new URL("./ui-assets/",import.meta.url)')) {
   throw new Error('Bundle integrity check failed: dist/bundle/cli.js still contains the unbundled dev UI-assets loader.');
+}
+if (/join\([^)]*__dirname[^)]*["']photon_rs_bg\.wasm["']\)/.test(bundleText)) {
+  throw new Error('Bundle integrity check failed: @silvia-odwyer/photon-node was inlined into dist/bundle/cli.js instead of staying external.');
 }
 console.log(`Bundled CLI server -> dist/bundle/cli.js (${sizeMb} MB).`);
 if (process.env.GITU_BUNDLE_ANALYZE === '1' && result.metafile) {

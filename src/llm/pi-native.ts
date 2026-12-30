@@ -425,6 +425,26 @@ export interface PiRuntimeOptions {
   onCompacted?: (result: { reason: string; tokensBefore: number; summary: string }) => void;
   /** Custom compactor injected for tests. */
   compactFn?: PiCompactionExtensionOptions['compactFn'];
+  /** Optional probe checking whether Pi's Photon image resizer can load. */
+  probeImageResizer?: () => Promise<boolean>;
+}
+
+let cachedPhotonAvailable: Promise<boolean> | undefined;
+const PHOTON_PACKAGE = '@silvia-odwyer/photon-node';
+
+/**
+ * Checks whether Pi's WASM image resizer (`@silvia-odwyer/photon-node`) can be
+ * imported at runtime. When it cannot (e.g. missing native/WASM package),
+ * leaving `images.autoResize = true` causes Pi's `processImage()` to drop EVERY
+ * attached image with `[Image omitted: could not be resized below the inline image size limit.]`.
+ */
+async function probePhotonResizer(): Promise<boolean> {
+  if (!cachedPhotonAvailable) {
+    cachedPhotonAvailable = import(PHOTON_PACKAGE)
+      .then((mod) => Boolean(mod && typeof (mod as Record<string, unknown>)['PhotonImage'] === 'function'))
+      .catch(() => false);
+  }
+  return cachedPhotonAvailable;
 }
 
 /** Pure read/inspection and parallelizable delegation tools that can run concurrently in one batch. */
@@ -617,14 +637,18 @@ export class PiNativeRuntime implements NativeTaskRuntime {
           (typeof modelLimits['maxTokens'] === 'number' && modelLimits['maxTokens'] > 0
             ? modelLimits['maxTokens']
             : DEFAULT_PI_MAX_TOKENS);
+        const imageResizerAvailable = await (this.options.probeImageResizer ?? probePhotonResizer)();
         // Scale pi's automatic compaction threshold to the model's real context
         // window so compaction triggers cleanly when approaching full (~85%) and
-        // before pi-ai's 15% safety margin can clamp max_tokens.
+        // before pi-ai's 15% safety margin can clamp max_tokens. If Pi's WASM
+        // image resizer is unavailable, disable autoResize so valid images pass
+        // through instead of being silently omitted.
         settingsManager.applyOverrides?.({
           compaction: {
             enabled: true,
             reserveTokens: piCompactionReserveTokens(effectiveContextWindow, effectiveMaxTokens),
           },
+          ...(!imageResizerAvailable ? { images: { autoResize: false } } : {}),
         });
         const maxTranscriptChars = piMaxPromptChars(effectiveTarget, effectiveContextWindow);
 

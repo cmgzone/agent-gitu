@@ -304,6 +304,52 @@ export class AppAuth {
     res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${this.secure(req) ? '; Secure' : ''}`);
   }
 
+  /** Revoke every active browser/native session on this server. */
+  logoutAll(req: IncomingMessage, res: ServerResponse): void {
+    for (const session of this.sessions.values()) {
+      for (const response of session.streams) response.destroy();
+    }
+    this.sessions.clear();
+    try {
+      this.persistSessions();
+    } catch {
+      /* best effort if sessions file is already missing */
+    }
+    res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${this.secure(req) ? '; Secure' : ''}`);
+  }
+
+  /**
+   * Completely unbind the local owner record and wipe persisted sessions on a
+   * personal laptop so another Pikpam account can sign in cleanly.
+   * Refuses remote requests and env-pinned hosted instances.
+   */
+  resetLocalOwner(req: IncomingMessage, res: ServerResponse): boolean {
+    if (!AppAuth.local(req)) return false;
+    for (const session of this.sessions.values()) {
+      for (const response of session.streams) response.destroy();
+    }
+    this.sessions.clear();
+    this.attempts.clear();
+    res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${this.secure(req) ? '; Secure' : ''}`);
+    if ((process.env['AGENT_GITU_OWNER_EMAIL'] || '').trim()) {
+      try {
+        this.persistSessions();
+      } catch {
+        /* best effort */
+      }
+      return false;
+    }
+    this.record = undefined;
+    for (const file of [this.sessionFile, this.file]) {
+      try {
+        if (existsSync(file)) unlinkSync(file);
+      } catch {
+        /* ignore if already removed */
+      }
+    }
+    return true;
+  }
+
   async setup(password: unknown, profile?: { name: unknown; email: unknown }): Promise<void> {
     if (this.record || this.settingUp) throw new Error('An app password is already configured.');
     if (typeof password !== 'string' || password.length < 15 || password.length > 256) throw new Error('Use a password or passphrase with 15–256 characters.');

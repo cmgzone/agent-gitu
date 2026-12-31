@@ -1,7 +1,7 @@
 use crate::theme::{
     bold_font, is_light_mode, medium_font, mono_font, regular_font, with_alpha, ACCENT_AMBER,
-    ACCENT_COBALT, ACCENT_GREEN, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD, BG_ELEVATED,
-    BG_HOVER, BG_RAIL, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, COWORK_ACTIVE,
+    ACCENT_COBALT, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD,
+    BG_ELEVATED, BG_HOVER, BG_RAIL, BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, COWORK_ACTIVE,
     COWORK_SIDEBAR, RAIL_WIDTH, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::RailTab;
@@ -22,6 +22,7 @@ pub struct RailAction {
     pub toggle_theme: bool,
     pub open_setup_wizard: bool,
     pub toggle_pikfly: bool,
+    pub request_logout: bool,
 }
 
 pub fn format_credits_compact(raw: &str) -> String {
@@ -615,6 +616,14 @@ pub fn show_rail(
                     action.open_workspace_switcher = true;
                     close_now = true;
                 }
+                ui.add_space(4.0);
+                let (dr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE());
+                ui.add_space(4.0);
+                if menu_row_danger(ui, "Log out", "Sign out from this laptop") {
+                    action.request_logout = true;
+                    close_now = true;
+                }
             });
         if close_now {
             *account_open = false;
@@ -643,6 +652,17 @@ fn menu_row(ui: &mut egui::Ui, title: &str, subtitle: &str, active: bool) -> boo
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     ui.painter().text(pos2(r.min.x + 10.0, r.min.y + 12.5), Align2::LEFT_CENTER, title, if active { medium_font(12.0) } else { regular_font(12.0) }, TEXT_PRIMARY());
+    ui.painter().text(pos2(r.min.x + 10.0, r.min.y + 26.0), Align2::LEFT_CENTER, subtitle, regular_font(10.0), TEXT_MUTED());
+    resp.clicked()
+}
+
+fn menu_row_danger(ui: &mut egui::Ui, title: &str, subtitle: &str) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(r, CornerRadius::same(7), with_alpha(ACCENT_RED(), 26));
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    ui.painter().text(pos2(r.min.x + 10.0, r.min.y + 12.5), Align2::LEFT_CENTER, title, medium_font(12.0), ACCENT_RED());
     ui.painter().text(pos2(r.min.x + 10.0, r.min.y + 26.0), Align2::LEFT_CENTER, subtitle, regular_font(10.0), TEXT_MUTED());
     resp.clicked()
 }

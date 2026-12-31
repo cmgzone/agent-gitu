@@ -157,6 +157,21 @@ pub fn clear_session() {
     let _ = fs::remove_file(session_path());
 }
 
+/// Clears account- and workspace-scoped preferences when logging out completely
+/// from this laptop, while keeping neutral display settings (language, theme,
+/// accent, and UI scale) intact.
+pub fn clear_account_prefs(prefs: &mut AppPrefs) {
+    prefs.onboarding_completed = false;
+    prefs.pinned_agent_ids.clear();
+    prefs.pikfly_enabled = false;
+    prefs.pikfly_live_mode = false;
+    prefs.pikfly_private_app.clear();
+    prefs.pikfly_excluded_apps.clear();
+    prefs.pikfly_app_notes.clear();
+    prefs.last_local_url = "http://127.0.0.1:8321".to_string();
+    prefs.saved_workflows = vec![crate::models::WorkflowGraph::default_morning_brief()];
+}
+
 pub fn save_prefs(prefs: &AppPrefs) -> Result<(), String> {
     let data = serde_json::to_vec_pretty(prefs).map_err(|e| e.to_string())?;
     atomic_write(&prefs_path(), &data).map_err(|e| e.to_string())
@@ -189,5 +204,33 @@ mod tests {
         assert_ne!(encrypted.as_slice(), secret);
         let decrypted = dpapi_decrypt(&encrypted).expect("decrypt should succeed");
         assert_eq!(decrypted.as_slice(), secret);
+    }
+
+    #[test]
+    fn clear_account_prefs_resets_account_state_and_keeps_display_prefs() {
+        let mut prefs = AppPrefs::default();
+        prefs.language = "fr".to_string();
+        prefs.theme = "light".to_string();
+        prefs.accent = "violet".to_string();
+        prefs.ui_scale = "large".to_string();
+        prefs.onboarding_completed = true;
+        prefs.pinned_agent_ids = vec!["vault".to_string(), "forge".to_string()];
+        prefs.pikfly_enabled = true;
+        prefs.pikfly_live_mode = true;
+        prefs.pikfly_private_app = "Signal".to_string();
+        prefs.last_local_url = "http://127.0.0.1:9999".to_string();
+
+        clear_account_prefs(&mut prefs);
+
+        assert!(!prefs.onboarding_completed);
+        assert!(prefs.pinned_agent_ids.is_empty());
+        assert!(!prefs.pikfly_enabled);
+        assert!(!prefs.pikfly_live_mode);
+        assert!(prefs.pikfly_private_app.is_empty());
+        assert_eq!(prefs.last_local_url, "http://127.0.0.1:8321");
+        assert_eq!(prefs.language, "fr");
+        assert_eq!(prefs.theme, "light");
+        assert_eq!(prefs.accent, "violet");
+        assert_eq!(prefs.ui_scale, "large");
     }
 }

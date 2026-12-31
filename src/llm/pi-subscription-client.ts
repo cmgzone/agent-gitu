@@ -99,13 +99,110 @@ export class PiSubscriptionClient implements LlmClient {
     }
   }
 
-  /** Outside an agent turn the answer arrives whole; it is delivered as one delta. */
+  /**
+   * Streams text and reasoning deltas live using pi's `streamSimple()` whenever
+   * available (matching pi's native streaming behavior), falling back cleanly
+   * to `complete()` on older/mock runtimes.
+   */
   async completeStream(messages: LlmMessage[], opts: LlmOptions, onDelta: LlmDeltaHandler): Promise<string> {
-    const text = await this.complete(messages, opts);
-    if (text) {
-      opts.onActivity?.({ type: 'content' });
-      onDelta(text);
+    this.lastReasoning = undefined;
+    if (opts.signal?.aborted) throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
+    try {
+      const runtime = await piModelRuntime();
+      if (typeof runtime.streamSimple !== 'function') {
+        const text = await this.complete(messages, opts);
+        if (this.lastReasoning) {
+          opts.onActivity?.({ type: 'reasoning', text: this.lastReasoning });
+          opts.onReasoningDelta?.(this.lastReasoning);
+        }
+        if (text) {
+          opts.onActivity?.({ type: 'content' });
+          onDelta(text);
+        }
+        return text;
+      }
+
+      if (!(await runtime.listCredentials()).some((credential) => credential.providerId === this.piProviderId)) {
+        throw new LlmError(`Sign in to ${this.displayName} in Settings → Providers to use your subscription.`, { kind: 'auth' });
+      }
+      const model = runtime.getModel(this.piProviderId, this.model);
+      if (!model) {
+        throw new LlmError(`The model "${this.model}" is not part of the ${this.displayName} subscription catalog.`, {
+          kind: 'provider_unavailable',
+        });
+      }
+
+      const system = messages.filter((message) => message.role === 'system').map((message) => contentText(message.content));
+      if (opts.json) system.push('Reply with a single valid JSON value and nothing else.');
+      const turn = subscriptionUserTurn(messages);
+
+      const stream = runtime.streamSimple(
+        model,
+        {
+          ...(system.length ? { systemPrompt: system.join('\n\n') } : {}),
+          messages: [
+            {
+              role: 'user',
+              content: turn.images.length ? [{ type: 'text', text: turn.text }, ...turn.images] : turn.text,
+              timestamp: Date.now(),
+            },
+          ],
+        },
+        { signal: opts.signal, reasoning: thinkingLevelFor(opts.effort) },
+      );
+
+      let streamedText = '';
+      let streamedReasoning = '';
+      for await (const ev of stream) {
+        if (opts.signal?.aborted) {
+          throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
+        }
+        if (ev.type === 'thinking_delta' && typeof ev.delta === 'string' && ev.delta) {
+          streamedReasoning += ev.delta;
+          opts.onActivity?.({ type: 'reasoning', text: ev.delta });
+          opts.onReasoningDelta?.(ev.delta);
+        } else if (ev.type === 'text_delta' && typeof ev.delta === 'string' && ev.delta) {
+          streamedText += ev.delta;
+          opts.onActivity?.({ type: 'content' });
+          onDelta(ev.delta);
+        }
+      }
+
+      const response = await stream.result();
+      if (response.stopReason === 'error') throw new Error(response.errorMessage || 'The model request failed.');
+      if (response.stopReason === 'aborted') throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
+      if (response.usage) {
+        opts.onUsage?.({
+          inputTokens: response.usage.input ?? 0,
+          outputTokens: response.usage.output ?? 0,
+          cachedTokens: (response.usage.cacheRead ?? 0) + (response.usage.cacheWrite ?? 0),
+        });
+      }
+      const finalReasoning =
+        response.content.map((part) => (part.type === 'thinking' ? (part.thinking ?? '') : '')).join('') || streamedReasoning;
+      if (finalReasoning) {
+        this.lastReasoning = finalReasoning;
+        if (!streamedReasoning) {
+          opts.onActivity?.({ type: 'reasoning', text: finalReasoning });
+          opts.onReasoningDelta?.(finalReasoning);
+        }
+      }
+      const finalText =
+        response.content.map((part) => (part.type === 'text' ? (part.text ?? '') : '')).join('') || streamedText;
+      if (finalText && !streamedText) {
+        opts.onActivity?.({ type: 'content' });
+        onDelta(finalText);
+      } else if (finalText.length > streamedText.length && finalText.startsWith(streamedText)) {
+        const tail = finalText.slice(streamedText.length);
+        if (tail) {
+          opts.onActivity?.({ type: 'content' });
+          onDelta(tail);
+        }
+      }
+      return finalText;
+    } catch (error) {
+      if (opts.signal?.aborted) throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
+      throw classifyPiError(error, this.piProviderId);
     }
-    return text;
   }
 }

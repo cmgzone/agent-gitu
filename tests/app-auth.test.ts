@@ -378,4 +378,148 @@ describe('whole-app authentication', () => {
       else process.env['AGENT_GITU_HOME'] = previous;
     }
   }, 30000);
+
+  it('completely logs out a local laptop with forgetDevice while blocking unauthenticated or remote resets', async () => {
+    const previous = process.env['AGENT_GITU_HOME'];
+    const home = mkdtempSync(path.join(tmpdir(), 'gitu-auth-forget-device-'));
+    process.env['AGENT_GITU_HOME'] = home;
+    const origFetch = globalThis.fetch;
+    const chatgptLogout = vi.fn(async () => {});
+    const claudeLogout = vi.fn(async () => {});
+    const antigravityLogout = vi.fn(async () => {});
+    const makeJwt = (payload: Record<string, unknown>) =>
+      `${Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url')}.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.sig`;
+    try {
+      const server = new GituServer({
+        cwd: home,
+        port: 0,
+        llm: new ScriptedMockLlm([]),
+        chatgptLogout,
+        claudeLogout,
+        antigravityLogout,
+      });
+      servers.push(server);
+      const base = `http://127.0.0.1:${await server.start()}`;
+      const ownerToken = makeJwt({ sub: 'u-alice', email: 'alice@example.com', exp: Math.floor(Date.now() / 1000) + 3600 });
+      const nextUserToken = makeJwt({ sub: 'u-bob', email: 'bob@example.com', exp: Math.floor(Date.now() / 1000) + 3600 });
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const target = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (target.startsWith('https://pikpam.com/api/user/credits')) {
+          return new Response(JSON.stringify({ ok: true, credits: { balance: 50, available: 50 } }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return origFetch(input, init);
+      }) as typeof fetch;
+
+      const signInPikpam = async (token: string, email: string, userId: string) => {
+        const start = await fetch(`${base}/api/auth/pikrouter/start`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin: base },
+          body: JSON.stringify({ redirectPath: '/callback' }),
+        });
+        const stateCookie = (start.headers.get('set-cookie') ?? '').split(';')[0]!;
+        const { state } = (await start.json()) as { state: string };
+        return fetch(`${base}/api/auth/pikrouter`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin: base, cookie: stateCookie },
+          body: JSON.stringify({ token, email, userId, state }),
+        });
+      };
+
+      // Alice signs in twice (two separate browser/app sessions).
+      const extractSessionCookie = (res: Response) => {
+        const raw = res.headers.get('set-cookie') ?? '';
+        const match = /gitu_session=[^;,\s]+/.exec(raw);
+        expect(match).not.toBeNull();
+        return match![0];
+      };
+      const login1 = await signInPikpam(ownerToken, 'alice@example.com', 'u-alice');
+      expect(login1.status).toBe(200);
+      const cookie1 = extractSessionCookie(login1);
+      const login2 = await signInPikpam(ownerToken, 'alice@example.com', 'u-alice');
+      expect(login2.status).toBe(200);
+      const cookie2 = extractSessionCookie(login2);
+      expect(loadStoredKeys()['PIKROUTER_API_KEY']).toBe(ownerToken);
+
+      // Unauthenticated forgetDevice MUST NOT wipe owner credentials or keys.
+      const unauthRes = await fetch(`${base}/api/auth/logout`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: base },
+        body: JSON.stringify({ forgetDevice: true, clearProviderLogins: true }),
+      });
+      expect(unauthRes.status).toBe(200);
+      expect((await unauthRes.json()).deviceForgotten).toBe(false);
+      expect(loadStoredKeys()['PIKROUTER_API_KEY']).toBe(ownerToken);
+      expect((await fetch(`${base}/api/cowork/agents`, { headers: { cookie: cookie1 } })).status).toBe(200);
+      expect(chatgptLogout).not.toHaveBeenCalled();
+
+      // Non-local Host header with valid cookie is rejected or refuses forgetDevice and MUST NOT unbind the server owner.
+      const remoteForget = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+        const req = httpRequest(
+          `${base}/api/auth/logout`,
+          {
+            method: 'POST',
+            headers: {
+              host: 'cloud.example.com',
+              origin: 'http://cloud.example.com',
+              cookie: cookie1,
+              'content-type': 'application/json',
+            },
+          },
+          (res) => {
+            let text = '';
+            res.setEncoding('utf8');
+            res.on('data', (chunk: string) => { text += chunk; });
+            res.on('end', () => resolve({ status: res.statusCode!, text }));
+          },
+        );
+        req.on('error', reject);
+        req.end(JSON.stringify({ forgetDevice: true }));
+      });
+      expect(remoteForget.status).toBe(403);
+      expect(loadStoredKeys()['PIKROUTER_API_KEY']).toBe(ownerToken);
+      expect((await fetch(`${base}/api/cowork/agents`, { headers: { cookie: cookie1 } })).status).toBe(200);
+      expect((await fetch(`${base}/api/cowork/agents`, { headers: { cookie: cookie2 } })).status).toBe(200);
+
+      // Standard logout (without forgetDevice) only logs out cookie1, leaving cookie2 and owner intact.
+      const normalLogout = await fetch(`${base}/api/auth/logout`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: base, cookie: cookie1 },
+        body: JSON.stringify({}),
+      });
+      expect(normalLogout.status).toBe(200);
+      expect((await normalLogout.json()).deviceForgotten).toBe(false);
+      expect((await fetch(`${base}/api/cowork/agents`, { headers: { cookie: cookie1 } })).status).toBe(401);
+      expect((await fetch(`${base}/api/cowork/agents`, { headers: { cookie: cookie2 } })).status).toBe(200);
+      expect(loadStoredKeys()['PIKROUTER_API_KEY']).toBe(ownerToken);
+
+      // Authenticated local laptop forgetDevice wipes keys, connections, all sessions, owner file, and provider logins.
+      const forgetRes = await fetch(`${base}/api/auth/logout`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: base, cookie: cookie2 },
+        body: JSON.stringify({ forgetDevice: true, clearProviderLogins: true }),
+      });
+      expect(forgetRes.status).toBe(200);
+      const forgetBody = (await forgetRes.json()) as { ok: boolean; deviceForgotten: boolean; ownerReset: boolean };
+      expect(forgetBody).toEqual({ ok: true, deviceForgotten: true, ownerReset: true });
+      expect(loadStoredKeys()['PIKROUTER_API_KEY']).toBeUndefined();
+      expect((await fetch(`${base}/api/cowork/agents`, { headers: { cookie: cookie2 } })).status).toBe(401);
+      expect((await (await fetch(`${base}/api/auth/status`)).json()).configured).toBe(false);
+      expect(chatgptLogout).toHaveBeenCalledTimes(1);
+      expect(claudeLogout).toHaveBeenCalledTimes(1);
+      expect(antigravityLogout).toHaveBeenCalledTimes(1);
+
+      // Bob can now cleanly sign in on this laptop as a fresh account.
+      const bobLogin = await signInPikpam(nextUserToken, 'bob@example.com', 'u-bob');
+      expect(bobLogin.status).toBe(200);
+      expect(loadStoredKeys()['PIKROUTER_API_KEY']).toBe(nextUserToken);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (previous === undefined) delete process.env['AGENT_GITU_HOME'];
+      else process.env['AGENT_GITU_HOME'] = previous;
+    }
+  }, 30000);
 });

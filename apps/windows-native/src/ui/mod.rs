@@ -14,6 +14,7 @@ pub mod lang_icons;
 pub mod mail;
 pub mod markdown;
 pub mod mascots;
+pub mod model_picker;
 pub mod offers;
 pub mod onboarding;
 pub mod rail;

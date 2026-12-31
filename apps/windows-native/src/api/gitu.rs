@@ -425,6 +425,44 @@ impl GituApiClient {
         }
     }
 
+    /// Completely logs this laptop out of the connected server.
+    ///
+    /// - Against a local loopback server (`127.0.0.1` / `localhost`), sends
+    ///   `forgetDevice: true` so the local server revokes all sessions, removes
+    ///   stored Pikpam/PikRouter keys & connections, disconnects Local Link,
+    ///   optionally clears AI provider OAuth tokens, and unbinds the local owner
+    ///   so another Pikpam account can sign in cleanly.
+    /// - Against a remote Pikpam Cloud VPS, only ends this laptop's session
+    ///   cookie so the user's Cloud Agent keeps running safely in the cloud.
+    pub async fn logout_from_laptop(&self, clear_provider_logins: bool) {
+        let is_local = crate::local_server::is_loopback_url(&self.base_url);
+        let payload = if is_local {
+            json!({
+                "forgetDevice": true,
+                "clearProviderLogins": clear_provider_logins,
+            })
+        } else {
+            json!({})
+        };
+        let _ = self
+            .execute_raw_with_timeout(
+                Method::POST,
+                "/api/auth/logout",
+                Some(&payload),
+                Some(Duration::from_secs(6)),
+            )
+            .await;
+        if let Ok(mut jar) = self.cookies.write() {
+            jar.clear();
+        }
+        if let Ok(mut key) = self.access_key.write() {
+            key.clear();
+        }
+        if let Ok(mut tok) = self.pikpam_token.write() {
+            tok.clear();
+        }
+    }
+
     // --- Cowork / Agents / Conversations ---
 
     pub async fn list_agents_full(&self) -> Result<AgentsResponse, String> {
@@ -1834,11 +1872,18 @@ impl GituApiClient {
         obj.insert("mode".into(), json!(server_mode));
         obj.insert("autoApprove".into(), json!(false));
         obj.insert("review".into(), json!(review));
+        let mut has_explicit_prov = false;
+        let mut has_explicit_model = false;
         if let Some(p) = provider.filter(|s| !s.is_empty()) {
             obj.insert("provider".into(), json!(p));
+            has_explicit_prov = true;
         }
         if let Some(m) = model.filter(|s| !s.is_empty()) {
             obj.insert("model".into(), json!(m));
+            has_explicit_model = true;
+        }
+        if has_explicit_prov && has_explicit_model {
+            obj.insert("useSelectedModel".into(), json!(true));
         }
         if let Some(e) = effort.filter(|s| !s.is_empty()) {
             obj.insert("effort".into(), json!(e));
@@ -1918,11 +1963,18 @@ impl GituApiClient {
         if mode.is_some_and(|s| !s.is_empty()) {
             obj.insert("mode".into(), json!(server_mode));
         }
+        let mut has_explicit_prov = false;
+        let mut has_explicit_model = false;
         if let Some(p) = provider.filter(|s| !s.is_empty()) {
             obj.insert("provider".into(), json!(p));
+            has_explicit_prov = true;
         }
         if let Some(m) = model.filter(|s| !s.is_empty()) {
             obj.insert("model".into(), json!(m));
+            has_explicit_model = true;
+        }
+        if has_explicit_prov && has_explicit_model {
+            obj.insert("useSelectedModel".into(), json!(true));
         }
         if let Some(e) = effort.filter(|s| !s.is_empty()) {
             obj.insert("effort".into(), json!(e));

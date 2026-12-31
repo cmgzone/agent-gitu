@@ -14383,8 +14383,41 @@ export class GituServer {
         return;
       }
       if (path === '/api/auth/logout' && method === 'POST') {
-        if(this.appAuth.authenticated(req))(this.chromeProfile ?? this.config.chromeProfile)?.takeControl();
-        this.appAuth.logout(req, res); this.sendJson(res, 200, { ok: true }); return;
+        const wasAuthenticated = this.appAuth.authenticated(req);
+        if (wasAuthenticated) (this.chromeProfile ?? this.config.chromeProfile)?.takeControl();
+        const body = await this.readBody(req, 8192).catch(() => ({} as Record<string, unknown>));
+        const forgetDevice = body['forgetDevice'] === true;
+        const clearProviderLogins = body['clearProviderLogins'] === true;
+        if (forgetDevice && AppAuth.local(req) && (wasAuthenticated || !this.appAuth.configured)) {
+          removeStoredKey('PIKROUTER_API_KEY');
+          removeStoredKey('HERMES_PIKROUTER_API_KEY');
+          removeStoredKey('PIKROUTER_TOKEN');
+          removeStoredKey('PIKPAM_API_KEY');
+          this.cachedPikCredits = undefined;
+          try {
+            this.connections.remove('pikpam');
+          } catch {
+            /* best effort */
+          }
+          try {
+            this.localLinkClient.disconnect(true);
+          } catch {
+            /* best effort */
+          }
+          if (clearProviderLogins) {
+            await Promise.allSettled([
+              Promise.resolve((this.config.chatgptLogout ?? chatgptLogout)()),
+              Promise.resolve((this.config.claudeLogout ?? claudeLogout)()),
+              Promise.resolve((this.config.antigravityLogout ?? antigravityLogout)()),
+            ]);
+          }
+          const ownerReset = this.appAuth.resetLocalOwner(req, res);
+          this.sendJson(res, 200, { ok: true, deviceForgotten: true, ownerReset });
+          return;
+        }
+        this.appAuth.logout(req, res);
+        this.sendJson(res, 200, { ok: true, deviceForgotten: false });
+        return;
       }
       this.sendJson(res, 404, { error: 'Authentication route not found.' }); return;
     }

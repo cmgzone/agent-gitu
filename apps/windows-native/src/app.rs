@@ -17,7 +17,7 @@ use crate::models::{
     TeamMessage, TeamMission, TeamProfileData, TeamProgress, TeamRequest, TeamThread, TeamWidget, TeamWorkItem,
     Teammate, TeammateAvatar, UsageSummaryResponse,
 };
-use crate::storage::{clear_session, load_prefs, load_session, save_prefs, save_session};
+use crate::storage::{clear_account_prefs, clear_session, load_prefs, load_session, save_prefs, save_session};
 use crate::system::{open_url, query_system_disk_usage, DiskUsage, TrayHandle};
 use crate::theme::{
     apply_theme_mode, apply_ui_scale, configure_style_and_fonts, is_light_mode, normalize_ui_scale,
@@ -208,6 +208,8 @@ pub struct PikpamApp {
     mobile_links_state: MobileLinksState,
     offers_state: OffersState,
     help_modal_open: bool,
+    logout_modal_open: bool,
+    logout_clear_ai_providers: bool,
     splash_started_at: Option<f64>,
     smooth_key_scroll_y: f32,
     last_wall_tick: std::time::SystemTime,
@@ -473,6 +475,8 @@ impl PikpamApp {
             mobile_links_state: MobileLinksState::default(),
             offers_state: OffersState::default(),
             help_modal_open: false,
+            logout_modal_open: false,
+            logout_clear_ai_providers: false,
             splash_started_at: None,
             smooth_key_scroll_y: 0.0,
             last_wall_tick: std::time::SystemTime::now(),
@@ -1520,6 +1524,165 @@ impl PikpamApp {
         {
             let _ = handle.send(true);
         }
+    }
+
+    fn perform_complete_logout(&mut self, clear_ai_providers: bool) {
+        self.logout_modal_open = false;
+        self.logout_clear_ai_providers = false;
+        self.rail_account_open = false;
+        self.rail_more_open = false;
+        self.help_modal_open = false;
+        self.new_chat_modal_open = false;
+        self.add_widget_modal = AddWidgetModalState::default();
+        self.tag_picker = TagPickerState::default();
+        self.setup_wizard = SetupWizardState::default();
+        self.agent_editor = AgentEditorState::default();
+        self.mobile_modal_platform = None;
+        self.mobile_modal_qr_app = false;
+        self.mobile_links_state = MobileLinksState::default();
+
+        // 1. Stop all background streams, workflows, Pikfly, TTS, voice, and WebView2 hosts.
+        self.stop_all_streams();
+        if let Some(cancel) = self.workflow_run_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        if let Some(w) = self.pikfly.hotkey_watcher.take() {
+            w.stop();
+        }
+        self.pikfly.stop_all("Logged out.");
+        self.pikfly.selected_agent_id = None;
+        self.stop_tts();
+        self.voice_state = VoiceState::default();
+        self.embedded_widget_webview.close();
+        self.embedded_preview_webview.close();
+
+        // 2. Disconnect native Local Link pairing & remove local-link-client.json.
+        self.native_local_link.disconnect();
+
+        // 3. Log out on the connected server (and forget local laptop credentials/owner on loopback).
+        let server_client = self.gitu_client.take().or_else(|| {
+            let url = self.session.server_url.trim();
+            if url.is_empty() {
+                return None;
+            }
+            let c = GituApiClient::new(url);
+            if let Some(k) = self.session.access_key.as_deref() {
+                c.set_access_key(k);
+            }
+            c.restore_cookie_header(self.session.session_cookie.as_deref());
+            if !self.session.pikpam_token.trim().is_empty() {
+                c.set_pikpam_token(&self.session.pikpam_token);
+            }
+            Some(c)
+        });
+        if let Some(client) = server_client {
+            self.rt.spawn(async move {
+                client.logout_from_laptop(clear_ai_providers).await;
+            });
+        }
+
+        // 4. Delete encrypted desktop session file and clear account-scoped preferences.
+        clear_session();
+        self.session = StoredSession::default();
+        self.account = None;
+        self.connected = false;
+        self.connecting = false;
+        self.local_watchdog_in_flight = false;
+        self.splash_started_at = None;
+        clear_account_prefs(&mut self.prefs);
+        let _ = save_prefs(&self.prefs);
+
+        // 5. Wipe all cached account & workspace data from memory.
+        self.agents.clear();
+        self.conversations.clear();
+        self.active_conv_id = None;
+        self.pending_open_agent_dm = None;
+        self.active_thread_id = "main".to_string();
+        self.conv_threads.clear();
+        self.conv_messages.clear();
+        self.conv_requests.clear();
+        self.conv_missions.clear();
+        self.conv_progresses.clear();
+        self.conv_work_history.clear();
+        self.conv_coding_tasks.clear();
+        self.conv_folders.clear();
+        self.conv_widgets.clear();
+        self.conv_artifacts.clear();
+        self.conv_busy.clear();
+        self.conv_change_seq.clear();
+        self.conv_after_cursors.clear();
+        self.conv_change_cursors.clear();
+        self.run_after_cursors.clear();
+        self.run_frame_cursors.clear();
+        self.pending_app_auth_links.clear();
+        self.dismissed_request_ids.clear();
+        self.agent_computers.clear();
+        self.ssh_fingerprints.clear();
+        self.busy_agent_ids.clear();
+        self.waiting_agent_ids.clear();
+        self.agent_activities.clear();
+        self.spaces.clear();
+        self.active_space_id = None;
+        self.agent_memories.clear();
+
+        self.runs.clear();
+        self.active_run_detail = None;
+        self.run_events.clear();
+        self.run_frames.clear();
+        self.run_checkpoints.clear();
+        self.git_status = None;
+        self.git_diff.clear();
+
+        self.models_catalog = None;
+        self.inbox_state = None;
+        self.inbox_messages.clear();
+        self.inbox_workspaces.clear();
+        self.projects.clear();
+        self.file_listing = None;
+        self.skills.clear();
+        self.specialists.clear();
+        self.pending_skills.clear();
+        self.learning = None;
+        self.proactivity = None;
+        self.connected_apps = None;
+        self.custom_connections.clear();
+        self.mcp = None;
+        self.team_profile = None;
+        self.coding_perms = None;
+        self.chief_settings = None;
+        self.chief_decisions.clear();
+        self.vault = None;
+        self.local_link = None;
+        self.pair_code = None;
+        self.host_desktop = None;
+        self.usage = None;
+        self.schedules_items.clear();
+        self.workflow_triggers.clear();
+        self.mail_state = MailViewState::default();
+        self.mail_accounts.clear();
+        self.mail_folders.clear();
+        self.mail_messages.clear();
+        self.mail_detail = None;
+        self.chat_state = ChatState::new();
+        self.computer_state = ComputerPanelState::default();
+        self.coding_state = CodingState::default();
+        self.sidebar_state = SidebarState::default();
+        self.secondary_state = SecondaryViewState {
+            settings_local_url: self.prefs.last_local_url.clone(),
+            ..Default::default()
+        };
+        self.offers_state = OffersState::default();
+
+        // 6. Return cleanly to the Sign-In screen.
+        self.onboarding = OnboardingState::new(&self.prefs.language, &self.prefs.last_local_url);
+        self.onboarding_flow_active = true;
+        self.active_tab = RailTab::Chat;
+        self.screen = AppScreen::Onboarding(OnboardingStep::SignIn);
+        self.show_toast(
+            "Logged out",
+            "Your Pikpam account and credentials were removed from this laptop.",
+            false,
+        );
     }
 
     fn start_workspace_sync(&mut self, client: GituApiClient) {
@@ -3634,7 +3797,19 @@ impl PikpamApp {
                     }
                     Err(e) => self.show_toast("Delete specialist failed", e, true),
                 },
-                AppEvent::ModelSelectionSaved(Ok((_, model))) => {
+                AppEvent::ModelSelectionSaved(Ok((prov, model))) => {
+                    if let Some(cat) = self.models_catalog.as_mut() {
+                        cat.provider = Some(prov.clone());
+                        cat.model = Some(model.clone());
+                        cat.selection = Some(crate::models::ModelSelection {
+                            provider: Some(prov),
+                            model: Some(model.clone()),
+                            project_path: cat
+                                .selection
+                                .as_ref()
+                                .and_then(|s| s.project_path.clone()),
+                        });
+                    }
                     self.show_toast("Model updated", format!("Now using {model}."), false);
                     if let Some(c) = self.gitu_client.clone() {
                         let tx = self.tx.clone();
@@ -5547,6 +5722,10 @@ impl eframe::App for PikpamApp {
                 if rail_act.open_help {
                     self.help_modal_open = true;
                 }
+                if rail_act.request_logout {
+                    self.logout_clear_ai_providers = false;
+                    self.logout_modal_open = true;
+                }
 
                 let open_req_counts: HashMap<String, usize> = self
                     .conv_requests
@@ -6768,15 +6947,7 @@ impl eframe::App for PikpamApp {
                                 }
                             }
                             if let Some((prov, model)) = ca.save_model {
-                                if let Some(client) = self.gitu_client.clone() {
-                                    let tx = self.tx.clone();
-                                    let ctx_c = ctx.clone();
-                                    self.rt.spawn(async move {
-                                        let r = client.save_model_selection(&prov, &model).await.map(|_| (prov, model));
-                                        let _ = tx.send(AppEvent::ModelSelectionSaved(r));
-                                        ctx_c.request_repaint();
-                                    });
-                                }
+                                self.apply_model_selection_immediately(ctx, &prov, &model, true);
                             }
                         }
                         RailTab::Code => {
@@ -6918,6 +7089,9 @@ impl eframe::App for PikpamApp {
                                         ctx_c.request_repaint();
                                     });
                                 }
+                            }
+                            if let Some((prov, model)) = ca.save_model {
+                                self.apply_model_selection_immediately(ctx, &prov, &model, false);
                             }
                             if ca.open_specialists_config {
                                 self.active_tab = RailTab::Agents;
@@ -7826,9 +8000,13 @@ impl eframe::App for PikpamApp {
                             }
                             self.secondary_state.pikfly_excluded_apps = self.prefs.pikfly_excluded_apps.clone();
                             self.secondary_state.pikfly_app_notes = self.prefs.pikfly_app_notes.clone();
+                            let signed_in = !self.session.pikpam_token.trim().is_empty()
+                                || self.account.is_some();
                             let sa = show_settings_view(
                                 ctx,
                                 &mut self.secondary_state,
+                                self.account.as_ref(),
+                                signed_in,
                                 &self.session.server_url,
                                 &self.session.server_mode,
                                 self.connected,
@@ -8275,6 +8453,145 @@ impl eframe::App for PikpamApp {
                 });
         }
 
+        if self.logout_modal_open {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.logout_modal_open = false;
+            }
+            if self.logout_modal_open {
+                let backdrop_clicked =
+                    crate::theme::paint_modal_backdrop(ctx, "logout_confirm_backdrop");
+                let mut confirm_logout = false;
+                let mut cancel_logout = backdrop_clicked;
+                let is_local_server = !crate::local_link::is_cloud_mode(&self.session.server_mode)
+                    && (self.session.server_url.trim().is_empty()
+                        || crate::local_server::is_loopback_url(&self.session.server_url));
+                let acc_user = self
+                    .account
+                    .as_ref()
+                    .and_then(|a| a.user.as_ref())
+                    .or(self.session.pikpam_user.as_ref());
+                let acc_summary = acc_user.map(|u| {
+                    let name = u.display_name();
+                    if u.email.trim().is_empty() || name.eq_ignore_ascii_case(u.email.trim()) {
+                        name
+                    } else {
+                        format!("{name} ({})", u.email.trim())
+                    }
+                });
+
+                egui::Window::new("logout_confirm_modal")
+                    .title_bar(false)
+                    .collapsible(false)
+                    .resizable(false)
+                    .order(egui::Order::Foreground)
+                    .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(crate::theme::BG_CARD())
+                            .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_STRONG()))
+                            .corner_radius(egui::CornerRadius::same(14))
+                            .inner_margin(egui::Margin::same(20))
+                            .shadow(crate::theme::popover_shadow()),
+                    )
+                    .show(ctx, |ui| {
+                        ui.set_width(420.0);
+                        ui.label(
+                            egui::RichText::new("Log out from this laptop?")
+                                .font(crate::theme::bold_font(16.0))
+                                .color(crate::theme::TEXT_PRIMARY()),
+                        );
+                        if let Some(summary) = &acc_summary {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(summary)
+                                    .font(crate::theme::medium_font(12.0))
+                                    .color(crate::theme::TEXT_SECONDARY()),
+                            );
+                        }
+                        ui.add_space(10.0);
+                        ui.label(
+                            egui::RichText::new("This will completely sign your account out of this computer:")
+                                .font(crate::theme::regular_font(12.0))
+                                .color(crate::theme::TEXT_MUTED()),
+                        );
+                        ui.add_space(6.0);
+                        for bullet in [
+                            "• Removes your saved Pikpam token, session cookies, and cached account data from this laptop",
+                            "• Disconnects Local Link pairing on this PC",
+                            if is_local_server {
+                                "• Unbinds this laptop's local workspace so another Pikpam account can sign in cleanly"
+                            } else {
+                                "• Ends this laptop's Cloud session (your Cloud Agent stays running safely in the cloud)"
+                            },
+                            "• Keeps your local project folders and files untouched",
+                        ] {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(bullet)
+                                        .font(crate::theme::regular_font(11.5))
+                                        .color(crate::theme::TEXT_SECONDARY()),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(2.0);
+                        }
+                        if is_local_server {
+                            ui.add_space(8.0);
+                            ui.checkbox(
+                                &mut self.logout_clear_ai_providers,
+                                egui::RichText::new(
+                                    "Also sign out connected AI subscriptions (ChatGPT, Claude, Antigravity) on this laptop",
+                                )
+                                .font(crate::theme::regular_font(11.5))
+                                .color(crate::theme::TEXT_SECONDARY()),
+                            );
+                        }
+                        ui.add_space(16.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Log out completely")
+                                            .font(crate::theme::medium_font(12.0))
+                                            .color(egui::Color32::WHITE),
+                                    )
+                                    .fill(crate::theme::ACCENT_RED())
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .min_size(egui::vec2(138.0, 32.0)),
+                                )
+                                .clicked()
+                            {
+                                confirm_logout = true;
+                            }
+                            ui.add_space(6.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Cancel")
+                                            .font(crate::theme::medium_font(12.0))
+                                            .color(crate::theme::TEXT_PRIMARY()),
+                                    )
+                                    .fill(crate::theme::BG_ELEVATED())
+                                    .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE()))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .min_size(egui::vec2(80.0, 32.0)),
+                                )
+                                .clicked()
+                            {
+                                cancel_logout = true;
+                            }
+                        });
+                    });
+
+                if cancel_logout {
+                    self.logout_modal_open = false;
+                } else if confirm_logout {
+                    let clear_ai = self.logout_clear_ai_providers;
+                    self.perform_complete_logout(clear_ai);
+                }
+            }
+        }
+
         if self.add_widget_modal.open {
             self.show_add_widget_modal(ctx);
         }
@@ -8537,6 +8854,7 @@ impl eframe::App for PikpamApp {
             || self.add_widget_modal.open
             || self.tag_picker.open
             || self.help_modal_open
+            || self.logout_modal_open
             || self.mobile_modal_platform.is_some()
             || self.app_update_prompt_open
             || self.rail_more_open
@@ -8888,6 +9206,78 @@ impl PikpamApp {
         // 6. Standard external web URL -> open in system browser.
         if resolved_url.starts_with("http://") || resolved_url.starts_with("https://") {
             open_url(&resolved_url);
+        }
+    }
+
+    fn apply_model_selection_immediately(
+        &mut self,
+        ctx: &egui::Context,
+        prov: &str,
+        model: &str,
+        update_active_cowork_agent: bool,
+    ) {
+        // 1. Optimistically update the cached models catalog so UI reflects the switch on frame 0.
+        if let Some(cat) = self.models_catalog.as_mut() {
+            cat.provider = Some(prov.to_string());
+            cat.model = Some(model.to_string());
+            cat.selection = Some(crate::models::ModelSelection {
+                provider: Some(prov.to_string()),
+                model: Some(model.to_string()),
+                project_path: cat
+                    .selection
+                    .as_ref()
+                    .and_then(|s| s.project_path.clone()),
+            });
+        }
+
+        // 2. Keep Coding workspace model selection in sync immediately.
+        self.coding_state.selected_provider = Some(prov.to_string());
+        self.coding_state.selected_model = Some(model.to_string());
+
+        // 3. In Cowork, also switch the active agent's provider & model immediately —
+        //    both locally (for instant composer label & icon update) and on the server
+        //    (so the very next turn runs on the picked model instead of the agent's old model).
+        let active_agent_id = if update_active_cowork_agent {
+            let aid = self
+                .active_conv_id
+                .as_deref()
+                .and_then(|cid| self.conversations.iter().find(|c| c.id == cid))
+                .and_then(|c| c.member_ids.first())
+                .cloned()
+                .or_else(|| self.agents.first().map(|a| a.id.clone()));
+            if let Some(ref id) = aid {
+                if let Some(ag) = self.agents.iter_mut().find(|a| &a.id == id) {
+                    ag.provider = Some(prov.to_string());
+                    ag.model = Some(model.to_string());
+                }
+            }
+            aid
+        } else {
+            None
+        };
+
+        ctx.request_repaint();
+
+        if let Some(client) = self.gitu_client.clone() {
+            let tx = self.tx.clone();
+            let ctx_c = ctx.clone();
+            let prov_s = prov.to_string();
+            let model_s = model.to_string();
+            self.rt.spawn(async move {
+                if let Some(aid) = active_agent_id {
+                    let patch = serde_json::json!({
+                        "provider": prov_s,
+                        "model": model_s,
+                    });
+                    let _ = client.update_agent(&aid, &patch).await;
+                }
+                let r = client
+                    .save_model_selection(&prov_s, &model_s)
+                    .await
+                    .map(|_| (prov_s, model_s));
+                let _ = tx.send(AppEvent::ModelSelectionSaved(r));
+                ctx_c.request_repaint();
+            });
         }
     }
 
@@ -10916,15 +11306,7 @@ impl PikpamApp {
             self.connect_local_server(url, String::new(), String::new(), key);
         }
         if let Some((prov, model)) = sa.save_model {
-            if let Some(client) = self.gitu_client.clone() {
-                let tx = self.tx.clone();
-                let ctx = self.egui_ctx.clone();
-                self.rt.spawn(async move {
-                    let r = client.save_model_selection(&prov, &model).await.map(|_| (prov, model));
-                    let _ = tx.send(AppEvent::ModelSelectionSaved(r));
-                    ctx.request_repaint();
-                });
-            }
+            self.apply_model_selection_immediately(&self.egui_ctx.clone(), &prov, &model, false);
         }
         if let Some(lang) = sa.set_language {
             self.prefs.language = lang;
@@ -11019,28 +11401,17 @@ impl PikpamApp {
         if sa.open_setup_wizard {
             self.open_setup_wizard(true);
         }
+        if sa.open_sign_in {
+            self.onboarding_flow_active = true;
+            self.screen = AppScreen::Onboarding(OnboardingStep::SignIn);
+        }
         if sa.open_onboarding {
             self.onboarding_flow_active = true;
             self.screen = AppScreen::Onboarding(OnboardingStep::SetupTeam);
         }
         if sa.sign_out {
-            self.stop_all_streams();
-            if let Some(client) = self.gitu_client.take() {
-                self.rt.spawn(async move {
-                    client.logout().await;
-                });
-            }
-            clear_session();
-            self.session = StoredSession::default();
-            self.account = None;
-            self.connected = false;
-            self.agents.clear();
-            self.conversations.clear();
-            self.active_conv_id = None;
-            self.onboarding_flow_active = true;
-            self.prefs.onboarding_completed = false;
-            let _ = save_prefs(&self.prefs);
-            self.screen = AppScreen::Onboarding(OnboardingStep::SignIn);
+            self.logout_clear_ai_providers = false;
+            self.logout_modal_open = true;
         }
         if sa.refresh_data {
             if self.active_tab == RailTab::Activity {

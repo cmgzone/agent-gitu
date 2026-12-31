@@ -857,3 +857,29 @@ pub fn paint_thumbs_down(p: &Painter, c: Pos2, s: f32, col: Color32) {
         st,
     ));
 }
+
+/// 5-point star icon (filled or outline) for favorited models and picker rail.
+pub fn paint_star(p: &Painter, c: Pos2, s: f32, col: Color32, filled: bool) {
+    let outer_r = s * 0.48;
+    let inner_r = s * 0.21;
+    let mut pts = Vec::with_capacity(10);
+    for i in 0..10 {
+        let angle = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::PI / 5.0;
+        let r = if i % 2 == 0 { outer_r } else { inner_r };
+        pts.push(pos2(c.x + angle.cos() * r, c.y + angle.sin() * r));
+    }
+    if filled {
+        // Convex fan around center renders a crisp filled 5-point star cleanly in egui.
+        for i in 0..10 {
+            let a = pts[i];
+            let b = pts[(i + 1) % 10];
+            p.add(eframe::egui::Shape::convex_polygon(
+                vec![c, a, b],
+                col,
+                Stroke::NONE,
+            ));
+        }
+    } else {
+        p.add(eframe::egui::Shape::closed_line(pts, Stroke::new(1.3, col)));
+    }
+}

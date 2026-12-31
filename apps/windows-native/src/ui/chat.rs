@@ -62,6 +62,7 @@ pub struct ChatState {
     pub composer_text: String,
     pub model_picker_open: bool,
     pub model_search: String,
+    pub model_picker: crate::ui::model_picker::ModelPickerState,
     pub plus_menu_open: bool,
     pub refining_prompt: bool,
     pub slash_selected_idx: usize,
@@ -1481,6 +1482,7 @@ pub fn show_chat(
                 if sresp.on_hover_text("Select model & reasoning effort").clicked() {
                     state.model_picker_open = !state.model_picker_open;
                     if state.model_picker_open {
+                        state.model_picker.focus_search = true;
                         state.plus_menu_open = false;
                     }
                 }
@@ -2273,275 +2275,60 @@ pub fn show_chat(
             });
     }
 
-    // Sleek frameless Model & Effort popover.
+    // Sleek 3-pane Cowork Model, Reasoning & Thinking popover.
     if state.model_picker_open {
-        let mut close_now = ctx.input(|i| i.key_pressed(Key::Escape));
-        let pop_resp = egui::Window::new("chat_model_effort_popover")
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .order(egui::Order::Foreground)
-            .pivot(Align2::LEFT_BOTTOM)
-            .fixed_pos(model_btn_anchor)
-            .frame(
-                egui::Frame::NONE
-                    .fill(BG_CARD())
-                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(egui::Margin::same(14))
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 12],
-                        blur: 32,
-                        spread: 0,
-                        color: crate::theme::popover_shadow().color,
-                    }),
-            )
-            .show(ctx, |ui| {
-                ui.set_width(332.0);
-                // Header
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Model & Effort").font(bold_font(13.0)).color(TEXT_PRIMARY()));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (xr, xresp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-                        if xresp.hovered() {
-                            ui.painter().rect_filled(xr, CornerRadius::same(6), BG_HOVER());
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        paint_close(ui.painter(), xr.center(), 9.0, if xresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() });
-                        if xresp.clicked() {
-                            close_now = true;
-                        }
-                    });
-                });
-
-                ui.add_space(10.0);
-                ui.label(egui::RichText::new("REASONING EFFORT").font(bold_font(9.5)).color(TEXT_FAINT()));
-                ui.add_space(5.0);
-
-                // Segmented control inside recessed track
-                egui::Frame::NONE
-                    .fill(BG_INPUT())
-                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(egui::Margin::same(3))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
-                            let seg_w = (ui.available_width() - 9.0) / 4.0;
-                            for eff in ["Low", "Medium", "High", "Max"] {
-                                let sel = state.selected_effort == eff;
-                                let (sr, sresp) = ui.allocate_exact_size(vec2(seg_w, 26.0), Sense::click());
-                                if sel {
-                                    ui.painter().rect_filled(sr, CornerRadius::same(6), BG_ELEVATED());
-                                    ui.painter().rect_stroke(sr, CornerRadius::same(6), Stroke::new(1.0, BORDER_STRONG()), StrokeKind::Inside);
-                                } else if sresp.hovered() {
-                                    ui.painter().rect_filled(sr, CornerRadius::same(6), crate::theme::hover_tint());
-                                }
-                                if sresp.hovered() {
-                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                }
-                                ui.painter().text(
-                                    sr.center(),
-                                    Align2::CENTER_CENTER,
-                                    eff,
-                                    if sel { medium_font(11.5) } else { regular_font(11.5) },
-                                    if sel { TEXT_PRIMARY() } else { TEXT_MUTED() },
-                                );
-                                if sresp.clicked() {
-                                    state.selected_effort = eff.to_string();
-                                    action.set_effort = Some(eff.to_ascii_lowercase());
-                                }
-                            }
-                        });
-                    });
-
-                ui.add_space(12.0);
-                // Hairline divider
-                let (dr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE());
-                ui.add_space(10.0);
-
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("MODELS").font(bold_font(9.5)).color(TEXT_FAINT()));
-                    if let Some(cat) = models {
-                        let total: usize = cat.connected_providers().iter().map(|p| p.models.len()).sum();
-                        if total > 0 {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(egui::RichText::new(format!("{total} available")).font(regular_font(10.0)).color(TEXT_FAINT()));
-                            });
-                        }
-                    }
-                });
-                ui.add_space(5.0);
-                egui::Frame::NONE
-                    .fill(BG_INPUT())
-                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(egui::Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (icon_r, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                            paint_search(ui.painter(), icon_r.center(), 10.0, TEXT_FAINT());
-                            ui.add(
-                                TextEdit::singleline(&mut state.model_search)
-                                    .hint_text(egui::RichText::new("Filter models or providers…").color(TEXT_FAINT()))
-                                    .frame(false)
-                                    .desired_width(ui.available_width() - 18.0),
-                            );
-                            if !state.model_search.is_empty() {
-                                let (clr, clresp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::click());
-                                paint_close(ui.painter(), clr.center(), 7.5, TEXT_MUTED());
-                                if clresp.clicked() {
-                                    state.model_search.clear();
-                                }
-                            }
-                        });
-                    });
-                ui.add_space(6.0);
-
-                egui::ScrollArea::vertical().id_salt("chat_models_list_scroll").max_height(300.0).show(ui, |ui| {
-                    if let Some(cat) = models {
-                        let connected = cat.connected_providers();
-                        if connected.is_empty() {
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new("No model providers connected yet. Add an API key or sign in under Settings → Providers & Models.")
-                                    .font(regular_font(11.5))
-                                    .color(TEXT_MUTED()),
-                            );
-                            ui.add_space(8.0);
-                            if ui
-                                .add(
-                                    egui::Button::new(egui::RichText::new("Configure Providers").font(bold_font(11.5)).color(ACCENT_WHITE_BTN_TEXT()))
-                                        .fill(ACCENT_WHITE_BTN())
-                                        .corner_radius(CornerRadius::same(7))
-                                        .min_size(vec2(ui.available_width(), 28.0)),
-                                )
-                                .clicked()
-                            {
-                                action.open_providers_settings = true;
-                                close_now = true;
-                            }
-                        } else {
-                            let cur_model = cat.effective_model();
-                            let q = state.model_search.trim().to_ascii_lowercase();
-                            let mut any_shown = false;
-                            for (p_idx, prov) in connected.iter().enumerate() {
-                                let prov_matches = !q.is_empty()
-                                    && (prov.label.to_ascii_lowercase().contains(&q)
-                                        || prov.id.to_ascii_lowercase().contains(&q));
-                                let matching_models: Vec<_> = prov
-                                    .models
-                                    .iter()
-                                    .filter(|m| {
-                                        q.is_empty()
-                                            || prov_matches
-                                            || m.id.to_ascii_lowercase().contains(&q)
-                                            || m.display_label().to_ascii_lowercase().contains(&q)
-                                            || m.resolved_brand_id(&prov.id).contains(&q)
-                                    })
-                                    .collect();
-                                if matching_models.is_empty() {
-                                    continue;
-                                }
-                                any_shown = true;
-                                if p_idx > 0 {
-                                    ui.add_space(8.0);
-                                }
-                                // Provider group header with TRUE provider icon!
-                                ui.horizontal(|ui| {
-                                    let (pr, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                                    let p_brand = prov.resolved_brand_id();
-                                    let p_icon = prov.resolved_icon_url();
-                                    app_logos.paint_model_brand_icon(ui.painter(), pr, &p_brand, &p_icon, &mut action.fetch_logo_urls);
-                                    ui.label(
-                                        egui::RichText::new(&prov.label)
-                                            .font(bold_font(10.5))
-                                            .color(TEXT_MUTED()),
-                                    );
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(
-                                            egui::RichText::new(format!("{}", matching_models.len()))
-                                                .font(mono_font(9.5))
-                                                .color(TEXT_FAINT()),
-                                        );
-                                    });
-                                });
-                                ui.add_space(4.0);
-                                let cap = if q.is_empty() { 40 } else { 80 };
-                                for m in matching_models.iter().take(cap) {
-                                    let label = m.display_label();
-                                    let is_cur = cur_model.as_deref() == Some(m.id.as_str());
-                                    let row_w = ui.available_width();
-                                    let (rr, rresp) = ui.allocate_exact_size(vec2(row_w, 30.0), Sense::click());
-                                    if is_cur {
-                                        ui.painter().rect_filled(rr, CornerRadius::same(8), BG_ELEVATED());
-                                        ui.painter().rect_stroke(rr, CornerRadius::same(8), Stroke::new(1.0, BORDER_HAIRLINE()), StrokeKind::Inside);
-                                    } else if rresp.hovered() {
-                                        ui.painter().rect_filled(rr, CornerRadius::same(8), crate::theme::hover_tint());
-                                    }
-                                    if rresp.hovered() {
-                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                    }
-                                    // True model lab icon on every model row!
-                                    let m_icon_rect = Rect::from_center_size(pos2(rr.min.x + 15.0, rr.center().y), vec2(18.0, 18.0));
-                                    let m_brand = m.resolved_brand_id(&prov.id);
-                                    let m_icon = m.resolved_icon_url(&prov.id);
-                                    app_logos.paint_model_brand_icon(ui.painter(), m_icon_rect, &m_brand, &m_icon, &mut action.fetch_logo_urls);
-
-                                    let clip_label: String = if label.chars().count() > 30 {
-                                        format!("{}…", label.chars().take(29).collect::<String>())
-                                    } else {
-                                        label
-                                    };
-                                    ui.painter().text(
-                                        pos2(rr.min.x + 30.0, rr.center().y),
-                                        Align2::LEFT_CENTER,
-                                        clip_label,
-                                        if is_cur { medium_font(12.0) } else { regular_font(12.0) },
-                                        if is_cur { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
-                                    );
-                                    if is_cur {
-                                        paint_check(ui.painter(), pos2(rr.max.x - 14.0, rr.center().y), 11.0, TEXT_PRIMARY());
-                                    }
-                                    if rresp.clicked() {
-                                        action.save_model = Some((prov.id.clone(), m.id.clone()));
-                                        close_now = true;
-                                    }
-                                    ui.add_space(2.0);
-                                }
-                                if matching_models.len() > cap {
-                                    ui.label(
-                                        egui::RichText::new(format!("+{} more — type above to filter", matching_models.len() - cap))
-                                            .font(regular_font(10.0))
-                                            .color(TEXT_FAINT()),
-                                    );
-                                }
-                            }
-                            if !any_shown {
-                                ui.add_space(8.0);
-                                ui.label(egui::RichText::new("No models match your filter.").font(regular_font(11.5)).color(TEXT_MUTED()));
-                            }
-                        }
-                    } else {
-                        ui.add_space(6.0);
-                        ui.label(egui::RichText::new("Connect to a server to load models.").font(regular_font(12.0)).color(TEXT_MUTED()));
-                    }
-                });
-            });
-
-        if close_now {
+        let cur_prov = active_agent
+            .and_then(|a| a.provider.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .or_else(|| models.and_then(ModelsCatalogResponse::effective_provider));
+        let cur_mod = active_agent
+            .and_then(|a| a.model.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .or_else(|| models.and_then(ModelsCatalogResponse::effective_model));
+        let trace_modes = [
+            ("summary", "summary", "Summary view"),
+            ("detailed", "detailed", "Show thinking"),
+        ];
+        let cur_trace = if state.show_reasoning { "detailed" } else { "summary" };
+        let trace_cfg = crate::ui::model_picker::ModelPickerModeConfig {
+            section_title: "Thinking",
+            current_id: cur_trace,
+            options: &trace_modes,
+        };
+        let mp_act = crate::ui::model_picker::show_model_picker_popover(
+            ctx,
+            "chat_model_effort_popover",
+            model_btn_rect,
+            model_btn_anchor,
+            Align2::LEFT_BOTTOM,
+            models,
+            cur_prov.as_deref(),
+            cur_mod.as_deref(),
+            &state.selected_effort,
+            Some(&trace_cfg),
+            &mut state.model_search,
+            &mut state.model_picker,
+            app_logos,
+            &mut action.fetch_logo_urls,
+            false,
+        );
+        if let Some((pid, mid)) = mp_act.select_model {
+            action.save_model = Some((pid, mid));
+        }
+        if let Some(eff) = mp_act.select_effort {
+            state.selected_effort = eff.clone();
+            action.set_effort = Some(eff.to_ascii_lowercase());
+        }
+        if let Some(m) = mp_act.select_mode {
+            state.show_reasoning = m == "detailed";
+        }
+        if mp_act.open_providers_settings {
+            action.open_providers_settings = true;
+        }
+        if mp_act.close {
             state.model_picker_open = false;
-        } else if let Some(inner) = pop_resp {
-            // Dismiss when clicking cleanly outside both the popover and composer model button.
-            let clicked_outside = ctx.input(|i| i.pointer.any_pressed()) && !inner.response.contains_pointer();
-            if clicked_outside {
-                let ptr = ctx.input(|i| i.pointer.press_origin());
-                let on_trigger = ptr.is_some_and(|p| model_btn_rect.contains(p));
-                if !on_trigger {
-                    state.model_picker_open = false;
-                }
-            }
         }
     }
 

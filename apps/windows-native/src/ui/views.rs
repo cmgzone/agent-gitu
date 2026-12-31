@@ -212,6 +212,7 @@ pub struct SecondaryAction {
     pub set_ui_scale: Option<String>,
     pub open_setup_wizard: bool,
     pub sign_out: bool,
+    pub open_sign_in: bool,
     pub open_onboarding: bool,
     pub refresh_data: bool,
     pub open_run_id: Option<String>,
@@ -2237,6 +2238,36 @@ pub fn show_cloud_view(
                                     if rresp.clicked() {
                                         action.refresh_cloud = true;
                                     }
+
+                                    if account.is_some() {
+                                        ui.add_space(4.0);
+                                        let (lr, _) = ui.allocate_exact_size(vec2(78.0, 32.0), Sense::empty());
+                                        let lresp = ui.interact(lr, Id::new("cloud_logout_btn"), Sense::click());
+                                        ui.painter().rect_filled(
+                                            lr,
+                                            CornerRadius::same(8),
+                                            if lresp.hovered() { with_alpha(ACCENT_RED(), 28) } else { BG_ELEVATED() },
+                                        );
+                                        ui.painter().rect_stroke(
+                                            lr,
+                                            CornerRadius::same(8),
+                                            Stroke::new(1.0, if lresp.hovered() { with_alpha(ACCENT_RED(), 140) } else { BORDER_SUBTLE() }),
+                                            StrokeKind::Inside,
+                                        );
+                                        ui.painter().text(
+                                            lr.center(),
+                                            Align2::CENTER_CENTER,
+                                            "Log out",
+                                            medium_font(12.0),
+                                            ACCENT_RED(),
+                                        );
+                                        if lresp.hovered() {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        if lresp.clicked() {
+                                            action.sign_out = true;
+                                        }
+                                    }
                                 });
                             });
 
@@ -2264,7 +2295,7 @@ pub fn show_cloud_view(
                                                 )
                                                 .clicked()
                                             {
-                                                action.open_onboarding = true;
+                                                action.open_sign_in = true;
                                             }
                                         });
                                     });
@@ -2668,6 +2699,8 @@ pub fn show_cloud_view(
 pub fn show_settings_view(
     ctx: &egui::Context,
     state: &mut SecondaryViewState,
+    account: Option<&PikpamAccountState>,
+    signed_in: bool,
     server_url: &str,
     server_mode: &str,
     connected: bool,
@@ -2778,6 +2811,116 @@ pub fn show_settings_view(
                                 match state.settings_tab {
                                     SettingsSection::General => {
                                         ui.label(egui::RichText::new("General & Workspace").font(bold_font(20.0)).color(TEXT_PRIMARY()));
+                                        ui.add_space(12.0);
+
+                                        settings_section(ui, "Pikpam Account", |ui| {
+                                            let acc_user = account.and_then(|a| a.user.as_ref());
+                                            let display_name = acc_user
+                                                .map(|u| u.display_name())
+                                                .unwrap_or_else(|| {
+                                                    if signed_in {
+                                                        "Pikpam Account".to_string()
+                                                    } else {
+                                                        "Not signed in".to_string()
+                                                    }
+                                                });
+                                            let email = acc_user
+                                                .map(|u| u.email.as_str())
+                                                .filter(|s| !s.trim().is_empty())
+                                                .unwrap_or("");
+                                            let initial = acc_user
+                                                .map(|u| u.initial())
+                                                .unwrap_or_else(|| if signed_in { "P".to_string() } else { "?".to_string() });
+                                            let mode_label = if crate::local_link::is_cloud_mode(server_mode) {
+                                                "Pikpam Cloud"
+                                            } else {
+                                                "Local PC"
+                                            };
+
+                                            ui.horizontal(|ui| {
+                                                let (av, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+                                                ui.painter().circle_filled(
+                                                    av.center(),
+                                                    18.0,
+                                                    if signed_in { ACCENT_AMBER() } else { BG_ELEVATED() },
+                                                );
+                                                ui.painter().text(
+                                                    av.center(),
+                                                    Align2::CENTER_CENTER,
+                                                    &initial,
+                                                    bold_font(14.0),
+                                                    if signed_in { Color32::from_rgb(0x14, 0x10, 0x06) } else { TEXT_MUTED() },
+                                                );
+                                                ui.add_space(6.0);
+                                                ui.vertical(|ui| {
+                                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                                    ui.label(egui::RichText::new(&display_name).font(bold_font(13.5)).color(TEXT_PRIMARY()));
+                                                    let sub = if !email.is_empty() {
+                                                        format!("{email} · {mode_label}")
+                                                    } else if signed_in || connected {
+                                                        format!("Connected via {mode_label}")
+                                                    } else {
+                                                        "Sign in with your Pikpam account to sync credits and cloud agents.".to_string()
+                                                    };
+                                                    ui.label(egui::RichText::new(sub).font(regular_font(11.5)).color(TEXT_MUTED()));
+                                                });
+                                            });
+                                            ui.add_space(10.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                if signed_in || connected {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new("Log out from this laptop")
+                                                                    .font(medium_font(12.0))
+                                                                    .color(ACCENT_RED()),
+                                                            )
+                                                            .fill(with_alpha(ACCENT_RED(), 22))
+                                                            .stroke(Stroke::new(1.0, with_alpha(ACCENT_RED(), 110)))
+                                                            .corner_radius(CornerRadius::same(8)),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        action.sign_out = true;
+                                                    }
+                                                } else if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new("Sign in with Pikpam")
+                                                                .font(medium_font(12.0))
+                                                                .color(ACCENT_WHITE_BTN_TEXT()),
+                                                        )
+                                                        .fill(ACCENT_WHITE_BTN())
+                                                        .corner_radius(CornerRadius::same(8)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action.open_sign_in = true;
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new("Switch workspace")
+                                                                .font(medium_font(12.0))
+                                                                .color(TEXT_PRIMARY()),
+                                                        )
+                                                        .fill(BG_ELEVATED())
+                                                        .corner_radius(CornerRadius::same(8)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action.open_onboarding = true;
+                                                }
+                                            });
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "Logging out removes your saved Pikpam token, active sessions, and Local Link pairing from this laptop so another account can sign in cleanly.",
+                                                )
+                                                .font(regular_font(11.0))
+                                                .color(TEXT_MUTED()),
+                                            );
+                                        });
                                         ui.add_space(12.0);
 
                                         settings_section(ui, "Appearance", |ui| {
@@ -3063,7 +3206,7 @@ pub fn show_settings_view(
                                                 if ui.button("Switch workspace / Onboarding").clicked() {
                                                     action.open_onboarding = true;
                                                 }
-                                                if ui.add(egui::Button::new(egui::RichText::new("Sign out").color(ACCENT_RED()))).clicked() {
+                                                if ui.add(egui::Button::new(egui::RichText::new("Log out from this laptop").color(ACCENT_RED()))).clicked() {
                                                     action.sign_out = true;
                                                 }
                                             });

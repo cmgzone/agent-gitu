@@ -70,7 +70,11 @@ export interface AgyExecResult {
 
 export interface AntigravityDeps {
   findBinary: () => string | undefined;
-  execAgy: (binary: string, args: string[], opts?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<AgyExecResult>;
+  execAgy: (
+    binary: string,
+    args: string[],
+    opts?: { timeoutMs?: number; signal?: AbortSignal; onStdoutChunk?: (chunk: string) => void },
+  ) => Promise<AgyExecResult>;
   spawnLogin: (binary: string, args: string[]) => ChildProcess;
 }
 
@@ -138,7 +142,7 @@ function spawnAgyProcess(binary: string, args: string[]): ChildProcess {
 async function defaultExecAgy(
   binary: string,
   args: string[],
-  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
+  opts: { timeoutMs?: number; signal?: AbortSignal; onStdoutChunk?: (chunk: string) => void } = {},
 ): Promise<AgyExecResult> {
   return await new Promise<AgyExecResult>((resolve, reject) => {
     const child = spawnAgyProcess(binary, args);
@@ -187,7 +191,10 @@ async function defaultExecAgy(
 
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
-    child.stdout?.on('data', (chunk: string) => stdout.push(chunk));
+    child.stdout?.on('data', (chunk: string) => {
+      stdout.push(chunk);
+      opts.onStdoutChunk?.(chunk);
+    });
     child.stderr?.on('data', (chunk: string) => stderr.push(chunk));
     child.once('error', (error) => {
       if (settled) return;

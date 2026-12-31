@@ -87,6 +87,19 @@ export interface PiAssistantMessage {
   usage?: PiUsage;
 }
 
+/** Streamed event emitted by `PiModelRuntime.streamSimple()`. */
+export interface PiSimpleStreamEvent {
+  type: string;
+  delta?: string;
+  content?: string;
+  [key: string]: unknown;
+}
+
+/** Async event stream returned by `PiModelRuntime.streamSimple()`. */
+export interface PiSimpleEventStream extends AsyncIterable<PiSimpleStreamEvent> {
+  result(): Promise<PiAssistantMessage>;
+}
+
 export interface PiModelRuntime {
   registerProvider(providerId: string, config: PiProviderConfig): void;
   getModel(providerId: string, modelId: string): PiModel | undefined;
@@ -99,6 +112,12 @@ export interface PiModelRuntime {
     context: { systemPrompt?: string; messages: unknown[] },
     options?: { signal?: AbortSignal; reasoning?: PiThinkingLevel },
   ): Promise<PiAssistantMessage>;
+  /** Streaming text/thinking delta path used outside an agent turn when available. */
+  streamSimple?(
+    model: PiModel,
+    context: { systemPrompt?: string; messages: unknown[] },
+    options?: { signal?: AbortSignal; reasoning?: PiThinkingLevel },
+  ): PiSimpleEventStream;
   login(providerId: string, type: 'oauth' | 'api_key', interaction: PiAuthInteraction, options?: { agentName?: string }): Promise<unknown>;
   logout(providerId: string): Promise<void>;
 }

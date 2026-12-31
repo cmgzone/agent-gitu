@@ -131,6 +131,8 @@ export interface ExecOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   stdin?: string;
+  /** Optional real-time stdout chunk callback for live NDJSON streaming. */
+  onStdoutChunk?: (chunk: string) => void;
 }
 
 export interface CliHarnessDeps {
@@ -441,7 +443,10 @@ async function execHarnessProcess(
 
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
-    child.stdout?.on('data', (chunk: string) => stdout.push(chunk));
+    child.stdout?.on('data', (chunk: string) => {
+      stdout.push(chunk);
+      opts.onStdoutChunk?.(chunk);
+    });
     child.stderr?.on('data', (chunk: string) => stderr.push(chunk));
     child.once('error', (error) => {
       if (settled) return;
@@ -1469,6 +1474,176 @@ function buildOpenCodeFastEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 const OPENCODE_DIRECT_ARG_MAX_CHARS = 16_000;
 
+export interface CliStreamCallbacks {
+  onTextDelta?: (delta: string) => void;
+  onReasoningDelta?: (delta: string) => void;
+}
+
+/**
+ * Incremental JSONL stream parser for `opencode run --format json` and
+ * `codex exec --json`. Deduplicates cumulative updates per item/part ID so
+ * live deltas match pi's token-by-token streaming behavior without repeating
+ * text when a final `item.completed` or `text` frame arrives.
+ */
+export function createCliHarnessStreamParser(callbacks: CliStreamCallbacks) {
+  let buffer = '';
+  const itemTextLengths = new Map<string, number>();
+  const itemReasoningLengths = new Map<string, number>();
+  let streamedText = '';
+  let streamedReasoning = '';
+
+  const emitText = (delta: string) => {
+    if (!delta) return;
+    streamedText += delta;
+    callbacks.onTextDelta?.(delta);
+  };
+
+  const emitReasoning = (delta: string) => {
+    if (!delta) return;
+    streamedReasoning += delta;
+    callbacks.onReasoningDelta?.(delta);
+  };
+
+  const emitCumulative = (
+    map: Map<string, number>,
+    key: string,
+    full: string,
+    emit: (delta: string) => void,
+  ) => {
+    const prev = map.get(key) ?? 0;
+    if (full.length > prev) {
+      map.set(key, full.length);
+      emit(full.slice(prev));
+    }
+  };
+
+  const processLine = (rawLine: string) => {
+    const line = stripAnsi(rawLine).trim();
+    if (!line.startsWith('{')) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const obj = asRecord(parsed);
+    if (!obj) return;
+    const type = typeof obj['type'] === 'string' ? obj['type'] : '';
+    if (!type || !KNOWN_CLI_EVENT_TYPES.has(type)) return;
+
+    if (type === 'text') {
+      const part = asRecord(obj['part']);
+      const delta =
+        typeof part?.['delta'] === 'string'
+          ? part['delta']
+          : typeof obj['delta'] === 'string'
+            ? obj['delta']
+            : undefined;
+      if (delta) {
+        emitText(delta);
+        return;
+      }
+      const t =
+        typeof part?.['text'] === 'string'
+          ? part['text']
+          : typeof obj['text'] === 'string'
+            ? obj['text']
+            : '';
+      if (!t) return;
+      const partId = typeof part?.['id'] === 'string' && part['id'] ? part['id'] : undefined;
+      if (partId) emitCumulative(itemTextLengths, `opencode:${partId}`, t, emitText);
+      else emitText(t);
+      return;
+    }
+
+    if (type === 'reasoning') {
+      const part = asRecord(obj['part']);
+      const delta =
+        typeof part?.['delta'] === 'string'
+          ? part['delta']
+          : typeof obj['delta'] === 'string'
+            ? obj['delta']
+            : undefined;
+      if (delta) {
+        emitReasoning(delta);
+        return;
+      }
+      const r =
+        typeof part?.['text'] === 'string'
+          ? part['text']
+          : typeof obj['text'] === 'string'
+            ? obj['text']
+            : '';
+      if (!r) return;
+      const partId = typeof part?.['id'] === 'string' && part['id'] ? part['id'] : undefined;
+      if (partId) emitCumulative(itemReasoningLengths, `opencode:${partId}`, r, emitReasoning);
+      else emitReasoning(r);
+      return;
+    }
+
+    if (type === 'item.updated' || type === 'item.completed') {
+      const item = asRecord(obj['item']);
+      if (!item) return;
+      const itemType = typeof item['type'] === 'string' ? item['type'] : '';
+      const itemId = typeof item['id'] === 'string' && item['id'] ? item['id'] : undefined;
+      if (itemType === 'agent_message') {
+        if (typeof item['delta'] === 'string' && item['delta']) {
+          emitText(item['delta']);
+          return;
+        }
+        const text = typeof item['text'] === 'string' ? item['text'] : '';
+        if (!text) return;
+        if (itemId) emitCumulative(itemTextLengths, `codex:${itemId}`, text, emitText);
+        else emitText(text);
+      } else if (itemType === 'reasoning') {
+        if (typeof item['delta'] === 'string' && item['delta']) {
+          emitReasoning(item['delta']);
+          return;
+        }
+        const text = typeof item['text'] === 'string' ? item['text'] : '';
+        if (!text) return;
+        if (itemId) emitCumulative(itemReasoningLengths, `codex:${itemId}`, text, emitReasoning);
+        else emitReasoning(text);
+      } else if (itemType === 'message' && Array.isArray(item['content'])) {
+        const joined = item['content']
+          .map((block) => {
+            const rec = asRecord(block);
+            return typeof rec?.['text'] === 'string' ? rec['text'] : '';
+          })
+          .join('');
+        if (!joined) return;
+        if (itemId) emitCumulative(itemTextLengths, `codex:${itemId}`, joined, emitText);
+        else emitText(joined);
+      }
+    }
+  };
+
+  return {
+    push(chunk: string) {
+      buffer += chunk;
+      let idx = buffer.indexOf('\n');
+      while (idx >= 0) {
+        const line = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 1);
+        processLine(line);
+        idx = buffer.indexOf('\n');
+      }
+    },
+    flush() {
+      if (buffer.trim()) {
+        processLine(buffer);
+      }
+      buffer = '';
+    },
+    get streamedText(): string {
+      return streamedText;
+    },
+    get streamedReasoning(): string {
+      return streamedReasoning;
+    },
+  };
+}
+
 export class CliHarnessClient implements LlmClient {
   readonly name: string;
   readonly rateLimitKey: string;
@@ -1484,7 +1659,11 @@ export class CliHarnessClient implements LlmClient {
     this.rateLimitKey = `${harnessId}:cli:chat`;
   }
 
-  async complete(messages: LlmMessage[], opts: LlmOptions = {}): Promise<string> {
+  private async runHarness(
+    messages: LlmMessage[],
+    opts: LlmOptions = {},
+    onStdoutChunk?: (chunk: string) => void,
+  ): Promise<string> {
     this.lastReasoning = undefined;
     if (opts.signal?.aborted) throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
 
@@ -1562,6 +1741,7 @@ export class CliHarnessClient implements LlmClient {
         ...(this.workingDirectory ? { cwd: this.workingDirectory } : {}),
         ...(env ? { env } : {}),
         ...(stdin !== undefined ? { stdin } : {}),
+        ...(onStdoutChunk ? { onStdoutChunk } : {}),
       });
       if (opts.signal?.aborted) throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
 
@@ -1597,15 +1777,44 @@ export class CliHarnessClient implements LlmClient {
     }
   }
 
+  async complete(messages: LlmMessage[], opts: LlmOptions = {}): Promise<string> {
+    return this.runHarness(messages, opts);
+  }
+
+  /**
+   * Streams OpenCode / Codex JSONL output incrementally as the child CLI emits
+   * `text`, `reasoning`, `item.updated`, and `item.completed` frames — matching
+   * pi's live streaming experience while falling back cleanly if a CLI outputs
+   * a single final JSON object or plain text.
+   */
   async completeStream(messages: LlmMessage[], opts: LlmOptions, onDelta: LlmDeltaHandler): Promise<string> {
-    const text = await this.complete(messages, opts);
-    if (this.lastReasoning) {
+    const parser = createCliHarnessStreamParser({
+      onTextDelta: (delta) => {
+        opts.onActivity?.({ type: 'content' });
+        onDelta(delta);
+      },
+      onReasoningDelta: (delta) => {
+        opts.onActivity?.({ type: 'reasoning', text: delta });
+        opts.onReasoningDelta?.(delta);
+      },
+    });
+
+    const text = await this.runHarness(messages, opts, (chunk) => parser.push(chunk));
+    parser.flush();
+
+    if (this.lastReasoning && !parser.streamedReasoning) {
       opts.onActivity?.({ type: 'reasoning', text: this.lastReasoning });
       opts.onReasoningDelta?.(this.lastReasoning);
     }
-    if (text) {
+    if (text && !parser.streamedText) {
       opts.onActivity?.({ type: 'content' });
       onDelta(text);
+    } else if (text.length > parser.streamedText.length && text.startsWith(parser.streamedText)) {
+      const tail = text.slice(parser.streamedText.length);
+      if (tail) {
+        opts.onActivity?.({ type: 'content' });
+        onDelta(tail);
+      }
     }
     return text;
   }

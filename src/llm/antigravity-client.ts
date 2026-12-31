@@ -21,7 +21,36 @@ function extractAgyResponse(stdout: string): string {
     }
     if (typeof parsed['message'] === 'string') return parsed['message'];
   } catch {
-    // Plain-text fallback when the CLI returns non-JSON output.
+    // Handle NDJSON / JSONL streaming lines emitted by agy.
+    const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const deltas: string[] = [];
+    let finalResponse: string | undefined;
+    let sawJson = false;
+    for (const line of lines) {
+      if (!line.startsWith('{')) continue;
+      try {
+        const obj = JSON.parse(line) as Record<string, unknown>;
+        sawJson = true;
+        for (const key of ['response', 'text', 'output', 'content', 'result', 'message']) {
+          if (typeof obj[key] === 'string' && obj[key]) {
+            finalResponse = obj[key];
+            break;
+          }
+        }
+        const delta =
+          typeof obj['delta'] === 'string'
+            ? obj['delta']
+            : typeof obj['text_delta'] === 'string'
+              ? obj['text_delta']
+              : undefined;
+        if (delta) deltas.push(delta);
+      } catch {
+        /* ignore malformed line */
+      }
+    }
+    if (sawJson) {
+      return (finalResponse ?? deltas.join('')).trim();
+    }
   }
   return trimmed;
 }
@@ -36,7 +65,11 @@ export class AntigravitySubscriptionClient implements LlmClient {
     this.name = `antigravity-subscription:${model}`;
   }
 
-  async complete(messages: LlmMessage[], opts: LlmOptions = {}): Promise<string> {
+  private async runAgy(
+    messages: LlmMessage[],
+    opts: LlmOptions = {},
+    onStdoutChunk?: (chunk: string) => void,
+  ): Promise<string> {
     this.lastReasoning = undefined;
     if (opts.signal?.aborted) throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
 
@@ -57,6 +90,7 @@ export class AntigravitySubscriptionClient implements LlmClient {
       const res = await deps.execAgy(binary, ['-p', fullPrompt, '--model', this.model, '--output-format', 'json'], {
         timeoutMs: 120_000,
         signal: opts.signal,
+        ...(onStdoutChunk ? { onStdoutChunk } : {}),
       });
       if (opts.signal?.aborted) {
         throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
@@ -84,11 +118,65 @@ export class AntigravitySubscriptionClient implements LlmClient {
     }
   }
 
+  async complete(messages: LlmMessage[], opts: LlmOptions = {}): Promise<string> {
+    return this.runAgy(messages, opts);
+  }
+
   async completeStream(messages: LlmMessage[], opts: LlmOptions, onDelta: LlmDeltaHandler): Promise<string> {
-    const text = await this.complete(messages, opts);
-    if (text) {
+    let buffer = '';
+    let streamedText = '';
+    const emitLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line.startsWith('{')) return;
+      try {
+        const obj = JSON.parse(line) as Record<string, unknown>;
+        const delta =
+          typeof obj['delta'] === 'string'
+            ? obj['delta']
+            : typeof obj['text_delta'] === 'string'
+              ? obj['text_delta']
+              : undefined;
+        const thinking =
+          typeof obj['thinking_delta'] === 'string'
+            ? obj['thinking_delta']
+            : typeof obj['reasoning'] === 'string'
+              ? obj['reasoning']
+              : undefined;
+        if (thinking) {
+          this.lastReasoning = (this.lastReasoning ?? '') + thinking;
+          opts.onActivity?.({ type: 'reasoning', text: thinking });
+          opts.onReasoningDelta?.(thinking);
+        }
+        if (delta) {
+          streamedText += delta;
+          opts.onActivity?.({ type: 'content' });
+          onDelta(delta);
+        }
+      } catch {
+        /* ignore non-JSONL or partial JSON */
+      }
+    };
+
+    const text = await this.runAgy(messages, opts, (chunk) => {
+      buffer += chunk;
+      let idx = buffer.indexOf('\n');
+      while (idx >= 0) {
+        emitLine(buffer.slice(0, idx));
+        buffer = buffer.slice(idx + 1);
+        idx = buffer.indexOf('\n');
+      }
+    });
+    if (buffer.trim()) emitLine(buffer);
+
+    if (text && !streamedText) {
       opts.onActivity?.({ type: 'content' });
       onDelta(text);
+    } else if (text.length > streamedText.length && text.startsWith(streamedText)) {
+      const tail = text.slice(streamedText.length);
+      if (tail) {
+        opts.onActivity?.({ type: 'content' });
+        onDelta(tail);
+      }
     }
     return text;
   }

@@ -505,7 +505,15 @@ export function SettingsConsoleView({
     </Card>
   );
 
-  const signOutWorkspace = async () => {
+  const signOutWorkspace = async (forgetDevice = false) => {
+    if (
+      forgetDevice &&
+      !window.confirm(
+        'Log out completely from this laptop? This signs out all sessions and removes your saved Pikpam credentials and Local Link pairing from this computer. Your local project files stay untouched.',
+      )
+    ) {
+      return;
+    }
     try {
       try {
         localStorage.removeItem('auth_token');
@@ -515,7 +523,7 @@ export function SettingsConsoleView({
       await host?.api('/api/auth/logout', {
         method: 'POST',
         headers: {'content-type': 'application/json'},
-        body: '{}',
+        body: JSON.stringify(forgetDevice ? {forgetDevice: true} : {}),
       });
     } finally {
       window.location.replace('/auth');
@@ -977,7 +985,13 @@ export function SettingsConsoleView({
                             label="Sign out of workspace"
                             variant="ghost"
                             size="sm"
-                            onClick={() => void signOutWorkspace()}
+                            onClick={() => void signOutWorkspace(false)}
+                          />
+                          <Button
+                            label="Log out from this laptop"
+                            variant="destructive"
+                            size="sm"
+                            onClick={() => void signOutWorkspace(true)}
                           />
                         </HStack>
                       </VStack>

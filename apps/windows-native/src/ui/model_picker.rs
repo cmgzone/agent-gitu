@@ -70,7 +70,12 @@ fn collect_visible_models<'a>(
     query: &str,
     favorites: &HashSet<String>,
 ) -> Vec<ModelRowItem<'a>> {
-    let q = query.trim().to_ascii_lowercase();
+    // Search applies ONLY when a specific provider is selected in the left rail.
+    let q = if provider_tab.is_some() {
+        query.trim().to_ascii_lowercase()
+    } else {
+        String::new()
+    };
     let mut rows = Vec::new();
     for prov in connected {
         if let Some(tab_id) = provider_tab {
@@ -78,12 +83,8 @@ fn collect_visible_models<'a>(
                 continue;
             }
         }
-        let prov_matches = !q.is_empty()
-            && (prov.label.to_ascii_lowercase().contains(&q)
-                || prov.id.to_ascii_lowercase().contains(&q));
         for m in &prov.models {
             let matches = q.is_empty()
-                || prov_matches
                 || m.id.to_ascii_lowercase().contains(&q)
                 || m.display_label().to_ascii_lowercase().contains(&q)
                 || m.resolved_brand_id(&prov.id).contains(&q);
@@ -226,6 +227,22 @@ pub fn show_model_picker_popover(
         }
     }
 
+    // When the picker opens with no provider locked yet, default to the currently
+    // active provider (or first connected provider) so typing immediately searches
+    // inside that selected provider.
+    if picker_state.focus_search && picker_state.provider_tab.is_none() && !connected.is_empty() {
+        let initial = current_provider
+            .filter(|cp| connected.iter().any(|p| p.id == *cp))
+            .map(String::from)
+            .or_else(|| connected.first().map(|p| p.id.clone()));
+        picker_state.provider_tab = initial;
+    }
+
+    let selected_provider: Option<&ModelProviderInfo> = picker_state
+        .provider_tab
+        .as_deref()
+        .and_then(|tab| connected.iter().find(|p| p.id == tab).copied());
+
     let visible_rows = collect_visible_models(
         &connected,
         picker_state.provider_tab.as_deref(),
@@ -329,6 +346,7 @@ pub fn show_model_picker_popover(
                     );
                     if sresp.on_hover_text("Favorites & all connected models").clicked() {
                         picker_state.provider_tab = None;
+                        search_text.clear();
                     }
 
                     ui.add_space(4.0);
@@ -404,26 +422,36 @@ pub fn show_model_picker_popover(
                     let (icon_r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                     paint_search(ui.painter(), icon_r.center(), 11.0, TEXT_FAINT());
                     let search_id = Id::new((id_salt, "model_search_input"));
-                    let resp = ui.add(
-                        TextEdit::singleline(search_text)
-                            .id(search_id)
-                            .hint_text(egui::RichText::new("Search models…").color(TEXT_FAINT()))
-                            .frame(false)
-                            .desired_width((ui.available_width() - 18.0).max(80.0)),
-                    );
-                    if picker_state.focus_search {
-                        resp.request_focus();
+                    if let Some(prov) = selected_provider {
+                        let hint = format!("Search {}…", clip_chars(&prov.label, 18));
+                        let resp = ui.add(
+                            TextEdit::singleline(search_text)
+                                .id(search_id)
+                                .hint_text(egui::RichText::new(hint).color(TEXT_FAINT()))
+                                .frame(false)
+                                .desired_width((ui.available_width() - 18.0).max(80.0)),
+                        );
+                        if picker_state.focus_search {
+                            resp.request_focus();
+                            picker_state.focus_search = false;
+                        }
+                        if !search_text.is_empty() {
+                            let (clr, clresp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+                            if clresp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            paint_close(ui.painter(), clr.center(), 8.0, TEXT_MUTED());
+                            if clresp.clicked() {
+                                search_text.clear();
+                            }
+                        }
+                    } else {
                         picker_state.focus_search = false;
-                    }
-                    if !search_text.is_empty() {
-                        let (clr, clresp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
-                        if clresp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        paint_close(ui.painter(), clr.center(), 8.0, TEXT_MUTED());
-                        if clresp.clicked() {
-                            search_text.clear();
-                        }
+                        ui.label(
+                            egui::RichText::new("Select a provider to search…")
+                                .font(regular_font(12.0))
+                                .color(TEXT_FAINT()),
+                        );
                     }
                 });
             });
@@ -904,10 +932,17 @@ mod tests {
         assert_eq!(oai.len(), 2);
         assert!(oai.iter().all(|r| r.provider.id == "openai"));
 
-        // Search query filters by model id or provider label
-        let search = collect_visible_models(&connected, None, "aion", &state.favorites);
-        assert_eq!(search.len(), 1);
-        assert_eq!(search[0].model.id, "aion-3.5");
+        // Search applies ONLY when a specific provider tab is selected
+        let search_or = collect_visible_models(&connected, Some("openrouter"), "aion", &state.favorites);
+        assert_eq!(search_or.len(), 1);
+        assert_eq!(search_or[0].model.id, "aion-3.5");
+
+        let search_wrong_prov = collect_visible_models(&connected, Some("openai"), "aion", &state.favorites);
+        assert!(search_wrong_prov.is_empty());
+
+        // With no provider selected (★ tab), search does not cross-search providers
+        let search_all_ignored = collect_visible_models(&connected, None, "aion", &state.favorites);
+        assert_eq!(search_all_ignored.len(), 4);
     }
 
     #[test]

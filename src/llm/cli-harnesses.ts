@@ -15,6 +15,7 @@ import path from 'node:path';
 import { LlmError, type LlmClient, type LlmDeltaHandler, type LlmErrorKind, type LlmMessage, type LlmOptions, type LlmUsage } from './llm.js';
 import type { NativeTaskRuntime } from './native-task.js';
 import { getAntigravityDeps } from './antigravity-subscription.js';
+import { codexDaemon, openCodeDaemon, stopAllCliDaemons } from './cli-daemons.js';
 import { ensureGituHome } from '../workspace/home.js';
 
 export type CliHarnessId = 'opencode-cli' | 'codex-cli';
@@ -48,7 +49,7 @@ export const CLI_HARNESS_DEFINITIONS: Record<CliHarnessId, CliHarnessDefinition>
     installLabel: 'Install OpenCode CLI',
     loginArgs: ['auth', 'login'],
     stdinPrompt: false,
-    buildRunArgs: (model, prompt) => ['run', '--title', 'gitu', '--model', model, '--format', 'json', '--', prompt],
+    buildRunArgs: (model, prompt) => ['run', '--pure', '--title', 'gitu', '--model', model, '--format', 'json', '--', prompt],
   },
   'codex-cli': {
     id: 'codex-cli',
@@ -70,6 +71,8 @@ export const CLI_HARNESS_DEFINITIONS: Record<CliHarnessId, CliHarnessDefinition>
       'approval_policy="never"',
       '-c',
       'mcp_servers={}',
+      '-c',
+      'notify=[]',
       '--json',
       '-',
     ],
@@ -265,6 +268,9 @@ function managedCliToolsSearchDirs(): string[] {
   }
 }
 
+const binaryPathCache = new Map<string, { path?: string; expiresAt: number }>();
+const BINARY_CACHE_TTL_MS = 60_000;
+
 export function searchBinaryOnHost(names: string[]): string | undefined {
   const isCodex = names.includes('codex');
   const isOpenCode = names.includes('opencode');
@@ -272,6 +278,14 @@ export function searchBinaryOnHost(names: string[]): string | undefined {
   if (isCodex) {
     const envOverride = process.env['CODEX_CLI_PATH']?.trim();
     if (envOverride && existsSync(envOverride)) return envOverride;
+    // Prefer the active Codex Desktop binary declared in ~/.codex/config.toml
+    // (or the newest hashed runtime under %LOCALAPPDATA%\OpenAI\Codex\bin\)
+    // BEFORE PATH npm shims, which are frequently stale and fail to parse newer
+    // config.toml fields such as `service_tier = "default"`.
+    const fromConfig = readCodexCliPathFromConfig(resolveCodexHome());
+    if (fromConfig) return fromConfig;
+    const winCodex = findWindowsCodexBinaries();
+    if (winCodex.length > 0) return winCodex[0];
   }
   if (isOpenCode) {
     const envOverride = process.env['OPENCODE_CLI_PATH']?.trim();
@@ -289,7 +303,11 @@ export function searchBinaryOnHost(names: string[]): string | undefined {
     ...managedCliToolsSearchDirs(),
     ...(process.platform === 'win32' && process.env['APPDATA'] ? [path.join(process.env['APPDATA'], 'npm')] : []),
     ...(process.platform === 'win32' && process.env['LOCALAPPDATA']
-      ? [path.join(process.env['LOCALAPPDATA'], 'Programs'), path.join(process.env['LOCALAPPDATA'], 'Volta', 'bin')]
+      ? [
+          path.join(process.env['LOCALAPPDATA'], 'Programs'),
+          path.join(process.env['LOCALAPPDATA'], 'Volta', 'bin'),
+          ...(isOpenCode ? [path.join(process.env['LOCALAPPDATA'], 'Programs', 'ai.opencode.desktop', 'resources')] : []),
+        ]
       : []),
     path.join(home, '.local', 'bin'),
     path.join(home, '.npm-global', 'bin'),
@@ -309,16 +327,27 @@ export function searchBinaryOnHost(names: string[]): string | undefined {
       const resolved = resolveWindowsCmdShim(candidate);
       if (resolved) return resolved;
     }
-  }
-
-  if (isCodex) {
-    const fromConfig = readCodexCliPathFromConfig(resolveCodexHome());
-    if (fromConfig) return fromConfig;
-    const winCodex = findWindowsCodexBinaries();
-    if (winCodex.length > 0) return winCodex[0];
+    if (isOpenCode && process.platform === 'win32') {
+      const desktopCli = path.join(dir, 'opencode-cli.exe');
+      if (existsSync(desktopCli)) return desktopCli;
+    }
   }
 
   return undefined;
+}
+
+function resolveHarnessBinary(names: string[]): string | undefined {
+  if (deps.findBinary !== searchBinaryOnHost) {
+    return deps.findBinary(names);
+  }
+  const key = names.join('|');
+  const cached = binaryPathCache.get(key);
+  if (cached && Date.now() < cached.expiresAt && (!cached.path || existsSync(cached.path))) {
+    return cached.path;
+  }
+  const found = searchBinaryOnHost(names);
+  binaryPathCache.set(key, { path: found, expiresAt: Date.now() + (found ? BINARY_CACHE_TTL_MS : 10_000) });
+  return found;
 }
 
 /**
@@ -493,13 +522,18 @@ export function configureCliHarnesses(next?: Partial<CliHarnessDeps>): void {
   deps = next ? { ...defaultDeps, ...next } : defaultDeps;
   infoCache.clear();
   infoPending.clear();
+  binaryPathCache.clear();
+  openCodeFastEnvCache = undefined;
   infoGeneration++;
+  stopAllCliDaemons();
   for (const login of activeLogins.values()) login.abort.abort();
   activeLogins.clear();
 }
 
 export function invalidateCliHarnessCache(id?: CliHarnessId): void {
   infoGeneration++;
+  binaryPathCache.clear();
+  openCodeFastEnvCache = undefined;
   if (id) {
     infoCache.delete(id);
     infoPending.delete(`${id}:read`);
@@ -545,24 +579,145 @@ export function parseOpenCodeModelsOutput(stdout: string): CliHarnessModel[] {
   }));
 }
 
+/**
+ * Instant disk-cache discovery for OpenCode CLI: reads authenticated provider
+ * IDs from `~/.local/share/opencode/auth.json` and matches their live model
+ * definitions in `~/.cache/opencode/models.json`. Never reads secrets or
+ * fabricates models when the user is signed out.
+ */
+export function discoverOpenCodeModelsFromDisk(homeDir = os.homedir()): CliHarnessModel[] {
+  const authPath = path.join(homeDir, '.local', 'share', 'opencode', 'auth.json');
+  const cachePath = path.join(homeDir, '.cache', 'opencode', 'models.json');
+  if (!existsSync(authPath) || !existsSync(cachePath)) return [];
+  let authedProviders: string[];
+  try {
+    const rawAuth = readFileSync(authPath, 'utf8').replace(/^\uFEFF/, '').trim();
+    if (!rawAuth) return [];
+    const parsedAuth = asRecord(JSON.parse(rawAuth));
+    if (!parsedAuth) return [];
+    authedProviders = Object.keys(parsedAuth).filter((k) => Boolean(k.trim()));
+  } catch {
+    return [];
+  }
+  if (authedProviders.length === 0) return [];
+
+  let catalog: Record<string, unknown> | undefined;
+  try {
+    catalog = asRecord(JSON.parse(readFileSync(cachePath, 'utf8').replace(/^\uFEFF/, '')));
+  } catch {
+    return [];
+  }
+  if (!catalog) return [];
+
+  // Prefer `opencode` models first, then the remaining signed-in providers.
+  const orderedProviders = [
+    ...authedProviders.filter((p) => p === 'opencode'),
+    ...authedProviders.filter((p) => p !== 'opencode'),
+  ];
+  const models: CliHarnessModel[] = [];
+  const seen = new Set<string>();
+  for (const providerId of orderedProviders) {
+    const prov = asRecord(catalog[providerId]);
+    const provModels = asRecord(prov?.['models']);
+    if (!provModels) continue;
+    const sortedIds = Object.keys(provModels).sort((a, b) => a.localeCompare(b));
+    for (const modelKey of sortedIds) {
+      const rec = asRecord(provModels[modelKey]);
+      const mid = (typeof rec?.['id'] === 'string' && rec['id'].trim()) || modelKey.trim();
+      if (!mid) continue;
+      const fullId = `${providerId}/${mid}`;
+      if (seen.has(fullId)) continue;
+      seen.add(fullId);
+      const displayName = typeof rec?.['name'] === 'string' && rec['name'].trim() ? rec['name'].trim() : undefined;
+      const limit = asRecOrUndefined(rec?.['limit']);
+      const contextTokens = typeof limit?.['context'] === 'number' && limit['context'] > 0 ? limit['context'] : undefined;
+      const modalities = asRecOrUndefined(rec?.['modalities']);
+      const inputs = Array.isArray(modalities?.['input'])
+        ? (modalities['input'] as unknown[]).map((x) => String(x).toLowerCase())
+        : [];
+      const vision = inputs.length > 0 ? inputs.includes('image') : Boolean(rec?.['attachment'] ?? false);
+      models.push({
+        id: fullId,
+        ...(displayName && displayName !== fullId ? { displayName } : {}),
+        vision,
+        effortLevels: ['low', 'medium', 'high', 'max'],
+        isDefault: false,
+        ...(contextTokens ? { contextTokens } : {}),
+      });
+    }
+  }
+  if (models.length > 0) {
+    const preferredIdx = models.findIndex((m) => m.id.startsWith('opencode/'));
+    models[preferredIdx >= 0 ? preferredIdx : 0]!.isDefault = true;
+  }
+  return models;
+}
+
+function asRecOrUndefined(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
 export async function discoverOpenCodeModels(
   binary: string,
   opts: { refresh?: boolean; timeoutMs?: number } = {},
 ): Promise<CliModelDiscoveryResult> {
-  const args = opts.refresh ? ['models', '--refresh'] : ['models'];
-  const timeoutMs = opts.timeoutMs ?? (opts.refresh ? 45_000 : 30_000);
+  const realRuntime = deps.execBinary === execHarnessProcess;
+  const fastEnv = buildOpenCodeFastEnv(deps.env?.() ?? process.env);
+
+  // 1. If the persistent OpenCode daemon is already warm, query it in milliseconds.
+  if (realRuntime && !opts.refresh) {
+    const warmModels = await openCodeDaemon.listModelsIfWarm(binary);
+    if (warmModels && warmModels.length > 0) {
+      return {
+        models: warmModels,
+        live: true,
+        signedIn: true,
+        source: 'cli',
+      };
+    }
+    // 2. Instant disk-cache fast-path so OpenCode appears immediately in Coding
+    //    and Cowork while `opencode serve` warms in the background.
+    const diskModels = discoverOpenCodeModelsFromDisk();
+    if (diskModels.length > 0) {
+      openCodeDaemon.warmInBackground(binary, fastEnv);
+      return {
+        models: diskModels,
+        live: true,
+        signedIn: true,
+        source: 'cache',
+      };
+    }
+  }
+
+  const baseArgs = opts.refresh ? ['models', '--refresh'] : ['models'];
+  const args = realRuntime ? ['--pure', ...baseArgs] : baseArgs;
+  const timeoutMs = opts.timeoutMs ?? (opts.refresh ? 45_000 : 35_000);
   try {
-    let res = await deps.execBinary(binary, args, { timeoutMs });
+    let res = await deps.execBinary(binary, args, { timeoutMs, ...(realRuntime ? { env: fastEnv } : {}) });
+    if (
+      realRuntime &&
+      res.exitCode !== 0 &&
+      /unknown (?:option|flag|argument).*--pure/i.test(`${res.stderr}\n${res.stdout}`)
+    ) {
+      res = await deps.execBinary(binary, baseArgs, { timeoutMs, env: fastEnv });
+    }
     if (
       opts.refresh &&
       res.exitCode !== 0 &&
       /unknown (?:option|flag|argument).*--refresh/i.test(`${res.stderr}\n${res.stdout}`)
     ) {
-      res = await deps.execBinary(binary, ['models'], { timeoutMs: opts.timeoutMs ?? 30_000 });
+      res = await deps.execBinary(binary, ['models'], { timeoutMs: opts.timeoutMs ?? 30_000, ...(realRuntime ? { env: fastEnv } : {}) });
     }
     const errText = cleanCliMessage(res.stderr);
     const outText = cleanCliMessage(res.stdout);
     if (res.exitCode !== 0) {
+      if (realRuntime) {
+        const diskFallback = discoverOpenCodeModelsFromDisk();
+        if (diskFallback.length > 0) {
+          openCodeDaemon.warmInBackground(binary, fastEnv);
+          return { models: diskFallback, live: true, signedIn: true, source: 'cache' };
+        }
+      }
       const detail = errText || outText;
       const isAuthErr = /not logged in|sign in|login required|unauthorized|unauthenticated|401|no credentials/i.test(detail);
       return {
@@ -581,6 +736,7 @@ export async function discoverOpenCodeModels(
         error: errText || 'Sign in required',
       };
     }
+    if (realRuntime) openCodeDaemon.warmInBackground(binary, fastEnv);
     return {
       models: parsed,
       live: true,
@@ -588,6 +744,13 @@ export async function discoverOpenCodeModels(
       source: 'cli',
     };
   } catch (err) {
+    if (realRuntime) {
+      const diskFallback = discoverOpenCodeModelsFromDisk();
+      if (diskFallback.length > 0) {
+        openCodeDaemon.warmInBackground(binary, fastEnv);
+        return { models: diskFallback, live: true, signedIn: true, source: 'cache' };
+      }
+    }
     const msg = cleanCliMessage((err as Error)?.message || String(err));
     return {
       models: [],
@@ -749,7 +912,7 @@ export function discoverCodexCliModelsFromDisk(homeDir?: string, env?: NodeJS.Pr
 
 export async function discoverCodexCliModels(
   binary: string,
-  opts: { codexHome?: string; homeDir?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
+  opts: { codexHome?: string; homeDir?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; refresh?: boolean } = {},
 ): Promise<CliModelDiscoveryResult> {
   const effectiveEnv = opts.env ?? deps.env?.() ?? process.env;
   const codexDir =
@@ -759,6 +922,23 @@ export async function discoverCodexCliModels(
         ? path.join(opts.homeDir, '.codex')
         : (deps.codexHome?.() ?? resolveCodexHome(effectiveEnv, os.homedir()));
   const configuredModel = readCodexConfiguredModel(codexDir);
+  const realRuntime = deps.execBinary === execHarnessProcess;
+
+  // Fast-path when not forced to refresh: if auth.json + models_cache.json are
+  // already populated on disk, return in milliseconds and warm codex app-server
+  // in the background so Coding & Cowork show Codex immediately.
+  if (realRuntime && !opts.refresh && hasCodexAuthOnDisk(codexDir, effectiveEnv)) {
+    const diskModels = discoverCodexCliModelsFromDisk(undefined, { ...effectiveEnv, CODEX_HOME: codexDir });
+    if (diskModels.length > 0) {
+      codexDaemon.warmInBackground(binary, effectiveEnv);
+      return {
+        models: diskModels,
+        live: true,
+        signedIn: true,
+        source: 'cache',
+      };
+    }
+  }
 
   // 1. Check auth state via `codex login status` so an unauthenticated CLI
   //    never appears "live" or "signed in" with a default catalog.
@@ -866,7 +1046,7 @@ export async function cliHarnessInfo(id: CliHarnessId, refresh = false): Promise
   const generation = infoGeneration;
   const work = (async (): Promise<CliHarnessInfo> => {
     const def = CLI_HARNESS_DEFINITIONS[id];
-    const binaryPath = deps.findBinary(def.binaryNames);
+    const binaryPath = resolveHarnessBinary(def.binaryNames);
     if (!binaryPath) {
       const value: CliHarnessInfo = {
         id,
@@ -886,7 +1066,7 @@ export async function cliHarnessInfo(id: CliHarnessId, refresh = false): Promise
     const discovery: CliModelDiscoveryResult =
       id === 'opencode-cli'
         ? await discoverOpenCodeModels(binaryPath, { refresh })
-        : await discoverCodexCliModels(binaryPath);
+        : await discoverCodexCliModels(binaryPath, { refresh });
 
     const live = discovery.live && discovery.models.length > 0;
     const signedIn = discovery.signedIn && live;
@@ -1084,22 +1264,46 @@ export async function installCliProvider(providerId: string): Promise<CliHarness
     if (existing) {
       return { ok: true, installed: true, binaryPath: existing, output: `Antigravity CLI (agy) is already attached at ${existing}.` };
     }
+    const realRuntime = deps.execBinary === execHarnessProcess;
+    if (realRuntime) {
+      const installCmd =
+        process.platform === 'win32'
+          ? { bin: 'powershell.exe', args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://antigravity.google/cli/install.ps1 | iex'] }
+          : { bin: 'sh', args: ['-c', 'curl -fsSL https://antigravity.google/cli/install.sh | sh'] };
+      const res = await deps
+        .execBinary(installCmd.bin, installCmd.args, { timeoutMs: 180_000 })
+        .catch((err) => ({ exitCode: 1, stdout: '', stderr: (err as Error).message }));
+      const attached = getAntigravityDeps().findBinary();
+      if (attached) {
+        return {
+          ok: true,
+          installed: true,
+          binaryPath: attached,
+          output: `Installed Google Antigravity CLI and attached ${attached}.`,
+        };
+      }
+      const detail = cleanCliMessage(res.stderr || res.stdout).slice(0, 600);
+      return {
+        ok: false,
+        installed: false,
+        output: detail,
+        error:
+          detail ||
+          'Could not auto-install Google Antigravity CLI (`agy`). Install manually from https://antigravity.google/docs/install?tab=cli — Gitu attaches `%LOCALAPPDATA%\\agy\\bin\\agy.exe` automatically.',
+      };
+    }
     const desktopInstalled =
       process.platform === 'win32' &&
       Boolean(
         process.env['LOCALAPPDATA'] &&
           existsSync(path.join(process.env['LOCALAPPDATA'], 'Programs', 'Antigravity', 'Antigravity.exe')),
       );
-    // Google Antigravity (`agy`) is distributed via the official installer at
-    // https://antigravity.google — not as a public npm package (`@google/antigravity`
-    // returns 404 on npmjs.org). Surface clear, actionable instructions instead of
-    // wasting time on a doomed npm 404.
     return {
       ok: false,
       installed: false,
       output: '',
       error: desktopInstalled
-        ? 'Google Antigravity desktop app is installed, but the `agy` CLI binary is not on PATH yet. Install or enable the `agy` CLI from Antigravity (or set AGENT_GITU_AGY_BIN) — Gitu attaches it automatically.'
+        ? 'Google Antigravity desktop app is installed, but the `agy` CLI binary is not on PATH yet. Install it via `irm https://antigravity.google/cli/install.ps1 | iex` (or set AGENT_GITU_AGY_BIN) — Gitu attaches it automatically.'
         : 'Google Antigravity CLI (`agy`) is not distributed on npm. Download it from https://antigravity.google — once installed on PATH (or set via AGENT_GITU_AGY_BIN), Gitu attaches it automatically.',
     };
   }
@@ -1440,6 +1644,8 @@ function stripJsonComments(raw: string): string {
     .replace(/,\s*([}\]])/g, '$1');
 }
 
+let openCodeFastEnvCache: { configContent: string; expiresAt: number } | undefined;
+
 /**
  * Build an OpenCode child env that disables user MCP servers, LSPs, and
  * formatters during non-interactive LLM calls so unreachable local MCP servers
@@ -1447,6 +1653,12 @@ function stripJsonComments(raw: string): string {
  */
 function buildOpenCodeFastEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   if (baseEnv['OPENCODE_CONFIG_CONTENT']?.trim()) return baseEnv;
+  if (openCodeFastEnvCache && Date.now() < openCodeFastEnvCache.expiresAt) {
+    return {
+      ...baseEnv,
+      OPENCODE_CONFIG_CONTENT: openCodeFastEnvCache.configContent,
+    };
+  }
   const disabledMcp: Record<string, { enabled: false }> = {};
   const configDir = path.join(os.homedir(), '.config', 'opencode');
   for (const name of ['opencode.json', 'opencode.jsonc', 'config.json']) {
@@ -1466,9 +1678,11 @@ function buildOpenCodeFastEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   }
   const override: Record<string, unknown> = { lsp: false, formatter: false };
   if (Object.keys(disabledMcp).length > 0) override['mcp'] = disabledMcp;
+  const configContent = JSON.stringify(override);
+  openCodeFastEnvCache = { configContent, expiresAt: Date.now() + 30_000 };
   return {
     ...baseEnv,
-    OPENCODE_CONFIG_CONTENT: JSON.stringify(override),
+    OPENCODE_CONFIG_CONTENT: configContent,
   };
 }
 
@@ -1663,12 +1877,16 @@ export class CliHarnessClient implements LlmClient {
     messages: LlmMessage[],
     opts: LlmOptions = {},
     onStdoutChunk?: (chunk: string) => void,
+    streamHandlers?: {
+      onTextDelta?: (delta: string) => void;
+      onReasoningDelta?: (delta: string) => void;
+    },
   ): Promise<string> {
     this.lastReasoning = undefined;
     if (opts.signal?.aborted) throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
 
     const def = CLI_HARNESS_DEFINITIONS[this.harnessId];
-    const binary = deps.findBinary(def.binaryNames);
+    const binary = resolveHarnessBinary(def.binaryNames);
     if (!binary) {
       throw new LlmError(
         `${def.label} (${def.binaryNames[0]}) is not installed. Click "${def.installLabel}" in Settings → Providers to download and attach it.`,
@@ -1685,6 +1903,59 @@ export class CliHarnessClient implements LlmClient {
         : turns.map((m) => `${m.role === 'assistant' ? 'Assistant' : 'User'}: ${contentText(m.content)}`).join('\n\n');
     const systemText = system.join('\n\n');
     const fullPrompt = systemText ? `${systemText}\n\n${transcript}` : transcript;
+
+    // Fast path: reuse persistent `opencode serve` or `codex app-server` daemon
+    // in real runtime so turns skip cold process startup and stream live deltas.
+    const realRuntime = deps.execBinary === execHarnessProcess;
+    if (realRuntime) {
+      try {
+        const daemonEnv =
+          this.harnessId === 'opencode-cli'
+            ? buildOpenCodeFastEnv(deps.env?.() ?? process.env)
+            : (deps.env?.() ?? process.env);
+        const daemon = this.harnessId === 'opencode-cli' ? openCodeDaemon : codexDaemon;
+        const result = await daemon.runTurn({
+          binary,
+          env: daemonEnv,
+          cwd: this.workingDirectory,
+          model: this.model,
+          system: systemText || undefined,
+          prompt: transcript || fullPrompt,
+          effort: opts.effort,
+          signal: opts.signal,
+          onStatus: (text) => opts.onActivity?.({ type: 'status', text }),
+          onTextDelta: streamHandlers?.onTextDelta,
+          onReasoningDelta: streamHandlers?.onReasoningDelta,
+          onUsage: opts.onUsage,
+        });
+        if (result.reasoning) this.lastReasoning = result.reasoning;
+        if (result.text || result.reasoning) {
+          return result.text;
+        }
+      } catch (err) {
+        if (opts.signal?.aborted || (err as Error)?.message === 'Aborted') {
+          throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
+        }
+        const meta = err as Error & { statusCode?: number; isRetryable?: boolean };
+        const classified = classifyCliHarnessError(def.label, meta.message || String(err), {
+          ...(meta.statusCode !== undefined ? { statusCode: meta.statusCode } : {}),
+          ...(meta.isRetryable !== undefined ? { isRetryable: meta.isRetryable } : {}),
+        });
+        // Real provider/account errors should surface immediately; only transport/
+        // unsupported-daemon startup failures fall back to one-shot CLI execution.
+        if (
+          classified.details.kind === 'auth' ||
+          classified.details.kind === 'quota_exhausted' ||
+          classified.details.kind === 'billing' ||
+          classified.details.kind === 'prompt_too_large' ||
+          classified.details.kind === 'rate_limit_temporary'
+        ) {
+          throw classified;
+        }
+        // Reset streamed fragments before falling back to one-shot CLI.
+        opts.onStreamReset?.();
+      }
+    }
 
     let tempPromptFile: string | undefined;
     try {
@@ -1703,6 +1974,7 @@ export class CliHarnessClient implements LlmClient {
             writeFileSync(tempPromptFile, systemText, 'utf8');
             args = [
               'run',
+              '--pure',
               '--title',
               'gitu',
               '--model',
@@ -1718,6 +1990,7 @@ export class CliHarnessClient implements LlmClient {
             writeFileSync(tempPromptFile, fullPrompt, 'utf8');
             args = [
               'run',
+              '--pure',
               '--title',
               'gitu',
               '--model',
@@ -1733,6 +2006,13 @@ export class CliHarnessClient implements LlmClient {
         } else {
           args = def.buildRunArgs(this.model, fullPrompt);
         }
+      }
+
+      if (realRuntime) {
+        opts.onActivity?.({
+          type: 'status',
+          text: this.harnessId === 'opencode-cli' ? 'OpenCode starting…' : 'Codex starting…',
+        });
       }
 
       const res = await deps.execBinary(binary, args, {
@@ -1788,6 +2068,8 @@ export class CliHarnessClient implements LlmClient {
    * a single final JSON object or plain text.
    */
   async completeStream(messages: LlmMessage[], opts: LlmOptions, onDelta: LlmDeltaHandler): Promise<string> {
+    let daemonStreamedText = '';
+    let daemonStreamedReasoning = '';
     const parser = createCliHarnessStreamParser({
       onTextDelta: (delta) => {
         opts.onActivity?.({ type: 'content' });
@@ -1799,18 +2081,37 @@ export class CliHarnessClient implements LlmClient {
       },
     });
 
-    const text = await this.runHarness(messages, opts, (chunk) => parser.push(chunk));
+    const text = await this.runHarness(
+      messages,
+      opts,
+      (chunk) => parser.push(chunk),
+      {
+        onTextDelta: (delta) => {
+          daemonStreamedText += delta;
+          opts.onActivity?.({ type: 'content' });
+          onDelta(delta);
+        },
+        onReasoningDelta: (delta) => {
+          daemonStreamedReasoning += delta;
+          opts.onActivity?.({ type: 'reasoning', text: delta });
+          opts.onReasoningDelta?.(delta);
+        },
+      },
+    );
     parser.flush();
 
-    if (this.lastReasoning && !parser.streamedReasoning) {
+    const streamedReasoning = daemonStreamedReasoning || parser.streamedReasoning;
+    const streamedText = daemonStreamedText || parser.streamedText;
+
+    if (this.lastReasoning && !streamedReasoning) {
       opts.onActivity?.({ type: 'reasoning', text: this.lastReasoning });
       opts.onReasoningDelta?.(this.lastReasoning);
     }
-    if (text && !parser.streamedText) {
+    if (text && !streamedText) {
       opts.onActivity?.({ type: 'content' });
       onDelta(text);
-    } else if (text.length > parser.streamedText.length && text.startsWith(parser.streamedText)) {
-      const tail = text.slice(parser.streamedText.length);
+    } else if (text.length > streamedText.length && text.startsWith(streamedText)) {
+      const tail = text.slice(streamedText.length);
       if (tail) {
         opts.onActivity?.({ type: 'content' });
         onDelta(tail);

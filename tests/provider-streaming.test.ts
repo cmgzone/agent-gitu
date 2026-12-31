@@ -1,7 +1,19 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AntigravitySubscriptionClient } from '../src/llm/antigravity-client.js';
 import { configureAntigravitySubscription } from '../src/llm/antigravity-subscription.js';
-import { CliHarnessClient, configureCliHarnesses } from '../src/llm/cli-harnesses.js';
+import {
+  applyCodexAppServerNotification,
+  createOpenCodeSseTurnTracker,
+  parseOpenCodeProvidersPayload,
+} from '../src/llm/cli-daemons.js';
+import {
+  CliHarnessClient,
+  configureCliHarnesses,
+  discoverOpenCodeModelsFromDisk,
+} from '../src/llm/cli-harnesses.js';
 import { CHATGPT_PI_PROVIDER, configurePiChatgpt } from '../src/llm/pi-chatgpt.js';
 import { PiSubscriptionClient } from '../src/llm/pi-subscription-client.js';
 import type { PiModelRuntime, PiSdk } from '../src/llm/pi/sdk.js';
@@ -171,5 +183,163 @@ describe('Pi-style real-time streaming across non-OpenAI-compat providers', () =
     expect(reasoning).toEqual(['Thinking...']);
     expect(deltas).toEqual(['Live ', 'reply']);
     expect(text).toBe('Live reply');
+  });
+
+  it('tracks OpenCode daemon SSE message.part.delta and cumulative message.part.updated without duplicates', () => {
+    const textDeltas: string[] = [];
+    const reasoningDeltas: string[] = [];
+    const usages: unknown[] = [];
+    let idleCount = 0;
+
+    const tracker = createOpenCodeSseTurnTracker('ses_abc', {
+      onTextDelta: (d) => textDeltas.push(d),
+      onReasoningDelta: (r) => reasoningDeltas.push(r),
+      onUsage: (u) => usages.push(u),
+      onIdle: () => {
+        idleCount += 1;
+      },
+    });
+
+    // Events for another session must be ignored.
+    tracker.processEvent({
+      type: 'message.part.updated',
+      properties: { sessionID: 'ses_other', part: { id: 'p0', type: 'text', text: 'wrong session' } },
+    });
+
+    tracker.processEvent({
+      type: 'message.part.updated',
+      properties: { sessionID: 'ses_abc', part: { id: 'r1', type: 'reasoning', text: 'Plan' } },
+    });
+    tracker.processEvent({
+      type: 'message.part.delta',
+      properties: { sessionID: 'ses_abc', partID: 'r1', field: 'reasoning', delta: ' step' },
+    });
+    tracker.processEvent({
+      type: 'message.part.updated',
+      properties: { sessionID: 'ses_abc', part: { id: 'r1', type: 'reasoning', text: 'Plan step!' } },
+    });
+    tracker.processEvent({
+      type: 'message.part.updated',
+      properties: { sessionID: 'ses_abc', part: { id: 't1', type: 'text', text: 'Hi' } },
+    });
+    tracker.processEvent({
+      type: 'message.part.delta',
+      properties: { sessionID: 'ses_abc', partID: 't1', field: 'text', delta: ' there' },
+    });
+    tracker.processEvent({
+      type: 'message.part.updated',
+      properties: {
+        sessionID: 'ses_abc',
+        part: { id: 's1', type: 'step-finish', tokens: { input: 20, output: 8, cache: { read: 10 } } },
+      },
+    });
+    tracker.processEvent({ type: 'session.idle', properties: { sessionID: 'ses_abc' } });
+
+    expect(reasoningDeltas).toEqual(['Plan', ' step', '!']);
+    expect(textDeltas).toEqual(['Hi', ' there']);
+    expect(tracker.text).toBe('Hi there');
+    expect(tracker.reasoning).toBe('Plan step!');
+    expect(usages).toEqual([{ inputTokens: 20, outputTokens: 8, cachedTokens: 10 }]);
+    expect(idleCount).toBe(1);
+  });
+
+  it('parses OpenCode daemon /config/providers and disk cache models accurately', () => {
+    const parsed = parseOpenCodeProvidersPayload({
+      providers: [
+        {
+          id: 'opencode',
+          models: {
+            'claude-sonnet-5': {
+              id: 'claude-sonnet-5',
+              name: 'Claude Sonnet 5',
+              limit: { context: 200_000 },
+              modalities: { input: ['text', 'image'] },
+            },
+          },
+        },
+      ],
+      default: { opencode: 'claude-sonnet-5' },
+    });
+    expect(parsed).toEqual([
+      {
+        id: 'opencode/claude-sonnet-5',
+        displayName: 'Claude Sonnet 5',
+        vision: true,
+        effortLevels: ['low', 'medium', 'high', 'max'],
+        isDefault: true,
+        contextTokens: 200_000,
+      },
+    ]);
+
+    const tmpHome = mkdtempSync(path.join(os.tmpdir(), 'gitu-oc-disk-'));
+    try {
+      mkdirSync(path.join(tmpHome, '.local', 'share', 'opencode'), { recursive: true });
+      mkdirSync(path.join(tmpHome, '.cache', 'opencode'), { recursive: true });
+      writeFileSync(
+        path.join(tmpHome, '.local', 'share', 'opencode', 'auth.json'),
+        JSON.stringify({ opencode: { type: 'api', key: 'redacted' } }),
+      );
+      writeFileSync(
+        path.join(tmpHome, '.cache', 'opencode', 'models.json'),
+        JSON.stringify({
+          opencode: {
+            id: 'opencode',
+            models: {
+              'big-pickle': {
+                id: 'big-pickle',
+                name: 'Big Pickle',
+                limit: { context: 128_000 },
+                modalities: { input: ['text'] },
+              },
+            },
+          },
+          unconfigured: {
+            id: 'unconfigured',
+            models: { 'secret-model': { id: 'secret-model' } },
+          },
+        }),
+      );
+      const disk = discoverOpenCodeModelsFromDisk(tmpHome);
+      expect(disk.map((m) => m.id)).toEqual(['opencode/big-pickle']);
+      expect(disk[0]?.displayName).toBe('Big Pickle');
+      expect(disk[0]?.vision).toBe(false);
+    } finally {
+      rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('dispatches Codex app-server v2 streaming notifications and turn completion', () => {
+    const textDeltas: string[] = [];
+    const reasoningDeltas: string[] = [];
+    let completed: { text: string; reasoning?: string; usage?: unknown } | undefined;
+
+    const turn = {
+      threadId: 'thr_1',
+      text: '',
+      reasoning: '',
+      onTextDelta: (d: string) => textDeltas.push(d),
+      onReasoningDelta: (r: string) => reasoningDeltas.push(r),
+      onComplete: (res: { text: string; reasoning?: string; usage?: unknown }) => {
+        completed = res;
+      },
+    };
+
+    applyCodexAppServerNotification('item/reasoning/textDelta', { threadId: 'thr_1', delta: 'Analyzing ' }, turn);
+    applyCodexAppServerNotification('item/agentMessage/delta', { threadId: 'thr_1', delta: 'Done' }, turn);
+    applyCodexAppServerNotification('item/agentMessage/delta', { threadId: 'thr_1', delta: '!' }, turn);
+    applyCodexAppServerNotification(
+      'thread/tokenUsage/updated',
+      { threadId: 'thr_1', tokenUsage: { last: { inputTokens: 30, outputTokens: 12, cachedInputTokens: 15 } } },
+      turn,
+    );
+    applyCodexAppServerNotification('turn/completed', { threadId: 'thr_1', turn: { status: 'completed' } }, turn);
+
+    expect(reasoningDeltas).toEqual(['Analyzing ']);
+    expect(textDeltas).toEqual(['Done', '!']);
+    expect(completed).toEqual({
+      text: 'Done!',
+      reasoning: 'Analyzing',
+      usage: { inputTokens: 30, outputTokens: 12, cachedTokens: 15 },
+    });
   });
 });

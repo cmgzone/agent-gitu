@@ -16,7 +16,7 @@ use crate::ui::a2ui::{
 };
 use crate::ui::app_logos::AppLogoCache;
 use crate::ui::icons::{
-    paint_arrow_left, paint_arrow_right, paint_check, paint_chevron_down, paint_close,
+    paint_arrow_left, paint_arrow_right, paint_brain, paint_check, paint_chevron_down, paint_close,
     paint_code_brackets, paint_comment, paint_copy, paint_eye, paint_file_text, paint_folder,
     paint_globe, paint_monitor, paint_pause, paint_pencil, paint_plus, paint_refresh,
     paint_search, paint_send_arrow, paint_shield_check, paint_sidebar_toggle, paint_sparkle,
@@ -1468,6 +1468,9 @@ fn coding_activity_for(
         {
             return (CodingActivityKind::Editing, status.to_string());
         }
+        if lower.contains("starting") {
+            return (CodingActivityKind::Thinking, status.to_string());
+        }
         if lower.starts_with("run") || lower.starts_with("shell") || lower.starts_with("exec") || lower.starts_with("install") {
             return (CodingActivityKind::Running, status.to_string());
         }
@@ -1573,7 +1576,7 @@ fn detect_lang_for_live_activity(steps: &[&ToolStepData], live_status: &str) -> 
 
 fn paint_phase_icon(painter: &egui::Painter, kind: CodingActivityKind, center: Pos2, size: f32, col: Color32) {
     match kind {
-        CodingActivityKind::Thinking => paint_sparkle(painter, center, size * 0.85, col),
+        CodingActivityKind::Thinking => paint_brain(painter, center, size * 1.15, col),
         CodingActivityKind::Reviewing => paint_eye(painter, center, size * 0.92, col),
         CodingActivityKind::Testing => paint_shield_check(painter, center, size * 0.88, col),
         CodingActivityKind::Searching => paint_search(painter, center, size * 0.82, col),
@@ -3376,6 +3379,13 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
             feed.live_status = "Thinking…".into();
             continue;
         }
+        if let Some(rest) = text.strip_prefix("activity status ") {
+            let msg = rest.trim();
+            if !msg.is_empty() {
+                feed.live_status = msg.to_string();
+            }
+            continue;
+        }
         if text == "activity content" {
             close_active_thinking(&mut feed.items, ts, &think_started);
             feed.live_status = "Writing…".into();
@@ -5113,24 +5123,30 @@ fn paint_coding_feed_item(
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                         if *active {
-                            paint_spinner(ui.painter(), pos2(hr.min.x + 8.0, hr.center().y), 4.8, TEXT_MUTED(), time);
-                            let shimmer = (130.0 + ((time * 3.0).sin() as f32 * 0.5 + 0.5) * 80.0) as u8;
+                            let shimmer = (130.0 + ((time * 3.0).sin() as f32 * 0.5 + 0.5) * 90.0) as u8;
+                            paint_brain(
+                                ui.painter(),
+                                pos2(hr.min.x + 8.0, hr.center().y),
+                                14.0,
+                                with_alpha(TEXT_SECONDARY(), shimmer),
+                            );
                             ui.painter().text(
                                 pos2(hr.min.x + 22.0, hr.center().y),
                                 Align2::LEFT_CENTER,
-                                "Thinking…",
-                                regular_font(11.5),
+                                "Thinking",
+                                regular_font(12.0),
                                 with_alpha(TEXT_SECONDARY(), shimmer),
                             );
                             ui.ctx().request_repaint();
                         } else {
                             let col = if hresp.hovered() { TEXT_SECONDARY() } else { TEXT_MUTED() };
                             paint_chevron(ui.painter(), pos2(hr.min.x + 5.0, hr.center().y), 3.5, expanded, col);
+                            paint_brain(ui.painter(), pos2(hr.min.x + 17.0, hr.center().y), 12.5, col);
                             let lbl = duration_secs
                                 .map(|d| format!("Thought for {}", format_duration_short(d)))
                                 .unwrap_or_else(|| "Thought process".to_string());
                             ui.painter().text(
-                                pos2(hr.min.x + 16.0, hr.center().y),
+                                pos2(hr.min.x + 28.0, hr.center().y),
                                 Align2::LEFT_CENTER,
                                 lbl,
                                 regular_font(11.5),
@@ -5780,19 +5796,25 @@ fn render_coding_work_header(
                     band_w * 0.55,
                 );
                 let icon_t = (1.0 - ((icon_box.center().x - wave_center).abs() / (band_w * 0.55))).clamp(0.0, 1.0);
-                ui.painter().rect_filled(
-                    icon_box,
-                    CornerRadius::same(5),
-                    with_alpha(s_mid, (18.0 + icon_t * 36.0) as u8),
-                );
-                ui.painter().rect_stroke(
-                    icon_box,
-                    CornerRadius::same(5),
-                    Stroke::new(1.0, with_alpha(icon_col, (85.0 + icon_t * 120.0) as u8)),
-                    StrokeKind::Inside,
-                );
-                if let Some(lang) = detect_lang_for_live_activity(steps, live_status) {
+                let lang_icon = detect_lang_for_live_activity(steps, live_status);
+                let bare_brain = lang_icon.is_none() && kind == CodingActivityKind::Thinking;
+                if !bare_brain {
+                    ui.painter().rect_filled(
+                        icon_box,
+                        CornerRadius::same(5),
+                        with_alpha(s_mid, (18.0 + icon_t * 36.0) as u8),
+                    );
+                    ui.painter().rect_stroke(
+                        icon_box,
+                        CornerRadius::same(5),
+                        Stroke::new(1.0, with_alpha(icon_col, (85.0 + icon_t * 120.0) as u8)),
+                        StrokeKind::Inside,
+                    );
+                }
+                if let Some(lang) = lang_icon {
                     paint_lang_icon_mono(ui.painter(), icon_box.center(), 13.0, lang, icon_col);
+                } else if bare_brain {
+                    paint_brain(ui.painter(), icon_box.center(), 14.5, icon_col);
                 } else {
                     paint_phase_icon(ui.painter(), kind, icon_box.center(), 12.0, icon_col);
                 }

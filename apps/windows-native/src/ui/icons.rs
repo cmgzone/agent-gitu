@@ -883,3 +883,56 @@ pub fn paint_star(p: &Painter, c: Pos2, s: f32, col: Color32, filled: bool) {
         p.add(eframe::egui::Shape::closed_line(pts, Stroke::new(1.3, col)));
     }
 }
+
+/// Minimalist outlined Brain icon (Lucide-style symmetrical hemispheres) for
+/// Thinking / Reasoning / provider-startup status rows in Coding & Cowork.
+pub fn paint_brain(p: &Painter, c: Pos2, sz: f32, col: Color32) {
+    let r = sz * 0.5;
+    let sw = (sz * 0.088).clamp(1.15, 1.65);
+    let s = Stroke::new(sw, col);
+
+    // Center longitudinal fissure between left and right hemispheres.
+    p.line_segment(
+        [pos2(c.x, c.y - r * 0.64), pos2(c.x, c.y + r * 0.68)],
+        s,
+    );
+
+    // Mirror-symmetric left (-1) and right (+1) brain hemisphere contours + cortex folds.
+    let outer_pts: &[(f32, f32)] = &[
+        (0.00, -0.58),
+        (0.14, -0.82),
+        (0.42, -0.84),
+        (0.60, -0.64),
+        (0.60, -0.44),
+        (0.84, -0.34),
+        (0.92, -0.06),
+        (0.82, 0.20),
+        (0.90, 0.42),
+        (0.76, 0.68),
+        (0.48, 0.82),
+        (0.18, 0.78),
+        (0.00, 0.60),
+    ];
+    let upper_fold: &[(f32, f32)] = &[
+        (0.58, -0.44),
+        (0.40, -0.34),
+        (0.32, -0.14),
+    ];
+    let lower_fold: &[(f32, f32)] = &[
+        (0.00, 0.14),
+        (0.28, 0.16),
+        (0.46, 0.30),
+        (0.42, 0.48),
+    ];
+
+    for dir in [-1.0_f32, 1.0] {
+        let map_pts = |pts: &[(f32, f32)]| -> Vec<Pos2> {
+            pts.iter()
+                .map(|&(x, y)| pos2(c.x + dir * x * r, c.y + y * r))
+                .collect()
+        };
+        p.add(eframe::egui::Shape::line(map_pts(outer_pts), s));
+        p.add(eframe::egui::Shape::line(map_pts(upper_fold), Stroke::new(sw * 0.9, col)));
+        p.add(eframe::egui::Shape::line(map_pts(lower_fold), Stroke::new(sw * 0.9, col)));
+    }
+}

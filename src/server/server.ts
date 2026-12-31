@@ -182,6 +182,7 @@ import { claudeSubscriptionInfo, claudeLoginPending, claudeLogout, startClaudeLo
 import { githubCopilotSubscriptionInfo, githubCopilotLoginPending, githubCopilotLogout, startGithubCopilotLogin, submitGithubCopilotLoginCode, type CopilotLoginStart, type CopilotSubscriptionInfo } from '../llm/pi-copilot.js';
 import { antigravitySubscriptionInfo, antigravityLoginPending, antigravityLogout, startAntigravityLogin, submitAntigravityLoginCode, type AntigravityLoginStart, type AntigravitySubscriptionInfo } from '../llm/antigravity-subscription.js';
 import { cliHarnessInfo, cliHarnessLoginPending, installCliProvider, isCliHarnessId, startCliHarnessLogin, submitCliHarnessLoginCode, type CliHarnessId, type CliHarnessInfo } from '../llm/cli-harnesses.js';
+import { stopAllCliDaemons } from '../llm/cli-daemons.js';
 import { PROVIDERS, ProviderError, allProviderSpecs, cachedLiveModels, fetchModelCatalog, freeModelFallback, isFreeModel, modelCapabilityTier, modelMetadataFor, peekCachedLiveModelInfo, peekCachedLiveModels, peekModelCatalog, pickLiveDefaultModel, providerKey, providerSpec, resolveCachedImageSupport, resolveImageSupport, resolveLlm, usageCostUsd } from '../llm/providers.js';
 import { resolveModelCatalog } from '../llm/resolved-model-catalog.js';
 import { resolveEmbedder } from '../llm/providers.js';
@@ -2187,6 +2188,7 @@ export class GituServer {
     await this.stopCoworkLifecycle();
     this.localLinkClient.close();
     this.localLinkHub.close();
+    stopAllCliDaemons();
     await Promise.allSettled([...this.serverBrowsers.values()].map(browser=>browser.close()));this.serverBrowsers.clear();
     this.coworkTools.clear();
     this.uploadStore?.close();this.uploadStore=undefined;
@@ -20017,6 +20019,7 @@ export class GituServer {
             if (!isCurrent()) return;
             if (ev.type === 'reasoning') this.pushEvent(session, 'activity reasoning');
             else if (ev.type === 'content') this.pushEvent(session, 'activity content');
+            else if (ev.type === 'status' && ev.text) this.pushEvent(session, `activity status ${ev.text}`);
           },
           onReasoningDelta: (delta) => {
             if (isCurrent() && delta) this.pushEvent(session, `activity reasoning-delta ${JSON.stringify(delta)}`);

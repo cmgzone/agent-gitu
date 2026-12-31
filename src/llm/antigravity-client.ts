@@ -3,7 +3,7 @@
  */
 import { LlmError, type LlmClient, type LlmDeltaHandler, type LlmMessage, type LlmOptions } from './llm.js';
 import type { NativeTaskRuntime } from './native-task.js';
-import { getAntigravityDeps } from './antigravity-subscription.js';
+import { ensureAntigravityServerWarm, getAntigravityDeps } from './antigravity-subscription.js';
 import { subscriptionUserTurn } from './pi-subscription-client.js';
 
 function contentText(content: LlmMessage['content']): string {
@@ -69,6 +69,7 @@ export class AntigravitySubscriptionClient implements LlmClient {
     messages: LlmMessage[],
     opts: LlmOptions = {},
     onStdoutChunk?: (chunk: string) => void,
+    streamOutput = false,
   ): Promise<string> {
     this.lastReasoning = undefined;
     if (opts.signal?.aborted) throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
@@ -81,17 +82,34 @@ export class AntigravitySubscriptionClient implements LlmClient {
       });
     }
 
+    await ensureAntigravityServerWarm((status) => {
+      opts.onActivity?.({ type: 'status', text: status });
+    });
+    if (opts.signal?.aborted) throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
+
     const system = messages.filter((message) => message.role === 'system').map((message) => contentText(message.content));
     if (opts.json) system.push('Reply with a single valid JSON value and nothing else.');
     const turn = subscriptionUserTurn(messages);
     const fullPrompt = system.length ? `${system.join('\n\n')}\n\n${turn.text}` : turn.text;
+    const outputFormat = streamOutput ? 'stream-json' : 'json';
 
     try {
-      const res = await deps.execAgy(binary, ['-p', fullPrompt, '--model', this.model, '--output-format', 'json'], {
+      let res = await deps.execAgy(binary, ['-p', fullPrompt, '--model', this.model, '--output-format', outputFormat], {
         timeoutMs: 120_000,
         signal: opts.signal,
         ...(onStdoutChunk ? { onStdoutChunk } : {}),
       });
+      if (
+        streamOutput &&
+        res.exitCode !== 0 &&
+        /unknown|invalid|unsupported.*output-format|stream-json/i.test(`${res.stderr}\n${res.stdout}`)
+      ) {
+        res = await deps.execAgy(binary, ['-p', fullPrompt, '--model', this.model, '--output-format', 'json'], {
+          timeoutMs: 120_000,
+          signal: opts.signal,
+          ...(onStdoutChunk ? { onStdoutChunk } : {}),
+        });
+      }
       if (opts.signal?.aborted) {
         throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
       }
@@ -157,15 +175,20 @@ export class AntigravitySubscriptionClient implements LlmClient {
       }
     };
 
-    const text = await this.runAgy(messages, opts, (chunk) => {
-      buffer += chunk;
-      let idx = buffer.indexOf('\n');
-      while (idx >= 0) {
-        emitLine(buffer.slice(0, idx));
-        buffer = buffer.slice(idx + 1);
-        idx = buffer.indexOf('\n');
-      }
-    });
+    const text = await this.runAgy(
+      messages,
+      opts,
+      (chunk) => {
+        buffer += chunk;
+        let idx = buffer.indexOf('\n');
+        while (idx >= 0) {
+          emitLine(buffer.slice(0, idx));
+          buffer = buffer.slice(idx + 1);
+          idx = buffer.indexOf('\n');
+        }
+      },
+      true,
+    );
     if (buffer.trim()) emitLine(buffer);
 
     if (text && !streamedText) {

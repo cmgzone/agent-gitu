@@ -93,15 +93,17 @@ export function findAgyBinary(): string | undefined {
 
   const home = os.homedir();
   const extraDirs = [
-    path.join(home, '.local', 'bin'),
-    path.join(home, '.antigravity', 'bin'),
     ...(process.platform === 'win32' && process.env['LOCALAPPDATA']
       ? [
+          path.join(process.env['LOCALAPPDATA'], 'agy', 'bin'),
           path.join(process.env['LOCALAPPDATA'], 'Programs', 'Antigravity', 'bin'),
           path.join(process.env['LOCALAPPDATA'], 'Programs', 'Antigravity', 'resources', 'app', 'bin'),
           path.join(process.env['LOCALAPPDATA'], 'Programs', 'antigravity', 'bin'),
         ]
       : []),
+    path.join(home, '.agy', 'bin'),
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.antigravity', 'bin'),
     ...(process.platform === 'win32' && process.env['APPDATA']
       ? [path.join(process.env['APPDATA'], 'npm')]
       : []),
@@ -235,6 +237,8 @@ export function getAntigravityDeps(): AntigravityDeps {
 let infoCache: { expiresAt: number; value: AntigravitySubscriptionInfo } | undefined;
 let infoPending: Promise<AntigravitySubscriptionInfo> | undefined;
 let infoGeneration = 0;
+let agyServerWarmed = false;
+let agyServerWarmPromise: Promise<void> | undefined;
 let loginStart: Promise<AntigravityLoginStart> | undefined;
 let activeLogin:
   | {
@@ -253,7 +257,96 @@ let activeLogin:
 function invalidate(): void {
   infoCache = undefined;
   infoPending = undefined;
+  agyServerWarmed = false;
+  agyServerWarmPromise = undefined;
   infoGeneration++;
+}
+
+/**
+ * Best-effort warmup of Antigravity's built-in shared local CLI server
+ * (`agy server start`) so subsequent `agy -p` prompts attach to a warm daemon
+ * instead of paying a cold startup penalty on every turn.
+ */
+export async function ensureAntigravityServerWarm(
+  onStatus?: (message: string) => void,
+): Promise<void> {
+  if (agyServerWarmed) return;
+  if (deps.execAgy !== defaultExecAgy) return;
+  const binary = deps.findBinary();
+  if (!binary) return;
+  if (agyServerWarmPromise) {
+    onStatus?.('Antigravity starting…');
+    return agyServerWarmPromise;
+  }
+  onStatus?.('Antigravity starting…');
+  agyServerWarmPromise = deps
+    .execAgy(binary, ['server', 'start'], { timeoutMs: 12_000 })
+    .then(() => {
+      agyServerWarmed = true;
+    })
+    .catch(() => {
+      // Mark attempted so an unsupported older CLI does not stall every turn.
+      agyServerWarmed = true;
+    })
+    .finally(() => {
+      agyServerWarmPromise = undefined;
+    });
+  return agyServerWarmPromise;
+}
+
+function parseAgyModelsOutput(raw: string): AntigravitySubscriptionModel[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    const rows = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as { models?: unknown }).models)
+        ? ((parsed as { models: unknown[] }).models)
+        : [];
+    const out: AntigravitySubscriptionModel[] = [];
+    const seen = new Set<string>();
+    for (const row of rows) {
+      if (typeof row === 'string') {
+        const id = row.trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        out.push({ id, vision: true, effortLevels: ['low', 'medium', 'high', 'max'], isDefault: out.length === 0 });
+      } else if (row && typeof row === 'object') {
+        const rec = row as Record<string, unknown>;
+        const id = String(rec['id'] ?? rec['name'] ?? rec['slug'] ?? '').trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const displayName = String(rec['displayName'] ?? rec['display_name'] ?? rec['label'] ?? '').trim() || undefined;
+        out.push({
+          id,
+          ...(displayName && displayName !== id ? { displayName } : {}),
+          vision: true,
+          effortLevels: ['low', 'medium', 'high', 'max'],
+          isDefault: Boolean(rec['default'] ?? rec['isDefault']),
+        });
+      }
+    }
+    if (out.length > 0 && !out.some((m) => m.isDefault)) out[0]!.isDefault = true;
+    return out;
+  } catch {
+    const out: AntigravitySubscriptionModel[] = [];
+    const seen = new Set<string>();
+    for (const rawLine of trimmed.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#') || /^(?:available|models|name|id|usage|error)\b/i.test(line)) continue;
+      const token = line.replace(/^[*•-]\s*/, '').split(/\s+/)[0]?.trim() ?? '';
+      if (!token || !/^[a-z0-9][a-z0-9._:/-]{2,}$/i.test(token) || seen.has(token)) continue;
+      seen.add(token);
+      out.push({
+        id: token,
+        vision: true,
+        effortLevels: ['low', 'medium', 'high', 'max'],
+        isDefault: out.length === 0,
+      });
+    }
+    return out;
+  }
 }
 
 export async function antigravitySubscriptionInfo(refresh = false): Promise<AntigravitySubscriptionInfo> {
@@ -283,10 +376,19 @@ async function readInfo(generation: number): Promise<AntigravitySubscriptionInfo
   }
   try {
     const res = await deps.execAgy(binary, ['login', '--status'], { timeoutMs: 5_000 });
+    const signedIn = res.exitCode === 0;
+    let models = DEFAULT_ANTIGRAVITY_MODELS;
+    if (signedIn && deps.execAgy === defaultExecAgy) {
+      const modelsRes = await deps.execAgy(binary, ['models'], { timeoutMs: 8_000 }).catch(() => undefined);
+      if (modelsRes?.exitCode === 0 && modelsRes.stdout.trim()) {
+        const parsed = parseAgyModelsOutput(modelsRes.stdout);
+        if (parsed.length > 0) models = parsed;
+      }
+    }
     const value: AntigravitySubscriptionInfo = {
       available: true,
-      signedIn: res.exitCode === 0,
-      models: DEFAULT_ANTIGRAVITY_MODELS,
+      signedIn,
+      models,
     };
     if (generation === infoGeneration) infoCache = { expiresAt: Date.now() + INFO_TTL_MS, value };
     return value;

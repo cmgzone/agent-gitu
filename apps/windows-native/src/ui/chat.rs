@@ -21,10 +21,10 @@ use crate::ui::app_logos::{extract_host_domain, AppLogoCache};
 use crate::ui::computer::{show_computer_panel, ComputerPanelAction, ComputerPanelState};
 use crate::ui::cowork_cards::{show_cowork_request_card, CardAction, CardInteractionState};
 use crate::ui::icons::{
-    paint_check, paint_chevron_down, paint_close, paint_code_brackets, paint_copy, paint_eye,
-    paint_folder, paint_globe, paint_key, paint_mail, paint_mic, paint_monitor, paint_pencil,
-    paint_plug, paint_plus, paint_search, paint_send_arrow, paint_sparkle, paint_stop_square,
-    paint_terminal, paint_user, paint_wand, paint_waveform,
+    paint_brain, paint_check, paint_chevron_down, paint_close, paint_code_brackets, paint_copy,
+    paint_eye, paint_folder, paint_globe, paint_key, paint_mail, paint_mic, paint_monitor,
+    paint_pencil, paint_plug, paint_plus, paint_search, paint_send_arrow, paint_sparkle,
+    paint_stop_square, paint_terminal, paint_user, paint_wand, paint_waveform,
 };
 use crate::ui::lang_icons::{
     detect_lang_from_command, detect_lang_from_path, paint_lang_icon_mono, LangKind,
@@ -4735,6 +4735,16 @@ mod tests {
         let (icon6b, label6b) = super::resolve_live_activity(&plain_edit_prog, "", true, false);
         assert_eq!(icon6b, super::LiveToolIcon::FileEdit);
         assert_eq!(label6b, "Editing notes.txt");
+
+        let starting_prog = super::TeamProgress {
+            agent_name: "Dev".into(),
+            phase: Some("thinking".into()),
+            detail: Some("OpenCode starting…".into()),
+            ..Default::default()
+        };
+        let (icon7, label7) = super::resolve_live_activity(&starting_prog, "", true, false);
+        assert_eq!(icon7, super::LiveToolIcon::Thinking);
+        assert_eq!(label7, "OpenCode starting…");
     }
 }
 
@@ -4754,6 +4764,7 @@ enum LiveToolIcon {
     Checklist,
     Mail,
     Team,
+    Thinking,
     Sparkle,
 }
 
@@ -5130,6 +5141,9 @@ fn resolve_live_activity(
     }
 
     // 5. Phase-based status when no tool is currently running
+    if !has_streaming_prose && !detail.is_empty() {
+        return (LiveToolIcon::Thinking, short_activity_target(detail, 56));
+    }
     let phase_label = if has_streaming_prose {
         "Responding".to_string()
     } else {
@@ -5141,7 +5155,12 @@ fn resolve_live_activity(
             _ => "Working".to_string(),
         }
     };
-    (LiveToolIcon::Sparkle, phase_label)
+    let icon = if has_streaming_prose || matches!(prog.phase.as_deref(), Some("responding")) {
+        LiveToolIcon::Sparkle
+    } else {
+        LiveToolIcon::Thinking
+    };
+    (icon, phase_label)
 }
 
 fn blend_silver(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -5199,6 +5218,7 @@ fn paint_vector_tool_icon(painter: &egui::Painter, icon: &LiveToolIcon, center: 
         LiveToolIcon::Vault => paint_key(painter, center, size * 0.9, col),
         LiveToolIcon::Checklist => paint_check(painter, center, size * 0.85, col),
         LiveToolIcon::Team => paint_user(painter, center, size * 0.9, col),
+        LiveToolIcon::Thinking => paint_brain(painter, center, size * 1.16, col),
         LiveToolIcon::Sparkle => paint_sparkle(painter, center, size * 0.85, col),
     }
 }
@@ -5305,21 +5325,25 @@ fn paint_silver_shimmer_activity_row(
     };
 
     if !painted_brand {
-        let badge_fill = if is_light_mode() {
-            with_alpha(shimmer_mid, (28.0 + icon_shimmer_t * 36.0) as u8)
+        if matches!(icon, LiveToolIcon::Thinking) {
+            paint_brain(ui.painter(), icon_rect.center(), 14.5, icon_col);
         } else {
-            with_alpha(shimmer_mid, (20.0 + icon_shimmer_t * 42.0) as u8)
-        };
-        let badge_stroke = with_alpha(icon_col, (95.0 + icon_shimmer_t * 125.0) as u8);
-        ui.painter()
-            .rect_filled(icon_rect, CornerRadius::same(6), badge_fill);
-        ui.painter().rect_stroke(
-            icon_rect,
-            CornerRadius::same(6),
-            Stroke::new(1.0, badge_stroke),
-            StrokeKind::Inside,
-        );
-        paint_vector_tool_icon(ui.painter(), icon, icon_rect.center(), 12.5, icon_col);
+            let badge_fill = if is_light_mode() {
+                with_alpha(shimmer_mid, (28.0 + icon_shimmer_t * 36.0) as u8)
+            } else {
+                with_alpha(shimmer_mid, (20.0 + icon_shimmer_t * 42.0) as u8)
+            };
+            let badge_stroke = with_alpha(icon_col, (95.0 + icon_shimmer_t * 125.0) as u8);
+            ui.painter()
+                .rect_filled(icon_rect, CornerRadius::same(6), badge_fill);
+            ui.painter().rect_stroke(
+                icon_rect,
+                CornerRadius::same(6),
+                Stroke::new(1.0, badge_stroke),
+                StrokeKind::Inside,
+            );
+            paint_vector_tool_icon(ui.painter(), icon, icon_rect.center(), 12.5, icon_col);
+        }
     }
 
     // Paint silver-shimmering label text (base + mid wave + bright specular peak).

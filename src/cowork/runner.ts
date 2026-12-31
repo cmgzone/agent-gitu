@@ -1035,12 +1035,13 @@ async function agentTurn(input: {
     let streamed = '';
     injectSteering();
     let phase: CoworkProgress['phase'] = 'thinking';
+    let statusDetail: string | undefined;
     // A fresh model round starts with no public text: without this reset the
     // sticky lastPublicUpdate from the previous round would be re-emitted as
     // this round's thinking/reasoning status, misreporting old prose as new.
     lastPublicUpdate = '';
     reasoning = '';
-    const streamProgress = () => progress(visibleCoworkText(streamed, true), undefined, undefined, undefined, undefined, phase);
+    const streamProgress = () => progress(visibleCoworkText(streamed, true), undefined, undefined, undefined, statusDetail, phase);
     streamProgress();
     const opts: LlmOptions = {
       temperature: 0.6,
@@ -1049,18 +1050,28 @@ async function agentTurn(input: {
       ...(nativeTools ? { protocolMode: 'native' as const, tools: coworkNativeTools(agent, Boolean(deps.browser), { includeLocalLink }), toolChoice: 'auto' as const } : {}),
       ...(finishRepeatedWork ? { toolChoice: 'none' as const } : {}),
       onActivity: (event: LlmActivityEvent) => {
+        if (event.type === 'status') {
+          statusDetail = event.text;
+          phase = 'thinking';
+          streamProgress();
+          return;
+        }
+        const clearedStatus = Boolean(statusDetail);
+        statusDetail = undefined;
         const next = event.type === 'reasoning' ? 'reasoning' : event.type === 'content' ? 'responding' : 'working';
-        if (phase !== next) { phase = next; streamProgress(); }
+        if (phase !== next || clearedStatus) { phase = next; streamProgress(); }
       },
       onStreamReset: () => {
         streamed = '';
         reasoning = '';
         lastPublicUpdate = '';
+        statusDetail = undefined;
         phase = 'thinking';
         streamProgress();
       },
       onReasoningDelta: (delta: string) => {
         reasoning = (reasoning + delta).slice(-24_000);
+        statusDetail = undefined;
         phase = 'reasoning';
         streamProgress();
       },
@@ -1897,29 +1908,40 @@ export async function runMissionSession(input: {
       deps.signal?.throwIfAborted();
       let streamed = '';
       let phase: CoworkProgress['phase'] = 'thinking';
+      let statusDetail: string | undefined;
       // Same contract as agentTurn: a new round must not inherit the previous
       // round's sticky public update as its thinking/reasoning status.
       lastPublicUpdate = '';
       reasoning = '';
-      const streamProgress = () => publicProgress(streamed, undefined, undefined, undefined, undefined, undefined, phase);
+      const streamProgress = () => publicProgress(streamed, undefined, undefined, statusDetail, undefined, undefined, phase);
       streamProgress();
       const options = {
         temperature: 0.4,
         effort: agent.effort,
         signal: deps.signal,
         onActivity: (event: LlmActivityEvent) => {
+          if (event.type === 'status') {
+            statusDetail = event.text;
+            phase = 'thinking';
+            streamProgress();
+            return;
+          }
+          const clearedStatus = Boolean(statusDetail);
+          statusDetail = undefined;
           const next = event.type === 'reasoning' ? 'reasoning' : event.type === 'content' ? 'responding' : 'working';
-          if (phase !== next) { phase = next; streamProgress(); }
+          if (phase !== next || clearedStatus) { phase = next; streamProgress(); }
         },
         onStreamReset: () => {
           streamed = '';
           reasoning = '';
           lastPublicUpdate = '';
+          statusDetail = undefined;
           phase = 'thinking';
           streamProgress();
         },
         onReasoningDelta: (delta: string) => {
           reasoning = (reasoning + delta).slice(-24_000);
+          statusDetail = undefined;
           phase = 'reasoning';
           streamProgress();
         },

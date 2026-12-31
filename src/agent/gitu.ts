@@ -1214,6 +1214,7 @@ export class Gitu {
                 this.emit('activity reasoning');
                 this.publishReasoning(activity.text);
               } else if (activity.type === 'content') this.emit('activity content');
+              else if (activity.type === 'status' && activity.text) this.emit(`activity status ${activity.text}`);
             },
           },
           createProseStreamer((chunk) => this.emit(`tdelta ${chunk}`)),
@@ -1563,6 +1564,7 @@ export class Gitu {
               this.publishReasoning(activity.text);
             } else if (activity.type === 'content') this.emit('activity content');
             else if (activity.type === 'tool') this.emit('activity tool');
+            else if (activity.type === 'status' && activity.text) this.emit(`activity status ${activity.text}`);
           },
           onStreamReset: () => {
             // The connection died after partial deltas went out and the LLM

@@ -642,6 +642,8 @@ describe('Dynamic CLI model discovery & true lab/provider brand icons', () => {
       'approval_policy="never"',
       '-c',
       'mcp_servers={}',
+      '-c',
+      'notify=[]',
       '--json',
       '-',
     ]);
@@ -712,6 +714,7 @@ describe('Dynamic CLI model discovery & true lab/provider brand icons', () => {
     expect(smallReply).toBe('PONG');
     expect(calls[0]?.args).toEqual([
       'run',
+      '--pure',
       '--title',
       'gitu',
       '--model',

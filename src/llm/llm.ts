@@ -32,7 +32,8 @@ export type LlmActivityEvent =
    */
   | { type: 'reasoning'; text?: string }
   | { type: 'content' }
-  | { type: 'tool' };
+  | { type: 'tool' }
+  | { type: 'status'; text: string };
 
 export type LlmActivityHandler = (event: LlmActivityEvent) => void;
 

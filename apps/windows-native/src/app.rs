@@ -202,6 +202,7 @@ pub struct PikpamApp {
     new_chat_focus_requested: bool,
     add_widget_modal: AddWidgetModalState,
     embedded_widget_webview: crate::ui::widget_webview::EmbeddedWidgetWebView,
+    embedded_preview_webview: crate::ui::widget_webview::EmbeddedPreviewWebView,
     mobile_modal_platform: Option<&'static str>,
     mobile_modal_qr_app: bool,
     mobile_links_state: MobileLinksState,
@@ -466,6 +467,7 @@ impl PikpamApp {
             new_chat_focus_requested: false,
             add_widget_modal: AddWidgetModalState::default(),
             embedded_widget_webview: crate::ui::widget_webview::EmbeddedWidgetWebView::default(),
+            embedded_preview_webview: crate::ui::widget_webview::EmbeddedPreviewWebView::default(),
             mobile_modal_platform: None,
             mobile_modal_qr_app: false,
             mobile_links_state: MobileLinksState::default(),
@@ -2859,6 +2861,22 @@ impl PikpamApp {
                         }
                     }
                 }
+                AppEvent::CoworkPreviewLoaded { key, result } => {
+                    if let Some(preview) = self.chat_state.asset_preview.as_mut() {
+                        if preview.key == key {
+                            preview.loading = false;
+                            match result {
+                                Ok(html) => {
+                                    preview.html = Some(html);
+                                    preview.error = None;
+                                }
+                                Err(err) => {
+                                    preview.error = Some(err);
+                                }
+                            }
+                        }
+                    }
+                }
                 AppEvent::CodingImageLoaded { key, result } => {
                     self.coding_state.image_loading.remove(&key);
                     match result {
@@ -3327,6 +3345,7 @@ impl PikpamApp {
                     self.show_toast("Project added", format!("{} is ready.", project.name), false);
                     self.secondary_state.selected_project = Some(project.path.clone());
                     if self.active_tab == RailTab::Code {
+                        self.coding_state.without_project = false;
                         self.coding_state.selected_project_path = Some(project.path.clone());
                         self.git_diff.clear();
                         self.git_status = None;
@@ -3822,9 +3841,25 @@ impl PikpamApp {
                         }
                     }
                     self.inbox_state = Some(st);
+                    self.prefetch_custom_avatars();
                 }
-                AppEvent::InboxMessagesLoaded { room_id, result: Ok(msgs) } => {
-                    self.inbox_messages.insert(room_id, msgs);
+                AppEvent::InboxMessagesLoaded { room_id, result: Ok(resp) } => {
+                    self.inbox_messages.insert(room_id.clone(), resp.messages);
+                    if let Some(st) = self.inbox_state.as_mut() {
+                        if let Some(room) = st.rooms.iter_mut().find(|r| r.id == room_id) {
+                            room.active_agent_turn_ids = resp.active_agent_turn_ids;
+                            room.active_agents = resp.active_agents;
+                            room.typing = resp.typing;
+                            room.watching = resp.watching;
+                        }
+                    }
+                }
+                AppEvent::InboxMessageUpdated { room_id, message } => {
+                    if let Some(list) = self.inbox_messages.get_mut(&room_id) {
+                        if let Some(slot) = list.iter_mut().find(|m| m.id == message.id) {
+                            *slot = message;
+                        }
+                    }
                 }
                 AppEvent::InboxWorkspaceLoaded { room_id, result: Ok(ws) } => {
                     self.inbox_workspaces.insert(room_id, ws);
@@ -3914,7 +3949,7 @@ impl PikpamApp {
                     }
                 }
                 AppEvent::ProjectsLoaded(Ok(list)) => {
-                    if self.coding_state.selected_project_path.is_none() {
+                    if self.coding_state.selected_project_path.is_none() && !self.coding_state.without_project {
                         if let Some(first) = list.first() {
                             self.coding_state.selected_project_path = Some(first.path.clone());
                             self.refresh_git_status(first.path.clone());
@@ -4875,10 +4910,27 @@ impl PikpamApp {
 
     fn prefetch_custom_avatars(&self) {
         let Some(client) = self.gitu_client.clone() else { return };
-        for ag in &self.agents {
-            let Some(url) = ag.avatar.image_url.clone().filter(|u| u.starts_with("/api/")) else {
-                continue;
-            };
+        let mut urls: Vec<String> = self
+            .agents
+            .iter()
+            .filter_map(|ag| ag.avatar.image_url.clone())
+            .filter(|u| u.starts_with("/api/"))
+            .collect();
+        if let Some(st) = &self.inbox_state {
+            for ag in &st.agents {
+                if let Some(u) = ag
+                    .avatar
+                    .as_ref()
+                    .and_then(|av| av.image_url.clone())
+                    .filter(|u| u.starts_with("/api/"))
+                {
+                    if !urls.contains(&u) {
+                        urls.push(u);
+                    }
+                }
+            }
+        }
+        for url in urls {
             if crate::ui::mascots::has_custom_avatar_texture(&url) {
                 continue;
             }
@@ -4905,7 +4957,7 @@ impl PikpamApp {
             );
             let _ = tx.send(AppEvent::InboxMessagesLoaded {
                 room_id: room_id.clone(),
-                result: msgs.map(|r| r.messages),
+                result: msgs,
             });
             let _ = tx.send(AppEvent::InboxWorkspaceLoaded {
                 room_id,
@@ -5153,7 +5205,11 @@ impl eframe::App for PikpamApp {
                     }
                 }
                 RailTab::Code => {
-                    let proj_path = self.coding_state.selected_project_path.clone().unwrap_or_default();
+                    let proj_path = if self.coding_state.without_project {
+                        String::new()
+                    } else {
+                        self.coding_state.selected_project_path.clone().unwrap_or_default()
+                    };
                     let project_name = self
                         .projects
                         .iter()
@@ -6291,19 +6347,34 @@ impl eframe::App for PikpamApp {
                                 }
                             }
                             if let Some(aid) = ca.open_artifact {
-                                if !self.session.server_url.is_empty() {
-                                    let enc = crate::api::pikpam::urlencoding_component(&aid);
-                                    open_url(&format!("{}/api/cowork/artifacts/{enc}/preview", self.session.server_url.trim_end_matches('/')));
-                                }
+                                self.open_cowork_artifact_in_app(ctx, &aid);
                             }
                             if let Some(url) = ca.open_url {
-                                if url.starts_with("http://") || url.starts_with("https://") {
+                                self.open_cowork_url_in_app_or_browser(ctx, &url);
+                            }
+                            if let Some((title, html)) = ca.open_html_preview {
+                                self.chat_state.active_widget_viewer = None;
+                                self.chat_state.asset_webview_error = None;
+                                self.chat_state.asset_preview = Some(crate::ui::chat::CoworkPreviewModal {
+                                    key: format!("html:{}", uuid::Uuid::new_v4().simple()),
+                                    title: if title.trim().is_empty() { "HTML Preview".into() } else { title },
+                                    subtitle: String::new(),
+                                    badge: "HTML".into(),
+                                    html: Some(html),
+                                    url: None,
+                                    external_url: None,
+                                    loading: false,
+                                    error: None,
+                                });
+                            }
+                            if let Some(url) = ca.open_external_url {
+                                if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file:///") {
                                     open_url(&url);
                                 } else if url.starts_with("/api/") && !self.session.server_url.is_empty() {
                                     open_url(&format!("{}{url}", self.session.server_url.trim_end_matches('/')));
                                 }
                             }
-                            if let Some((title, html)) = ca.open_html_preview {
+                            if let Some((title, html)) = ca.open_external_html {
                                 let dir = std::env::temp_dir().join("pikpam-previews");
                                 let _ = std::fs::create_dir_all(&dir);
                                 let safe_name: String = title
@@ -6335,6 +6406,11 @@ impl eframe::App for PikpamApp {
                                     let res = base64::engine::general_purpose::STANDARD
                                         .decode(b64_part.trim())
                                         .map_err(|e| e.to_string());
+                                    let _ = self.tx.send(AppEvent::PreviewImageLoaded { url, result: res });
+                                    ctx.request_repaint();
+                                } else if crate::ui::widget_webview::parse_local_file_path(&url).is_some() {
+                                    let res = crate::ui::widget_webview::read_local_preview_file(&url, 12 * 1024 * 1024)
+                                        .map(|(_, _, bytes)| bytes);
                                     let _ = self.tx.send(AppEvent::PreviewImageLoaded { url, result: res });
                                     ctx.request_repaint();
                                 } else if let Some(c) = self.gitu_client.clone() {
@@ -8503,11 +8579,318 @@ impl eframe::App for PikpamApp {
         } else {
             self.embedded_widget_webview.close();
         }
+
+        // Sync native embedded WebView2 host for Cowork in-app HTML, PDF, document, audio & video previews.
+        if on_chat_workspace {
+            if let Some(preview) = self.chat_state.asset_preview.clone() {
+                if !overlay_blocking && !preview.loading && preview.error.is_none() {
+                    if let Some(vp_rect) = self.chat_state.asset_webview_rect {
+                        let source = if let Some(ref html) = preview.html {
+                            Some(crate::ui::widget_webview::EmbeddedPreviewSource::Html(html.as_str()))
+                        } else if let Some(ref url) = preview.url {
+                            Some(crate::ui::widget_webview::EmbeddedPreviewSource::Url(url.as_str()))
+                        } else {
+                            None
+                        };
+                        if let Some(src) = source {
+                            self.embedded_preview_webview.sync(
+                                frame,
+                                &preview.key,
+                                src,
+                                vp_rect,
+                                is_light_mode(),
+                            );
+                            self.chat_state.asset_webview_error = self.embedded_preview_webview.last_error.clone();
+                        } else {
+                            self.embedded_preview_webview.hide();
+                        }
+                    } else {
+                        self.embedded_preview_webview.hide();
+                    }
+                } else {
+                    self.embedded_preview_webview.hide();
+                }
+            } else {
+                self.embedded_preview_webview.close();
+            }
+        } else {
+            self.embedded_preview_webview.close();
+        }
         let _ = Id::new("pikpam_app");
     }
 }
 
 impl PikpamApp {
+    fn open_cowork_artifact_in_app(&mut self, ctx: &egui::Context, aid: &str) {
+        let meta = self
+            .conv_artifacts
+            .values()
+            .flat_map(|list| list.iter())
+            .find(|a| a.id == aid)
+            .cloned();
+        let name = meta
+            .as_ref()
+            .map(|m| m.name.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| aid.to_string());
+        let mime = meta.as_ref().map(|m| m.mime.clone()).unwrap_or_default();
+        let size_label = meta
+            .as_ref()
+            .filter(|m| m.size > 0)
+            .map(|m| crate::ui::a2ui::format_bytes_short(m.size))
+            .unwrap_or_default();
+        let enc = crate::api::pikpam::urlencoding_component(aid);
+        let inline_api = format!("/api/cowork/artifacts/{enc}?inline=1");
+        let external_url = (!self.session.server_url.is_empty()).then(|| {
+            format!(
+                "{}/api/cowork/artifacts/{enc}/preview",
+                self.session.server_url.trim_end_matches('/')
+            )
+        });
+
+        // Raster images open directly in Cowork's fast native lightbox.
+        if crate::ui::widget_webview::is_raster_image_asset(&mime, &name) {
+            self.chat_state.active_widget_viewer = None;
+            self.chat_state.asset_preview = None;
+            self.chat_state.lightbox = Some((inline_api.clone(), name));
+            if !self.chat_state.image_textures.contains_key(&inline_api)
+                && !self.chat_state.image_loading.contains(&inline_api)
+            {
+                self.chat_state.image_loading.insert(inline_api.clone());
+                if let Some(c) = self.gitu_client.clone() {
+                    let tx = self.tx.clone();
+                    let ctx_c = ctx.clone();
+                    self.rt.spawn(async move {
+                        let res = c.fetch_url_bytes(&inline_api).await;
+                        let _ = tx.send(AppEvent::PreviewImageLoaded {
+                            url: inline_api,
+                            result: res,
+                        });
+                        ctx_c.request_repaint();
+                    });
+                }
+            }
+            return;
+        }
+
+        let (badge, _) = crate::ui::a2ui::doc_badge_for_name(&mime, &name);
+        let key = format!("artifact:{aid}:{}", uuid::Uuid::new_v4().simple());
+        self.chat_state.active_widget_viewer = None;
+        self.chat_state.asset_webview_error = None;
+        self.chat_state.asset_preview = Some(crate::ui::chat::CoworkPreviewModal {
+            key: key.clone(),
+            title: name.clone(),
+            subtitle: size_label,
+            badge: badge.to_string(),
+            html: None,
+            url: None,
+            external_url,
+            loading: true,
+            error: None,
+        });
+
+        let Some(client) = self.gitu_client.clone() else {
+            if let Some(p) = self.chat_state.asset_preview.as_mut() {
+                p.loading = false;
+                p.error = Some("Server connection unavailable.".to_string());
+            }
+            return;
+        };
+
+        let is_light = is_light_mode();
+        let is_html = crate::ui::widget_webview::is_html_asset(&mime, &name);
+        let is_native_media_or_pdf = crate::ui::widget_webview::is_pdf_asset(&mime, &name)
+            || crate::ui::widget_webview::is_video_asset(&mime, &name)
+            || crate::ui::widget_webview::is_audio_asset(&mime, &name)
+            || mime.to_ascii_lowercase().contains("svg")
+            || name.to_ascii_lowercase().ends_with(".svg");
+        let theme_q = if is_light { "light" } else { "dark" };
+        let html_api = format!("/api/cowork/artifacts/{enc}/html");
+        let preview_api = format!("/api/cowork/artifacts/{enc}/preview?theme={theme_q}&embedded=1");
+
+        let tx = self.tx.clone();
+        let ctx_c = ctx.clone();
+        self.rt.spawn(async move {
+            let res: Result<String, String> = if is_html {
+                match client.fetch_preview_bytes(&html_api).await {
+                    Ok(bytes) => Ok(crate::ui::widget_webview::build_in_app_asset_html(
+                        &name, &mime, &name, &bytes, is_light,
+                    )),
+                    Err(_) => client.fetch_preview_bytes(&inline_api).await.map(|bytes| {
+                        crate::ui::widget_webview::build_in_app_asset_html(&name, &mime, &name, &bytes, is_light)
+                    }),
+                }
+            } else if is_native_media_or_pdf {
+                client.fetch_preview_bytes(&inline_api).await.map(|bytes| {
+                    crate::ui::widget_webview::build_in_app_asset_html(&name, &mime, &name, &bytes, is_light)
+                })
+            } else {
+                match client.fetch_preview_bytes(&preview_api).await {
+                    Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+                    Err(_) => client.fetch_preview_bytes(&inline_api).await.map(|bytes| {
+                        crate::ui::widget_webview::build_in_app_asset_html(&name, &mime, &name, &bytes, is_light)
+                    }),
+                }
+            };
+            let _ = tx.send(AppEvent::CoworkPreviewLoaded { key, result: res });
+            ctx_c.request_repaint();
+        });
+    }
+
+    fn open_cowork_url_in_app_or_browser(&mut self, ctx: &egui::Context, url: &str) {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+
+        // 1. Cowork server artifact URL -> open via authenticated in-app previewer.
+        if let Some(aid) = crate::ui::widget_webview::extract_cowork_artifact_id(trimmed) {
+            self.open_cowork_artifact_in_app(ctx, &aid);
+            return;
+        }
+
+        // 2. Embedded video URL (YouTube, Vimeo, Loom, Dailymotion, Google Drive) -> play directly in WebView2.
+        if let Some((provider, embed_url)) = crate::ui::widget_webview::resolve_embedded_video_url(trimmed) {
+            self.chat_state.active_widget_viewer = None;
+            self.chat_state.asset_webview_error = None;
+            self.chat_state.asset_preview = Some(crate::ui::chat::CoworkPreviewModal {
+                key: format!("embed:{embed_url}"),
+                title: format!("{provider} Video"),
+                subtitle: "Embedded player".into(),
+                badge: provider,
+                html: None,
+                url: Some(embed_url),
+                external_url: Some(trimmed.to_string()),
+                loading: false,
+                error: None,
+            });
+            return;
+        }
+
+        // 3. Local file on disk (`file:///` or `C:\...`) -> preview directly in-app.
+        if crate::ui::widget_webview::parse_local_file_path(trimmed).is_some() {
+            let p = crate::ui::widget_webview::parse_local_file_path(trimmed).unwrap();
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Asset")
+                .to_string();
+            let mime = crate::ui::widget_webview::guess_mime_from_filename(&name).to_string();
+            let file_uri = format!("file:///{}", p.to_string_lossy().replace('\\', "/"));
+
+            if crate::ui::widget_webview::is_raster_image_asset(&mime, &name) {
+                self.chat_state.active_widget_viewer = None;
+                self.chat_state.asset_preview = None;
+                self.chat_state.lightbox = Some((trimmed.to_string(), name));
+                if let Ok((_, _, bytes)) = crate::ui::widget_webview::read_local_preview_file(trimmed, 12 * 1024 * 1024) {
+                    let _ = self.tx.send(AppEvent::PreviewImageLoaded {
+                        url: trimmed.to_string(),
+                        result: Ok(bytes),
+                    });
+                    ctx.request_repaint();
+                }
+                return;
+            }
+
+            let (badge, _) = crate::ui::a2ui::doc_badge_for_name(&mime, &name);
+            let is_light = is_light_mode();
+            let html_res = match crate::ui::widget_webview::read_local_preview_file(trimmed, 32 * 1024 * 1024) {
+                Ok((_, _, bytes)) => Ok(crate::ui::widget_webview::build_in_app_asset_html(
+                    &name, &mime, &name, &bytes, is_light,
+                )),
+                Err(_) if crate::ui::widget_webview::is_video_asset(&mime, &name) => {
+                    Ok(crate::ui::widget_webview::build_direct_media_url_html(&name, &file_uri, false, is_light))
+                }
+                Err(_) if crate::ui::widget_webview::is_audio_asset(&mime, &name) => {
+                    Ok(crate::ui::widget_webview::build_direct_media_url_html(&name, &file_uri, true, is_light))
+                }
+                Err(e) => Err(e),
+            };
+            self.chat_state.active_widget_viewer = None;
+            self.chat_state.asset_webview_error = None;
+            self.chat_state.asset_preview = Some(crate::ui::chat::CoworkPreviewModal {
+                key: format!("local:{file_uri}"),
+                title: name,
+                subtitle: p.to_string_lossy().into_owned(),
+                badge: badge.to_string(),
+                html: html_res.as_ref().ok().cloned(),
+                url: None,
+                external_url: Some(file_uri),
+                loading: false,
+                error: html_res.err(),
+            });
+            return;
+        }
+
+        // 4. Direct video or audio URL over http(s) -> play directly in WebView2 HTML5 player.
+        let resolved_url = if trimmed.starts_with("/api/") && !self.session.server_url.is_empty() {
+            format!("{}{trimmed}", self.session.server_url.trim_end_matches('/'))
+        } else {
+            trimmed.to_string()
+        };
+        if crate::ui::widget_webview::is_direct_video_url(&resolved_url)
+            || crate::ui::widget_webview::is_direct_audio_url(&resolved_url)
+        {
+            let is_audio = crate::ui::widget_webview::is_direct_audio_url(&resolved_url);
+            let title = resolved_url
+                .split(['?', '#'])
+                .next()
+                .unwrap_or(&resolved_url)
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if is_audio { "Audio" } else { "Video" })
+                .to_string();
+            let html = crate::ui::widget_webview::build_direct_media_url_html(
+                &title,
+                &resolved_url,
+                is_audio,
+                is_light_mode(),
+            );
+            self.chat_state.active_widget_viewer = None;
+            self.chat_state.asset_webview_error = None;
+            self.chat_state.asset_preview = Some(crate::ui::chat::CoworkPreviewModal {
+                key: format!("media:{resolved_url}"),
+                title,
+                subtitle: String::new(),
+                badge: if is_audio { "AUD".into() } else { "VID".into() },
+                html: Some(html),
+                url: None,
+                external_url: Some(resolved_url),
+                loading: false,
+                error: None,
+            });
+            return;
+        }
+
+        // 5. Localhost live web preview URL -> open directly inside WebView2.
+        let lower = resolved_url.to_ascii_lowercase();
+        if lower.starts_with("http://127.0.0.1:")
+            || lower.starts_with("http://localhost:")
+            || lower.starts_with("http://[::1]:")
+        {
+            self.chat_state.active_widget_viewer = None;
+            self.chat_state.asset_webview_error = None;
+            self.chat_state.asset_preview = Some(crate::ui::chat::CoworkPreviewModal {
+                key: format!("live:{resolved_url}"),
+                title: "Live Preview".into(),
+                subtitle: resolved_url.clone(),
+                badge: "LIVE".into(),
+                html: None,
+                url: Some(resolved_url.clone()),
+                external_url: Some(resolved_url),
+                loading: false,
+                error: None,
+            });
+            return;
+        }
+
+        // 6. Standard external web URL -> open in system browser.
+        if resolved_url.starts_with("http://") || resolved_url.starts_with("https://") {
+            open_url(&resolved_url);
+        }
+    }
+
     fn open_add_widget_modal(&mut self) {
         let target_conv = self
             .active_conv_id
@@ -9908,8 +10291,32 @@ impl PikpamApp {
                     if let Err(e) = client.send_inbox_message_with_visibility(&rid, &text, owner_only).await {
                         let _ = tx.send(AppEvent::Toast { title: "Send failed".into(), message: e, is_error: true });
                     }
-                    let res = client.inbox_messages(&rid).await.map(|r| r.messages);
+                    let res = client.inbox_messages(&rid).await;
                     let _ = tx.send(AppEvent::InboxMessagesLoaded { room_id: rid, result: res });
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((rid, typing)) = sa.send_inbox_typing {
+            if let Some(client) = self.gitu_client.clone() {
+                self.rt.spawn(async move {
+                    let _ = client.send_inbox_typing(&rid, typing).await;
+                });
+            }
+        }
+        if let Some((rid, mid, emoji)) = sa.toggle_inbox_reaction {
+            if let Some(client) = self.gitu_client.clone() {
+                let tx = self.tx.clone();
+                let ctx = self.egui_ctx.clone();
+                self.rt.spawn(async move {
+                    match client.toggle_inbox_reaction(&rid, &mid, &emoji).await {
+                        Ok(updated) => {
+                            let _ = tx.send(AppEvent::InboxMessageUpdated { room_id: rid, message: updated });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AppEvent::Toast { title: "Reaction failed".into(), message: e, is_error: true });
+                        }
+                    }
                     ctx.request_repaint();
                 });
             }

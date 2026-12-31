@@ -12,11 +12,14 @@ import {
 } from '../src/cowork/inbox-store.js';
 import {
   buildCoworkInboxAwareness,
+  isSilentWatchReply,
   runInboxAgentReply,
   runInboxSilentWatch,
   selectInboxRespondingAgents,
+  shouldAutoWatchSilently,
   summarizeInboxMeeting,
 } from '../src/cowork/inbox-runtime.js';
+import { parseInboxMarkdown } from '../src/client-astryx/components/InboxRichMessage.js';
 import type { CoworkAgent } from '../src/cowork/store.js';
 import { ScriptedMockLlm, type LlmClient, type LlmMessage } from '../src/llm/llm.js';
 import { ProjectGuard } from '../src/guard/project-guard.js';
@@ -1108,5 +1111,218 @@ describe('Inbox invite-link HTTP join flow (authenticated workspace)', () => {
       body: JSON.stringify({ text: 'CSRF attempt' }),
     });
     expect(evilPost.status).toBe(403);
+  });
+
+  it('supports like/dislike reactions, typing heartbeats, live status updates, and smart auto-watch 👀 silence', async () => {
+    const dir = tempDir();
+    const store = new InboxStore(path.join(dir, 'inbox.json'));
+    const scout = fakeAgent('ag-scout', 'Scout');
+    const charles = store.upsertMemberFromPikpam({
+      pikpamUserId: 'pik-charles',
+      email: 'charles@example.com',
+      name: 'Charles',
+      allowedAgentIds: ['ag-scout'],
+      toolPolicy: 'chat_only',
+    });
+    const room = store.createRoom({
+      kind: 'group',
+      title: 'cckk',
+      memberIds: [charles.id],
+      activeAgentIds: ['ag-scout'],
+      agentTriggerMode: 'auto',
+    });
+
+    // 1. Reaction toggle (mutually exclusive 👍 / 👎 + idempotent 👀)
+    const m1 = store.appendMessage(room.id, {
+      senderType: 'member',
+      senderId: charles.id,
+      senderName: charles.name,
+      text: 'ok thanks',
+    });
+    const afterLike = store.toggleMessageReaction(room.id, m1.id, {
+      emoji: '👍',
+      actorType: 'owner',
+      actorId: 'owner-1',
+      actorName: 'Owner',
+    });
+    expect(afterLike?.reactions?.map((r) => r.emoji)).toEqual(['👍']);
+
+    // Switching 👍 -> 👎 replaces 👍 for the same actor
+    const afterDislike = store.toggleMessageReaction(room.id, m1.id, {
+      emoji: '👎',
+      actorType: 'owner',
+      actorId: 'owner-1',
+      actorName: 'Owner',
+    });
+    expect(afterDislike?.reactions?.map((r) => r.emoji)).toEqual(['👎']);
+
+    // Clicking 👎 again removes it
+    const afterClear = store.toggleMessageReaction(room.id, m1.id, {
+      emoji: '👎',
+      actorType: 'owner',
+      actorId: 'owner-1',
+      actorName: 'Owner',
+    });
+    expect(afterClear?.reactions ?? []).toEqual([]);
+
+    // 2. Smart auto-watch heuristics + fast zero-LLM 👀 silence
+    expect(
+      shouldAutoWatchSilently({ text: 'ok thanks', senderType: 'member', roomGuestNames: ['Charles'] }),
+    ).toBe(true);
+    expect(
+      shouldAutoWatchSilently({
+        text: 'hey Charles see you at 3pm',
+        senderType: 'owner',
+        roomGuestNames: ['Charles'],
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoWatchSilently({
+        text: 'Can you check why timeout fails in chat-widget.js?',
+        senderType: 'owner',
+        roomGuestNames: ['Charles'],
+      }),
+    ).toBe(false);
+    expect(isSilentWatchReply('[SILENT_WATCH]')).toBe(true);
+    expect(isSilentWatchReply('👀')).toBe(true);
+    expect(isSilentWatchReply('Here is the fix.')).toBe(false);
+
+    let llmCalls = 0;
+    const llmSilent: LlmClient = {
+      async complete(): Promise<string> {
+        llmCalls += 1;
+        return '[SILENT_WATCH]';
+      },
+    };
+    const fastWatch = await runInboxAgentReply({
+      store,
+      room,
+      agent: scout,
+      senderType: 'member',
+      member: charles,
+      ownerName: 'Owner',
+      triggerMessage: m1,
+      allowSilentWatch: true,
+      resolveLlm: () => llmSilent,
+      toolContext: () => ({ cwd: dir, guard: ProjectGuard.detect(dir, { allowUnmarked: true }) }),
+    });
+    expect(fastWatch).toBeNull();
+    expect(llmCalls).toBe(0);
+    const reloadedM1 = store.messages(room.id).find((m) => m.id === m1.id);
+    expect(reloadedM1?.reactions?.some((r) => r.emoji === '👀' && r.actorId === scout.id)).toBe(true);
+    expect(store.messages(room.id)).toHaveLength(1);
+
+    // 3. Model-decided [SILENT_WATCH] also leaves 👀 and stays silent, while emitting live status
+    const m2 = store.appendMessage(room.id, {
+      senderType: 'owner',
+      senderId: 'owner-1',
+      senderName: 'Owner',
+      text: 'I will call the client right after lunch to confirm the invoice.',
+    });
+    const statuses: string[] = [];
+    const modelWatch = await runInboxAgentReply({
+      store,
+      room,
+      agent: scout,
+      senderType: 'owner',
+      ownerName: 'Owner',
+      triggerMessage: m2,
+      allowSilentWatch: true,
+      onStatus: (st) => statuses.push(st.detail),
+      resolveLlm: () => llmSilent,
+      toolContext: () => ({ cwd: dir, guard: ProjectGuard.detect(dir, { allowUnmarked: true }) }),
+    });
+    expect(modelWatch).toBeNull();
+    expect(llmCalls).toBe(1);
+    expect(statuses.length).toBeGreaterThan(0);
+    const reloadedM2 = store.messages(room.id).find((m) => m.id === m2.id);
+    expect(reloadedM2?.reactions?.some((r) => r.emoji === '👀' && r.actorId === scout.id)).toBe(true);
+    expect(store.messages(room.id)).toHaveLength(2);
+
+    // 4. Web Inbox markdown parser parses fenced code blocks cleanly without raw backticks
+    const parsed = parseInboxMarkdown('M1 fix:\n\n```js\nvar activeController = null;\n```\n\nDone.');
+    expect(parsed.some((b) => b.type === 'code' && b.lang === 'js' && b.code.includes('activeController'))).toBe(true);
+    expect(parsed.every((b) => b.type !== 'paragraph' || !b.text.includes('```'))).toBe(true);
+
+    // 5. HTTP endpoints for typing heartbeats + message reactions (owner + guest)
+    const homeDir = tempDir();
+    const projectDir = tempDir();
+    vi.stubEnv('AGENT_GITU_HOME', homeDir);
+    const origFetch = globalThis.fetch.bind(globalThis);
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (urlStr.startsWith('https://pikpam.com/api/workspace-invites/verify-ticket')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            userId: 'pik-typing-guest',
+            email: 'typing@example.com',
+            name: 'Charles',
+            inviteId: null,
+            workspaceUrl: 'http://127.0.0.1',
+            ownerUserId: 'pik-owner-1',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return origFetch(input as Parameters<typeof fetch>[0], init);
+    });
+
+    const server = new HermesServer({
+      passwordRequired: true,
+      autoInstallLsp: false,
+      cwd: projectDir,
+      port: 0,
+      llm: new ScriptedMockLlm([]),
+    });
+    servers.push(server);
+    const port = await server.start();
+    const base = `http://127.0.0.1:${port}`;
+
+    const joinRes = await origFetch(`${base}/inbox/join?ticket=typing-ticket`, { redirect: 'manual' });
+    expect(joinRes.status).toBe(302);
+    const guestCookie = extractCookieHeader(joinRes, INBOX_MEMBER_COOKIE);
+    const guestState = (await (await origFetch(`${base}/api/inbox/state`, { headers: { cookie: guestCookie } })).json()) as {
+      rooms: Array<{ id: string }>;
+    };
+    const httpRoomId = guestState.rooms[0]!.id;
+
+    // Guest starts typing -> visible in messages endpoint and state endpoint
+    const typRes = await origFetch(`${base}/api/inbox/rooms/${httpRoomId}/typing`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: guestCookie, origin: base },
+      body: JSON.stringify({ typing: true }),
+    });
+    expect(typRes.status).toBe(200);
+    const msgsWhileTyping = (await (
+      await origFetch(`${base}/api/inbox/rooms/${httpRoomId}/messages`, { headers: { cookie: guestCookie } })
+    ).json()) as { typing: Array<{ actorName: string }> };
+    expect(msgsWhileTyping.typing.some((t) => t.actorName === 'Charles')).toBe(true);
+
+    // Posting a message automatically clears the sender's typing indicator
+    const postMsg = await origFetch(`${base}/api/inbox/rooms/${httpRoomId}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: guestCookie, origin: base },
+      body: JSON.stringify({ text: 'Hello everyone!' }),
+    });
+    expect(postMsg.status).toBe(201);
+    const postedBody = (await postMsg.json()) as { message: { id: string } };
+    const msgsAfterSend = (await (
+      await origFetch(`${base}/api/inbox/rooms/${httpRoomId}/messages`, { headers: { cookie: guestCookie } })
+    ).json()) as { typing: Array<{ actorName: string }> };
+    expect(msgsAfterSend.typing.some((t) => t.actorName === 'Charles')).toBe(false);
+
+    // Guest reacts with 👍 -> persisted on the message
+    const reactRes = await origFetch(
+      `${base}/api/inbox/rooms/${httpRoomId}/messages/${postedBody.message.id}/reactions`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: guestCookie, origin: base },
+        body: JSON.stringify({ emoji: '👍' }),
+      },
+    );
+    expect(reactRes.status).toBe(200);
+    const reactBody = (await reactRes.json()) as { message: { reactions?: Array<{ emoji: string; actorName: string }> } };
+    expect(reactBody.message.reactions?.some((r) => r.emoji === '👍' && r.actorName === 'Charles')).toBe(true);
   });
 });

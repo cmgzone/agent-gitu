@@ -1344,6 +1344,18 @@ fn preparing_label_for_fence(lang: &str) -> String {
     }
 }
 
+fn is_local_image_ref(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let has_img_ext = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".bmp"]
+        .iter()
+        .any(|ext| lower.ends_with(ext));
+    if !has_img_ext {
+        return false;
+    }
+    lower.starts_with("file:///")
+        || (url.len() >= 3 && url.as_bytes()[0].is_ascii_alphabetic() && url.as_bytes()[1] == b':' && (url.as_bytes()[2] == b'\\' || url.as_bytes()[2] == b'/'))
+}
+
 fn parse_standalone_markdown_image(trimmed: &str) -> Option<(String, String)> {
     let rest = trimmed.strip_prefix("![")?;
     let close_b = rest.find("](")?;
@@ -1354,11 +1366,77 @@ fn parse_standalone_markdown_image(trimmed: &str) -> Option<(String, String)> {
         return None;
     }
     let url = after[..close_p].trim().to_string();
-    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("/api/") || url.starts_with("data:image/") {
+    if url.starts_with("http://")
+        || url.starts_with("https://")
+        || url.starts_with("/api/")
+        || url.starts_with("data:image/")
+        || is_local_image_ref(&url)
+    {
         Some((alt, url))
     } else {
         None
     }
+}
+
+fn parse_standalone_video_or_embed(trimmed: &str) -> Option<(String, String, Option<String>)> {
+    // 1. Raw `<iframe ... src="...">` video embed on its own line.
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("<iframe") && lower.contains("src=") {
+        let src_start = lower.find("src=")? + 4;
+        let rest = trimmed[src_start..].trim_start();
+        let quote = rest.chars().next()?;
+        if quote == '"' || quote == '\'' {
+            let after_q = &rest[1..];
+            let end_q = after_q.find(quote)?;
+            let src = after_q[..end_q].trim();
+            if let Some((provider, _)) = crate::ui::widget_webview::resolve_embedded_video_url(src) {
+                return Some((format!("{provider} Video"), src.to_string(), Some("Embedded video".to_string())));
+            }
+            if src.starts_with("https://") || src.starts_with("http://") {
+                return Some(("Embedded Video".to_string(), src.to_string(), Some(src.to_string())));
+            }
+        }
+    }
+
+    // 2. Markdown link `[Title](url)` or bare URL on its own line that resolves to an embedded or direct video.
+    let (label, url) = if trimmed.starts_with('[') && !trimmed.starts_with("![") {
+        let close_b = trimmed.find("](")?;
+        let lbl = trimmed[1..close_b].trim().to_string();
+        let after = &trimmed[close_b + 2..];
+        let close_p = after.rfind(')')?;
+        if !after[close_p + 1..].trim().is_empty() {
+            return None;
+        }
+        (lbl, after[..close_p].trim().to_string())
+    } else if !trimmed.contains(char::is_whitespace) {
+        (String::new(), trimmed.trim_matches(['<', '>']).to_string())
+    } else {
+        return None;
+    };
+
+    if let Some((provider, _)) = crate::ui::widget_webview::resolve_embedded_video_url(&url) {
+        let title = if label.is_empty() {
+            format!("{provider} Video")
+        } else {
+            label
+        };
+        return Some((title, url, Some(format!("Play {provider} embed inside Pikpam"))));
+    }
+    if crate::ui::widget_webview::is_direct_video_url(&url)
+        && (url.starts_with("http://")
+            || url.starts_with("https://")
+            || url.starts_with("/api/")
+            || url.starts_with("file:///")
+            || (url.len() >= 3 && url.as_bytes()[1] == b':'))
+    {
+        let title = if label.is_empty() {
+            url.rsplit(['/', '\\']).next().unwrap_or("Video").to_string()
+        } else {
+            label
+        };
+        return Some((title, url, Some("Play video inside Pikpam".to_string())));
+    }
+    None
 }
 
 fn flush_text_with_images_and_tables(text_buf: &mut String, blocks: &mut Vec<RichBlock>) {
@@ -1389,6 +1467,17 @@ fn flush_text_with_images_and_tables(text_buf: &mut String, blocks: &mut Vec<Ric
                 url,
                 alt,
                 caption: cap,
+            });
+            i += 1;
+            continue;
+        }
+        if let Some((title, url, caption)) = parse_standalone_video_or_embed(trimmed) {
+            flush_cur(&mut cur, blocks);
+            blocks.push(RichBlock::Media {
+                kind: "video".to_string(),
+                title,
+                url,
+                caption,
             });
             i += 1;
             continue;
@@ -3440,6 +3529,10 @@ pub fn doc_badge_for_name(mime: &str, name: &str) -> (&'static str, Color32) {
         ("HTML", ACCENT_BLUE())
     } else if m.contains("image") || n.ends_with(".png") || n.ends_with(".jpg") || n.ends_with(".jpeg") || n.ends_with(".webp") || n.ends_with(".svg") {
         ("IMG", ACCENT_PURPLE())
+    } else if m.contains("video") || n.ends_with(".mp4") || n.ends_with(".webm") || n.ends_with(".mov") || n.ends_with(".m4v") || n.ends_with(".ogv") {
+        ("VID", ACCENT_PURPLE())
+    } else if m.contains("audio") || n.ends_with(".mp3") || n.ends_with(".wav") || n.ends_with(".ogg") || n.ends_with(".m4a") || n.ends_with(".flac") {
+        ("AUD", ACCENT_BLUE())
     } else if m.contains("zip") || n.ends_with(".zip") || n.ends_with(".tar") || n.ends_with(".gz") {
         ("ZIP", ACCENT_AMBER())
     } else if m.contains("markdown") || n.ends_with(".md") {
@@ -3486,9 +3579,17 @@ fn show_docs_block(ui: &mut egui::Ui, title: Option<&str>, items: &[DocPreviewIt
                     });
                     if !d.url.is_empty() {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let btn_label = if d.url.starts_with("/api/cowork/artifacts/")
+                                || d.url.starts_with("file:///")
+                                || (d.url.len() >= 3 && d.url.as_bytes()[1] == b':')
+                            {
+                                "Preview"
+                            } else {
+                                "Open"
+                            };
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new("Open").font(medium_font(11.0)).color(TEXT_PRIMARY()))
+                                    egui::Button::new(egui::RichText::new(btn_label).font(medium_font(11.0)).color(TEXT_PRIMARY()))
                                         .fill(BG_ELEVATED())
                                         .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                         .corner_radius(CornerRadius::same(7)),
@@ -3609,7 +3710,7 @@ fn show_media_preview_card(
     actions: &mut Vec<PreviewAction>,
 ) {
     let inner_w = (max_w - 24.0).max(180.0);
-    let cta = if kind == "audio" { "Play Audio" } else { "Watch Video" };
+    let cta = if kind == "audio" { "Play Audio" } else { "Watch in App" };
     egui::Frame::NONE
         .fill(BG_CARD())
         .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))

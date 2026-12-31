@@ -20,7 +20,7 @@ use crate::ui::icons::{
     paint_code_brackets, paint_comment, paint_copy, paint_eye, paint_file_text, paint_folder,
     paint_globe, paint_monitor, paint_pause, paint_pencil, paint_plus, paint_refresh,
     paint_search, paint_send_arrow, paint_shield_check, paint_sidebar_toggle, paint_sparkle,
-    paint_stop_square, paint_terminal, paint_wand,
+    paint_stop_square, paint_terminal, paint_wand, paint_workflow_branch,
 };
 use crate::ui::lang_icons::{
     detect_lang_from_command, detect_lang_from_fence, detect_lang_from_path,
@@ -145,6 +145,7 @@ pub fn map_browser_point(pos: Pos2, draw_rect: Rect, frame_size: [usize; 2]) -> 
 
 pub struct CodingState {
     pub selected_project_path: Option<String>,
+    pub without_project: bool,
     pub active_run_id: Option<String>,
     pub selected_specialist_job: Option<String>,
     pub chat_load_error: Option<String>,
@@ -178,6 +179,7 @@ pub struct CodingState {
     pub model_search: String,
     pub plus_menu_open: bool,
     pub specialist_picker_open: bool,
+    pub project_picker_open: bool,
     pub refining_prompt: bool,
     pub attachments: Vec<PathBuf>,
     pub pending_tagged_folders: Vec<String>,
@@ -236,6 +238,7 @@ impl Default for CodingState {
     fn default() -> Self {
         Self {
             selected_project_path: None,
+            without_project: false,
             active_run_id: None,
             selected_specialist_job: None,
             chat_load_error: None,
@@ -269,6 +272,7 @@ impl Default for CodingState {
             model_search: String::new(),
             plus_menu_open: false,
             specialist_picker_open: false,
+            project_picker_open: false,
             refining_prompt: false,
             attachments: Vec::new(),
             pending_tagged_folders: Vec::new(),
@@ -302,29 +306,35 @@ impl Default for CodingState {
 }
 
 fn pending_gate_signature(run: Option<&Run>) -> String {
-    run.map(|run| {
-        format!(
-            "{}|{}|{}|{}",
-            run.pending_approvals
-                .iter()
-                .map(|a| a.id.as_str())
-                .collect::<Vec<_>>()
-                .join(","),
-            run.pending_plan_review
-                .as_ref()
-                .map(|p| p.id.as_str())
-                .unwrap_or(""),
-            run.pending_questions
-                .as_ref()
-                .map(|q| q.id.as_str())
-                .unwrap_or(""),
-            run.pending_connection
-                .as_ref()
-                .map(|c| c.id.as_str())
-                .unwrap_or(""),
-        )
-    })
-    .unwrap_or_default()
+    let Some(run) = run else {
+        return String::new();
+    };
+    let approvals = run
+        .pending_approvals
+        .iter()
+        .map(|a| a.id.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let plan = run
+        .pending_plan_review
+        .as_ref()
+        .map(|p| p.id.as_str())
+        .unwrap_or("");
+    let questions = run
+        .pending_questions
+        .as_ref()
+        .map(|q| q.id.as_str())
+        .unwrap_or("");
+    let connection = run
+        .pending_connection
+        .as_ref()
+        .map(|c| c.id.as_str())
+        .unwrap_or("");
+    if approvals.is_empty() && plan.is_empty() && questions.is_empty() && connection.is_empty() {
+        String::new()
+    } else {
+        format!("{approvals}|{plan}|{questions}|{connection}")
+    }
 }
 
 /// Decision cards render at the tail of the timeline, next to the composer.
@@ -6128,8 +6138,8 @@ pub fn show_coding_view_with_logos(
         }
     }
 
-    // Auto-select first project if none selected and trigger Git status load once.
-    if state.selected_project_path.is_none() {
+    // Auto-select first project if none selected (unless user chose "start without a project") and trigger Git status load once.
+    if state.selected_project_path.is_none() && !state.without_project {
         if let Some(p) = projects.first() {
             state.selected_project_path = Some(p.path.clone());
             if !state.auto_selected_git {
@@ -6150,20 +6160,31 @@ pub fn show_coding_view_with_logos(
         state.question_answers.clear();
     }
 
-    let proj_path = state.selected_project_path.clone().unwrap_or_default();
-    let selected_project = projects.iter().find(|p| p.path == proj_path);
+    let proj_path = if state.without_project {
+        String::new()
+    } else {
+        state.selected_project_path.clone().unwrap_or_default()
+    };
+    let selected_project = if proj_path.is_empty() {
+        None
+    } else {
+        projects.iter().find(|p| p.path == proj_path)
+    };
     let project_path_key = proj_path
         .replace('\\', "/")
         .trim_end_matches('/')
         .to_ascii_lowercase();
     let run_in_selected_project = |run: &Run| -> bool {
-        if let Some(run_path) = run
+        let run_path = run
             .project_path
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let run_key = run_path
+            .filter(|s| !s.is_empty());
+        if project_path_key.is_empty() {
+            return run_path.is_none();
+        }
+        if let Some(rp) = run_path {
+            let run_key = rp
                 .replace('\\', "/")
                 .trim_end_matches('/')
                 .to_ascii_lowercase();
@@ -6215,6 +6236,12 @@ pub fn show_coding_view_with_logos(
     let mut plus_btn_rect = Rect::NOTHING;
     let mut spec_btn_anchor = pos2(420.0, 620.0);
     let mut spec_btn_rect = Rect::NOTHING;
+    let mut project_btn_anchor = pos2(260.0, 520.0);
+    let mut project_btn_rect = Rect::NOTHING;
+    let mut hero_sub_rect = Rect::NOTHING;
+    let mut hero_mode_btn_rect = Rect::NOTHING;
+    let mut project_popover_pivot = Align2::LEFT_TOP;
+    let mut popover_pivot = Align2::LEFT_BOTTOM;
 
     egui::CentralPanel::default()
         .frame(
@@ -6473,10 +6500,12 @@ pub fn show_coding_view_with_logos(
                             if del_resp.clicked() {
                                 state.confirm_remove_project = Some(p.clone());
                             } else if resp.on_hover_text(&p.path).clicked() {
-                                if state.selected_project_path.as_deref() != Some(p.path.as_str()) {
+                                if state.without_project || state.selected_project_path.as_deref() != Some(p.path.as_str()) {
                                     state.active_run_id = None;
                                     action.new_run_mode = true;
                                 }
+                                state.without_project = false;
+                                state.project_picker_open = false;
                                 state.selected_project_path = Some(p.path.clone());
                                 action.select_project = Some(p.path.clone());
                             }
@@ -6598,7 +6627,12 @@ pub fn show_coding_view_with_logos(
 
                 egui::ScrollArea::vertical().id_salt("code_runs_scroll").auto_shrink([false, false]).show(ui, |ui| {
                     if project_runs.is_empty() {
-                        ui.label(egui::RichText::new("No sessions for this project yet.").font(regular_font(11.5)).color(TEXT_MUTED()));
+                        let empty_msg = if state.without_project {
+                            "No standalone sessions yet."
+                        } else {
+                            "No sessions for this project yet."
+                        };
+                        ui.label(egui::RichText::new(empty_msg).font(regular_font(11.5)).color(TEXT_MUTED()));
                     } else {
                         for run in &project_runs {
                             let sel = state.active_run_id.as_deref() == Some(run.run_id.as_str());
@@ -6697,15 +6731,21 @@ pub fn show_coding_view_with_logos(
                 );
             }
 
-            let composer_col_w = (chat_canvas_rect.width() - 48.0).clamp(260.0, 768.0);
+            let is_new_thread = active_run.is_none();
+            if !is_new_thread {
+                state.project_picker_open = false;
+            }
+            let composer_col_w = if is_new_thread {
+                (chat_canvas_rect.width() - 64.0).clamp(260.0, 700.0)
+            } else {
+                (chat_canvas_rect.width() - 48.0).clamp(260.0, 768.0)
+            };
             let code_text_width = (composer_col_w - 28.0).max(160.0);
             let est_lines = crate::ui::wrapped_text_rows(ctx, &state.composer_text, code_text_width).clamp(1, 10);
             let pill_h = 62.0 + est_lines as f32 * 19.0;
             let has_staged_tags = state.active_run_id.is_none() && !state.pending_tagged_folders.is_empty();
             let attach_h = if state.attachments.is_empty() && !has_staged_tags { 0.0 } else { 36.0 };
             let composer_h = pill_h + 28.0 + attach_h;
-            model_btn_anchor = pos2(chat_canvas_rect.center().x - composer_col_w * 0.5 + 42.0, chat_canvas_rect.max.y - composer_h);
-            let composer_rect = Rect::from_min_max(pos2(chat_canvas_rect.min.x, chat_canvas_rect.max.y - composer_h), chat_canvas_rect.max);
             // Cloud coding runs execute directly on an online linked-PC folder
             // via Local Link now, so the amber notice only remains when that
             // linked PC is offline and nothing can reach the folder.
@@ -6717,6 +6757,35 @@ pub fn show_coding_view_with_logos(
                 pos2(chat_canvas_rect.min.x + 12.0, chat_canvas_rect.min.y + 4.0),
                 pos2(chat_canvas_rect.max.x - 12.0, chat_canvas_rect.min.y + 4.0 + laptop_notice_h),
             );
+            let hero_h = 74.0_f32;
+            let footer_h = 30.0_f32;
+            let (hero_rect, composer_rect, footer_rect) = if is_new_thread {
+                let comp_block_h = attach_h + pill_h + 18.0;
+                let total_h = hero_h + comp_block_h + footer_h;
+                let avail_top = laptop_notice_rect.max.y + 18.0;
+                let avail_h = (chat_canvas_rect.max.y - 20.0 - avail_top).max(total_h);
+                let stack_top = (avail_top + (avail_h - total_h) * 0.44).max(avail_top);
+                let hr = Rect::from_min_size(
+                    pos2(chat_canvas_rect.min.x, stack_top),
+                    vec2(chat_canvas_rect.width(), hero_h),
+                );
+                let cr = Rect::from_min_size(
+                    pos2(chat_canvas_rect.min.x, hr.max.y),
+                    vec2(chat_canvas_rect.width(), comp_block_h),
+                );
+                let fr = Rect::from_min_size(
+                    pos2(chat_canvas_rect.center().x - composer_col_w * 0.5, cr.max.y - 10.0),
+                    vec2(composer_col_w, footer_h),
+                );
+                (hr, cr, fr)
+            } else {
+                let cr = Rect::from_min_max(
+                    pos2(chat_canvas_rect.min.x, chat_canvas_rect.max.y - composer_h),
+                    chat_canvas_rect.max,
+                );
+                (Rect::NOTHING, cr, Rect::NOTHING)
+            };
+            model_btn_anchor = pos2(chat_canvas_rect.center().x - composer_col_w * 0.5 + 42.0, composer_rect.min.y);
             let chat_notice_h = if active_run.is_some() && events.is_empty() { 36.0 } else { 0.0 };
             let chat_notice_rect = Rect::from_min_max(
                 pos2(chat_canvas_rect.min.x + 12.0, laptop_notice_rect.max.y),
@@ -6758,11 +6827,67 @@ pub fn show_coding_view_with_logos(
                 });
             }
 
-            // Smart auto-scroll timeline (spacious centered column matching `max-w-3xl`).
+            // Smart auto-scroll timeline (only shown when viewing an active run; new threads render a centered hero).
             let content_w = (timeline_rect.width() - 48.0).clamp(260.0, 768.0);
             let left_pad = ((timeline_rect.width() - content_w) * 0.5).max(24.0);
             let mut scroll_max_y = 0.0_f32;
             let mut scroll_off_y = 0.0_f32;
+            if is_new_thread {
+                // Centered New Thread hero directly above the centered composer.
+                let hero_heading = format_new_thread_heading(selected_project.map(|p| p.name.as_str()));
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(hero_rect), |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&hero_heading)
+                                    .font(bold_font(25.0))
+                                    .color(TEXT_PRIMARY()),
+                            )
+                            .truncate(),
+                        );
+                        ui.add_space(6.0);
+                        let (sub_lbl, sub_tip) = if selected_project.is_some() {
+                            ("or start without a project", "Start a coding thread without binding it to a project folder")
+                        } else if !projects.is_empty() {
+                            ("or pick a project", "Choose a project folder for this coding thread")
+                        } else {
+                            ("or open a project folder", "Add a local folder as a project")
+                        };
+                        let sub_w = (sub_lbl.chars().count() as f32 * 6.8 + 16.0).clamp(110.0, 240.0);
+                        let (sr, sresp) = ui.allocate_exact_size(vec2(sub_w, 22.0), Sense::click());
+                        hero_sub_rect = sr;
+                        if sresp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        ui.painter().text(
+                            sr.center(),
+                            Align2::CENTER_CENTER,
+                            sub_lbl,
+                            regular_font(12.5),
+                            if sresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() },
+                        );
+                        if sresp.on_hover_text(sub_tip).clicked() {
+                            if selected_project.is_some() {
+                                state.without_project = true;
+                                state.selected_project_path = None;
+                                state.project_picker_open = false;
+                                ui.memory_mut(|m| m.request_focus(Id::new("code_composer_input")));
+                            } else if !projects.is_empty() {
+                                state.project_picker_open = !state.project_picker_open;
+                                if state.project_picker_open {
+                                    state.plus_menu_open = false;
+                                    state.model_picker_open = false;
+                                    state.specialist_picker_open = false;
+                                }
+                            } else if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                state.without_project = false;
+                                action.add_project_path = Some(folder.to_string_lossy().to_string());
+                            }
+                        }
+                    });
+                });
+            } else {
             let user_scrolled_up = ui.rect_contains_pointer(timeline_rect)
                 && ui.input(|i| i.raw_scroll_delta.y > 0.25 || i.smooth_scroll_delta.y > 0.25);
             if user_scrolled_up {
@@ -7275,6 +7400,7 @@ pub fn show_coding_view_with_logos(
                     state.pin_to_bottom = true;
                 }
             }
+            }
 
             // Centered Floating Composer Dock (aligned to max-w-3xl = 768px with #19191C card & #27272A border).
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(composer_rect), |ui| {
@@ -7333,11 +7459,18 @@ pub fn show_coding_view_with_logos(
                 ui.painter().rect_stroke(pill_rect, CornerRadius::same(16), Stroke::new(1.0, if focused { BORDER_STRONG() } else { BORDER_SUBTLE() }), StrokeKind::Inside);
 
                 let toolbar_y = pill_rect.max.y - 21.0;
+                let pop_anchor_y = if is_new_thread && pill_rect.min.y < 360.0 {
+                    popover_pivot = Align2::LEFT_TOP;
+                    pill_rect.max.y + 8.0
+                } else {
+                    popover_pivot = Align2::LEFT_BOTTOM;
+                    pill_rect.min.y - 8.0
+                };
 
                 // Left toolbar inside composer: + action menu (Agent/Plan/Ask, Tag folder, Attach files) + Model & Effort + active mode pill.
                 let plus_r = Rect::from_center_size(pos2(pill_rect.min.x + 22.0, toolbar_y), vec2(26.0, 26.0));
                 plus_btn_rect = plus_r;
-                plus_btn_anchor = pos2(pill_rect.min.x, pill_rect.min.y - 8.0);
+                plus_btn_anchor = pos2(pill_rect.min.x, pop_anchor_y);
                 let plus_resp = ui
                     .interact(plus_r, Id::new("code_composer_plus_btn"), Sense::click())
                     .on_hover_text("Mode (Agent / Plan / Ask), tag folder, or attach files");
@@ -7356,6 +7489,7 @@ pub fn show_coding_view_with_logos(
                     if state.plus_menu_open {
                         state.model_picker_open = false;
                         state.specialist_picker_open = false;
+                        state.project_picker_open = false;
                     }
                 }
 
@@ -7373,7 +7507,7 @@ pub fn show_coding_view_with_logos(
                 let sel_w = (selector_txt.len() as f32 * 5.9 + 46.0).clamp(118.0, sel_max_w);
                 let mr = Rect::from_min_size(pos2(tx, toolbar_y - 12.0), vec2(sel_w, 24.0));
                 model_btn_rect = mr;
-                model_btn_anchor = pos2(mr.min.x, pill_rect.min.y - 8.0);
+                model_btn_anchor = pos2(mr.min.x, pop_anchor_y);
                 let mresp = ui.interact(mr, Id::new("code_composer_model_btn"), Sense::click());
                 if state.model_picker_open || mresp.hovered() {
                     ui.painter().rect_filled(mr, CornerRadius::same(8), BG_ELEVATED());
@@ -7409,6 +7543,7 @@ pub fn show_coding_view_with_logos(
                     if state.model_picker_open {
                         state.plus_menu_open = false;
                         state.specialist_picker_open = false;
+                        state.project_picker_open = false;
                     }
                 }
                 tx = mr.max.x + 8.0;
@@ -7424,7 +7559,7 @@ pub fn show_coding_view_with_logos(
                     let spec_w = (spec_lbl.chars().count() as f32 * 5.8 + 26.0).clamp(68.0, spec_max_w.min(138.0));
                     let spec_r = Rect::from_min_size(pos2(tx, toolbar_y - 11.5), vec2(spec_w, 23.0));
                     spec_btn_rect = spec_r;
-                    spec_btn_anchor = pos2(spec_r.min.x, pill_rect.min.y - 8.0);
+                    spec_btn_anchor = pos2(spec_r.min.x, pop_anchor_y);
                     let spec_resp = ui
                         .interact(spec_r, Id::new("code_specialists_btn"), Sense::click())
                         .on_hover_text("Delegate to coding specialists or configure specialist models & roles");
@@ -7469,6 +7604,7 @@ pub fn show_coding_view_with_logos(
                         if state.specialist_picker_open {
                             state.plus_menu_open = false;
                             state.model_picker_open = false;
+                            state.project_picker_open = false;
                         }
                     }
                 }
@@ -7631,6 +7767,140 @@ pub fn show_coding_view_with_logos(
                         });
                 });
             });
+
+            // Subtle checkout / branch / mode metadata strip directly under the centered New Thread composer.
+            if is_new_thread {
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
+                    let cy = footer_rect.center().y;
+
+                    // Left: Current checkout / Without a project selector
+                    let checkout_lbl = if selected_project.is_some() {
+                        "Current checkout"
+                    } else {
+                        "Without a project"
+                    };
+                    let checkout_tip = if !proj_path.is_empty() {
+                        format!("Project folder: {proj_path} — click to switch")
+                    } else {
+                        "No project selected — click to pick or add a project".to_string()
+                    };
+                    let ck_w = (checkout_lbl.chars().count() as f32 * 6.2 + 34.0).clamp(112.0, 210.0);
+                    let ck_r = Rect::from_min_size(pos2(footer_rect.min.x + 2.0, cy - 11.0), vec2(ck_w, 22.0));
+                    project_btn_rect = ck_r;
+                    if footer_rect.max.y + 220.0 > chat_canvas_rect.max.y {
+                        project_popover_pivot = Align2::LEFT_BOTTOM;
+                        project_btn_anchor = pos2(ck_r.min.x, ck_r.min.y - 6.0);
+                    } else {
+                        project_popover_pivot = Align2::LEFT_TOP;
+                        project_btn_anchor = pos2(ck_r.min.x, ck_r.max.y + 6.0);
+                    }
+                    let ck_resp = ui
+                        .interact(ck_r, Id::new("code_hero_checkout_btn"), Sense::click())
+                        .on_hover_text(checkout_tip);
+                    if ck_resp.hovered() || state.project_picker_open {
+                        ui.painter().rect_filled(ck_r, CornerRadius::same(6), BG_ELEVATED());
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let ck_col = if ck_resp.hovered() || state.project_picker_open {
+                        TEXT_PRIMARY()
+                    } else {
+                        TEXT_MUTED()
+                    };
+                    paint_folder(ui.painter(), pos2(ck_r.min.x + 11.0, cy), 11.5, ck_col);
+                    ui.painter().text(
+                        pos2(ck_r.min.x + 23.0, cy),
+                        Align2::LEFT_CENTER,
+                        checkout_lbl,
+                        regular_font(11.2),
+                        ck_col,
+                    );
+                    if ck_resp.clicked() {
+                        state.project_picker_open = !state.project_picker_open;
+                        if state.project_picker_open {
+                            state.plus_menu_open = false;
+                            state.model_picker_open = false;
+                            state.specialist_picker_open = false;
+                        }
+                    }
+
+                    // Right side (right-to-left): Mode pill + Git branch pill
+                    let mut rx = footer_rect.max.x - 2.0;
+
+                    let mode_lbl = match state.mode.as_str() {
+                        "plan" => "Plan mode",
+                        "ask" => "Ask only",
+                        _ => "Agent mode",
+                    };
+                    let mode_w = (mode_lbl.chars().count() as f32 * 6.2 + 28.0).clamp(78.0, 128.0);
+                    let mode_r = Rect::from_min_size(pos2(rx - mode_w, cy - 11.0), vec2(mode_w, 22.0));
+                    hero_mode_btn_rect = mode_r;
+                    let mode_resp = ui
+                        .interact(mode_r, Id::new("code_hero_mode_btn"), Sense::click())
+                        .on_hover_text("Switch mode (Agent / Plan / Ask)");
+                    if mode_resp.hovered() {
+                        ui.painter().rect_filled(mode_r, CornerRadius::same(6), BG_ELEVATED());
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let mode_col = if mode_resp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() };
+                    paint_shield_check(ui.painter(), pos2(mode_r.min.x + 11.0, cy), 11.5, mode_col);
+                    ui.painter().text(
+                        pos2(mode_r.min.x + 22.0, cy),
+                        Align2::LEFT_CENTER,
+                        mode_lbl,
+                        regular_font(11.2),
+                        mode_col,
+                    );
+                    if mode_resp.clicked() {
+                        state.plus_menu_open = !state.plus_menu_open;
+                        if state.plus_menu_open {
+                            state.model_picker_open = false;
+                            state.specialist_picker_open = false;
+                            state.project_picker_open = false;
+                        }
+                    }
+                    rx = mode_r.min.x - 8.0;
+
+                    if selected_project.is_some() {
+                        if let Some(branch) = git_status
+                            .filter(|g| g.is_repo && !g.branch.trim().is_empty())
+                            .map(|g| g.branch.trim())
+                        {
+                            let b_clip: String = if branch.chars().count() > 20 {
+                                format!("{}…", branch.chars().take(19).collect::<String>())
+                            } else {
+                                branch.to_string()
+                            };
+                            let b_w = (b_clip.chars().count() as f32 * 6.2 + 28.0).clamp(58.0, 165.0);
+                            if rx - b_w > ck_r.max.x + 8.0 {
+                                let br = Rect::from_min_size(pos2(rx - b_w, cy - 11.0), vec2(b_w, 22.0));
+                                let bresp = ui
+                                    .interact(br, Id::new("code_hero_branch_btn"), Sense::click())
+                                    .on_hover_text(format!("Git branch: {branch} — click to inspect Git drawer"));
+                                if bresp.hovered() {
+                                    ui.painter().rect_filled(br, CornerRadius::same(6), BG_ELEVATED());
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                let b_col = if bresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() };
+                                paint_workflow_branch(ui.painter(), pos2(br.min.x + 11.0, cy), 11.5, b_col);
+                                ui.painter().text(
+                                    pos2(br.min.x + 22.0, cy),
+                                    Align2::LEFT_CENTER,
+                                    b_clip,
+                                    regular_font(11.2),
+                                    b_col,
+                                );
+                                if bresp.clicked() {
+                                    state.drawer_open = true;
+                                    state.drawer_tab = RightDrawerTab::Git;
+                                    if !proj_path.is_empty() {
+                                        action.refresh_git = Some(proj_path.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
 
             // Drag-and-drop affordance: highlight the composer while files hover the window.
             if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
@@ -8325,7 +8595,7 @@ pub fn show_coding_view_with_logos(
             .collapsible(false)
             .resizable(false)
             .order(egui::Order::Foreground)
-            .pivot(Align2::LEFT_BOTTOM)
+            .pivot(popover_pivot)
             .fixed_pos(plus_btn_anchor)
             .frame(
                 egui::Frame::NONE
@@ -8505,7 +8775,9 @@ pub fn show_coding_view_with_logos(
             let pop_rect = inner.response.rect;
             if ctx.input(|i| {
                 i.pointer.primary_clicked()
-                    && i.pointer.interact_pos().is_some_and(|p| !pop_rect.contains(p) && !plus_btn_rect.contains(p))
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|p| !pop_rect.contains(p) && !plus_btn_rect.contains(p) && !hero_mode_btn_rect.contains(p))
             }) {
                 close_now = true;
             }
@@ -8523,7 +8795,7 @@ pub fn show_coding_view_with_logos(
             .collapsible(false)
             .resizable(false)
             .order(egui::Order::Foreground)
-            .pivot(Align2::LEFT_BOTTOM)
+            .pivot(popover_pivot)
             .fixed_pos(model_btn_anchor)
             .frame(
                 egui::Frame::NONE
@@ -8790,7 +9062,7 @@ pub fn show_coding_view_with_logos(
             .collapsible(false)
             .resizable(false)
             .order(egui::Order::Foreground)
-            .pivot(Align2::LEFT_BOTTOM)
+            .pivot(popover_pivot)
             .fixed_pos(spec_btn_anchor)
             .frame(
                 egui::Frame::NONE
@@ -8940,6 +9212,150 @@ pub fn show_coding_view_with_logos(
         }
     }
 
+    // Sleek frameless Project / Checkout picker popover (from New Thread hero footer).
+    if state.project_picker_open {
+        let mut close_now = ctx.input(|i| i.key_pressed(Key::Escape));
+        let pop_resp = egui::Window::new("coding_project_picker_popover")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .pivot(project_popover_pivot)
+            .fixed_pos(project_btn_anchor)
+            .frame(
+                egui::Frame::NONE
+                    .fill(BG_CARD())
+                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(egui::Margin::same(10))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 12],
+                        blur: 32,
+                        spread: 0,
+                        color: crate::theme::popover_shadow().color,
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(268.0);
+                ui.label(egui::RichText::new("PROJECT").font(bold_font(9.5)).color(TEXT_FAINT()));
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("coding_hero_project_list")
+                    .max_height(190.0)
+                    .show(ui, |ui| {
+                        for p in projects {
+                            let sel = !state.without_project
+                                && state.selected_project_path.as_deref() == Some(p.path.as_str());
+                            let (rr, rresp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                            if sel {
+                                ui.painter().rect_filled(rr, CornerRadius::same(8), BG_ELEVATED());
+                            } else if rresp.hovered() {
+                                ui.painter().rect_filled(rr, CornerRadius::same(8), BG_HOVER());
+                            }
+                            if rresp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            paint_folder(
+                                ui.painter(),
+                                pos2(rr.min.x + 13.0, rr.center().y),
+                                11.5,
+                                if sel { ACCENT_COBALT() } else { TEXT_MUTED() },
+                            );
+                            let name = if !p.name.is_empty() { p.name.as_str() } else { p.path.as_str() };
+                            let max_c = ((rr.width() - 46.0) / 6.3).max(8.0) as usize;
+                            let clip: String = if name.chars().count() > max_c {
+                                format!("{}…", name.chars().take(max_c.saturating_sub(1)).collect::<String>())
+                            } else {
+                                name.to_string()
+                            };
+                            ui.painter().text(
+                                pos2(rr.min.x + 26.0, rr.center().y),
+                                Align2::LEFT_CENTER,
+                                clip,
+                                if sel { medium_font(12.0) } else { regular_font(12.0) },
+                                TEXT_PRIMARY(),
+                            );
+                            if sel {
+                                paint_check(ui.painter(), pos2(rr.max.x - 13.0, rr.center().y), 10.5, ACCENT_COBALT());
+                            }
+                            if rresp.on_hover_text(&p.path).clicked() {
+                                state.without_project = false;
+                                state.selected_project_path = Some(p.path.clone());
+                                action.select_project = Some(p.path.clone());
+                                close_now = true;
+                            }
+                            ui.add_space(2.0);
+                        }
+                    });
+
+                ui.add_space(4.0);
+                let (dr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE());
+                ui.add_space(4.0);
+
+                // Start without a project option
+                let no_sel = state.without_project || selected_project.is_none();
+                let (nr, nresp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+                if no_sel {
+                    ui.painter().rect_filled(nr, CornerRadius::same(8), BG_ELEVATED());
+                } else if nresp.hovered() {
+                    ui.painter().rect_filled(nr, CornerRadius::same(8), BG_HOVER());
+                }
+                if nresp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                ui.painter().text(
+                    pos2(nr.min.x + 10.0, nr.center().y),
+                    Align2::LEFT_CENTER,
+                    "Start without a project",
+                    if no_sel { medium_font(11.8) } else { regular_font(11.8) },
+                    TEXT_PRIMARY(),
+                );
+                if no_sel {
+                    paint_check(ui.painter(), pos2(nr.max.x - 13.0, nr.center().y), 10.5, ACCENT_COBALT());
+                }
+                if nresp.clicked() {
+                    state.without_project = true;
+                    state.selected_project_path = None;
+                    close_now = true;
+                }
+                ui.add_space(2.0);
+
+                // Add folder option
+                let (ar, aresp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+                if aresp.hovered() {
+                    ui.painter().rect_filled(ar, CornerRadius::same(8), BG_HOVER());
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                paint_plus(ui.painter(), pos2(ar.min.x + 13.0, ar.center().y), 10.5, TEXT_MUTED());
+                ui.painter().text(
+                    pos2(ar.min.x + 26.0, ar.center().y),
+                    Align2::LEFT_CENTER,
+                    if server_mode == "cloud" { "Add laptop folder…" } else { "Open folder…" },
+                    regular_font(11.8),
+                    TEXT_SECONDARY(),
+                );
+                if aresp.clicked() {
+                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                        state.without_project = false;
+                        action.add_project_path = Some(folder.to_string_lossy().to_string());
+                    }
+                    close_now = true;
+                }
+            });
+        if close_now {
+            state.project_picker_open = false;
+        } else if let Some(inner) = pop_resp {
+            if ctx.input(|i| i.pointer.any_pressed()) && !inner.response.contains_pointer() {
+                let ptr = ctx.input(|i| i.pointer.press_origin());
+                let on_trigger = ptr.is_some_and(|p| project_btn_rect.contains(p) || hero_sub_rect.contains(p));
+                if !on_trigger {
+                    state.project_picker_open = false;
+                }
+            }
+        }
+    }
+
     // Image Lightbox Overlay
     if let Some((lb_key, lb_title)) = state.lightbox.clone() {
         let mut close_lb = ctx.input(|i| i.key_pressed(Key::Escape));
@@ -8981,6 +9397,13 @@ pub fn show_coding_view_with_logos(
     }
 
     action
+}
+
+fn format_new_thread_heading(project_name: Option<&str>) -> String {
+    match project_name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => format!("What should we build in {name}?"),
+        None => "What should we build?".to_string(),
+    }
 }
 
 fn request_coding_image(state: &mut CodingState, action: &mut CodingAction, key: &str, src: &str) {
@@ -10238,5 +10661,19 @@ mod tests {
             ..Default::default()
         }]);
         assert_eq!(skill_hint, "Skill created · deploy-landing");
+    }
+
+    #[test]
+    fn formats_new_thread_hero_heading_with_and_without_project() {
+        assert_eq!(
+            format_new_thread_heading(Some("landing page")),
+            "What should we build in landing page?"
+        );
+        assert_eq!(
+            format_new_thread_heading(Some("  pikpam  ")),
+            "What should we build in pikpam?"
+        );
+        assert_eq!(format_new_thread_heading(Some("   ")), "What should we build?");
+        assert_eq!(format_new_thread_heading(None), "What should we build?");
     }
 }

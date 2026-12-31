@@ -1021,6 +1021,39 @@ impl GituApiClient {
         Ok(())
     }
 
+    pub async fn send_inbox_typing(&self, room_id: &str, typing: bool) -> Result<(), String> {
+        let rid = urlencoding_component(room_id);
+        self.execute_raw(
+            Method::POST,
+            &format!("/api/inbox/rooms/{rid}/typing"),
+            Some(&json!({ "typing": typing })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn toggle_inbox_reaction(
+        &self,
+        room_id: &str,
+        message_id: &str,
+        emoji: &str,
+    ) -> Result<crate::models::InboxMessage, String> {
+        let rid = urlencoding_component(room_id);
+        let mid = urlencoding_component(message_id);
+        #[derive(serde::Deserialize)]
+        struct Resp {
+            message: crate::models::InboxMessage,
+        }
+        let res: Resp = self
+            .request(
+                Method::POST,
+                &format!("/api/inbox/rooms/{rid}/messages/{mid}/reactions"),
+                Some(&json!({ "emoji": emoji })),
+            )
+            .await?;
+        Ok(res.message)
+    }
+
     // --- Projects, Files, Skills, Apps, Usage, Runs ---
 
     pub async fn list_projects(&self) -> Result<Vec<Project>, String> {
@@ -3017,7 +3050,14 @@ impl GituApiClient {
     }
 
     pub async fn fetch_url_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
-        const MAX_BYTES: usize = 12 * 1024 * 1024;
+        self.fetch_bytes_with_limit(url, 12 * 1024 * 1024).await
+    }
+
+    pub async fn fetch_preview_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.fetch_bytes_with_limit(url, 32 * 1024 * 1024).await
+    }
+
+    async fn fetch_bytes_with_limit(&self, url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
         let same_origin = !self.base_url.is_empty() && url.starts_with(&self.base_url);
         let resp = if url.starts_with("/api/") {
             let full_url = format!("{}{url}", self.base_url);
@@ -3039,34 +3079,40 @@ impl GituApiClient {
                 .get(url)
                 .header(
                     reqwest::header::ACCEPT,
-                    "image/svg+xml,image/png,image/webp,image/jpeg,image/x-icon,image/*;q=0.8",
+                    "image/svg+xml,image/png,image/webp,image/jpeg,image/x-icon,video/*,audio/*,text/html,application/pdf,*/*;q=0.8",
                 )
                 .send()
                 .await
-                .map_err(|e| format!("Failed to fetch image: {e}"))?
+                .map_err(|e| format!("Failed to fetch asset: {e}"))?
         } else if url.starts_with("http://") {
             self.http
                 .get(url)
                 .send()
                 .await
-                .map_err(|e| format!("Failed to fetch image: {e}"))?
+                .map_err(|e| format!("Failed to fetch asset: {e}"))?
         } else {
-            return Err("Unsupported image URL scheme.".to_string());
+            return Err("Unsupported asset URL scheme.".to_string());
         };
         if !resp.status().is_success() {
-            return Err(format!("Image request failed ({})", resp.status()));
+            return Err(format!("Asset request failed ({})", resp.status()));
         }
         if let Some(len) = resp.content_length() {
-            if len as usize > MAX_BYTES {
-                return Err("Image is too large to preview inline.".to_string());
+            if len as usize > max_bytes {
+                return Err(format!(
+                    "Asset is larger than the {} MB inline preview limit.",
+                    max_bytes / (1024 * 1024)
+                ));
             }
         }
         let bytes = resp
             .bytes()
             .await
-            .map_err(|e| format!("Failed to read image bytes: {e}"))?;
-        if bytes.len() > MAX_BYTES {
-            return Err("Image is too large to preview inline.".to_string());
+            .map_err(|e| format!("Failed to read asset bytes: {e}"))?;
+        if bytes.len() > max_bytes {
+            return Err(format!(
+                "Asset is larger than the {} MB inline preview limit.",
+                max_bytes / (1024 * 1024)
+            ));
         }
         Ok(bytes.to_vec())
     }

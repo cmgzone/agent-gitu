@@ -807,3 +807,53 @@ pub fn paint_mail(p: &Painter, c: Pos2, s: f32, col: Color32) {
     p.line_segment([pos2(r.min.x + 1.0, r.min.y + 1.5), pos2(c.x, c.y + s * 0.04)], st);
     p.line_segment([pos2(c.x, c.y + s * 0.04), pos2(r.max.x - 1.0, r.min.y + 1.5)], st);
 }
+
+pub fn paint_thumbs_up(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let st = Stroke::new(1.35, col);
+    // Left cuff
+    let cuff = Rect::from_min_max(
+        pos2(c.x - s * 0.44, c.y - s * 0.04),
+        pos2(c.x - s * 0.22, c.y + s * 0.40),
+    );
+    p.rect_stroke(cuff, CornerRadius::same(2), st, StrokeKind::Inside);
+    // Hand + upward thumb outline
+    p.add(eframe::egui::Shape::closed_line(
+        vec![
+            pos2(c.x - s * 0.20, c.y - s * 0.02),
+            pos2(c.x - s * 0.04, c.y - s * 0.42),
+            pos2(c.x + s * 0.10, c.y - s * 0.40),
+            pos2(c.x + s * 0.06, c.y - s * 0.10),
+            pos2(c.x + s * 0.40, c.y - s * 0.10),
+            pos2(c.x + s * 0.44, c.y + s * 0.02),
+            pos2(c.x + s * 0.36, c.y + s * 0.36),
+            pos2(c.x + s * 0.26, c.y + s * 0.40),
+            pos2(c.x - s * 0.20, c.y + s * 0.40),
+        ],
+        st,
+    ));
+}
+
+pub fn paint_thumbs_down(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let st = Stroke::new(1.35, col);
+    // Right cuff
+    let cuff = Rect::from_min_max(
+        pos2(c.x + s * 0.22, c.y - s * 0.40),
+        pos2(c.x + s * 0.44, c.y + s * 0.04),
+    );
+    p.rect_stroke(cuff, CornerRadius::same(2), st, StrokeKind::Inside);
+    // Hand + downward thumb outline
+    p.add(eframe::egui::Shape::closed_line(
+        vec![
+            pos2(c.x + s * 0.20, c.y + s * 0.02),
+            pos2(c.x + s * 0.04, c.y + s * 0.42),
+            pos2(c.x - s * 0.10, c.y + s * 0.40),
+            pos2(c.x - s * 0.06, c.y + s * 0.10),
+            pos2(c.x - s * 0.40, c.y + s * 0.10),
+            pos2(c.x - s * 0.44, c.y - s * 0.02),
+            pos2(c.x - s * 0.36, c.y - s * 0.36),
+            pos2(c.x - s * 0.26, c.y - s * 0.40),
+            pos2(c.x + s * 0.20, c.y - s * 0.40),
+        ],
+        st,
+    ));
+}

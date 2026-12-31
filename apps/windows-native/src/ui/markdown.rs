@@ -484,13 +484,29 @@ fn is_hr(trimmed: &str) -> bool {
 pub fn measure_markdown_width(ui: &egui::Ui, text: &str, style: &MarkdownStyle, max_w: f32) -> f32 {
     let max_w = max_w.max(36.0);
     let mut widest = 0.0_f32;
-    for raw_line in text.lines() {
-        let trimmed = raw_line.trim_start();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let trimmed = lines[i].trim_start();
         if trimmed.is_empty() {
+            i += 1;
+            continue;
+        }
+        if let Some((fence_char, fence_len, _)) = parse_fence_open(trimmed) {
+            widest = widest.max(max_w.min(460.0));
+            i += 1;
+            while i < lines.len() {
+                if is_fence_close(lines[i].trim_start(), fence_char, fence_len) {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
             continue;
         }
         if is_hr(trimmed) {
             widest = widest.max(max_w.min(180.0));
+            i += 1;
             continue;
         }
         let (content, size_override, force_bold, extra_w) = if let Some(h) = trimmed.strip_prefix("#### ") {
@@ -520,8 +536,131 @@ pub fn measure_markdown_width(ui: &egui::Ui, text: &str, style: &MarkdownStyle, 
         if widest >= max_w {
             return max_w;
         }
+        i += 1;
     }
     widest.min(max_w)
+}
+
+fn parse_fence_open(trimmed: &str) -> Option<(char, usize, &str)> {
+    let first = trimmed.chars().next()?;
+    if first != '`' && first != '~' {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|&c| c == first).count();
+    if count < 3 {
+        return None;
+    }
+    let rest = trimmed[count..].trim();
+    // Backtick info strings cannot contain backticks (those are inline code spans like ```foo```).
+    if first == '`' && rest.contains('`') {
+        return None;
+    }
+    let lang = rest.split_whitespace().next().unwrap_or("");
+    Some((first, count, lang))
+}
+
+fn is_fence_close(trimmed: &str, fence_char: char, min_len: usize) -> bool {
+    let count = trimmed.chars().take_while(|&c| c == fence_char).count();
+    count >= min_len && trimmed[count..].trim().is_empty()
+}
+
+fn render_markdown_code_block(
+    ui: &mut egui::Ui,
+    lang: &str,
+    code: &str,
+    style: &MarkdownStyle,
+    wrap_w: f32,
+    block_idx: usize,
+) {
+    let display_lang = if lang.is_empty() { "code" } else { lang };
+    let copy_id = ui.id().with(("md_code_copy", block_idx, code.len(), display_lang));
+    let now = ui.ctx().input(|i| i.time);
+    let copied_until: f64 = ui.ctx().data(|d| d.get_temp(copy_id).unwrap_or(0.0));
+    let recently_copied = now < copied_until;
+    if recently_copied {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+    }
+
+    let bg = if crate::theme::is_light_mode() {
+        Color32::from_rgb(0xF3, 0xF4, 0xF7)
+    } else {
+        Color32::from_rgb(0x12, 0x13, 0x18)
+    };
+    let hdr_bg = if crate::theme::is_light_mode() {
+        Color32::from_rgb(0xE8, 0xEA, 0xF0)
+    } else {
+        Color32::from_rgb(0x1A, 0x1C, 0x23)
+    };
+    let border = with_alpha(style.muted_color, 55);
+
+    egui::Frame::NONE
+        .fill(bg)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::same(0))
+        .show(ui, |ui| {
+            ui.set_width(wrap_w);
+            // Header bar with language pill + Copy action
+            egui::Frame::NONE
+                .fill(hdr_bg)
+                .corner_radius(CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 })
+                .inner_margin(egui::Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.set_width((wrap_w - 20.0).max(40.0));
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(display_lang)
+                                .font(mono_font(10.5))
+                                .color(style.muted_color),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let lbl = if recently_copied { "Copied" } else { "Copy" };
+                            let col = if recently_copied {
+                                crate::theme::ACCENT_GREEN()
+                            } else {
+                                style.muted_color
+                            };
+                            let btn = ui.add(
+                                egui::Button::new(egui::RichText::new(lbl).font(medium_font(10.0)).color(col))
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::NONE),
+                            );
+                            if btn.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if btn.clicked() {
+                                ui.ctx().copy_text(code.to_string());
+                                ui.ctx().data_mut(|d| d.insert_temp(copy_id, now + 1.6));
+                            }
+                        });
+                    });
+                });
+
+            // Code body (horizontal scroll for long lines, crisp monospace, selectable)
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt(("md_code_scroll", block_idx, code.len()))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            let code_size = (style.body_size - 1.5).clamp(11.0, 13.0);
+                            let mut job = LayoutJob::default();
+                            job.wrap.max_width = f32::INFINITY;
+                            job.append(
+                                code,
+                                0.0,
+                                TextFormat {
+                                    font_id: mono_font(code_size),
+                                    color: style.code_fg,
+                                    line_height: Some((code_size * 1.48).round()),
+                                    ..Default::default()
+                                },
+                            );
+                            ui.add(egui::Label::new(job).selectable(true));
+                        });
+                });
+        });
 }
 
 fn is_table_divider_line(line: &str) -> bool {
@@ -648,6 +787,7 @@ pub fn render_rich_markdown(
 ) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
     let mut i = 0usize;
+    let mut code_block_idx = 0usize;
     let wrap_w = avail_w.max(60.0);
     let mut clicked: Option<String> = None;
 
@@ -660,6 +800,25 @@ pub fn render_rich_markdown(
             if i < lines.len() {
                 ui.add_space(8.0);
             }
+            continue;
+        }
+
+        // Fenced code block (```lang ... ``` or ~~~lang ... ~~~)
+        if let Some((fence_char, fence_len, lang)) = parse_fence_open(trimmed) {
+            i += 1;
+            let mut code_lines = Vec::new();
+            while i < lines.len() {
+                if is_fence_close(lines[i].trim_start(), fence_char, fence_len) {
+                    i += 1;
+                    break;
+                }
+                code_lines.push(lines[i]);
+                i += 1;
+            }
+            let code_text = code_lines.join("\n");
+            render_markdown_code_block(ui, lang, &code_text, style, wrap_w, code_block_idx);
+            code_block_idx += 1;
+            ui.add_space(6.0);
             continue;
         }
 
@@ -1102,5 +1261,50 @@ mod tests {
         assert!(long_w <= 724.0 && long_w > 220.0, "long markdown width should stay bounded, got {long_w}");
         assert!(long_rect.width() <= 726.0, "rendered markdown must not overflow bubble width: {}", long_rect.width());
         assert!(long_rect.height() > 120.0, "long markdown should render full multi-block height: {}", long_rect.height());
+    }
+
+    #[test]
+    fn parses_and_renders_fenced_code_blocks_in_rich_markdown() {
+        assert_eq!(parse_fence_open("```js"), Some(('`', 3, "js")));
+        assert_eq!(parse_fence_open("~~~rust"), Some(('~', 3, "rust")));
+        assert_eq!(parse_fence_open("``not-a-fence"), None);
+        assert!(is_fence_close("```", '`', 3));
+        assert!(is_fence_close("````", '`', 3));
+        assert!(!is_fence_close("```extra", '`', 3));
+
+        let ctx = egui::Context::default();
+        crate::theme::configure_style_and_fonts(&ctx);
+        let style = MarkdownStyle {
+            body_size: 13.8,
+            text_color: crate::theme::TEXT_PRIMARY(),
+            strong_color: Color32::WHITE,
+            muted_color: crate::theme::TEXT_MUTED(),
+            accent_color: crate::theme::ACCENT_BLUE(),
+            code_bg: crate::theme::BG_INPUT(),
+            code_fg: crate::theme::TEXT_PRIMARY(),
+            quote_bg: crate::theme::BG_CARD(),
+            link_color: crate::theme::ACCENT_BLUE(),
+            highlight_bg: crate::theme::highlight_text_bg(),
+            highlight_fg: crate::theme::TEXT_PRIMARY(),
+            thick_body: false,
+        };
+        let md = "**M1 — timeout fix**\n\n```js\nvar activeController = null;\nconst REQUEST_TIMEOUT_MS = 30000;\n```\n\nDone.";
+        let mut rect = Rect::NOTHING;
+        let mut measured = 0.0_f32;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                measured = measure_markdown_width(ui, md, &style, 560.0);
+                let resp = ui.allocate_ui_with_layout(
+                    vec2(560.0, 0.0),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        render_rich_markdown(ui, md, &style, 560.0);
+                    },
+                );
+                rect = resp.response.rect;
+            });
+        });
+        assert!(measured >= 320.0 && measured <= 560.0, "expected code block width in [320, 560], got {measured}");
+        assert!(rect.height() > 90.0, "expected rendered code card height > 90, got {}", rect.height());
     }
 }

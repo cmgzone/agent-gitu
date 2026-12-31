@@ -1352,6 +1352,35 @@ pub struct InboxMessageImage {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct InboxMessageReaction {
+    pub emoji: String,
+    pub actor_type: String,
+    pub actor_id: String,
+    pub actor_name: String,
+    pub ts: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InboxActiveAgentStatus {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub phase: String,
+    pub detail: String,
+    pub tool: Option<String>,
+    pub started_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InboxTypingParticipant {
+    pub actor_type: String,
+    pub actor_id: String,
+    pub actor_name: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct InboxCodingCard {
     pub run_id: String,
     pub project_name: String,
@@ -1413,6 +1442,8 @@ pub struct InboxRoom {
     pub note_count: i32,
     pub notes_visibility: String,
     pub active_agent_turn_ids: Vec<String>,
+    pub active_agents: Vec<InboxActiveAgentStatus>,
+    pub typing: Vec<InboxTypingParticipant>,
     pub watching: bool,
     pub updated_at: String,
 }
@@ -1423,6 +1454,7 @@ pub struct InboxAgentBrief {
     pub id: String,
     pub name: String,
     pub tagline: String,
+    pub avatar: Option<TeammateAvatar>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1476,6 +1508,7 @@ pub struct InboxMessage {
     pub visibility: Option<String>,
     pub images: Vec<InboxMessageImage>,
     pub coding_card: Option<InboxCodingCard>,
+    pub reactions: Vec<InboxMessageReaction>,
     pub ts: String,
 }
 
@@ -1486,6 +1519,7 @@ pub struct InboxStateResponse {
     pub workspace_name: String,
     pub workspace_url: Option<String>,
     pub pikpam_configured: Option<bool>,
+    pub member: Option<InboxMemberBrief>,
     pub rooms: Vec<InboxRoom>,
     pub agents: Vec<InboxAgentBrief>,
     pub members: Vec<InboxMemberBrief>,
@@ -1497,6 +1531,10 @@ pub struct InboxStateResponse {
 #[serde(rename_all = "camelCase", default)]
 pub struct InboxMessagesResponse {
     pub messages: Vec<InboxMessage>,
+    pub active_agent_turn_ids: Vec<String>,
+    pub active_agents: Vec<InboxActiveAgentStatus>,
+    pub typing: Vec<InboxTypingParticipant>,
+    pub watching: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

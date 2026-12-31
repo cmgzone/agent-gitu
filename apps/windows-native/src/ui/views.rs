@@ -159,6 +159,8 @@ pub struct SecondaryAction {
 
     pub select_inbox_room: Option<String>,
     pub send_inbox_msg: Option<(String, String, bool)>, // (room_id, text, owner_only_whisper)
+    pub send_inbox_typing: Option<(String, bool)>,      // (room_id, typing)
+    pub toggle_inbox_reaction: Option<(String, String, String)>, // (room_id, message_id, emoji)
     pub create_inbox_room: Option<crate::ui::inbox::CreateInboxRoomRequest>,
     pub update_inbox_room: Option<(String, serde_json::Value)>,
     pub delete_inbox_room: Option<String>,

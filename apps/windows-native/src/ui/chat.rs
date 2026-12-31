@@ -42,6 +42,20 @@ use eframe::egui::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct CoworkPreviewModal {
+    pub key: String,
+    pub title: String,
+    pub subtitle: String,
+    pub badge: String,
+    pub html: Option<String>,
+    pub url: Option<String>,
+    pub external_url: Option<String>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
 
 #[derive(Default)]
 pub struct ChatState {
@@ -59,6 +73,9 @@ pub struct ChatState {
     pub active_widget_viewer: Option<(String, String)>, // (owner_conv_id, widget_id)
     pub widget_webview_rect: Option<Rect>,
     pub widget_webview_error: Option<String>,
+    pub asset_preview: Option<CoworkPreviewModal>,
+    pub asset_webview_rect: Option<Rect>,
+    pub asset_webview_error: Option<String>,
     pub attachments: Vec<PathBuf>,
     /// Quoted/referenced messages attached to the next outgoing chat message: `(msg_id, sender_name, snippet)`.
     pub referenced_messages: Vec<(String, String, String)>,
@@ -129,6 +146,8 @@ pub struct ChatAction {
     pub open_artifact: Option<String>,
     pub open_url: Option<String>,
     pub open_html_preview: Option<(String, String)>, // (title, html)
+    pub open_external_url: Option<String>,
+    pub open_external_html: Option<(String, String)>,
     pub fetch_image_urls: Vec<String>,
     pub fetch_logo_urls: Vec<String>,
     pub save_model: Option<(String, String)>,
@@ -582,6 +601,7 @@ pub fn show_chat(
     let all_slash_cmds = build_dynamic_slash_commands(skills);
     let slash_matches_count = filter_slash_commands(&state.composer_text, &all_slash_cmds).len();
     state.widget_webview_rect = None;
+    state.asset_webview_rect = None;
 
     egui::CentralPanel::default()
         .frame(
@@ -1922,11 +1942,35 @@ pub fn show_chat(
                         // Artifacts.
                         ui.add_space(14.0);
                         ui.label(egui::RichText::new("ARTIFACTS").font(bold_font(10.0)).color(TEXT_FAINT()));
+                        ui.add_space(4.0);
                         if artifacts.is_empty() {
                             ui.label(egui::RichText::new("No artifacts yet.").font(regular_font(11.0)).color(TEXT_MUTED()));
                         } else {
                             for art in artifacts {
-                                if ui.link(&art.name).clicked() {
+                                let (badge, bcol) = doc_badge_for_name(&art.mime, &art.name);
+                                let row_w = ui.available_width().max(120.0);
+                                let (rr, rresp) = ui.allocate_exact_size(vec2(row_w, 28.0), Sense::click());
+                                if rresp.hovered() {
+                                    ui.painter().rect_filled(rr, CornerRadius::same(7), BG_ELEVATED());
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                let br = Rect::from_min_size(pos2(rr.min.x + 4.0, rr.center().y - 9.0), vec2(32.0, 18.0));
+                                ui.painter().rect_filled(br, CornerRadius::same(5), with_alpha(bcol, 28));
+                                ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, bold_font(8.2), bcol);
+                                let max_c = ((rr.width() - 48.0) / 6.1).max(8.0) as usize;
+                                let clip_n: String = if art.name.chars().count() > max_c {
+                                    format!("{}…", art.name.chars().take(max_c.saturating_sub(1)).collect::<String>())
+                                } else {
+                                    art.name.clone()
+                                };
+                                ui.painter().text(
+                                    pos2(br.max.x + 7.0, rr.center().y),
+                                    Align2::LEFT_CENTER,
+                                    clip_n,
+                                    regular_font(11.5),
+                                    if rresp.hovered() { TEXT_PRIMARY() } else { TEXT_SECONDARY() },
+                                );
+                                if rresp.on_hover_text(format!("Preview {} in app", art.name)).clicked() {
                                     action.open_artifact = Some(art.id.clone());
                                 }
                             }
@@ -2619,7 +2663,8 @@ pub fn show_chat(
             let popups_obscuring = state.model_picker_open
                 || state.plus_menu_open
                 || state.new_thread_open
-                || state.lightbox.is_some();
+                || state.lightbox.is_some()
+                || state.asset_preview.is_some();
 
             egui::Window::new("in_app_widget_viewer")
                 .title_bar(false)
@@ -2776,10 +2821,199 @@ pub fn show_chat(
             if close_viewer {
                 state.active_widget_viewer = None;
                 state.widget_webview_rect = None;
+    state.asset_webview_rect = None;
             }
         } else {
             state.active_widget_viewer = None;
             state.widget_webview_rect = None;
+    state.asset_webview_rect = None;
+        }
+    }
+
+    // In-App Cowork Asset, HTML, PDF, Document, Audio & Video / Embedded Video Preview Modal.
+    if let Some(preview) = state.asset_preview.clone() {
+        let mut close_preview = ctx.input(|i| i.key_pressed(Key::Escape));
+        let screen = ctx.screen_rect();
+        let pw = (screen.width() - 88.0).clamp(480.0, 1080.0);
+        let ph = (screen.height() - 88.0).clamp(380.0, 760.0);
+        let popups_obscuring = state.model_picker_open
+            || state.plus_menu_open
+            || state.new_thread_open
+            || state.lightbox.is_some()
+            || state.snippet_modal.is_some();
+
+        egui::Window::new("in_app_cowork_asset_preview")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .fixed_size(vec2(pw, ph))
+            .frame(
+                egui::Frame::NONE
+                    .fill(BG_CARD())
+                    .stroke(Stroke::new(1.0, BORDER_STRONG()))
+                    .corner_radius(CornerRadius::same(16))
+                    .inner_margin(egui::Margin::same(16))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 18],
+                        blur: 42,
+                        spread: 0,
+                        color: crate::theme::popover_shadow().color,
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&preview.title)
+                                .font(bold_font(14.0))
+                                .color(TEXT_PRIMARY()),
+                        )
+                        .truncate(),
+                    );
+                    if !preview.badge.is_empty() {
+                        paint_status_pill(ui, &preview.badge, ACCENT_COBALT());
+                    }
+                    if !preview.subtitle.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&preview.subtitle)
+                                    .font(regular_font(11.0))
+                                    .color(TEXT_MUTED()),
+                            )
+                            .truncate(),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (xr, xresp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                        if xresp.hovered() {
+                            ui.painter().rect_filled(xr, CornerRadius::same(7), BG_HOVER());
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        paint_close(
+                            ui.painter(),
+                            xr.center(),
+                            10.0,
+                            if xresp.hovered() { TEXT_PRIMARY() } else { TEXT_MUTED() },
+                        );
+                        if xresp.on_hover_text("Close preview (Esc)").clicked() {
+                            close_preview = true;
+                        }
+                        if let Some(ext) = preview.external_url.clone().filter(|s| !s.is_empty()) {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Open in Browser")
+                                            .font(medium_font(11.0))
+                                            .color(TEXT_SECONDARY()),
+                                    )
+                                    .fill(BG_ELEVATED())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                    .corner_radius(CornerRadius::same(7)),
+                                )
+                                .clicked()
+                            {
+                                action.open_external_url = Some(ext);
+                            }
+                        } else if let Some(h) = preview.html.clone() {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Open in Browser")
+                                            .font(medium_font(11.0))
+                                            .color(TEXT_SECONDARY()),
+                                    )
+                                    .fill(BG_ELEVATED())
+                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                    .corner_radius(CornerRadius::same(7)),
+                                )
+                                .clicked()
+                            {
+                                action.open_external_html = Some((preview.title.clone(), h));
+                            }
+                        }
+                    });
+                });
+
+                ui.add_space(10.0);
+                let (dr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                ui.painter().rect_filled(dr, CornerRadius::ZERO, BORDER_HAIRLINE());
+                ui.add_space(10.0);
+
+                let avail_h = ui.available_height().max(180.0);
+                let (vp_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), avail_h), Sense::hover());
+                ui.painter().rect_filled(vp_rect, CornerRadius::same(10), BG_INPUT());
+                ui.painter().rect_stroke(
+                    vp_rect,
+                    CornerRadius::same(10),
+                    Stroke::new(1.0, BORDER_SUBTLE()),
+                    StrokeKind::Inside,
+                );
+
+                if preview.loading {
+                    ctx.request_repaint_after(Duration::from_millis(60));
+                    ui.painter().text(
+                        vp_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "Loading preview in app…",
+                        medium_font(12.5),
+                        TEXT_MUTED(),
+                    );
+                } else if let Some(err) = preview
+                    .error
+                    .as_deref()
+                    .or(state.asset_webview_error.as_deref())
+                {
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(vp_rect.shrink(20.0)), |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(36.0);
+                            ui.label(
+                                egui::RichText::new("Preview could not load inline")
+                                    .font(bold_font(13.5))
+                                    .color(TEXT_PRIMARY()),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(err)
+                                    .font(regular_font(12.0))
+                                    .color(ACCENT_AMBER()),
+                            );
+                            if let Some(ext) = preview.external_url.clone().filter(|s| !s.is_empty()) {
+                                ui.add_space(12.0);
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new("Open in Browser")
+                                                .font(medium_font(11.5))
+                                                .color(ACCENT_WHITE_BTN_TEXT()),
+                                        )
+                                        .fill(ACCENT_WHITE_BTN())
+                                        .corner_radius(CornerRadius::same(8)),
+                                    )
+                                    .clicked()
+                                {
+                                    action.open_external_url = Some(ext);
+                                }
+                            }
+                        });
+                    });
+                } else if !popups_obscuring {
+                    state.asset_webview_rect = Some(vp_rect.shrink(1.0));
+                    ui.painter().text(
+                        vp_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "Rendering preview in app…",
+                        regular_font(12.0),
+                        TEXT_FAINT(),
+                    );
+                }
+            });
+
+        if close_preview {
+            state.asset_preview = None;
+            state.asset_webview_rect = None;
+            state.asset_webview_error = None;
         }
     }
 
@@ -2805,6 +3039,23 @@ pub fn show_chat(
                                 if ui.add(egui::Button::new("Close").fill(BG_ELEVATED()).corner_radius(CornerRadius::same(8))).clicked() {
                                     close_lb = true;
                                 }
+                                if lb_url.starts_with("http://") || lb_url.starts_with("https://") || lb_url.starts_with("/api/") {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new("Open in Browser")
+                                                    .font(medium_font(11.0))
+                                                    .color(TEXT_SECONDARY()),
+                                            )
+                                            .fill(BG_CARD())
+                                            .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
+                                            .corner_radius(CornerRadius::same(8)),
+                                        )
+                                        .clicked()
+                                    {
+                                        action.open_external_url = Some(lb_url.clone());
+                                    }
+                                }
                             });
                         });
                         ui.add_space(12.0);
@@ -2814,6 +3065,24 @@ pub fn show_chat(
                             let avail = ui.available_size();
                             let scale = ((avail.x - 16.0) / iw).min((avail.y - 16.0) / ih).max(0.1);
                             ui.add(egui::Image::new((tex.id(), vec2(iw * scale, ih * scale))).corner_radius(CornerRadius::same(10)));
+                        } else if state.image_failed.contains(&lb_url) {
+                            ui.add_space(48.0);
+                            ui.label(
+                                egui::RichText::new("Could not load image preview inline.")
+                                    .font(medium_font(13.0))
+                                    .color(ACCENT_AMBER()),
+                            );
+                        } else {
+                            if !state.image_loading.contains(&lb_url) {
+                                state.image_loading.insert(lb_url.clone());
+                                action.fetch_image_urls.push(lb_url.clone());
+                            }
+                            ui.add_space(48.0);
+                            ui.label(
+                                egui::RichText::new("Loading image…")
+                                    .font(medium_font(13.0))
+                                    .color(TEXT_MUTED()),
+                            );
                         }
                     });
                 });
@@ -3042,10 +3311,7 @@ fn show_message_bubble(
                                             .unwrap_or_default();
                                         let is_pending = aid.starts_with("pending-");
                                         let is_image = !is_pending
-                                            && (art_mime.starts_with("image/")
-                                                || [".png", ".jpg", ".jpeg", ".webp", ".gif"]
-                                                    .iter()
-                                                    .any(|ext| art_name.to_ascii_lowercase().ends_with(ext)));
+                                            && crate::ui::widget_webview::is_inline_previewable_image(art_mime, art_name);
                                         if is_image {
                                             let img_url = format!("/api/cowork/artifacts/{aid}?inline=1");
                                             show_image_preview_card(
@@ -3095,10 +3361,17 @@ fn show_message_bubble(
                                                             }
                                                         });
                                                         if !is_pending {
+                                                            let cta_lbl = if crate::ui::widget_webview::is_video_asset(art_mime, art_name) {
+                                                                "Watch in App"
+                                                            } else if crate::ui::widget_webview::is_audio_asset(art_mime, art_name) {
+                                                                "Play in App"
+                                                            } else {
+                                                                "Preview"
+                                                            };
                                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                                 if ui
                                                                     .add(
-                                                                        egui::Button::new(egui::RichText::new("Preview").font(medium_font(11.0)).color(TEXT_PRIMARY()))
+                                                                        egui::Button::new(egui::RichText::new(cta_lbl).font(medium_font(11.0)).color(TEXT_PRIMARY()))
                                                                             .fill(BG_ELEVATED())
                                                                             .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                                                             .corner_radius(CornerRadius::same(7)),
@@ -3302,10 +3575,7 @@ fn show_message_bubble(
                                         let art_name = meta.map(|m| m.name.as_str()).unwrap_or(aid.as_str());
                                         let art_mime = meta.map(|m| m.mime.as_str()).unwrap_or("");
                                         let art_size = meta.map(|m| format_bytes_short(m.size)).unwrap_or_default();
-                                        let is_image = art_mime.starts_with("image/")
-                                            || [".png", ".jpg", ".jpeg", ".webp", ".gif"]
-                                                .iter()
-                                                .any(|ext| art_name.to_ascii_lowercase().ends_with(ext));
+                                        let is_image = crate::ui::widget_webview::is_inline_previewable_image(art_mime, art_name);
                                         if is_image {
                                             let img_url = format!("/api/cowork/artifacts/{aid}?inline=1");
                                             show_image_preview_card(
@@ -3342,10 +3612,17 @@ fn show_message_bubble(
                                                                 ui.label(egui::RichText::new(&art_size).font(regular_font(10.5)).color(TEXT_MUTED()));
                                                             }
                                                         });
+                                                        let cta_lbl = if crate::ui::widget_webview::is_video_asset(art_mime, art_name) {
+                                                            "Watch in App"
+                                                        } else if crate::ui::widget_webview::is_audio_asset(art_mime, art_name) {
+                                                            "Play in App"
+                                                        } else {
+                                                            "Preview"
+                                                        };
                                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                             if ui
                                                                 .add(
-                                                                    egui::Button::new(egui::RichText::new("Preview").font(medium_font(11.0)).color(TEXT_PRIMARY()))
+                                                                    egui::Button::new(egui::RichText::new(cta_lbl).font(medium_font(11.0)).color(TEXT_PRIMARY()))
                                                                         .fill(BG_ELEVATED())
                                                                         .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                                                         .corner_radius(CornerRadius::same(7)),
@@ -3930,10 +4207,7 @@ fn show_system_attachments(
             .unwrap_or_default();
         let is_pending = aid.starts_with("pending-");
         let is_image = !is_pending
-            && (art_mime.starts_with("image/")
-                || [".png", ".jpg", ".jpeg", ".webp", ".gif"]
-                    .iter()
-                    .any(|ext| art_name.to_ascii_lowercase().ends_with(ext)));
+            && crate::ui::widget_webview::is_inline_previewable_image(art_mime, art_name);
         if is_image {
             let img_url = format!("/api/cowork/artifacts/{aid}?inline=1");
             show_image_preview_card(
@@ -3979,10 +4253,17 @@ fn show_system_attachments(
                             }
                         });
                         if !is_pending {
+                            let cta_lbl = if crate::ui::widget_webview::is_video_asset(art_mime, art_name) {
+                                "Watch in App"
+                            } else if crate::ui::widget_webview::is_audio_asset(art_mime, art_name) {
+                                "Play in App"
+                            } else {
+                                "Preview"
+                            };
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui
                                     .add(
-                                        egui::Button::new(egui::RichText::new("Preview").font(medium_font(11.0)).color(TEXT_PRIMARY()))
+                                        egui::Button::new(egui::RichText::new(cta_lbl).font(medium_font(11.0)).color(TEXT_PRIMARY()))
                                             .fill(BG_ELEVATED())
                                             .stroke(Stroke::new(1.0, BORDER_SUBTLE()))
                                             .corner_radius(CornerRadius::same(7)),

@@ -45,10 +45,13 @@ import {
   Shield,
   SlidersHorizontal,
   Sparkles,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   User,
   Users,
 } from '../components/AppIcons';
+import { InboxRichMessage } from '../components/InboxRichMessage';
 import { PlushPortrait } from '../components/PlushPortrait';
 import {
   InboxWorkspaceDrawer,
@@ -105,6 +108,29 @@ interface InboxInviteRecord {
   createdAt: string;
 }
 
+interface InboxMessageReaction {
+  emoji: string;
+  actorType: 'owner' | 'member' | 'agent';
+  actorId: string;
+  actorName: string;
+  ts: string;
+}
+
+interface InboxActiveAgentStatus {
+  agentId: string;
+  agentName: string;
+  phase: string;
+  detail: string;
+  tool?: string;
+  startedAt: number;
+}
+
+interface InboxTypingParticipant {
+  actorType: 'owner' | 'member';
+  actorId: string;
+  actorName: string;
+}
+
 interface InboxRoomRecord {
   id: string;
   kind: 'dm' | 'group';
@@ -127,6 +153,8 @@ interface InboxRoomRecord {
   openTaskCount?: number;
   pendingApprovalCount?: number;
   activeAgentTurnIds?: string[];
+  activeAgents?: InboxActiveAgentStatus[];
+  typing?: InboxTypingParticipant[];
   watching?: boolean;
   createdAt: string;
   updatedAt: string;
@@ -143,6 +171,7 @@ interface InboxMessageRecord {
   visibility?: InboxMessageVisibility;
   images?: InboxMessageImageRecord[];
   codingCard?: InboxCodingCardRecord;
+  reactions?: InboxMessageReaction[];
   ts: string;
 }
 
@@ -229,6 +258,8 @@ export function InboxView({
   const [selectedRoomId, setSelectedRoomId] = useState<string>('');
   const [messages, setMessages] = useState<InboxMessageRecord[]>([]);
   const [activeAgentTurnIds, setActiveAgentTurnIds] = useState<string[]>([]);
+  const [activeAgents, setActiveAgents] = useState<InboxActiveAgentStatus[]>([]);
+  const [typingParticipants, setTypingParticipants] = useState<InboxTypingParticipant[]>([]);
   const [watchingNow, setWatchingNow] = useState(false);
   // Drafts and the whisper toggle belong to a room, not to the whole Inbox:
   // switching rooms used to carry half-written text (and whisper mode) into
@@ -303,6 +334,12 @@ export function InboxView({
   const roomPatchQueues = useRef(new Map<string, Promise<void>>());
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
+  const typingStateRef = useRef<{ roomId: string; sentAt: number; active: boolean }>({
+    roomId: '',
+    sentAt: 0,
+    active: false,
+  });
+  const typingStopTimerRef = useRef<number | null>(null);
 
   const loadState = useCallback(async () => {
     try {
@@ -325,6 +362,8 @@ export function InboxView({
     if (!roomId) {
       setMessages([]);
       setActiveAgentTurnIds([]);
+      setActiveAgents([]);
+      setTypingParticipants([]);
       setWatchingNow(false);
       return;
     }
@@ -332,6 +371,8 @@ export function InboxView({
       const data = await inboxFetch<{
         messages: InboxMessageRecord[];
         activeAgentTurnIds?: string[];
+        activeAgents?: InboxActiveAgentStatus[];
+        typing?: InboxTypingParticipant[];
         watching?: boolean;
       }>(`/api/inbox/rooms/${encodeURIComponent(roomId)}/messages`);
       // A slow response for the previous room must not overwrite the room the
@@ -339,6 +380,8 @@ export function InboxView({
       if (selectedRoomIdRef.current !== roomId) return;
       setMessages(data.messages);
       setActiveAgentTurnIds(Array.isArray(data.activeAgentTurnIds) ? data.activeAgentTurnIds : []);
+      setActiveAgents(Array.isArray(data.activeAgents) ? data.activeAgents : []);
+      setTypingParticipants(Array.isArray(data.typing) ? data.typing : []);
       setWatchingNow(Boolean(data.watching));
     } catch {
       // ignore transient poll errors
@@ -382,11 +425,73 @@ export function InboxView({
     void loadState();
   }, [loadState]);
 
+  const postTypingState = useCallback((roomId: string, typing: boolean) => {
+    if (!roomId) return;
+    void inboxFetch(`/api/inbox/rooms/${encodeURIComponent(roomId)}/typing`, {
+      method: 'POST',
+      body: JSON.stringify({ typing }),
+    }).catch(() => undefined);
+  }, []);
+
+  const clearTypingState = useCallback(
+    (roomId?: string) => {
+      if (typingStopTimerRef.current !== null) {
+        window.clearTimeout(typingStopTimerRef.current);
+        typingStopTimerRef.current = null;
+      }
+      const target = roomId || typingStateRef.current.roomId;
+      if (target && typingStateRef.current.active) {
+        typingStateRef.current = { roomId: '', sentAt: 0, active: false };
+        postTypingState(target, false);
+      } else {
+        typingStateRef.current = { roomId: '', sentAt: 0, active: false };
+      }
+    },
+    [postTypingState],
+  );
+
+  const handleDraftChange = useCallback(
+    (val: string) => {
+      setDraft(val);
+      const roomId = selectedRoomIdRef.current;
+      if (!roomId) return;
+      if (!val.trim()) {
+        clearTypingState(roomId);
+        return;
+      }
+      const now = Date.now();
+      const prev = typingStateRef.current;
+      if (!prev.active || prev.roomId !== roomId || now - prev.sentAt >= 2400) {
+        typingStateRef.current = { roomId, sentAt: now, active: true };
+        postTypingState(roomId, true);
+      }
+      if (typingStopTimerRef.current !== null) {
+        window.clearTimeout(typingStopTimerRef.current);
+      }
+      typingStopTimerRef.current = window.setTimeout(() => {
+        clearTypingState(roomId);
+      }, 4200);
+    },
+    [clearTypingState, postTypingState],
+  );
+
   useEffect(() => {
+    return () => {
+      clearTypingState();
+    };
+  }, [clearTypingState]);
+
+  useEffect(() => {
+    // Clear previous room typing indicator when switching rooms.
+    if (typingStateRef.current.active && typingStateRef.current.roomId !== selectedRoomId) {
+      clearTypingState(typingStateRef.current.roomId);
+    }
     // Clear the previous room's content immediately; otherwise its messages,
     // notes and tasks stay on screen while the new room is loading.
     setMessages([]);
     setActiveAgentTurnIds([]);
+    setActiveAgents([]);
+    setTypingParticipants([]);
     setWatchingNow(false);
     setRoomNotes([]);
     setRoomTasks([]);
@@ -399,7 +504,7 @@ export function InboxView({
     setWorkspaceLoading(Boolean(selectedRoomId));
     void loadMessages(selectedRoomId);
     void loadWorkspace(selectedRoomId);
-  }, [selectedRoomId, loadMessages, loadWorkspace]);
+  }, [selectedRoomId, loadMessages, loadWorkspace, clearTypingState]);
 
   useEffect(() => {
     const es = new EventSource('/api/inbox/stream');
@@ -469,6 +574,7 @@ export function InboxView({
     if (!text || !selectedRoom || sending) return;
     setSending(true);
     setError(null);
+    clearTypingState(selectedRoom.id);
     try {
       await inboxFetch(`/api/inbox/rooms/${encodeURIComponent(selectedRoom.id)}/messages`, {
         method: 'POST',
@@ -484,7 +590,28 @@ export function InboxView({
     } finally {
       setSending(false);
     }
-  }, [draft, selectedRoom, sending, isOwner, privateWhisper, loadMessages]);
+  }, [draft, selectedRoom, sending, isOwner, privateWhisper, loadMessages, clearTypingState]);
+
+  const handleToggleReaction = useCallback(
+    async (messageId: string, emoji: string) => {
+      if (!selectedRoom) return;
+      try {
+        const res = await inboxFetch<{ message: InboxMessageRecord }>(
+          `/api/inbox/rooms/${encodeURIComponent(selectedRoom.id)}/messages/${encodeURIComponent(messageId)}/reactions`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ emoji }),
+          },
+        );
+        if (res.message) {
+          setMessages((prev) => prev.map((m) => (m.id === res.message.id ? res.message : m)));
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not update reaction.');
+      }
+    },
+    [selectedRoom],
+  );
 
   useEffect(() => {
     const el = composerRef.current;
@@ -943,18 +1070,103 @@ export function InboxView({
       roomScreenshots.length > 0 ||
       roomLiveRuns.length > 0,
   );
-  const thinkingAgents = useMemo(() => {
+  const liveWorkingAgents = useMemo(() => {
+    const detailed = activeAgents.length > 0 ? activeAgents : (selectedRoom?.activeAgents ?? []);
+    if (detailed.length > 0) {
+      return detailed.map((entry) => ({
+        agentId: entry.agentId,
+        agentName: entry.agentName,
+        detail: entry.detail || 'Working…',
+        agent: agentById.get(entry.agentId),
+      }));
+    }
     const ids = activeAgentTurnIds.length
       ? activeAgentTurnIds
       : (selectedRoom?.activeAgentTurnIds ?? []);
-    return ids
-      .map((id) => agentById.get(id))
-      .filter((a): a is NonNullable<typeof a> => Boolean(a));
-  }, [activeAgentTurnIds, selectedRoom?.activeAgentTurnIds, agentById]);
-  const thinkingAgentNames = useMemo(
-    () => thinkingAgents.map((a) => a.name),
-    [thinkingAgents],
-  );
+    return ids.map((id) => {
+      const agent = agentById.get(id);
+      return {
+        agentId: id,
+        agentName: agent?.name ?? 'AI Agent',
+        detail: 'Working…',
+        agent,
+      };
+    });
+  }, [activeAgents, selectedRoom?.activeAgents, activeAgentTurnIds, selectedRoom?.activeAgentTurnIds, agentById]);
+
+  const otherTypers = useMemo(() => {
+    const raw = typingParticipants.length > 0 ? typingParticipants : (selectedRoom?.typing ?? []);
+    const myMemberId = state?.member?.id;
+    return raw.filter((t) => {
+      if (isOwner) return t.actorType !== 'owner';
+      return !(t.actorType === 'member' && myMemberId && t.actorId === myMemberId);
+    });
+  }, [typingParticipants, selectedRoom?.typing, isOwner, state?.member?.id]);
+
+  useEffect(() => {
+    if (ownerTab !== 'chat') return;
+    if (liveWorkingAgents.length > 0 || otherTypers.length > 0) {
+      feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [liveWorkingAgents.length, otherTypers.length, ownerTab]);
+
+  const renderMessageReactions = (msg: InboxMessageRecord, alignEnd: boolean) => {
+    const reactions = msg.reactions ?? [];
+    const watchers = reactions.filter((r) => r.emoji === '👀');
+    const likes = reactions.filter((r) => r.emoji === '👍');
+    const dislikes = reactions.filter((r) => r.emoji === '👎');
+    const myMemberId = state?.member?.id;
+    const isMyReaction = (r: InboxMessageReaction) =>
+      isOwner ? r.actorType === 'owner' : r.actorType === 'member' && Boolean(myMemberId) && r.actorId === myMemberId;
+    const likedByMe = likes.some(isMyReaction);
+    const dislikedByMe = dislikes.some(isMyReaction);
+
+    return (
+      <HStack
+        className="gitu-inbox-reactions"
+        gap={1}
+        vAlign="center"
+        hAlign={alignEnd ? 'end' : 'start'}
+        wrap="wrap"
+      >
+        {watchers.length > 0 ? (
+          <HStack
+            className="gitu-inbox-watch-pill"
+            gap={1}
+            vAlign="center"
+            title={`Watched silently by ${watchers.map((w) => w.actorName).join(', ')}`}
+          >
+            <Text type="supporting" color="secondary">
+              👀 {watchers.length > 1 ? `${watchers.length} watching` : `${watchers[0]!.actorName} watching`}
+            </Text>
+          </HStack>
+        ) : null}
+        <Button
+          className="gitu-inbox-reaction-btn"
+          data-active={likedByMe ? 'true' : undefined}
+          variant="ghost"
+          size="sm"
+          label={likes.length > 0 ? String(likes.length) : ''}
+          aria-label={likes.length > 0 ? `Like (${likes.length})` : 'Like message'}
+          title={likes.length > 0 ? `Liked by ${likes.map((r) => r.actorName).join(', ')}` : 'Like'}
+          icon={<AppIcon icon={ThumbsUp} size="xsm" color={likedByMe ? 'accent' : 'secondary'} />}
+          onClick={() => void handleToggleReaction(msg.id, '👍')}
+        />
+        <Button
+          className="gitu-inbox-reaction-btn"
+          data-dislike="true"
+          data-active={dislikedByMe ? 'true' : undefined}
+          variant="ghost"
+          size="sm"
+          label={dislikes.length > 0 ? String(dislikes.length) : ''}
+          aria-label={dislikes.length > 0 ? `Dislike (${dislikes.length})` : 'Dislike message'}
+          title={dislikes.length > 0 ? `Disliked by ${dislikes.map((r) => r.actorName).join(', ')}` : 'Dislike'}
+          icon={<AppIcon icon={ThumbsDown} size="xsm" color={dislikedByMe ? 'error' : 'secondary'} />}
+          onClick={() => void handleToggleReaction(msg.id, '👎')}
+        />
+      </HStack>
+    );
+  };
 
   const projectOptions = useMemo(() => {
     const base = [{ value: '', label: 'Workspace default project' }];
@@ -1183,7 +1395,15 @@ export function InboxView({
               </HStack>
             ) : (
               <HStack className="gitu-inbox-member-pill" gap={2} vAlign="center">
-                <AppIcon icon={Users} size="sm" color="accent" />
+                {activeRoomAgents[0] ? (
+                  <PlushPortrait
+                    avatar={asCoworkAvatar(activeRoomAgents[0].avatar)}
+                    name={activeRoomAgents[0].name}
+                    size={24}
+                  />
+                ) : (
+                  <AppIcon icon={Users} size="sm" color="accent" />
+                )}
                 <Text size="sm" weight="semibold">
                   {selectedRoom?.title || state?.workspaceName || 'Collaborative Inbox'}
                 </Text>
@@ -1505,11 +1725,19 @@ export function InboxView({
               {messages.length === 0 ? (
                 <Center width="100%" padding={6}>
                   <VStack gap={3} hAlign="center" maxWidth={440}>
-                    <AppIcon
-                      icon={selectedRoom.kind === 'group' ? Users : User}
-                      size="lg"
-                      color="accent"
-                    />
+                    {activeRoomAgents[0] ? (
+                      <PlushPortrait
+                        avatar={asCoworkAvatar(activeRoomAgents[0].avatar)}
+                        name={activeRoomAgents[0].name}
+                        size={48}
+                      />
+                    ) : (
+                      <AppIcon
+                        icon={selectedRoom.kind === 'group' ? Users : User}
+                        size="lg"
+                        color="accent"
+                      />
+                    )}
                     <Heading level={3}>{selectedRoom.title}</Heading>
                     <Text color="secondary" justify="center">
                       {activeRoomAgents.length > 0 && selectedRoom.agentTriggerMode === 'mention'
@@ -1525,6 +1753,13 @@ export function InboxView({
                             label={`@${agent.name}`}
                             variant="ghost"
                             size="sm"
+                            icon={
+                              <PlushPortrait
+                                avatar={asCoworkAvatar(agent.avatar)}
+                                name={agent.name}
+                                size={24}
+                              />
+                            }
                             onClick={() => insertMention(agent.name)}
                           />
                         ))}
@@ -1588,8 +1823,9 @@ export function InboxView({
                               </Text>
                             </HStack>
                           ) : null}
-                          <Text className="gitu-inbox-msg-text">{msg.text}</Text>
+                          <InboxRichMessage text={msg.text} />
                         </VStack>
+                        {renderMessageReactions(msg, true)}
                       </VStack>
                     );
                   }
@@ -1702,9 +1938,7 @@ export function InboxView({
                                 />
                               </HStack>
                               {codingCard.summary ? (
-                                <Text size="sm" className="gitu-inbox-msg-text">
-                                  {codingCard.summary}
-                                </Text>
+                                <InboxRichMessage text={codingCard.summary} size="sm" />
                               ) : isCodingRunning ? (
                                 <Text size="sm" color="secondary">
                                   Coding Agent is inspecting and updating {codingCard.projectName}…
@@ -1758,7 +1992,7 @@ export function InboxView({
                             </VStack>
                           </Card>
                         ) : (
-                          <Text className="gitu-inbox-msg-text">{msg.text}</Text>
+                          <InboxRichMessage text={msg.text} />
                         )}
 
                         {msg.images && msg.images.length > 0 ? (
@@ -1774,34 +2008,62 @@ export function InboxView({
                             ))}
                           </HStack>
                         ) : null}
+                        {renderMessageReactions(msg, false)}
                       </VStack>
                     </HStack>
                   );
                 })
               )}
-              {thinkingAgentNames.length > 0 ? (
-                <HStack className="gitu-inbox-thinking" gap={2} vAlign="center">
-                  {thinkingAgents[0] ? (
-                    <PlushPortrait
-                      avatar={asCoworkAvatar(thinkingAgents[0].avatar)}
-                      name={thinkingAgents[0].name}
-                      size={24}
-                      expression="thinking"
-                      move="ponder"
-                    />
-                  ) : (
-                    <StatusDot variant="accent" isPulsing label="Working" />
-                  )}
-                  <Text size="sm" color="secondary">
-                    {thinkingAgentNames.join(', ')}{' '}
-                    {thinkingAgentNames.length === 1 ? 'is' : 'are'} working…
-                  </Text>
-                </HStack>
+              {liveWorkingAgents.length > 0 ? (
+                <VStack gap={2} width="100%">
+                  {liveWorkingAgents.map((entry) => (
+                    <HStack
+                      key={entry.agentId}
+                      className="gitu-inbox-working-row"
+                      gap={2}
+                      vAlign="center"
+                    >
+                      <PlushPortrait
+                        avatar={asCoworkAvatar(entry.agent?.avatar)}
+                        name={entry.agentName}
+                        size={32}
+                        expression="thinking"
+                        move="ponder"
+                      />
+                      <VStack gap={0}>
+                        <HStack gap={2} vAlign="center">
+                          <Text size="sm" weight="semibold">
+                            {entry.agentName}
+                          </Text>
+                          <StatusDot variant="accent" isPulsing label="Working" />
+                        </HStack>
+                        <Text type="supporting" color="secondary">
+                          {entry.detail}
+                        </Text>
+                      </VStack>
+                    </HStack>
+                  ))}
+                </VStack>
               ) : isOwner && (watchingNow || selectedRoom.watching) ? (
                 <HStack className="gitu-inbox-thinking" gap={2} vAlign="center">
                   <StatusDot variant="accent" isPulsing label="Watching" />
                   <Text size="sm" color="secondary">
                     Watching &amp; noting silently…
+                  </Text>
+                </HStack>
+              ) : null}
+              {otherTypers.length > 0 ? (
+                <HStack className="gitu-inbox-typing-row" gap={2} vAlign="center">
+                  <Avatar
+                    name={otherTypers[0]!.actorName}
+                    size={24}
+                    shape="rounded"
+                    tooltip={false}
+                  />
+                  <StatusDot variant="accent" isPulsing label="Typing" />
+                  <Text size="sm" color="secondary">
+                    {otherTypers.map((t) => t.actorName).join(', ')}{' '}
+                    {otherTypers.length === 1 ? 'is typing…' : 'are typing…'}
                   </Text>
                 </HStack>
               ) : null}
@@ -1945,6 +2207,13 @@ export function InboxView({
                     label={`@${agent.name}`}
                     variant="ghost"
                     size="sm"
+                    icon={
+                      <PlushPortrait
+                        avatar={asCoworkAvatar(agent.avatar)}
+                        name={agent.name}
+                        size={24}
+                      />
+                    }
                     onClick={() => insertMention(agent.name)}
                   />
                 ))}
@@ -1974,7 +2243,7 @@ export function InboxView({
                             : `Message ${selectedRoom.title}…`
                     }
                     value={draft}
-                    onChange={(val) => setDraft(val)}
+                    onChange={handleDraftChange}
                     rows={1}
                     width="100%"
                   />
@@ -2068,17 +2337,28 @@ export function InboxView({
                     <List density="compact" hasDividers={false} edge="flush">
                       {filteredRooms.map((room) => {
                         const isSelected = ownerTab === 'chat' && room.id === selectedRoomId;
+                        const roomAgent = room.activeAgentIds
+                          .map((id) => agentById.get(id))
+                          .find((a): a is InboxAgentSummary => Boolean(a));
                         return (
                           <ListItem
                             key={room.id}
                             label={room.title}
                             description={`${room.kind === 'group' ? 'Group' : 'Direct'} · ${room.activeAgentIds.length} agent(s)`}
                             startContent={
-                              <AppIcon
-                                icon={room.kind === 'group' ? Users : User}
-                                size="sm"
-                                color={isSelected ? 'accent' : 'secondary'}
-                              />
+                              roomAgent ? (
+                                <PlushPortrait
+                                  avatar={asCoworkAvatar(roomAgent.avatar)}
+                                  name={roomAgent.name}
+                                  size={24}
+                                />
+                              ) : (
+                                <AppIcon
+                                  icon={room.kind === 'group' ? Users : User}
+                                  size="sm"
+                                  color={isSelected ? 'accent' : 'secondary'}
+                                />
+                              )
                             }
                             isSelected={isSelected}
                             onClick={() => {

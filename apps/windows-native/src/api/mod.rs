@@ -7,7 +7,7 @@ use crate::models::{
     CodingPermissions, ConnectedAppsResponse, CoworkHubSnapshot, CoworkLearningResponse,
     CoworkSpace, CustomConnectionProfile, CustomProviderProfile, EventPage, FileListing, GitStatus,
     HostDesktopSettingsResponse, InboxFileReadResponse, InboxFilesListResponse, InboxMessage,
-    InboxRoom, InboxStateResponse,
+    InboxMessagesResponse, InboxRoom, InboxStateResponse,
     InboxWorkspaceResponse, LocalLinkPairCodeResponse, LocalLinkStatusResponse,
     MailAccountsResponse, MailFoldersResponse, MailMessageDetail, MailMessagesResponse,
     MailSendResult, McpResponse,
@@ -116,6 +116,10 @@ pub enum AppEvent {
     PreviewImageLoaded {
         url: String,
         result: Result<Vec<u8>, String>,
+    },
+    CoworkPreviewLoaded {
+        key: String,
+        result: Result<String, String>,
     },
     CodingImageLoaded {
         key: String,
@@ -278,7 +282,11 @@ pub enum AppEvent {
     InboxStateLoaded(Result<InboxStateResponse, String>),
     InboxMessagesLoaded {
         room_id: String,
-        result: Result<Vec<InboxMessage>, String>,
+        result: Result<InboxMessagesResponse, String>,
+    },
+    InboxMessageUpdated {
+        room_id: String,
+        message: InboxMessage,
     },
     InboxWorkspaceLoaded {
         room_id: String,

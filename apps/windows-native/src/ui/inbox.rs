@@ -1,9 +1,9 @@
 use crate::models::{
-    InboxFileEntry, InboxFileReadResponse, InboxMessage, InboxRoom, InboxStateResponse,
-    InboxWorkspaceResponse, Project,
+    InboxAgentBrief, InboxFileEntry, InboxFileReadResponse, InboxMessage, InboxRoom,
+    InboxStateResponse, InboxWorkspaceResponse, Project, TeammateAvatar,
 };
 use crate::theme::{
-    bold_font, highlight_text_bg, medium_font, mono_font, paint_curved_canvas,
+    bold_font, medium_font, mono_font, paint_curved_canvas,
     paint_curved_surface, paint_status_pill, regular_font, with_alpha, ACCENT_AMBER, ACCENT_BLUE,
     ACCENT_COBALT, ACCENT_GREEN, ACCENT_RED, ACCENT_WHITE_BTN, ACCENT_WHITE_BTN_TEXT, BG_CARD,
     BG_ELEVATED, BG_HOVER, BG_INPUT, BG_RAIL, BG_SIDEBAR, BORDER_HAIRLINE, BORDER_STRONG,
@@ -11,12 +11,14 @@ use crate::theme::{
 };
 use crate::ui::app_logos::AppLogoCache;
 use crate::ui::icons::{
-    paint_check, paint_close, paint_comment, paint_copy, paint_file_text, paint_link,
-    paint_plus, paint_refresh, paint_robot, paint_search, paint_send_arrow, paint_sliders,
-    paint_sparkle, paint_trash,
+    paint_check, paint_close, paint_comment, paint_copy, paint_eye, paint_file_text, paint_link,
+    paint_plus, paint_refresh, paint_search, paint_send_arrow, paint_sliders, paint_sparkle,
+    paint_thumbs_down, paint_thumbs_up, paint_trash,
 };
 use crate::ui::markdown::{render_rich_markdown, MarkdownStyle};
+use crate::ui::mascots::{default_accent_hex_for, paint_teammate_avatar, CHARACTER_KEYS};
 use crate::ui::views::{SecondaryAction, SecondaryViewState};
+use crate::ui::AvatarExpression;
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Rect, Sense, Stroke,
     StrokeKind, TextEdit,
@@ -102,6 +104,10 @@ pub struct InboxUiState {
     pub files_loading: bool,
     pub files_error: Option<String>,
     pub selected_file: Option<InboxFileReadResponse>,
+    // Typing heartbeat throttling state
+    pub last_typing_sent_at: f64,
+    pub last_typing_room_id: String,
+    pub last_typing_was_active: bool,
 }
 
 impl Default for InboxUiState {
@@ -151,6 +157,9 @@ impl Default for InboxUiState {
             files_loading: false,
             files_error: None,
             selected_file: None,
+            last_typing_sent_at: -10.0,
+            last_typing_room_id: String::new(),
+            last_typing_was_active: false,
         }
     }
 }
@@ -341,6 +350,244 @@ fn initials_for_name(name: &str) -> String {
     }
 }
 
+fn fallback_avatar_for_inbox_agent(seed: &str) -> TeammateAvatar {
+    let mut hash = 2166136261u32;
+    for b in seed.bytes() {
+        hash ^= b as u32;
+        hash = hash.wrapping_mul(16777619);
+    }
+    let key = CHARACTER_KEYS[(hash as usize) % CHARACTER_KEYS.len()].0;
+    TeammateAvatar {
+        kind: Some("character".to_string()),
+        shape: Some(key.to_string()),
+        color: Some(default_accent_hex_for(key).to_string()),
+        image_url: None,
+    }
+}
+
+fn paint_inbox_agent_mascot(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    rect: Rect,
+    agent: Option<&InboxAgentBrief>,
+    fallback_name: &str,
+    expression: AvatarExpression,
+    time: f64,
+    phase: f64,
+) {
+    let fallback = fallback_avatar_for_inbox_agent(
+        agent.map(|a| a.name.as_str()).filter(|s| !s.is_empty()).unwrap_or(fallback_name),
+    );
+    let av = agent.and_then(|a| a.avatar.as_ref()).unwrap_or(&fallback);
+    paint_teammate_avatar(ctx, painter, rect, Some(av), expression, time, phase);
+}
+
+fn paint_bouncing_dots(painter: &egui::Painter, origin: egui::Pos2, col: Color32, time: f64) {
+    for i in 0..3 {
+        let wave = ((time * 5.2 - i as f64 * 0.65).sin() * 0.5 + 0.5) as f32;
+        let y_off = -wave * 3.0;
+        let alpha = (95.0 + 150.0 * wave) as u8;
+        painter.circle_filled(
+            pos2(origin.x + i as f32 * 7.0, origin.y + y_off),
+            2.2,
+            with_alpha(col, alpha),
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_inbox_message_reactions(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    room_id: &str,
+    msg: &InboxMessage,
+    is_owner: bool,
+    my_member_id: Option<&str>,
+    action: &mut SecondaryAction,
+) {
+    let likes: Vec<&str> = msg
+        .reactions
+        .iter()
+        .filter(|r| r.emoji == "👍")
+        .map(|r| r.actor_name.as_str())
+        .collect();
+    let dislikes: Vec<&str> = msg
+        .reactions
+        .iter()
+        .filter(|r| r.emoji == "👎")
+        .map(|r| r.actor_name.as_str())
+        .collect();
+    let watchers: Vec<&str> = msg
+        .reactions
+        .iter()
+        .filter(|r| r.emoji == "👀")
+        .map(|r| r.actor_name.as_str())
+        .collect();
+
+    let is_mine = |emoji: &str| -> bool {
+        msg.reactions.iter().any(|r| {
+            r.emoji == emoji
+                && if is_owner {
+                    r.actor_type == "owner"
+                } else {
+                    r.actor_type == "member" && my_member_id.is_some_and(|id| id == r.actor_id)
+                }
+        })
+    };
+    let liked_by_me = is_mine("👍");
+    let disliked_by_me = is_mine("👎");
+
+    ui.add_space(3.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+
+        // 👀 Eyes-watching badge left by AI when it stays silent in Auto mode
+        if !watchers.is_empty() {
+            let label = if watchers.len() == 1 {
+                format!("{} watching", clip_text(watchers[0], 14))
+            } else {
+                format!("{} watching", watchers.len())
+            };
+            let w = (label.len() as f32 * 5.6 + 26.0).clamp(62.0, 140.0);
+            let (er, eresp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+            ui.painter().rect_filled(er, CornerRadius::same(10), with_alpha(ACCENT_BLUE(), 20));
+            ui.painter().rect_stroke(
+                er,
+                CornerRadius::same(10),
+                Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 75)),
+                StrokeKind::Inside,
+            );
+            paint_eye(ui.painter(), pos2(er.min.x + 11.0, er.center().y), 11.5, ACCENT_BLUE());
+            ui.painter().text(
+                pos2(er.min.x + 21.0, er.center().y),
+                Align2::LEFT_CENTER,
+                label,
+                medium_font(9.8),
+                ACCENT_BLUE(),
+            );
+            eresp.on_hover_text(format!("Watching silently: {}", watchers.join(", ")));
+        }
+
+        // 👍 Like button
+        let like_w = if likes.is_empty() { 24.0 } else { 36.0 };
+        let (lr, lresp) = ui.allocate_exact_size(vec2(like_w, 20.0), Sense::click());
+        let l_col = if liked_by_me {
+            ACCENT_GREEN()
+        } else if lresp.hovered() {
+            TEXT_PRIMARY()
+        } else {
+            TEXT_FAINT()
+        };
+        if liked_by_me || lresp.hovered() || !likes.is_empty() {
+            ui.painter().rect_filled(
+                lr,
+                CornerRadius::same(10),
+                if liked_by_me {
+                    with_alpha(ACCENT_GREEN(), 28)
+                } else if lresp.hovered() {
+                    BG_ELEVATED()
+                } else {
+                    BG_CARD()
+                },
+            );
+            ui.painter().rect_stroke(
+                lr,
+                CornerRadius::same(10),
+                Stroke::new(
+                    1.0,
+                    if liked_by_me {
+                        with_alpha(ACCENT_GREEN(), 110)
+                    } else {
+                        BORDER_HAIRLINE()
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+        }
+        let like_icon_x = if likes.is_empty() { lr.center().x } else { lr.min.x + 11.0 };
+        paint_thumbs_up(ui.painter(), pos2(like_icon_x, lr.center().y), 11.5, l_col);
+        if !likes.is_empty() {
+            ui.painter().text(
+                pos2(lr.min.x + 21.0, lr.center().y),
+                Align2::LEFT_CENTER,
+                likes.len().to_string(),
+                medium_font(9.8),
+                l_col,
+            );
+        }
+        if lresp.hovered() {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let like_tip = if likes.is_empty() {
+            "Like".to_string()
+        } else {
+            format!("Liked by {}", likes.join(", "))
+        };
+        if lresp.on_hover_text(like_tip).clicked() {
+            action.toggle_inbox_reaction = Some((room_id.to_string(), msg.id.clone(), "👍".to_string()));
+        }
+
+        // 👎 Dislike button
+        let dis_w = if dislikes.is_empty() { 24.0 } else { 36.0 };
+        let (dr, dresp) = ui.allocate_exact_size(vec2(dis_w, 20.0), Sense::click());
+        let d_col = if disliked_by_me {
+            ACCENT_RED()
+        } else if dresp.hovered() {
+            TEXT_PRIMARY()
+        } else {
+            TEXT_FAINT()
+        };
+        if disliked_by_me || dresp.hovered() || !dislikes.is_empty() {
+            ui.painter().rect_filled(
+                dr,
+                CornerRadius::same(10),
+                if disliked_by_me {
+                    with_alpha(ACCENT_RED(), 26)
+                } else if dresp.hovered() {
+                    BG_ELEVATED()
+                } else {
+                    BG_CARD()
+                },
+            );
+            ui.painter().rect_stroke(
+                dr,
+                CornerRadius::same(10),
+                Stroke::new(
+                    1.0,
+                    if disliked_by_me {
+                        with_alpha(ACCENT_RED(), 110)
+                    } else {
+                        BORDER_HAIRLINE()
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+        }
+        let dis_icon_x = if dislikes.is_empty() { dr.center().x } else { dr.min.x + 11.0 };
+        paint_thumbs_down(ui.painter(), pos2(dis_icon_x, dr.center().y), 11.5, d_col);
+        if !dislikes.is_empty() {
+            ui.painter().text(
+                pos2(dr.min.x + 21.0, dr.center().y),
+                Align2::LEFT_CENTER,
+                dislikes.len().to_string(),
+                medium_font(9.8),
+                d_col,
+            );
+        }
+        if dresp.hovered() {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let dis_tip = if dislikes.is_empty() {
+            "Dislike".to_string()
+        } else {
+            format!("Disliked by {}", dislikes.join(", "))
+        };
+        if dresp.on_hover_text(dis_tip).clicked() {
+            action.toggle_inbox_reaction = Some((room_id.to_string(), msg.id.clone(), "👎".to_string()));
+        }
+    });
+}
+
 fn paint_room_avatar(painter: &egui::Painter, rect: Rect, room: &InboxRoom) {
     let is_dm = room.kind.eq_ignore_ascii_case("dm") || room.kind.eq_ignore_ascii_case("direct");
     let base = deterministic_avatar_color(&room.title);
@@ -478,20 +725,6 @@ pub fn show_inbox_view(
     time: f64,
 ) -> SecondaryAction {
     let mut action = SecondaryAction::default();
-    let md_style = MarkdownStyle {
-        body_size: 14.0,
-        text_color: TEXT_PRIMARY(),
-        strong_color: if crate::theme::is_light_mode() { TEXT_PRIMARY() } else { Color32::WHITE },
-        muted_color: TEXT_MUTED(),
-        accent_color: ACCENT_BLUE(),
-        code_bg: BG_INPUT(),
-        code_fg: TEXT_PRIMARY(),
-        quote_bg: BG_ELEVATED(),
-        link_color: ACCENT_BLUE(),
-        highlight_bg: highlight_text_bg(),
-        highlight_fg: TEXT_PRIMARY(),
-        thick_body: false,
-    };
 
     // Merge server inbox projects + coding projects without duplicates.
     let mut available_projects: Vec<(String, String)> = Vec::new();
@@ -874,12 +1107,32 @@ pub fn show_inbox_view(
                                 let av_r = Rect::from_center_size(pos2(rr.min.x + 26.0, rr.center().y), vec2(34.0, 34.0));
                                 paint_room_avatar(ui.painter(), av_r, room);
 
-                                // Live green/blue indicator dot on avatar when an agent is working on this room's project!
-                                if room.active_project_run_count > 0 || !room.active_agent_turn_ids.is_empty() {
+                                // Overlay the active room AI mascot badge on the corner of the room avatar
+                                let lead_agent = room
+                                    .active_agent_ids
+                                    .first()
+                                    .and_then(|aid| st.agents.iter().find(|a| &a.id == aid));
+                                let room_ai_working = !room.active_agents.is_empty() || !room.active_agent_turn_ids.is_empty();
+                                if let Some(ag) = lead_agent {
+                                    let mini_r = Rect::from_center_size(pos2(av_r.max.x - 2.0, av_r.max.y - 2.0), vec2(17.0, 17.0));
+                                    ui.painter().circle_filled(mini_r.center(), 9.5, BG_SIDEBAR());
+                                    paint_inbox_agent_mascot(
+                                        ctx,
+                                        ui.painter(),
+                                        mini_r,
+                                        Some(ag),
+                                        &ag.name,
+                                        if room_ai_working { AvatarExpression::Thinking } else { AvatarExpression::Idle },
+                                        time,
+                                        0.3,
+                                    );
+                                }
+                                if room.active_project_run_count > 0 || room_ai_working {
+                                    ctx.request_repaint_after(Duration::from_millis(80));
                                     let pulse = (0.65 + 0.35 * (time * 4.0).sin()) as f32;
                                     ui.painter().circle_filled(
-                                        pos2(av_r.max.x - 1.0, av_r.max.y - 1.0),
-                                        4.5,
+                                        pos2(av_r.max.x - 1.0, av_r.min.y + 1.0),
+                                        4.0,
                                         with_alpha(ACCENT_GREEN(), (255.0 * pulse) as u8),
                                     );
                                 }
@@ -905,25 +1158,49 @@ pub fn show_inbox_view(
                                     );
                                 }
 
-                                // Subtitle metadata row (including linked project!)
+                                // Subtitle metadata row (prioritizes live typing / AI working status!)
                                 let is_dm = room.kind.eq_ignore_ascii_case("dm") || room.kind.eq_ignore_ascii_case("direct");
-                                let mut meta_parts = Vec::new();
-                                if let Some(pn) = room.project_name.as_deref().filter(|s| !s.is_empty()) {
-                                    meta_parts.push(format!("Project: {pn}"));
+                                let my_mid = st.member.as_ref().map(|m| m.id.as_str());
+                                let other_typing: Vec<&str> = room
+                                    .typing
+                                    .iter()
+                                    .filter(|t| {
+                                        if is_owner {
+                                            t.actor_type != "owner"
+                                        } else {
+                                            !(t.actor_type == "member" && my_mid == Some(t.actor_id.as_str()))
+                                        }
+                                    })
+                                    .map(|t| t.actor_name.as_str())
+                                    .collect();
+                                let (meta_str, meta_col) = if !other_typing.is_empty() {
+                                    (format!("{} typing…", other_typing.join(", ")), ACCENT_GREEN())
+                                } else if let Some(active) = room.active_agents.first() {
+                                    (format!("{} · {}", active.agent_name, active.detail), ACCENT_BLUE())
+                                } else if room_ai_working {
+                                    ("AI working…".to_string(), ACCENT_BLUE())
                                 } else {
-                                    meta_parts.push(if is_dm { "Direct".to_string() } else { "Group".to_string() });
-                                }
-                                if !room.active_agent_ids.is_empty() {
-                                    meta_parts.push(format!("{} AI", room.active_agent_ids.len()));
-                                }
-                                let meta_str = meta_parts.join(" · ");
+                                    let mut meta_parts = Vec::new();
+                                    if let Some(pn) = room.project_name.as_deref().filter(|s| !s.is_empty()) {
+                                        meta_parts.push(format!("Project: {pn}"));
+                                    } else {
+                                        meta_parts.push(if is_dm { "Direct".to_string() } else { "Group".to_string() });
+                                    }
+                                    if !room.active_agent_ids.is_empty() {
+                                        meta_parts.push(format!("{} AI", room.active_agent_ids.len()));
+                                    }
+                                    (
+                                        meta_parts.join(" · "),
+                                        if room.active_project_run_count > 0 { ACCENT_COBALT() } else { TEXT_FAINT() },
+                                    )
+                                };
                                 let max_meta_chars = ((rr.max.x - title_x - 42.0) / 5.7).max(10.0) as usize;
                                 ui.painter().text(
                                     pos2(title_x, rr.min.y + 39.0),
                                     Align2::LEFT_CENTER,
                                     clip_text(&meta_str, max_meta_chars),
                                     regular_font(10.5),
-                                    if room.active_project_run_count > 0 { ACCENT_COBALT() } else { TEXT_FAINT() },
+                                    meta_col,
                                 );
 
                                 // Compact live run / approval / task count badge
@@ -1033,6 +1310,34 @@ pub fn show_inbox_view(
                     ui.horizontal_centered(|ui| {
                         let (av_r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
                         paint_room_avatar(ui.painter(), av_r, room);
+                        let header_agents: Vec<&InboxAgentBrief> = room
+                            .active_agent_ids
+                            .iter()
+                            .filter_map(|aid| st.agents.iter().find(|a| &a.id == aid))
+                            .collect();
+                        if !header_agents.is_empty() {
+                            ui.add_space(2.0);
+                            for (idx, ag) in header_agents.iter().take(3).enumerate() {
+                                let is_ag_busy = room.active_agents.iter().any(|a| a.agent_id == ag.id)
+                                    || room.active_agent_turn_ids.iter().any(|id| id == &ag.id);
+                                let (mr, mresp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                                paint_inbox_agent_mascot(
+                                    ctx,
+                                    ui.painter(),
+                                    mr,
+                                    Some(ag),
+                                    &ag.name,
+                                    if is_ag_busy { AvatarExpression::Thinking } else { AvatarExpression::Idle },
+                                    time,
+                                    idx as f64 * 0.7,
+                                );
+                                mresp.on_hover_text(if is_ag_busy {
+                                    format!("{} (working…)", ag.name)
+                                } else {
+                                    ag.name.clone()
+                                });
+                            }
+                        }
                         ui.add_space(4.0);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
@@ -1336,6 +1641,21 @@ pub fn show_inbox_view(
                                     ui.add_space(3.0);
                                 }
 
+                                let my_member_id = st.member.as_ref().map(|mm| mm.id.as_str());
+                                let shared_md_style = MarkdownStyle {
+                                    body_size: 13.8,
+                                    text_color: TEXT_PRIMARY(),
+                                    strong_color: if crate::theme::is_light_mode() { TEXT_PRIMARY() } else { Color32::WHITE },
+                                    muted_color: TEXT_MUTED(),
+                                    accent_color: ACCENT_COBALT(),
+                                    code_bg: BG_INPUT(),
+                                    code_fg: TEXT_PRIMARY(),
+                                    quote_bg: BG_CARD(),
+                                    link_color: ACCENT_BLUE(),
+                                    highlight_bg: with_alpha(ACCENT_BLUE(), 30),
+                                    highlight_fg: TEXT_PRIMARY(),
+                                    thick_body: true,
+                                };
                                 match kind {
                                     InboxSenderKind::SystemError => {
                                         ui.horizontal(|ui| {
@@ -1409,38 +1729,36 @@ pub fn show_inbox_view(
                                                         .show(ui, |ui| {
                                                             ui.set_max_width(max_bw);
                                                             ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                                                                let md_style = MarkdownStyle {
-                                                                    body_size: 14.0,
-                                                                    text_color: TEXT_PRIMARY(),
-                                                                    strong_color: if crate::theme::is_light_mode() { TEXT_PRIMARY() } else { Color32::WHITE },
-                                                                    muted_color: TEXT_MUTED(),
-                                                                    accent_color: ACCENT_COBALT(),
-                                                                    code_bg: BG_CARD(),
-                                                                    code_fg: TEXT_PRIMARY(),
-                                                                    quote_bg: BG_CARD(),
-                                                                    link_color: ACCENT_BLUE(),
-                                                                    highlight_bg: with_alpha(ACCENT_BLUE(), 30),
-                                                                    highlight_fg: TEXT_PRIMARY(),
-                                                                    thick_body: true,
-                                                                };
-                                                                render_rich_markdown(ui, &m.text, &md_style, (max_bw - 26.0).max(160.0));
+                                                                render_rich_markdown(ui, &m.text, &shared_md_style, (max_bw - 26.0).max(160.0));
                                                             });
                                                         });
+                                                    render_inbox_message_reactions(ui, ctx, &room.id, m, is_owner, my_member_id, &mut action);
                                                 },
                                             );
                                         });
                                     }
                                     InboxSenderKind::Agent => {
                                         let max_bw = (col_w * 0.82).clamp(220.0, 680.0);
+                                        let agent_brief = st.agents.iter().find(|a| a.id == m.sender_id || a.name.eq_ignore_ascii_case(&m.sender_name));
+                                        let card_running = m.coding_card.as_ref().is_some_and(|c| {
+                                            c.status.eq_ignore_ascii_case("running") || c.status.eq_ignore_ascii_case("waiting_for_model")
+                                        });
                                         ui.horizontal_top(|ui| {
                                             ui.add_space(side_pad);
                                             if stacked {
-                                                ui.add_space(38.0);
+                                                ui.add_space(40.0);
                                             } else {
-                                                let (ar, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
-                                                ui.painter().circle_filled(ar.center(), 15.0, with_alpha(ACCENT_BLUE(), 28));
-                                                ui.painter().circle_stroke(ar.center(), 15.0, Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 90)));
-                                                paint_robot(ui.painter(), ar.center(), 14.0, ACCENT_BLUE());
+                                                let (ar, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                                                paint_inbox_agent_mascot(
+                                                    ctx,
+                                                    ui.painter(),
+                                                    ar,
+                                                    agent_brief,
+                                                    &m.sender_name,
+                                                    if card_running { AvatarExpression::Thinking } else { AvatarExpression::Idle },
+                                                    time,
+                                                    (m.seq as f64) * 0.35,
+                                                );
                                                 ui.add_space(8.0);
                                             }
                                             ui.vertical(|ui| {
@@ -1497,7 +1815,7 @@ pub fn show_inbox_view(
                                                             );
                                                             if let Some(sum) = card.summary.as_deref().filter(|s| !s.trim().is_empty()) {
                                                                 ui.add_space(4.0);
-                                                                render_rich_markdown(ui, sum, &md_style, (max_bw - 24.0).max(160.0));
+                                                                render_rich_markdown(ui, sum, &shared_md_style, (max_bw - 24.0).max(160.0));
                                                             } else if is_card_running {
                                                                 ui.add_space(3.0);
                                                                 ui.label(
@@ -1615,7 +1933,7 @@ pub fn show_inbox_view(
                                                         .inner_margin(egui::Margin::symmetric(13, 9))
                                                         .show(ui, |ui| {
                                                             ui.set_max_width(max_bw);
-                                                            render_rich_markdown(ui, &m.text, &md_style, (max_bw - 26.0).max(160.0));
+                                                            render_rich_markdown(ui, &m.text, &shared_md_style, (max_bw - 26.0).max(160.0));
                                                         });
                                                 }
                                                 if !m.images.is_empty() {
@@ -1637,6 +1955,7 @@ pub fn show_inbox_view(
                                                         }
                                                     });
                                                 }
+                                                render_inbox_message_reactions(ui, ctx, &room.id, m, is_owner, my_member_id, &mut action);
                                             });
                                         });
                                     }
@@ -1671,8 +1990,9 @@ pub fn show_inbox_view(
                                                     .inner_margin(egui::Margin::symmetric(13, 8))
                                                     .show(ui, |ui| {
                                                         ui.set_max_width(max_bw);
-                                                        ui.add(egui::Label::new(egui::RichText::new(&m.text).font(regular_font(13.0)).color(TEXT_PRIMARY())).selectable(true).wrap());
+                                                        render_rich_markdown(ui, &m.text, &shared_md_style, (max_bw - 26.0).max(160.0));
                                                     });
+                                                render_inbox_message_reactions(ui, ctx, &room.id, m, is_owner, my_member_id, &mut action);
                                             });
                                         });
                                     }
@@ -1680,11 +2000,142 @@ pub fn show_inbox_view(
                                 prev = Some(m);
                             }
                         }
+
+                        // Live AI Working Indicators (always visible when an agent is thinking or using tools!)
+                        let working_list: Vec<(String, String, String)> = if !room.active_agents.is_empty() {
+                            room.active_agents
+                                .iter()
+                                .map(|a| (a.agent_id.clone(), a.agent_name.clone(), a.detail.clone()))
+                                .collect()
+                        } else {
+                            room.active_agent_turn_ids
+                                .iter()
+                                .map(|aid| {
+                                    let name = st
+                                        .agents
+                                        .iter()
+                                        .find(|a| &a.id == aid)
+                                        .map(|a| a.name.clone())
+                                        .unwrap_or_else(|| "AI".to_string());
+                                    (aid.clone(), name, "Working…".to_string())
+                                })
+                                .collect()
+                        };
+                        if !working_list.is_empty() {
+                            ctx.request_repaint_after(Duration::from_millis(50));
+                            ui.add_space(10.0);
+                            for (idx, (aid, aname, detail)) in working_list.iter().enumerate() {
+                                let ab = st.agents.iter().find(|a| &a.id == aid);
+                                ui.horizontal_top(|ui| {
+                                    ui.add_space(side_pad);
+                                    let (ar, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                                    paint_inbox_agent_mascot(
+                                        ctx,
+                                        ui.painter(),
+                                        ar,
+                                        ab,
+                                        aname,
+                                        AvatarExpression::Thinking,
+                                        time,
+                                        idx as f64 * 0.6,
+                                    );
+                                    ui.add_space(8.0);
+                                    egui::Frame::NONE
+                                        .fill(with_alpha(ACCENT_BLUE(), 16))
+                                        .stroke(Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 85)))
+                                        .corner_radius(CornerRadius::same(14))
+                                        .inner_margin(egui::Margin::symmetric(12, 8))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new(aname).font(bold_font(12.0)).color(TEXT_PRIMARY()));
+                                                paint_status_pill(ui, "Working", ACCENT_BLUE());
+                                                ui.label(
+                                                    egui::RichText::new(detail)
+                                                        .font(regular_font(12.0))
+                                                        .color(TEXT_SECONDARY()),
+                                                );
+                                                let (dr, _) = ui.allocate_exact_size(vec2(22.0, 14.0), Sense::hover());
+                                                paint_bouncing_dots(ui.painter(), pos2(dr.min.x + 3.0, dr.center().y), ACCENT_BLUE(), time);
+                                            });
+                                        });
+                                });
+                                ui.add_space(6.0);
+                            }
+                        } else if is_owner && room.watching {
+                            ctx.request_repaint_after(Duration::from_millis(80));
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(side_pad);
+                                egui::Frame::NONE
+                                    .fill(BG_CARD())
+                                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                                    .corner_radius(CornerRadius::same(12))
+                                    .inner_margin(egui::Margin::symmetric(10, 6))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let (er, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                            paint_eye(ui.painter(), er.center(), 13.0, ACCENT_BLUE());
+                                            ui.label(
+                                                egui::RichText::new("Watching & noting silently…")
+                                                    .font(regular_font(11.5))
+                                                    .color(TEXT_MUTED()),
+                                            );
+                                        });
+                                    });
+                            });
+                        }
+
+                        // Live Guest / Owner Typing Indicators
+                        let my_member_id_tail = st.member.as_ref().map(|mm| mm.id.as_str());
+                        let active_typers: Vec<&crate::models::InboxTypingParticipant> = room
+                            .typing
+                            .iter()
+                            .filter(|t| {
+                                if is_owner {
+                                    t.actor_type != "owner"
+                                } else {
+                                    !(t.actor_type == "member" && my_member_id_tail == Some(t.actor_id.as_str()))
+                                }
+                            })
+                            .collect();
+                        if !active_typers.is_empty() {
+                            ctx.request_repaint_after(Duration::from_millis(60));
+                            ui.add_space(8.0);
+                            let names: Vec<&str> = active_typers.iter().map(|t| t.actor_name.as_str()).collect();
+                            let verb = if names.len() == 1 { "is typing" } else { "are typing" };
+                            let first_name = names[0];
+                            let av_col = deterministic_avatar_color(first_name);
+                            ui.horizontal(|ui| {
+                                ui.add_space(side_pad);
+                                let (ar, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+                                ui.painter().circle_filled(ar.center(), 12.0, with_alpha(av_col, 42));
+                                ui.painter().circle_stroke(ar.center(), 12.0, Stroke::new(1.0, with_alpha(av_col, 95)));
+                                ui.painter().text(ar.center(), Align2::CENTER_CENTER, initials_for_name(first_name), bold_font(9.2), av_col);
+                                ui.add_space(6.0);
+                                egui::Frame::NONE
+                                    .fill(BG_CARD())
+                                    .stroke(Stroke::new(1.0, BORDER_HAIRLINE()))
+                                    .corner_radius(CornerRadius::same(12))
+                                    .inner_margin(egui::Margin::symmetric(10, 5))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!("{} {verb}", names.join(", ")))
+                                                    .font(regular_font(11.5))
+                                                    .color(TEXT_SECONDARY()),
+                                            );
+                                            let (dr, _) = ui.allocate_exact_size(vec2(22.0, 14.0), Sense::hover());
+                                            paint_bouncing_dots(ui.painter(), pos2(dr.min.x + 3.0, dr.center().y), TEXT_MUTED(), time);
+                                        });
+                                    });
+                            });
+                        }
+
                         ui.add_space(14.0);
                     });
             });
 
-            // Quick @mention chips + Owner Private Whisper toggle above composer pill
+            // Quick @mention chips (with agent mascots!) + Owner Private Whisper toggle above composer pill
             if chips_bar_h > 0.0 {
                 let bar_r = Rect::from_min_max(
                     pos2(center_rect.min.x + side_pad, center_rect.max.y - 12.0 - comp_h - chips_bar_h),
@@ -1693,17 +2144,43 @@ pub fn show_inbox_view(
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(bar_r), |ui| {
                     ui.horizontal_centered(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
-                        for ag in &room_agents {
-                            if ui
-                                .add(
-                                    egui::Button::new(egui::RichText::new(format!("@{}", ag.name)).font(medium_font(10.5)).color(ACCENT_BLUE()))
-                                        .fill(with_alpha(ACCENT_BLUE(), 20))
-                                        .stroke(Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 70)))
-                                        .corner_radius(CornerRadius::same(10)),
-                                )
-                                .on_hover_text(format!("Mention @{}", ag.name))
-                                .clicked()
-                            {
+                        for (idx, ag) in room_agents.iter().enumerate() {
+                            let label = format!("@{}", ag.name);
+                            let chip_w = (label.len() as f32 * 6.4 + 28.0).clamp(64.0, 160.0);
+                            let (cr, cresp) = ui.allocate_exact_size(vec2(chip_w, 22.0), Sense::click());
+                            ui.painter().rect_filled(
+                                cr,
+                                CornerRadius::same(11),
+                                if cresp.hovered() { with_alpha(ACCENT_BLUE(), 34) } else { with_alpha(ACCENT_BLUE(), 20) },
+                            );
+                            ui.painter().rect_stroke(
+                                cr,
+                                CornerRadius::same(11),
+                                Stroke::new(1.0, with_alpha(ACCENT_BLUE(), 75)),
+                                StrokeKind::Inside,
+                            );
+                            let mr = Rect::from_center_size(pos2(cr.min.x + 12.0, cr.center().y), vec2(15.0, 15.0));
+                            paint_inbox_agent_mascot(
+                                ctx,
+                                ui.painter(),
+                                mr,
+                                Some(ag),
+                                &ag.name,
+                                AvatarExpression::Idle,
+                                time,
+                                idx as f64 * 0.5,
+                            );
+                            ui.painter().text(
+                                pos2(cr.min.x + 23.0, cr.center().y),
+                                Align2::LEFT_CENTER,
+                                label,
+                                medium_font(10.5),
+                                ACCENT_BLUE(),
+                            );
+                            if cresp.hovered() {
+                                ctx.set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if cresp.on_hover_text(format!("Mention @{}", ag.name)).clicked() {
                                 if !state.inbox_composer.is_empty() && !state.inbox_composer.ends_with(' ') {
                                     state.inbox_composer.push(' ');
                                 }
@@ -1790,6 +2267,29 @@ pub fn show_inbox_view(
             });
 
             let has_text = !state.inbox_composer.trim().is_empty();
+            // Typing indicator heartbeat: emit typing=true while actively typing in a public room,
+            // and typing=false immediately when cleared, sent, or unfocused.
+            let should_be_typing = has_text && comp_focused && !whisper_active && !send_now;
+            if state.inbox_ui.last_typing_was_active && state.inbox_ui.last_typing_room_id != room.id {
+                if !state.inbox_ui.last_typing_room_id.is_empty() {
+                    action.send_inbox_typing = Some((state.inbox_ui.last_typing_room_id.clone(), false));
+                }
+                state.inbox_ui.last_typing_was_active = false;
+            }
+            if should_be_typing {
+                if !state.inbox_ui.last_typing_was_active
+                    || state.inbox_ui.last_typing_room_id != room.id
+                    || (time - state.inbox_ui.last_typing_sent_at) >= 2.5
+                {
+                    action.send_inbox_typing = Some((room.id.clone(), true));
+                    state.inbox_ui.last_typing_sent_at = time;
+                    state.inbox_ui.last_typing_room_id = room.id.clone();
+                    state.inbox_ui.last_typing_was_active = true;
+                }
+            } else if state.inbox_ui.last_typing_was_active {
+                action.send_inbox_typing = Some((room.id.clone(), false));
+                state.inbox_ui.last_typing_was_active = false;
+            }
             let send_r = Rect::from_center_size(pos2(pill_rect.max.x - 24.0, pill_rect.max.y - 23.0), vec2(28.0, 28.0));
             let sresp = ui.interact(send_r, Id::new("inbox_send_btn"), Sense::click());
             ui.painter().circle_filled(
@@ -1815,6 +2315,7 @@ pub fn show_inbox_view(
                     action.send_inbox_msg = Some((room.id.clone(), txt, whisper_active));
                 }
                 state.inbox_composer.clear();
+                state.inbox_ui.last_typing_was_active = false;
             }
 
             // -----------------------------------------------------------------

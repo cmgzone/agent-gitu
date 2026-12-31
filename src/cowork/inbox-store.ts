@@ -18,6 +18,14 @@ export interface InboxMessageImage {
   label?: string;
 }
 
+export interface InboxMessageReaction {
+  emoji: string;
+  actorType: 'owner' | 'member' | 'agent';
+  actorId: string;
+  actorName: string;
+  ts: string;
+}
+
 export interface InboxCodingCard {
   runId: string;
   projectName: string;
@@ -147,6 +155,8 @@ export interface InboxMessage {
   images?: InboxMessageImage[];
   /** Structured live/completed Coding Agent visual card metadata. */
   codingCard?: InboxCodingCard;
+  /** Persistent reactions on this message (e.g. 👍, 👎, 👀 from owner, guests, or AI). */
+  reactions?: InboxMessageReaction[];
   ts: string;
 }
 
@@ -687,7 +697,7 @@ export class InboxStore {
   updateMessage(
     roomId: string,
     messageId: string,
-    patch: Partial<Pick<InboxMessage, 'text' | 'images' | 'codingCard'>>,
+    patch: Partial<Pick<InboxMessage, 'text' | 'images' | 'codingCard' | 'reactions'>>,
   ): InboxMessage | undefined {
     const data = this.load();
     const list = data.messages[roomId];
@@ -696,9 +706,82 @@ export class InboxStore {
     if (patch.text !== undefined) msg.text = patch.text;
     if (patch.images !== undefined) msg.images = patch.images;
     if (patch.codingCard !== undefined) msg.codingCard = patch.codingCard;
+    if (patch.reactions !== undefined) msg.reactions = patch.reactions;
     const room = data.rooms.find((r) => r.id === roomId);
     if (room) room.updatedAt = new Date().toISOString();
     this.save();
+    return msg;
+  }
+
+  /**
+   * Toggle a reaction emoji for a human or agent actor on a message.
+   * Like (👍) and Dislike (👎) are mutually exclusive per actor so tapping 👍
+   * clears any prior 👎 by that same user (and vice versa).
+   */
+  toggleMessageReaction(
+    roomId: string,
+    messageId: string,
+    input: { emoji: string; actorType: 'owner' | 'member' | 'agent'; actorId: string; actorName: string },
+  ): InboxMessage | undefined {
+    const emoji = input.emoji.trim();
+    if (!emoji || emoji.length > 16) throw new Error('Invalid reaction emoji.');
+    const data = this.load();
+    const list = data.messages[roomId];
+    const msg = list?.find((m) => m.id === messageId);
+    if (!msg) return undefined;
+    const reactions = (msg.reactions ??= []);
+    const sameActor = (r: InboxMessageReaction) =>
+      r.actorType === input.actorType && r.actorId === input.actorId;
+    const existingIdx = reactions.findIndex((r) => sameActor(r) && r.emoji === emoji);
+    if (existingIdx >= 0) {
+      reactions.splice(existingIdx, 1);
+    } else {
+      if (emoji === '👍' || emoji === '👎') {
+        const opposite = emoji === '👍' ? '👎' : '👍';
+        for (let i = reactions.length - 1; i >= 0; i--) {
+          if (sameActor(reactions[i]!) && reactions[i]!.emoji === opposite) {
+            reactions.splice(i, 1);
+          }
+        }
+      }
+      reactions.push({
+        emoji,
+        actorType: input.actorType,
+        actorId: input.actorId,
+        actorName: input.actorName,
+        ts: new Date().toISOString(),
+      });
+    }
+    this.save();
+    return msg;
+  }
+
+  /** Idempotently attach a reaction (e.g. 👀 when an AI agent stays silent and watches). */
+  addMessageReaction(
+    roomId: string,
+    messageId: string,
+    input: { emoji: string; actorType: 'owner' | 'member' | 'agent'; actorId: string; actorName: string },
+  ): InboxMessage | undefined {
+    const emoji = input.emoji.trim();
+    if (!emoji || emoji.length > 16) return undefined;
+    const data = this.load();
+    const list = data.messages[roomId];
+    const msg = list?.find((m) => m.id === messageId);
+    if (!msg) return undefined;
+    const reactions = (msg.reactions ??= []);
+    const exists = reactions.some(
+      (r) => r.actorType === input.actorType && r.actorId === input.actorId && r.emoji === emoji,
+    );
+    if (!exists) {
+      reactions.push({
+        emoji,
+        actorType: input.actorType,
+        actorId: input.actorId,
+        actorName: input.actorName,
+        ts: new Date().toISOString(),
+      });
+      this.save();
+    }
     return msg;
   }
 

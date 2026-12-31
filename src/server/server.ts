@@ -3215,7 +3215,15 @@ export class GituServer {
   private coworkSubAgentRunner?: CoworkSubAgentRunner;
   private inboxStore?: InboxStore;
   private readonly inboxStreams = new Map<http.ServerResponse, { role: 'owner' | 'member'; memberId?: string }>();
-  private readonly inboxActiveTurns = new Set<string>();
+  private readonly inboxActiveTurns = new Map<
+    string,
+    { roomId: string; agentId: string; agentName: string; phase: string; detail: string; tool?: string; startedAt: number }
+  >();
+  private readonly inboxTyping = new Map<
+    string,
+    Map<string, { actorType: 'owner' | 'member'; actorId: string; actorName: string; expiresAt: number }>
+  >();
+  private readonly inboxTypingTimers = new Map<string, NodeJS.Timeout>();
   private readonly inboxWatchingRooms = new Set<string>();
   private readonly inboxRoomRunPublishAt = new Map<string, number>();
   private workflowTriggerStore?: WorkflowTriggerStore;
@@ -3986,12 +3994,92 @@ export class GituServer {
   }
 
   private inboxActiveAgentIdsForRoom(roomId: string): string[] {
-    const prefix = `${roomId}:`;
     const active: string[] = [];
-    for (const key of this.inboxActiveTurns) {
-      if (key.startsWith(prefix)) active.push(key.slice(prefix.length));
+    for (const info of this.inboxActiveTurns.values()) {
+      if (info.roomId === roomId) active.push(info.agentId);
     }
     return active;
+  }
+
+  private inboxActiveAgentsForRoom(
+    roomId: string,
+  ): Array<{ agentId: string; agentName: string; phase: string; detail: string; tool?: string; startedAt: number }> {
+    const active: Array<{ agentId: string; agentName: string; phase: string; detail: string; tool?: string; startedAt: number }> = [];
+    for (const info of this.inboxActiveTurns.values()) {
+      if (info.roomId === roomId) {
+        active.push({
+          agentId: info.agentId,
+          agentName: info.agentName,
+          phase: info.phase,
+          detail: info.detail,
+          ...(info.tool ? { tool: info.tool } : {}),
+          startedAt: info.startedAt,
+        });
+      }
+    }
+    return active;
+  }
+
+  private inboxTypingForRoom(
+    roomId: string,
+  ): Array<{ actorType: 'owner' | 'member'; actorId: string; actorName: string }> {
+    const map = this.inboxTyping.get(roomId);
+    if (!map) return [];
+    const now = Date.now();
+    const out: Array<{ actorType: 'owner' | 'member'; actorId: string; actorName: string }> = [];
+    for (const [key, entry] of map) {
+      if (entry.expiresAt <= now) {
+        map.delete(key);
+        continue;
+      }
+      out.push({ actorType: entry.actorType, actorId: entry.actorId, actorName: entry.actorName });
+    }
+    if (map.size === 0) this.inboxTyping.delete(roomId);
+    return out;
+  }
+
+  private setInboxTyping(
+    roomId: string,
+    actor: { actorType: 'owner' | 'member'; actorId: string; actorName: string },
+    typing: boolean,
+  ): void {
+    const key = `${actor.actorType}:${actor.actorId}`;
+    const timerKey = `${roomId}:${key}`;
+    const existingTimer = this.inboxTypingTimers.get(timerKey);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this.inboxTypingTimers.delete(timerKey);
+    }
+    let map = this.inboxTyping.get(roomId);
+    if (!typing) {
+      const had = map?.delete(key) ?? false;
+      if (map && map.size === 0) this.inboxTyping.delete(roomId);
+      if (had) this.publishInbox(roomId);
+      return;
+    }
+    if (!map) {
+      map = new Map();
+      this.inboxTyping.set(roomId, map);
+    }
+    const prev = map.get(key);
+    const ttlMs = 5_000;
+    map.set(key, { ...actor, expiresAt: Date.now() + ttlMs });
+    const timer = setTimeout(() => {
+      this.inboxTypingTimers.delete(timerKey);
+      const cur = this.inboxTyping.get(roomId);
+      if (!cur) return;
+      const item = cur.get(key);
+      if (item && item.expiresAt <= Date.now()) {
+        cur.delete(key);
+        if (cur.size === 0) this.inboxTyping.delete(roomId);
+        this.publishInbox(roomId);
+      }
+    }, ttlMs + 150);
+    timer.unref?.();
+    this.inboxTypingTimers.set(timerKey, timer);
+    if (!prev || prev.expiresAt - Date.now() < 2_500) {
+      this.publishInbox(roomId);
+    }
   }
 
   private async startInboxCodingRun(input: {
@@ -4571,6 +4659,8 @@ export class GituServer {
             openTaskCount: tasks.filter((t) => t.status !== 'done').length,
             pendingApprovalCount: tasks.filter((t) => t.status === 'pending_approval').length,
             activeAgentTurnIds: this.inboxActiveAgentIdsForRoom(r.id),
+            activeAgents: this.inboxActiveAgentsForRoom(r.id),
+            typing: this.inboxTypingForRoom(r.id),
             watching: this.inboxWatchingRooms.has(r.id),
           };
         });
@@ -4606,6 +4696,8 @@ export class GituServer {
             ? store.listTasks(r.id).filter((t) => t.status !== 'done' && t.status !== 'pending_approval').length
             : 0,
           activeAgentTurnIds: this.inboxActiveAgentIdsForRoom(r.id),
+          activeAgents: this.inboxActiveAgentsForRoom(r.id),
+          typing: this.inboxTypingForRoom(r.id),
         };
       });
       const visibleAgentIds = new Set<string>([
@@ -4980,6 +5072,65 @@ export class GituServer {
       return true;
     }
 
+    // Typing indicator heartbeat (both owner and invited room members)
+    const typingMatch = path.match(/^\/api\/inbox\/rooms\/([\w-]+)\/typing$/);
+    if (typingMatch && method === 'POST') {
+      const roomId = typingMatch[1]!;
+      const room = store.getRoom(roomId);
+      if (!room) { this.sendJson(res, 404, { error: 'Inbox room not found.' }); return true; }
+      if (!isOwner && (!member || !room.memberIds.includes(member.id))) {
+        this.sendJson(res, 403, { error: 'You do not have access to this Inbox room.' });
+        return true;
+      }
+      const body = await this.readBody(req, 4_096).catch(() => ({} as Record<string, unknown>));
+      const typing = body['typing'] !== false;
+      const actor = isOwner
+        ? {
+            actorType: 'owner' as const,
+            actorId: this.appAuth.account?.id ?? 'owner',
+            actorName: this.appAuth.account?.name ?? 'Owner',
+          }
+        : {
+            actorType: 'member' as const,
+            actorId: member!.id,
+            actorName: member!.name,
+          };
+      this.setInboxTyping(roomId, actor, typing);
+      this.sendJson(res, 200, { ok: true, typing: this.inboxTypingForRoom(roomId) });
+      return true;
+    }
+
+    // Message reactions (👍 / 👎 / 👀 — both owner and invited room members)
+    const reactionMatch = path.match(/^\/api\/inbox\/rooms\/([\w-]+)\/messages\/([\w-]+)\/reactions$/);
+    if (reactionMatch && method === 'POST') {
+      const [, roomId, messageId] = reactionMatch;
+      const room = store.getRoom(roomId!);
+      if (!room) { this.sendJson(res, 404, { error: 'Inbox room not found.' }); return true; }
+      if (!isOwner && (!member || !room.memberIds.includes(member.id))) {
+        this.sendJson(res, 403, { error: 'You do not have access to this Inbox room.' });
+        return true;
+      }
+      try {
+        const body = await this.readBody(req, 4_096);
+        const emoji = String(body['emoji'] ?? '').trim();
+        if (!emoji) { this.sendJson(res, 400, { error: 'Reaction emoji is required.' }); return true; }
+        const targetMsg = store.messages(roomId!, { includeOwnerOnly: isOwner }).find((m) => m.id === messageId);
+        if (!targetMsg) { this.sendJson(res, 404, { error: 'Message not found.' }); return true; }
+        const updated = store.toggleMessageReaction(roomId!, messageId!, {
+          emoji,
+          actorType: isOwner ? 'owner' : 'member',
+          actorId: isOwner ? (this.appAuth.account?.id ?? 'owner') : member!.id,
+          actorName: isOwner ? (this.appAuth.account?.name ?? 'Owner') : member!.name,
+        });
+        if (!updated) { this.sendJson(res, 404, { error: 'Message not found.' }); return true; }
+        this.publishInbox(roomId!, { ownerOnly: updated.visibility === 'owner_only' });
+        this.sendJson(res, 200, { message: updated });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return true;
+    }
+
     // Room messages (GET / POST)
     const msgMatch = path.match(/^\/api\/inbox\/rooms\/([\w-]+)\/messages$/);
     if (msgMatch) {
@@ -4995,6 +5146,8 @@ export class GituServer {
           room: isOwner ? room : sanitizeInboxRoomForMember(room),
           messages: store.messages(roomId, { includeOwnerOnly: isOwner }),
           activeAgentTurnIds: this.inboxActiveAgentIdsForRoom(roomId),
+          activeAgents: this.inboxActiveAgentsForRoom(roomId),
+          typing: this.inboxTypingForRoom(roomId),
           ...(isOwner ? { watching: this.inboxWatchingRooms.has(roomId) } : {}),
         });
         return true;
@@ -5007,6 +5160,8 @@ export class GituServer {
           const senderType = isOwner ? 'owner' : 'member';
           const senderId = isOwner ? (this.appAuth.account?.id ?? 'owner') : member!.id;
           const senderName = isOwner ? (this.appAuth.account?.name ?? 'Owner') : member!.name;
+          // Clear sender's typing indicator immediately on send.
+          this.setInboxTyping(roomId, { actorType: senderType, actorId: senderId, actorName: senderName }, false);
           // Only the owner may send private owner_only whispers; guests are always public.
           const visibility: InboxMessageVisibility =
             isOwner && body['visibility'] === 'owner_only' ? 'owner_only' : 'public';
@@ -5020,6 +5175,7 @@ export class GituServer {
             member: isOwner ? undefined : member,
             visibility,
           });
+          const explicitlyMentionedIds = new Set(mentionNames(text, responding).map((a) => a.id));
           const saved = store.appendMessage(roomId, {
             senderType,
             senderId,
@@ -5035,7 +5191,19 @@ export class GituServer {
           for (const agent of responding) {
             const turnKey = `${roomId}:${agent.id}`;
             if (this.inboxActiveTurns.has(turnKey)) continue;
-            this.inboxActiveTurns.add(turnKey);
+            const allowSilentWatch =
+              !isPrivateWhisper &&
+              room.agentTriggerMode === 'auto' &&
+              room.memberIds.length > 0 &&
+              !explicitlyMentionedIds.has(agent.id);
+            this.inboxActiveTurns.set(turnKey, {
+              roomId,
+              agentId: agent.id,
+              agentName: agent.name,
+              phase: 'thinking',
+              detail: 'Thinking…',
+              startedAt: Date.now(),
+            });
             void runInboxAgentReply({
               store,
               room,
@@ -5046,6 +5214,8 @@ export class GituServer {
               allAgents,
               ownerName: this.appAuth.account?.name ?? 'Owner',
               coworkMemory: this.coworkMemory(),
+              triggerMessage: saved,
+              allowSilentWatch,
               resolveLlm: (effectiveAgent) => this.coworkLlm(effectiveAgent),
               toolContext: (effectiveAgent) => ({
                 ...this.coworkToolContext(effectiveAgent),
@@ -5056,6 +5226,16 @@ export class GituServer {
                   ...opts,
                   broadcastToRoom: Boolean(room.projectCollaboration),
                 }),
+              onStatus: (status) => {
+                const cur = this.inboxActiveTurns.get(turnKey);
+                if (cur) {
+                  cur.phase = status.phase;
+                  cur.detail = status.detail;
+                  cur.tool = status.tool;
+                  this.publishInbox(roomId, { ownerOnly: isPrivateWhisper });
+                }
+              },
+              onReaction: () => this.publishInbox(roomId, { ownerOnly: isPrivateWhisper }),
               onMessage: () => this.publishInbox(roomId, { ownerOnly: isPrivateWhisper }),
               onWorkspaceChange: (rid) =>
                 this.publishInbox(rid, {
@@ -12548,7 +12728,7 @@ export class GituServer {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'private, no-store',
         'x-content-type-options': 'nosniff',
-        'content-security-policy': "sandbox allow-scripts allow-forms; default-src 'none'; img-src data: https: http:; media-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:",
+        'content-security-policy': "sandbox allow-scripts allow-forms allow-presentation; default-src 'none'; img-src data: https: http:; media-src data: https: http:; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://www.loom.com https://www.dailymotion.com https://drive.google.com; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:",
       });
       if (method === 'HEAD') res.end(); else this.pipeFile(res, filePath);
       return true;

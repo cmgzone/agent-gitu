@@ -392,11 +392,119 @@ export function selectInboxRespondingAgents(input: {
 }
 
 const TRIVIAL_WATCH_TOKEN =
-  '(?:ok(?:ay)?|k|kk|yes|yeah|yep|yup|no|nope|nah|sure|cool|nice|great|thanks|thank you|thx|ty|got it|sounds good|hi|hello|hey|morning|good morning|lol|haha|👍|👌|🙏|✅)';
+  '(?:ok(?:ay)?|k|kk|yes|yeah|yep|yup|no|nope|nah|sure|cool|nice|great|thanks|thank you|thx|ty|tyvm|got it|sounds good|alright|all good|no problem|np|welcome|cheers|will do|on it|noted|copy|roger|bet|hi|hello|hey|yo|morning|good morning|good afternoon|good evening|good night|bye|see you|see ya|brb|gtg|lol|haha|hehe|lmao|👍|👎|👌|🙏|✅|❤️|🔥|😂|👀)';
 const TRIVIAL_WATCH_RE = new RegExp(
-  `^${TRIVIAL_WATCH_TOKEN}(?:[\\s,!?.]+${TRIVIAL_WATCH_TOKEN}){0,2}[.!?,\\s]*$`,
+  `^${TRIVIAL_WATCH_TOKEN}(?:[\\s,!?.]+${TRIVIAL_WATCH_TOKEN}){0,3}[.!?,\\s]*$`,
   'i',
 );
+
+const AI_HELP_SIGNAL_RE =
+  /\b(?:code|bug|fix|build|deploy|preview|file|repo|project|summarize|summary|note|notes|task|tasks|todo|research|search|check|explain|help|review|draft|write|create|generate|error|issue|test|tests|api|database|design|html|css|js|ts|python|rust)\b|\?/i;
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Fast zero-LLM check for `auto` mode in multi-human Shared Inbox rooms:
+ * when the owner and invited human(s) are chatting casually or directly
+ * addressing each other without asking for AI/project help, the agent stays
+ * silent and leaves an 👀 reaction instead of interrupting.
+ */
+export function shouldAutoWatchSilently(input: {
+  text: string;
+  senderType: 'owner' | 'member';
+  ownerName?: string;
+  roomGuestNames: string[];
+}): boolean {
+  const text = input.text.trim();
+  if (!text) return true;
+  if (TRIVIAL_WATCH_RE.test(text)) return true;
+
+  // Check if the message directly opens by addressing another human in the room.
+  const otherHumanNames = [
+    ...(input.senderType === 'member' && input.ownerName ? [input.ownerName] : []),
+    ...input.roomGuestNames,
+  ]
+    .flatMap((full) => {
+      const cleaned = full.trim();
+      const first = cleaned.split(/\s+/)[0] ?? '';
+      return [cleaned, first].filter((n) => n.length >= 2);
+    })
+    .filter((n, idx, arr) => arr.findIndex((x) => x.toLowerCase() === n.toLowerCase()) === idx);
+
+  if (otherHumanNames.length > 0 && !AI_HELP_SIGNAL_RE.test(text)) {
+    const namesAlt = otherHumanNames.map(escapeRegex).join('|');
+    const directHumanRe = new RegExp(
+      `^(?:(?:hey|hi|hello|yo|thanks|thank you|thx|ok|okay|yes|yeah|no|sure|please|pls)\\s+)?@?(?:${namesAlt})(?:\\b|[,:!?.])`,
+      'i',
+    );
+    if (directHumanRe.test(text)) return true;
+  }
+
+  return false;
+}
+
+export function isSilentWatchReply(text: string): boolean {
+  const cleaned = text
+    .trim()
+    .replace(/^[`"'*\s]+|[`"'*\s.!?]+$/g, '')
+    .toUpperCase();
+  return (
+    cleaned === '[SILENT_WATCH]' ||
+    cleaned === 'SILENT_WATCH' ||
+    cleaned === '[STAY_SILENT]' ||
+    cleaned === 'STAY_SILENT' ||
+    cleaned === '[NO_REPLY]' ||
+    cleaned === 'NO_REPLY' ||
+    cleaned === '👀'
+  );
+}
+
+export interface InboxAgentLiveStatus {
+  phase: 'thinking' | 'tool' | 'responding';
+  detail: string;
+  tool?: string;
+}
+
+function describeInboxToolActivity(tool: string, params: Record<string, unknown>): string {
+  switch (tool) {
+    case 'inbox_inspect_project': {
+      const action = String(params['action'] ?? 'list').toLowerCase();
+      const rel = typeof params['path'] === 'string' && params['path'].trim() && params['path'] !== '.' ? ` ${params['path'].trim()}` : '';
+      if (action === 'read') return `Reading${rel || ' project file'}…`;
+      if (action === 'search') return 'Searching project code…';
+      return `Inspecting project files${rel}…`;
+    }
+    case 'inbox_delegate_coding':
+    case 'gitu_task':
+      return 'Starting Coding Agent…';
+    case 'inbox_write_note':
+      return 'Saving room note…';
+    case 'inbox_save_task':
+      return 'Saving room task…';
+    case 'inbox_delegate_subagent': {
+      const role = typeof params['role'] === 'string' && params['role'].trim() ? params['role'].trim() : 'helper';
+      return `Consulting ${role} sub-agent…`;
+    }
+    case 'agent_memory':
+      return 'Checking memory…';
+    case 'read_file':
+      return `Reading ${typeof params['path'] === 'string' ? params['path'] : 'file'}…`;
+    case 'search_files':
+      return 'Searching files…';
+    case 'list_files':
+      return 'Listing workspace files…';
+    case 'web_search':
+      return 'Searching the web…';
+    case 'web_fetch':
+      return 'Reading web page…';
+    case 'browse':
+      return 'Inspecting page in browser…';
+    default:
+      return `Running ${tool.replace(/_/g, ' ')}…`;
+  }
+}
 
 interface ParsedWatchExtraction {
   shouldRecord?: boolean;
@@ -1049,7 +1157,7 @@ export function buildCoworkInboxAwareness(store: InboxStore, agent: CoworkAgent)
  * owner-private room notes and tasks (`notesVisibility === 'owner_only'`) are
  * also excluded so guest prompts cannot extract them.
  */
-export async function runInboxAgentReply(input: {
+export interface RunInboxAgentReplyInput {
   store: InboxStore;
   room: InboxRoom;
   agent: CoworkAgent;
@@ -1059,13 +1167,32 @@ export async function runInboxAgentReply(input: {
   allAgents?: CoworkAgent[];
   ownerName?: string;
   coworkMemory?: CoworkMemory;
+  /** The incoming human message that triggered this turn (used for 👀 reaction if agent stays silent). */
+  triggerMessage?: InboxMessage;
+  /** Allow the agent to stay silent and leave an 👀 reaction when humans are chatting in auto mode. */
+  allowSilentWatch?: boolean;
   resolveLlm: (agent: CoworkAgent) => LlmClient;
   toolContext: (agent: CoworkAgent) => ToolContext;
   startCodingRun?: InboxStartCodingRun;
+  onStatus?: (status: InboxAgentLiveStatus) => void;
+  onReaction?: (msg: InboxMessage) => void;
   onMessage?: (msg: InboxMessage) => void;
   onWorkspaceChange?: (roomId: string) => void;
   signal?: AbortSignal;
-}): Promise<InboxMessage> {
+}
+
+export async function runInboxAgentReply(
+  input: RunInboxAgentReplyInput & { allowSilentWatch: true },
+): Promise<InboxMessage | null>;
+export async function runInboxAgentReply(
+  input: RunInboxAgentReplyInput & { allowSilentWatch?: false },
+): Promise<InboxMessage>;
+export async function runInboxAgentReply(
+  input: RunInboxAgentReplyInput,
+): Promise<InboxMessage | null>;
+export async function runInboxAgentReply(
+  input: RunInboxAgentReplyInput,
+): Promise<InboxMessage | null> {
   const { store, room, senderType, member } = input;
   const replyVisibility: InboxMessageVisibility =
     senderType === 'owner' && input.visibility === 'owner_only' ? 'owner_only' : 'public';
@@ -1091,6 +1218,38 @@ export async function runInboxAgentReply(input: {
   const roomGuestNames = room.memberIds
     .map((id) => membersById.get(id)?.name)
     .filter((n): n is string => Boolean(n));
+
+  const latestTrigger = input.triggerMessage ?? history.at(-1);
+  const canSilentWatch = Boolean(
+    input.allowSilentWatch &&
+      !isPrivateWhisper &&
+      room.agentTriggerMode === 'auto' &&
+      room.memberIds.length > 0 &&
+      latestTrigger,
+  );
+
+  // Fast zero-LLM silent watch for casual human-to-human exchanges in auto rooms.
+  if (
+    canSilentWatch &&
+    latestTrigger &&
+    shouldAutoWatchSilently({
+      text: latestTrigger.text,
+      senderType,
+      ownerName: ownerLabel,
+      roomGuestNames,
+    })
+  ) {
+    const reacted = store.addMessageReaction(room.id, latestTrigger.id, {
+      emoji: '👀',
+      actorType: 'agent',
+      actorId: effectiveAgent.id,
+      actorName: effectiveAgent.name,
+    });
+    if (reacted) input.onReaction?.(reacted);
+    return null;
+  }
+
+  input.onStatus?.({ phase: 'thinking', detail: 'Thinking…' });
   const roomAgentList = (input.allAgents ?? [effectiveAgent])
     .filter((a) => room.activeAgentIds.includes(a.id) || a.id === effectiveAgent.id)
     .map((a) => `${a.name}${a.id === effectiveAgent.id ? ' (you)' : ''}${a.tagline ? ` — ${a.tagline}` : ''}`);
@@ -1190,6 +1349,9 @@ export async function runInboxAgentReply(input: {
     effectiveAgent.systemPrompt ? `Role instructions:\n${effectiveAgent.systemPrompt}` : '',
     'INBOX PRIVACY RULE: This is a shared collaborative Inbox where invited humans (such as clients or teammates) may be present. Never reveal the workspace owner’s private settings, API keys, credentials, or local OS filesystem paths (like C:\\Users\\...) in public messages. Base your answers on this Inbox conversation, the linked project, and authorized tool results.',
     'Keep replies concise, clear, and helpful. Address the human who spoke by name when helpful. When someone asks you to inspect the project, take notes, save action items, summarize the meeting, research via a sub-agent, or delegate coding/UI/project work, CALL the matching tool right away rather than saying you cannot see the project or only promising to do it.',
+    canSilentWatch
+      ? 'AUTO-REPLY ETIQUETTE (HUMAN CONVERSATION): The workspace owner and invited collaborator(s) are chatting together in this room. ONLY reply when the message is directed at you, asks a question you should answer, or requests project/code/research/notes help. If the humans are simply texting each other (casual chat, personal coordination, greetings, acknowledgments, or directly talking to each other without needing AI input), respond with ONLY the exact token [SILENT_WATCH] and nothing else — Gitu will keep you silent and place an 👀 reaction on the message so they know you are watching.'
+      : '',
     projectSnapshot,
     memoryBlock,
     notesContext,
@@ -1230,8 +1392,12 @@ export async function runInboxAgentReply(input: {
   };
 
   let reply = '';
+  let ranAnyTool = false;
   for (let round = 0; round < 6; round++) {
     input.signal?.throwIfAborted();
+    if (round > 0) {
+      input.onStatus?.({ phase: 'thinking', detail: 'Drafting reply…' });
+    }
     let calls: Array<{ tool: string; params: Record<string, unknown> }> = [];
     if (typeof llm.completeTurn === 'function') {
       const turn = await requestLlmTurn(llm, messages, {
@@ -1259,6 +1425,7 @@ export async function runInboxAgentReply(input: {
       calls = parseToolCalls(reply);
     }
     if (calls.length === 0) break;
+    ranAnyTool = true;
     messages.push({
       role: 'assistant',
       content: reply || calls.map((c) => `<tool>${JSON.stringify({ name: c.tool, params: c.params })}</tool>`).join('\n'),
@@ -1266,6 +1433,11 @@ export async function runInboxAgentReply(input: {
     let ctx: ToolContext | undefined;
 
     for (const call of calls.slice(0, 4)) {
+      input.onStatus?.({
+        phase: 'tool',
+        tool: call.tool,
+        detail: describeInboxToolActivity(call.tool, call.params),
+      });
       if (call.tool === 'inbox_inspect_project') {
         if (!canInspectProject) {
           messages.push({
@@ -1540,7 +1712,19 @@ export async function runInboxAgentReply(input: {
     }
   }
 
-  const cleanText = stripToolMarkers(reply).trim() || '(no reply)';
+  const stripped = stripToolMarkers(reply).trim();
+  if (canSilentWatch && !ranAnyTool && latestTrigger && (!stripped || isSilentWatchReply(stripped))) {
+    const reacted = store.addMessageReaction(room.id, latestTrigger.id, {
+      emoji: '👀',
+      actorType: 'agent',
+      actorId: effectiveAgent.id,
+      actorName: effectiveAgent.name,
+    });
+    if (reacted) input.onReaction?.(reacted);
+    return null;
+  }
+
+  const cleanText = stripped || '(no reply)';
   const saved = store.appendMessage(room.id, {
     senderType: 'agent',
     senderId: effectiveAgent.id,

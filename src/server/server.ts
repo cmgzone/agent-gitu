@@ -14,6 +14,7 @@ import {
   type CoworkComputerSwitchBridge,
 } from '../cowork/tools.js';
 import { ServerBrowser, ServerBrowserUnavailableError, SERVER_BROWSER_SETUP } from '../browser/server-browser.js';
+import { resolveSingleViewport } from '../browser/evidence.js';
 import { serverBrowserView } from '../browser/server-view.js';
 import { ChromeProfileSession } from '../browser/chrome-profile.js';
 import { chromeProfileView } from '../browser/chrome-profile-view.js';
@@ -868,6 +869,7 @@ export class GituServer {
       reload: async () => stateOf(await send('reload')),
       click: async (x, y) => stateOf(await send('click', { x, y })),
       type: async (text) => stateOf(await send('type', { text })),
+      setViewport: async (width, height) => stateOf(await send('resize', { width, height })),
       screenshot: async () => {
         const r = await send('screenshot');
         return { pngBase64: String(r['pngBase64'] ?? ''), state: stateOf(r) };
@@ -15915,7 +15917,7 @@ export class GituServer {
       return;
     }
 
-    const browserMatch = path.match(/^\/api\/browser\/(navigate|back|forward|reload|screenshot|click|type|focus|hover|scroll|fill|select|press|wait)$/);
+    const browserMatch = path.match(/^\/api\/browser\/(navigate|back|forward|reload|screenshot|resize|viewport|click|type|focus|hover|scroll|fill|select|press|wait)$/);
     if (browserMatch) {
       const b = this.browserImpl();
       if (!b.available()) {
@@ -15923,10 +15925,17 @@ export class GituServer {
         return;
       }
       try {
-        const needsBody = ['navigate', 'click', 'type', 'hover', 'scroll', 'fill', 'select', 'press', 'wait'].includes(browserMatch[1] ?? '');
+        const needsBody = ['navigate', 'resize', 'viewport', 'click', 'type', 'hover', 'scroll', 'fill', 'select', 'press', 'wait'].includes(browserMatch[1] ?? '');
         const body = needsBody ? await this.readBody(req) : {};
         if (browserMatch[1] === 'screenshot') {
           this.sendJson(res, 200, await b.screenshot());
+        } else if ((browserMatch[1] === 'resize' || browserMatch[1] === 'viewport') && b.setViewport) {
+          const vp = resolveSingleViewport(body);
+          if (!vp) {
+            this.sendJson(res, 400, { error: 'resize requires a valid viewport preset (mobile|tablet|laptop|desktop|wide) or numeric width (240-3840) and height (240-2160)' });
+            return;
+          }
+          this.sendJson(res, 200, await b.setViewport(vp.width, vp.height));
         } else if (browserMatch[1] === 'navigate') {
           this.sendJson(res, 200, await b.navigate(String(body['url'] ?? '')));
         } else if (browserMatch[1] === 'back') {

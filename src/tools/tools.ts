@@ -11,7 +11,7 @@ import type { SkillSelectionContext, SkillStore } from '../skills/skills.js';
 import type { CriterionSpec, MemoryRetrievalContext, SpecialistHandoff, ToolResult } from '../types.js';
 import { errorSignature, excerpt, sha256 } from '../util.js';
 import { normalizeUrl, type BrowserBridge } from '../browser/browser.js';
-import { collectBrowserEvidence, collectViewportEvidence, formatBrowserEvidence, formatResponsiveEvidence, resolveViewports } from '../browser/evidence.js';
+import { collectBrowserEvidence, collectViewportEvidence, formatBrowserEvidence, formatResponsiveEvidence, resolveSingleViewport, resolveViewports, VIEWPORT_PRESETS } from '../browser/evidence.js';
 import { ConnectionRegistry, normalizeConnectionDocumentationUrl, fetchWithApiTransport, type ConnectionOperation } from '../connections/connections.js';
 import { connectionResponses, type ConnectionResponseQuery } from '../connections/response-data.js';
 import type { ConnectedAppsProvider } from '../connections/provider.js';
@@ -559,15 +559,26 @@ export function validateToolParams(tool: string, params: unknown): ToolValidatio
     }
     case 'browse':
     case 'browser': {
-      const BROWSER_ACTIONS = ['navigate', 'back', 'forward', 'reload', 'screenshot', 'evidence', 'click', 'hover', 'scroll', 'type', 'fill', 'select', 'press', 'wait'] as const;
+      const BROWSER_ACTIONS = ['navigate', 'back', 'forward', 'reload', 'screenshot', 'evidence', 'resize', 'viewport', 'set_viewport', 'click', 'hover', 'scroll', 'type', 'fill', 'select', 'press', 'wait'] as const;
       const action = p['action'] === undefined ? (p['url'] !== undefined ? 'navigate' : 'screenshot') : String(p['action']);
       if (!BROWSER_ACTIONS.includes(action as (typeof BROWSER_ACTIONS)[number])) {
         return {
           valid: false,
           error: `Unknown browse action "${action}".`,
-          schema: `browse({ action: string, url?: string, selector?: string, x?: number, y?: number, ... })`,
+          schema: `browse({ action: string, url?: string, selector?: string, viewport?: string, width?: number, height?: number, x?: number, y?: number, ... })`,
           correction: `Use one of: ${BROWSER_ACTIONS.join(', ')}.`,
         };
+      }
+      if (action === 'resize' || action === 'viewport' || action === 'set_viewport') {
+        if (!resolveSingleViewport(p)) {
+          const presetNames = Object.keys(VIEWPORT_PRESETS).join('|');
+          return {
+            valid: false,
+            error: `browse ${action} requires a valid device preset ("viewport"/${presetNames} or "WxH") or numeric "width" (240–3840) and "height" (240–2160).`,
+            schema: `browse({ action: "resize", viewport?: "${presetNames}" | "390x844", width?: number, height?: number })`,
+            correction: `Pass e.g. browse({ "action": "resize", "viewport": "mobile" }) or browse({ "action": "resize", "width": 390, "height": 844 }).`,
+          };
+        }
       }
       if (action === 'navigate') {
         const urlErr = checkNonEmptyString('url');
@@ -2520,22 +2531,55 @@ export async function toolBrowse(ctx: ToolContext, params: Record<string, unknow
         const st = await ctx.browser.type(text);
         return redactOut({ ok: true, output: `typed ${text.length} character(s) on ${st.url}` });
       }
+      case 'resize':
+      case 'viewport':
+      case 'set_viewport': {
+        if (!ctx.browser.setViewport) return fail('browse resize is not supported by this browser');
+        const target = resolveSingleViewport(params);
+        if (!target) {
+          return fail(
+            `browse ${action}: provide a valid preset (${Object.keys(VIEWPORT_PRESETS).join(', ')}), "WxH" string, or numeric width (240-3840) and height (240-2160)`,
+          );
+        }
+        const st = await ctx.browser.setViewport(target.width, target.height);
+        const label = target.preset ? ` (${target.preset})` : '';
+        return redactOut({
+          ok: true,
+          output: `resized browser viewport to ${target.width}x${target.height}${label} on ${st.url || '(blank page)'}`,
+          payload: {
+            viewport: {
+              width: target.width,
+              height: target.height,
+              ...(target.preset ? { preset: target.preset } : {}),
+            },
+          },
+        });
+      }
       case 'screenshot': {
+        const optionalSize = resolveSingleViewport(params);
+        if (optionalSize && ctx.browser.setViewport) {
+          await ctx.browser.setViewport(optionalSize.width, optionalSize.height);
+        }
         const shot = await ctx.browser.screenshot();
         if (!shot.pngBase64) return fail('browse: screenshot was empty — the browser surface is not ready yet');
         const mime = shot.mime ?? 'image/png';
         const ext = mime === 'image/jpeg' ? 'jpeg' : mime === 'image/webp' ? 'webp' : 'png';
         const diagnostics = formatPageDiagnostics(shot);
+        const vpTag = shot.state.viewport
+          ? ` at ${shot.state.viewport.width}x${shot.state.viewport.height}`
+          : optionalSize
+            ? ` at ${optionalSize.width}x${optionalSize.height}`
+            : '';
         return redactOut({
           ok: true,
           output:
-            `screenshot of ${shot.state.url} — "${shot.state.title}" (${Math.round((shot.pngBase64.length * 3) / 4 / 1024)} KB ${ext} attached)` +
+            `screenshot of ${shot.state.url} — "${shot.state.title}"${vpTag} (${Math.round((shot.pngBase64.length * 3) / 4 / 1024)} KB ${ext} attached)` +
             (diagnostics ? `\n${diagnostics}` : ''),
           image: `data:${mime};base64,${shot.pngBase64}`,
         });
       }
       default:
-        return fail(`browse: unknown action "${action}" (navigate|screenshot|back|forward|reload|click|hover|scroll|type|fill|select|press|wait)`);
+        return fail(`browse: unknown action "${action}" (navigate|screenshot|evidence|resize|viewport|back|forward|reload|click|hover|scroll|type|fill|select|press|wait)`);
     }
   } catch (err) {
     return redactOut(fail(`browse failed: ${(err as Error).message}`));

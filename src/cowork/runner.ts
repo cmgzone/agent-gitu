@@ -1007,7 +1007,9 @@ async function agentTurn(input: {
   const coworkCompactBudget = Math.max(COMPACT_CHAR_BUDGET, systemPromptChars + 40_000);
   for (let segmentRounds = 0; ; ) {
     deps.signal?.throwIfAborted();
-    compactHistory(messages, undefined, { charBudget: coworkCompactBudget, keepRecent: 8, snapshot: taskContext + latestWorkCheckpoint });
+    if (compactHistory(messages, undefined, { charBudget: coworkCompactBudget, keepRecent: 8, snapshot: taskContext + latestWorkCheckpoint })) {
+      progress('', undefined, undefined, undefined, 'Compacting…', 'thinking');
+    }
     if (segmentRounds >= TOOL_ROUNDS_PER_CHAT_SEGMENT) {
       segmentNumber += 1;
       progress('Summarizing this stage of the work…');
@@ -1023,7 +1025,9 @@ async function agentTurn(input: {
       checkpointActions = [];
       checkpointTodos = new Map(todos.map(todo => [todo.id, todo.status]));
       progress(`Continuing automatically (checkpoint ${segmentNumber})…`);
-      compactHistory(messages, undefined, { charBudget: coworkCompactBudget, keepRecent: 8, snapshot: taskContext + latestWorkCheckpoint });
+      if (compactHistory(messages, undefined, { charBudget: coworkCompactBudget, keepRecent: 8, snapshot: taskContext + latestWorkCheckpoint })) {
+        progress('', undefined, undefined, undefined, 'Compacting…', 'thinking');
+      }
       messages.push({ role: 'user', content: `CONTINUE (checkpoint ${segmentNumber}): continue the current task from saved results. Do not repeat completed actions.` });
       segmentRounds = 0;
     }
@@ -1894,7 +1898,7 @@ export async function runMissionSession(input: {
       ctx ??= deps.toolContext(agent);
       const native = await runNativeCoworkTurn({ client, ctx, agent, conversationId: mission.conversationId, purpose: 'mission:' + mission.id, messages,
         tools: coworkNativeTools(agent, Boolean(deps.browser), { includeLocalLink }), perms: { allowShell: agent.allowShell, allowWrites: agent.allowWrites, allowConfig: agent.allowConfig, chief: agent.chiefOfStaff, delegateOnly, browser: Boolean(deps.browser) }, scope, store: deps.store, signal: deps.signal,
-        onProgress: (text, tool, ok, detail, nativeReasoning, args) => { reasoning = nativeReasoning ?? ''; const meta = coworkProgressMeta(tool, args ?? {}, ctx); publicProgress(text, tool, ok, detail, meta.webUrl, meta.mcpServer, tool ? 'working' : nativeReasoning ? 'thinking' : 'responding', meta.appService); },
+        onProgress: (text, tool, ok, detail, nativeReasoning, args) => { reasoning = nativeReasoning ?? ''; const meta = coworkProgressMeta(tool, args ?? {}, ctx); publicProgress(text, tool, ok, detail, meta.webUrl, meta.mcpServer, tool ? 'working' : text ? 'responding' : 'thinking', meta.appService); },
         onTool: (tool, params, result) => {
           recordToolResult(scope, tool, result, lastPublicUpdate);
           if (result.ok && tool === 'connected_apps' && /^(?:Review \S+ posted\.|Waiting for review \S+\.)/.test(result.output)) {

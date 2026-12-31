@@ -87,9 +87,34 @@ export class AntigravitySubscriptionClient implements LlmClient {
     });
     if (opts.signal?.aborted) throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
 
-    const system = messages.filter((message) => message.role === 'system').map((message) => contentText(message.content));
-    if (opts.json) system.push('Reply with a single valid JSON value and nothing else.');
-    const turn = subscriptionUserTurn(messages);
+    const isInternalContextMessage = (m: LlmMessage): boolean => {
+      if (m.role === 'system') return true;
+      if (m.role !== 'user') return false;
+      const t = contentText(m.content).trimStart();
+      return (
+        t.startsWith('COMPACTED HISTORY') ||
+        t.startsWith('TASK SNAPSHOT BEGIN:') ||
+        t.startsWith('TASK STATE (') ||
+        t.startsWith('SAVED WORK CHECKPOINT')
+      );
+    };
+    const system = messages.filter(isInternalContextMessage).map((message) => contentText(message.content));
+    if (opts.json) {
+      system.push('Reply with a single valid JSON value and nothing else.');
+    } else if (opts.tools?.length) {
+      const hasActionTool = opts.tools.some((t) => t.name === 'agent_gitu_action');
+      if (hasActionTool) {
+        system.push(
+          'Reply with a single valid JSON action object ({"thought":"...","action":{...}}) following the documented Gitu action protocol.',
+        );
+      } else {
+        const names = opts.tools.map((t) => t.name).join(', ');
+        system.push(
+          `Available Gitu tools (${names}): to invoke a tool, emit <tool_call>{"name":"<tool>","arguments":{...}}</tool_call>.`,
+        );
+      }
+    }
+    const turn = subscriptionUserTurn(messages.filter((m) => !isInternalContextMessage(m)));
     const fullPrompt = system.length ? `${system.join('\n\n')}\n\n${turn.text}` : turn.text;
     const outputFormat = streamOutput ? 'stream-json' : 'json';
 

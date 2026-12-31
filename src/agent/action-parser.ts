@@ -838,17 +838,96 @@ export function proseCutIndex(text: string): number {
   return cut;
 }
 
-export function createProseStreamer(emitDelta: (chunk: string) => void): (delta: string) => void {
+function extractStreamingActionHint(actionSlice: string): string | undefined {
+  const toolMatch = /"tool"\s*:\s*"([^"]+)"/.exec(actionSlice);
+  const actionTypeMatch = /"action"\s*:\s*\{[\s\S]*?"type"\s*:\s*"([^"]+)"/.exec(actionSlice);
+  const topTypeMatch = /"type"\s*:\s*"([^"]+)"/.exec(actionSlice);
+  const actionKind = (toolMatch?.[1] ?? actionTypeMatch?.[1] ?? topTypeMatch?.[1] ?? '').trim().toLowerCase();
+  if (!actionKind) return 'Preparing action…';
+
+  const pickString = (key: string): string => {
+    const m = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)+)"`).exec(actionSlice);
+    if (!m?.[1]) return '';
+    return m[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\').replace(/\s+/g, ' ').trim();
+  };
+  const clip = (value: string, max: number): string =>
+    value.length > max ? `${value.slice(0, max - 1)}…` : value;
+  const leaf = (p: string): string => {
+    const last = p.split(/[\\/]/).pop() || p;
+    return clip(last, 36);
+  };
+
+  if (actionKind === 'complete') return 'Writing response…';
+  if (actionKind === 'ask_user') return 'Preparing question…';
+  if (actionKind === 'propose_plan' || actionKind === 'update_plan') return 'Planning…';
+  if (actionKind === 'read_file') {
+    const p = pickString('path');
+    return p ? `Reading ${leaf(p)}…` : 'Reading file…';
+  }
+  if (actionKind === 'apply_edit' || actionKind === 'write_file') {
+    const p = pickString('path');
+    return p ? `Editing ${leaf(p)}…` : 'Editing file…';
+  }
+  if (actionKind === 'run_command') {
+    const cmd = pickString('command');
+    return cmd ? `Running ${clip(cmd, 44)}…` : 'Running command…';
+  }
+  if (actionKind === 'search_files' || actionKind === 'grep' || actionKind === 'web_search') {
+    const q = pickString('pattern') || pickString('query');
+    return q ? `Searching ${clip(q, 40)}…` : 'Searching…';
+  }
+  if (actionKind === 'list_files') {
+    const p = pickString('path');
+    return p ? `Listing ${leaf(p)}…` : 'Listing files…';
+  }
+  if (actionKind === 'browse' || actionKind === 'browser') {
+    const url = pickString('url');
+    const act = pickString('action');
+    if (url) return `Browsing ${clip(url, 40)}…`;
+    if (act === 'resize' || act === 'viewport' || act === 'set_viewport') return 'Browsing viewport…';
+    if (act) return `Browsing (${act})…`;
+    return 'Browsing…';
+  }
+  if (actionKind === 'web_fetch') {
+    const url = pickString('url');
+    return url ? `Fetching ${clip(url, 40)}…` : 'Fetching web page…';
+  }
+  if (actionKind === 'git_diff' || actionKind === 'git_status' || actionKind === 'lsp_diagnostics' || actionKind === 'lsp_references') {
+    return 'Reviewing…';
+  }
+  if (actionKind === 'delegate') return 'Reviewing & delegating…';
+  if (actionKind === 'use_tool') return 'Preparing action…';
+  return 'Preparing action…';
+}
+
+export function createProseStreamer(
+  emitDelta: (chunk: string) => void,
+  onActionStatus?: (status: string) => void,
+): (delta: string) => void {
   let raw = '';
   let emitted = 0;
   let stopped = false;
+  let actionStart = -1;
+  let lastActionHint = '';
+  const updateActionHint = () => {
+    if (!onActionStatus || actionStart < 0) return;
+    const hint = extractStreamingActionHint(raw.slice(actionStart));
+    if (hint && hint !== lastActionHint) {
+      lastActionHint = hint;
+      onActionStatus(hint);
+    }
+  };
   return (delta: string) => {
-    if (stopped) return;
     raw += delta;
+    if (stopped) {
+      updateActionHint();
+      return;
+    }
     const cut = proseCutIndex(raw);
     let upTo: number;
     if (cut >= 0) {
       stopped = true;
+      actionStart = cut;
       upTo = cut;
     } else {
       upTo = raw.length - Math.max(xmlMarkerHoldBack(raw), askUserHoldBack(raw));
@@ -856,6 +935,9 @@ export function createProseStreamer(emitDelta: (chunk: string) => void): (delta:
     if (upTo > emitted) {
       emitDelta(raw.slice(emitted, upTo));
       emitted = upTo;
+    }
+    if (stopped) {
+      updateActionHint();
     }
   };
 }

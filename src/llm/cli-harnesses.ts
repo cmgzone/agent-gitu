@@ -623,6 +623,7 @@ export function discoverOpenCodeModelsFromDisk(homeDir = os.homedir()): CliHarne
     const sortedIds = Object.keys(provModels).sort((a, b) => a.localeCompare(b));
     for (const modelKey of sortedIds) {
       const rec = asRecord(provModels[modelKey]);
+      if (String(rec?.['status'] ?? '').toLowerCase() === 'deprecated') continue;
       const mid = (typeof rec?.['id'] === 'string' && rec['id'].trim()) || modelKey.trim();
       if (!mid) continue;
       const fullId = `${providerId}/${mid}`;
@@ -1894,9 +1895,34 @@ export class CliHarnessClient implements LlmClient {
       );
     }
 
-    const system = messages.filter((message) => message.role === 'system').map((message) => contentText(message.content));
-    if (opts.json) system.push('Reply with a single valid JSON value and nothing else.');
-    const turns = messages.filter((message) => message.role !== 'system');
+    const isInternalContextMessage = (m: LlmMessage): boolean => {
+      if (m.role === 'system') return true;
+      if (m.role !== 'user') return false;
+      const t = contentText(m.content).trimStart();
+      return (
+        t.startsWith('COMPACTED HISTORY') ||
+        t.startsWith('TASK SNAPSHOT BEGIN:') ||
+        t.startsWith('TASK STATE (') ||
+        t.startsWith('SAVED WORK CHECKPOINT')
+      );
+    };
+    const system = messages.filter(isInternalContextMessage).map((message) => contentText(message.content));
+    if (opts.json) {
+      system.push('Reply with a single valid JSON value and nothing else.');
+    } else if (opts.tools?.length) {
+      const hasActionTool = opts.tools.some((t) => t.name === 'agent_gitu_action');
+      if (hasActionTool) {
+        system.push(
+          'Reply with a single valid JSON action object ({"thought":"...","action":{...}}) following the documented Gitu action protocol. Do not invoke built-in CLI shell/file tools directly.',
+        );
+      } else {
+        const names = opts.tools.map((t) => t.name).join(', ');
+        system.push(
+          `Available Gitu tools (${names}): to invoke a tool, emit <tool_call>{"name":"<tool>","arguments":{...}}</tool_call>. Do not invoke built-in CLI tools directly.`,
+        );
+      }
+    }
+    const turns = messages.filter((message) => !isInternalContextMessage(message));
     const transcript =
       turns.length <= 1
         ? contentText(turns[0]?.content ?? '')
@@ -1908,12 +1934,12 @@ export class CliHarnessClient implements LlmClient {
     // in real runtime so turns skip cold process startup and stream live deltas.
     const realRuntime = deps.execBinary === execHarnessProcess;
     if (realRuntime) {
+      const daemon = this.harnessId === 'opencode-cli' ? openCodeDaemon : codexDaemon;
       try {
         const daemonEnv =
           this.harnessId === 'opencode-cli'
             ? buildOpenCodeFastEnv(deps.env?.() ?? process.env)
             : (deps.env?.() ?? process.env);
-        const daemon = this.harnessId === 'opencode-cli' ? openCodeDaemon : codexDaemon;
         const result = await daemon.runTurn({
           binary,
           env: daemonEnv,
@@ -1941,14 +1967,21 @@ export class CliHarnessClient implements LlmClient {
           ...(meta.statusCode !== undefined ? { statusCode: meta.statusCode } : {}),
           ...(meta.isRetryable !== undefined ? { isRetryable: meta.isRetryable } : {}),
         });
-        // Real provider/account errors should surface immediately; only transport/
-        // unsupported-daemon startup failures fall back to one-shot CLI execution.
+        // Real provider/account/model errors should surface immediately; only
+        // daemon startup or transport failures fall back to one-shot CLI.
+        const rawErrMsg = meta.message || String(err);
+        const isModelOrApiError =
+          (meta.statusCode !== undefined && meta.statusCode >= 400) ||
+          /model.*not found|no longer available|deprecated|unexpected server error|free usage limit|subscribe to opencode/i.test(
+            rawErrMsg,
+          );
         if (
           classified.details.kind === 'auth' ||
           classified.details.kind === 'quota_exhausted' ||
           classified.details.kind === 'billing' ||
           classified.details.kind === 'prompt_too_large' ||
-          classified.details.kind === 'rate_limit_temporary'
+          classified.details.kind === 'rate_limit_temporary' ||
+          (daemon.isWarm(binary) && isModelOrApiError)
         ) {
           throw classified;
         }

@@ -1074,6 +1074,27 @@ fn clean_prose_protocol(input: &str) -> String {
     if let Some(pos) = cut {
         s.truncate(s[..pos].trim_end().len());
     }
+    // Strip leaked internal compaction prompt scaffolding (line-anchored, outside code blocks).
+    let mut compaction_cut: Option<usize> = None;
+    let mut line_start = 0usize;
+    for line in s.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let after_user = trimmed
+            .strip_prefix("User:")
+            .map(str::trim_start)
+            .unwrap_or(trimmed);
+        if after_user.starts_with("COMPACTED HISTORY —")
+            || after_user.starts_with("COMPACTED HISTORY -")
+            || trimmed.starts_with("TASK SNAPSHOT BEGIN:")
+        {
+            compaction_cut = Some(line_start);
+            break;
+        }
+        line_start += line.len();
+    }
+    if let Some(pos) = compaction_cut {
+        s.truncate(s[..pos].trim_end().len());
+    }
     // Strip partial trailing `<cowork_state` prefix if streaming cut off mid-tag.
     let marker = "<cowork_state>";
     let lower_end = s.to_ascii_lowercase();
@@ -1261,6 +1282,18 @@ mod tests {
         assert!(long_w <= 724.0 && long_w > 220.0, "long markdown width should stay bounded, got {long_w}");
         assert!(long_rect.width() <= 726.0, "rendered markdown must not overflow bubble width: {}", long_rect.width());
         assert!(long_rect.height() > 120.0, "long markdown should render full multi-block height: {}", long_rect.height());
+    }
+
+    #[test]
+    fn strips_leaked_compaction_prompt_outside_code_blocks() {
+        let leaked = "User: COMPACTED HISTORY — 33 earlier messages were condensed.\nTASK SNAPSHOT BEGIN:\nTASK STATE: secret";
+        assert_eq!(strip_protocol_noise(leaked), "");
+
+        let mixed = "All done!\n\nUser: COMPACTED HISTORY — 12 earlier messages\nTASK SNAPSHOT BEGIN:\nfoo";
+        assert_eq!(strip_protocol_noise(mixed), "All done!");
+
+        let fenced = "Example:\n```txt\nCOMPACTED HISTORY — literal example\n```";
+        assert!(strip_protocol_noise(fenced).contains("COMPACTED HISTORY — literal example"));
     }
 
     #[test]

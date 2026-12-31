@@ -9,7 +9,10 @@
  * reasoning streaming matching Pi.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import type { LlmUsage } from './llm.js';
 
 export interface DaemonTurnInput {
@@ -179,6 +182,7 @@ export function parseOpenCodeProvidersPayload(raw: unknown): DaemonDiscoveredMod
       }
     }
     for (const [modelId, rec] of entries) {
+      if (String(rec['status'] ?? '').toLowerCase() === 'deprecated') continue;
       const fullId = `${providerId}/${modelId}`;
       if (seen.has(fullId)) continue;
       seen.add(fullId);
@@ -206,6 +210,153 @@ export function parseOpenCodeProvidersPayload(raw: unknown): DaemonDiscoveredMod
   return out;
 }
 
+function readOpenCodeDiskCatalog(homeDir = os.homedir()): Record<string, unknown> | undefined {
+  try {
+    const cachePath = path.join(homeDir, '.cache', 'opencode', 'models.json');
+    if (!existsSync(cachePath)) return undefined;
+    return asRec(JSON.parse(readFileSync(cachePath, 'utf8').replace(/^\uFEFF/, '')));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolve a requested `provider/model` against OpenCode's live model IDs.
+ * - If exact match exists, returns it unchanged.
+ * - If deprecated/retired (e.g. `opencode/deepseek-v4-flash-free` -> `opencode/deepseek-v4.1-flash-free`),
+ *   resolves to the active successor in the same provider & model family when unambiguous.
+ * - Otherwise returns closest suggestions so callers fail cleanly instead of letting
+ *   OpenCode die asynchronously with "Unexpected server error".
+ */
+export function resolveOpenCodeActiveModel(
+  requestedModel: string,
+  liveModelIds: Iterable<string>,
+  diskCatalog?: Record<string, unknown>,
+): { resolvedModel?: string; replacedFrom?: string; suggestions: string[] } {
+  const trimmed = requestedModel.trim();
+  const liveSet = new Set<string>();
+  for (const id of liveModelIds) {
+    const clean = id.trim();
+    if (clean) liveSet.add(clean);
+  }
+  if (liveSet.size === 0 || liveSet.has(trimmed)) {
+    return { resolvedModel: trimmed, suggestions: [] };
+  }
+  const spec = parseOpenCodeModelSpec(trimmed);
+  if (!spec) return { suggestions: [] };
+
+  const prefix = `${spec.providerID}/`;
+  const sameProvider = [...liveSet].filter((id) => id.startsWith(prefix));
+  if (sameProvider.length === 0) {
+    return { suggestions: [] };
+  }
+
+  // 1. Check OpenCode's cached model family metadata for a non-deprecated successor.
+  const catalog = diskCatalog ?? readOpenCodeDiskCatalog();
+  const provCatalog = asRec(catalog?.[spec.providerID]);
+  const provModels = asRec(provCatalog?.['models']);
+  const requestedMeta = asRec(provModels?.[spec.modelID]);
+  const requestedFamily = typeof requestedMeta?.['family'] === 'string' ? requestedMeta['family'].trim() : '';
+  if (requestedFamily && provModels) {
+    const familyCandidates = sameProvider
+      .map((fullId) => {
+        const mid = fullId.slice(prefix.length);
+        const meta = asRec(provModels[mid]);
+        const fam = typeof meta?.['family'] === 'string' ? meta['family'].trim() : '';
+        const status = String(meta?.['status'] ?? '').toLowerCase();
+        const updated = String(meta?.['last_updated'] ?? meta?.['release_date'] ?? '');
+        return fam === requestedFamily && status !== 'deprecated' ? { fullId, updated } : undefined;
+      })
+      .filter((x): x is { fullId: string; updated: string } => Boolean(x))
+      .sort((a, b) => b.updated.localeCompare(a.updated));
+    if (familyCandidates.length > 0) {
+      return {
+        resolvedModel: familyCandidates[0]!.fullId,
+        replacedFrom: trimmed,
+        suggestions: familyCandidates.slice(0, 3).map((c) => c.fullId),
+      };
+    }
+  }
+
+  // 2. Minor-version bump fallback (e.g. `deepseek-v4-flash-free` -> `deepseek-v4.1-flash-free`).
+  const verMatch = /^([a-z0-9._-]+-v)(\d+)(-[a-z0-9._-]+)$/i.exec(spec.modelID);
+  if (verMatch) {
+    const [, head, major, tail] = verMatch;
+    const escapedHead = head!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedTail = tail!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const minorRe = new RegExp(`^${escapedHead}${major}\\.\\d+${escapedTail}$`, 'i');
+    const bumped = sameProvider
+      .filter((fullId) => minorRe.test(fullId.slice(prefix.length)))
+      .sort((a, b) => b.localeCompare(a));
+    if (bumped.length > 0) {
+      return {
+        resolvedModel: bumped[0]!,
+        replacedFrom: trimmed,
+        suggestions: bumped.slice(0, 3),
+      };
+    }
+  }
+
+  // 3. Build helpful closest suggestions from the same provider.
+  const reqTokens = new Set(spec.modelID.toLowerCase().split(/[-_.:/]+/).filter((t) => t.length >= 2));
+  const scored = sameProvider
+    .map((fullId) => {
+      const mid = fullId.slice(prefix.length).toLowerCase();
+      const tokens = mid.split(/[-_.:/]+/);
+      let score = 0;
+      for (const tok of tokens) {
+        if (reqTokens.has(tok)) score += 2;
+        else if ([...reqTokens].some((rt) => tok.startsWith(rt) || rt.startsWith(tok))) score += 1;
+      }
+      return { fullId, score };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || a.fullId.localeCompare(b.fullId))
+    .slice(0, 3)
+    .map((x) => x.fullId);
+
+  return { suggestions: scored };
+}
+
+function summarizeCliToolStatus(toolName: string, inputObj?: Record<string, unknown>): string | undefined {
+  const name = toolName.trim().toLowerCase();
+  if (!name) return undefined;
+  const pickTarget = (): string => {
+    const raw =
+      (typeof inputObj?.['filePath'] === 'string' && inputObj['filePath']) ||
+      (typeof inputObj?.['path'] === 'string' && inputObj['path']) ||
+      (typeof inputObj?.['file'] === 'string' && inputObj['file']) ||
+      (typeof inputObj?.['command'] === 'string' && inputObj['command']) ||
+      (typeof inputObj?.['pattern'] === 'string' && inputObj['pattern']) ||
+      (typeof inputObj?.['query'] === 'string' && inputObj['query']) ||
+      (typeof inputObj?.['url'] === 'string' && inputObj['url']) ||
+      '';
+    const trimmed = raw.replace(/\s+/g, ' ').trim();
+    if (!trimmed) return '';
+    if (name === 'read' || name === 'edit' || name === 'write' || name === 'apply_edit' || name === 'write_file' || name === 'read_file') {
+      const leaf = trimmed.split(/[\\/]/).pop() || trimmed;
+      return leaf.length > 36 ? `${leaf.slice(0, 35)}…` : leaf;
+    }
+    return trimmed.length > 44 ? `${trimmed.slice(0, 43)}…` : trimmed;
+  };
+  const target = pickTarget();
+  if (name === 'read' || name === 'read_file' || name === 'view') return target ? `Reading ${target}…` : 'Reading files…';
+  if (name === 'edit' || name === 'write' || name === 'patch' || name === 'apply_edit' || name === 'write_file' || name === 'filechange') {
+    return target ? `Editing ${target}…` : 'Editing files…';
+  }
+  if (name === 'bash' || name === 'shell' || name === 'run_command' || name === 'commandexecution') {
+    return target ? `Running ${target}…` : 'Running command…';
+  }
+  if (name === 'grep' || name === 'glob' || name === 'search' || name === 'search_files' || name === 'websearch') {
+    return target ? `Searching ${target}…` : 'Searching…';
+  }
+  if (name === 'webfetch' || name === 'browse' || name === 'browser') {
+    return target ? `Browsing ${target}…` : 'Browsing…';
+  }
+  if (name === 'list' || name === 'list_files') return 'Listing files…';
+  return `Running ${name}…`;
+}
+
 /**
  * Stateful SSE parser for OpenCode `GET /event` events scoped to one sessionID.
  * Exported for unit testing.
@@ -213,6 +364,8 @@ export function parseOpenCodeProvidersPayload(raw: unknown): DaemonDiscoveredMod
 export function createOpenCodeSseTurnTracker(
   sessionId: string,
   callbacks: {
+    submittedPrompt?: string;
+    onStatus?: (text: string) => void;
     onTextDelta?: (delta: string) => void;
     onReasoningDelta?: (delta: string) => void;
     onUsage?: (usage: LlmUsage) => void;
@@ -220,12 +373,17 @@ export function createOpenCodeSseTurnTracker(
     onError?: (message: string, statusCode?: number, isRetryable?: boolean) => void;
   },
 ) {
+  const messageRoles = new Map<string, string>();
+  const pendingEventsByMessage = new Map<string, Record<string, unknown>[]>();
   const partTypes = new Map<string, string>();
   const partLengths = new Map<string, number>();
+  const partMessageIds = new Map<string, string>();
+  const normalizedSubmittedPrompt = callbacks.submittedPrompt?.trim();
   let fullText = '';
   let fullReasoning = '';
   let usage: LlmUsage | undefined;
   let sawAssistantActivity = false;
+  let sawBusy = false;
 
   const emitText = (delta: string) => {
     if (!delta) return;
@@ -241,25 +399,7 @@ export function createOpenCodeSseTurnTracker(
     callbacks.onReasoningDelta?.(delta);
   };
 
-  const processEvent = (rawEvent: unknown): void => {
-    const outer = asRec(rawEvent);
-    if (!outer) return;
-    // OpenCode /global/event wraps `{ directory, payload: { type, properties } }`,
-    // while `/event` emits `{ id, type, properties }` directly.
-    const ev = asRec(outer['payload']) ?? outer;
-    const type = typeof ev['type'] === 'string' ? ev['type'] : '';
-    const props = asRec(ev['properties']);
-    if (!type || !props) return;
-
-    const part = asRec(props['part']);
-    const info = asRec(props['info']);
-    const evSessionId =
-      (typeof props['sessionID'] === 'string' && props['sessionID']) ||
-      (typeof part?.['sessionID'] === 'string' && part['sessionID']) ||
-      (typeof info?.['sessionID'] === 'string' && info['sessionID']) ||
-      '';
-    if (evSessionId && evSessionId !== sessionId) return;
-
+  const applyPartEvent = (type: string, props: Record<string, unknown>, part?: Record<string, unknown>): void => {
     if (type === 'message.part.delta') {
       const partId = typeof props['partID'] === 'string' ? props['partID'] : '';
       const field = typeof props['field'] === 'string' ? props['field'] : '';
@@ -281,7 +421,6 @@ export function createOpenCodeSseTurnTracker(
     if (type === 'message.part.updated' && part) {
       const partId = typeof part['id'] === 'string' ? part['id'] : '';
       const partType = typeof part['type'] === 'string' ? part['type'] : '';
-      // Ignore synthetic/user prompt parts echoed back before the assistant replies.
       const role = typeof part['role'] === 'string' ? part['role'] : '';
       if (role === 'user') return;
       if (partId && partType) partTypes.set(partId, partType);
@@ -289,12 +428,33 @@ export function createOpenCodeSseTurnTracker(
       if (partType === 'text' || partType === 'reasoning') {
         const text = typeof part['text'] === 'string' ? part['text'] : '';
         if (!text) return;
+        // Never echo the submitted user prompt back as assistant text.
+        if (partType === 'text' && normalizedSubmittedPrompt && text.trim() === normalizedSubmittedPrompt) {
+          return;
+        }
         const prev = partId ? (partLengths.get(partId) ?? 0) : 0;
         if (text.length > prev) {
           const suffix = text.slice(prev);
           if (partId) partLengths.set(partId, text.length);
           if (partType === 'reasoning') emitReasoning(suffix);
           else emitText(suffix);
+        }
+        return;
+      }
+
+      if (partType === 'tool') {
+        sawAssistantActivity = true;
+        const toolName =
+          (typeof part['tool'] === 'string' && part['tool']) ||
+          (typeof part['name'] === 'string' && part['name']) ||
+          '';
+        const state = asRec(part['state']);
+        const status = typeof state?.['status'] === 'string' ? state['status'] : '';
+        if (toolName && (status === 'pending' || status === 'running' || !status)) {
+          const summary = summarizeCliToolStatus(toolName, asRec(state?.['input']));
+          if (summary) callbacks.onStatus?.(summary);
+        } else if (status === 'completed') {
+          callbacks.onStatus?.('Reviewing result…');
         }
         return;
       }
@@ -310,36 +470,102 @@ export function createOpenCodeSseTurnTracker(
           };
           callbacks.onUsage?.(usage);
         }
-        return;
       }
     }
+  };
 
-    if (type === 'message.updated' && info && info['role'] === 'assistant') {
-      const tokens = asRec(info['tokens']);
-      if (tokens) {
-        const cache = asRec(tokens['cache']);
-        const nextUsage: LlmUsage = {
-          inputTokens: typeof tokens['input'] === 'number' ? tokens['input'] : 0,
-          outputTokens: typeof tokens['output'] === 'number' ? tokens['output'] : 0,
-          cachedTokens: typeof cache?.['read'] === 'number' ? cache['read'] : 0,
-        };
-        if (nextUsage.inputTokens > 0 || nextUsage.outputTokens > 0) {
-          usage = nextUsage;
-          callbacks.onUsage?.(usage);
+  const processEvent = (rawEvent: unknown): void => {
+    const outer = asRec(rawEvent);
+    if (!outer) return;
+    // OpenCode /global/event wraps `{ directory, payload: { type, properties } }`,
+    // while `/event` emits `{ id, type, properties }` directly.
+    const ev = asRec(outer['payload']) ?? outer;
+    const type = typeof ev['type'] === 'string' ? ev['type'] : '';
+    const props = asRec(ev['properties']);
+    if (!type || !props) return;
+
+    const part = asRec(props['part']);
+    const info = asRec(props['info']);
+    const evSessionId =
+      (typeof props['sessionID'] === 'string' && props['sessionID']) ||
+      (typeof part?.['sessionID'] === 'string' && part['sessionID']) ||
+      (typeof info?.['sessionID'] === 'string' && info['sessionID']) ||
+      '';
+    if (evSessionId && evSessionId !== sessionId) return;
+
+    if (type === 'message.updated' && info) {
+      const msgId = typeof info['id'] === 'string' ? info['id'] : '';
+      const msgRole = typeof info['role'] === 'string' ? info['role'] : '';
+      if (msgId && msgRole) {
+        messageRoles.set(msgId, msgRole);
+        const queued = pendingEventsByMessage.get(msgId);
+        if (queued) {
+          pendingEventsByMessage.delete(msgId);
+          if (msgRole === 'assistant') {
+            for (const qEv of queued) {
+              const qType = typeof qEv['type'] === 'string' ? qEv['type'] : '';
+              const qProps = asRec(qEv['properties']);
+              if (qType && qProps) applyPartEvent(qType, qProps, asRec(qProps['part']));
+            }
+          }
         }
       }
-      const errObj = asRec(info['error']);
-      if (errObj) {
-        const data = asRec(errObj['data']);
-        const msg =
-          (typeof data?.['message'] === 'string' && data['message'].trim()) ||
-          (typeof errObj['message'] === 'string' && errObj['message'].trim()) ||
-          (typeof errObj['name'] === 'string' && errObj['name']) ||
-          'OpenCode request failed.';
-        const statusCode = typeof data?.['statusCode'] === 'number' ? data['statusCode'] : undefined;
-        const isRetryable = typeof data?.['isRetryable'] === 'boolean' ? data['isRetryable'] : undefined;
-        callbacks.onError?.(msg, statusCode, isRetryable);
+      if (msgRole === 'assistant') {
+        const tokens = asRec(info['tokens']);
+        if (tokens) {
+          const cache = asRec(tokens['cache']);
+          const nextUsage: LlmUsage = {
+            inputTokens: typeof tokens['input'] === 'number' ? tokens['input'] : 0,
+            outputTokens: typeof tokens['output'] === 'number' ? tokens['output'] : 0,
+            cachedTokens: typeof cache?.['read'] === 'number' ? cache['read'] : 0,
+          };
+          if (nextUsage.inputTokens > 0 || nextUsage.outputTokens > 0) {
+            usage = nextUsage;
+            callbacks.onUsage?.(usage);
+          }
+        }
+        const errObj = asRec(info['error']);
+        if (errObj) {
+          const data = asRec(errObj['data']);
+          const msg =
+            (typeof data?.['message'] === 'string' && data['message'].trim()) ||
+            (typeof errObj['message'] === 'string' && errObj['message'].trim()) ||
+            (typeof errObj['name'] === 'string' && errObj['name']) ||
+            'OpenCode request failed.';
+          const statusCode = typeof data?.['statusCode'] === 'number' ? data['statusCode'] : undefined;
+          const isRetryable = typeof data?.['isRetryable'] === 'boolean' ? data['isRetryable'] : undefined;
+          callbacks.onError?.(msg, statusCode, isRetryable);
+        }
       }
+      return;
+    }
+
+    if (type === 'message.part.delta' || type === 'message.part.updated') {
+      const partId =
+        (typeof part?.['id'] === 'string' && part['id']) ||
+        (typeof props['partID'] === 'string' && props['partID']) ||
+        '';
+      const msgId =
+        (typeof part?.['messageID'] === 'string' && part['messageID']) ||
+        (typeof props['messageID'] === 'string' && props['messageID']) ||
+        (partId ? partMessageIds.get(partId) ?? '' : '');
+      if (partId && msgId) partMessageIds.set(partId, msgId);
+
+      if (msgId) {
+        const knownRole = messageRoles.get(msgId);
+        if (knownRole === 'user') return;
+        if (!knownRole) {
+          // Wait until `message.updated` identifies whether this messageID is
+          // `user` (prompt echo) or `assistant` (actual model response).
+          const list = pendingEventsByMessage.get(msgId) ?? [];
+          list.push({ type, properties: props });
+          pendingEventsByMessage.set(msgId, list);
+          return;
+        }
+        if (knownRole !== 'assistant') return;
+      }
+
+      applyPartEvent(type, props, part);
       return;
     }
 
@@ -364,7 +590,10 @@ export function createOpenCodeSseTurnTracker(
 
     if (type === 'session.status') {
       const status = asRec(props['status']);
-      if (status?.['type'] === 'idle' && sawAssistantActivity) {
+      const statusType = typeof status?.['type'] === 'string' ? status['type'] : '';
+      if (statusType === 'busy' || statusType === 'retry') {
+        sawBusy = true;
+      } else if (statusType === 'idle' && (sawAssistantActivity || sawBusy)) {
         callbacks.onIdle?.();
       }
     }
@@ -390,6 +619,7 @@ class OpenCodeServeDaemon {
   private baseUrl?: string;
   private startPromise?: Promise<string>;
   private lastStderr = '';
+  private liveProvidersCache?: { fetchedAt: number; models: DaemonDiscoveredModel[] };
 
   isWarm(binary: string): boolean {
     return Boolean(
@@ -505,8 +735,16 @@ class OpenCodeServeDaemon {
     throw new Error('OpenCode daemon timed out while starting.');
   }
 
-  async listModelsIfWarm(binary: string): Promise<DaemonDiscoveredModel[] | undefined> {
+  async listModelsIfWarm(binary: string, forceRefresh = false): Promise<DaemonDiscoveredModel[] | undefined> {
     if (!this.isWarm(binary) || !this.baseUrl) return undefined;
+    if (
+      !forceRefresh &&
+      this.liveProvidersCache &&
+      Date.now() - this.liveProvidersCache.fetchedAt < 300_000 &&
+      this.liveProvidersCache.models.length > 0
+    ) {
+      return this.liveProvidersCache.models;
+    }
     try {
       const res = await fetch(`${this.baseUrl}/config/providers`, {
         method: 'GET',
@@ -515,25 +753,62 @@ class OpenCodeServeDaemon {
       if (!res.ok) return undefined;
       const json = (await res.json()) as unknown;
       const parsed = parseOpenCodeProvidersPayload(json);
-      return parsed.length > 0 ? parsed : undefined;
+      if (parsed.length > 0) {
+        this.liveProvidersCache = { fetchedAt: Date.now(), models: parsed };
+        return parsed;
+      }
+      return undefined;
     } catch {
       return undefined;
     }
   }
 
   async runTurn(input: DaemonTurnInput): Promise<DaemonTurnResult> {
-    const modelSpec = parseOpenCodeModelSpec(input.model);
+    let modelSpec = parseOpenCodeModelSpec(input.model);
     if (!modelSpec) {
       throw new Error(`Invalid OpenCode model format: ${input.model}`);
     }
     const baseUrl = await this.ensureReady(input.binary, input.env, input.onStatus, input.signal);
     if (input.signal?.aborted) throw new Error('Aborted');
 
+    // Validate against live OpenCode providers before posting `prompt_async`.
+    // Deprecated models (e.g. `opencode/deepseek-v4-flash-free`) crash OpenCode's
+    // async worker with a generic "Unexpected server error" instead of surfacing
+    // the missing model clearly; resolve unambiguous successors or fail fast.
+    const liveModels = await this.listModelsIfWarm(input.binary);
+    if (liveModels && liveModels.length > 0) {
+      const resolved = resolveOpenCodeActiveModel(
+        input.model,
+        liveModels.map((m) => m.id),
+      );
+      if (!resolved.resolvedModel) {
+        const hint = resolved.suggestions.length
+          ? ` Try ${resolved.suggestions.join(', ')} instead.`
+          : ' Choose an active model from the model picker.';
+        const err = new Error(`OpenCode model "${input.model}" is no longer available.${hint}`) as Error & {
+          statusCode?: number;
+          isRetryable?: boolean;
+        };
+        err.statusCode = 400;
+        err.isRetryable = false;
+        throw err;
+      }
+      if (resolved.resolvedModel !== input.model) {
+        const nextSpec = parseOpenCodeModelSpec(resolved.resolvedModel);
+        if (nextSpec) modelSpec = nextSpec;
+      }
+    }
+
     // 1. Create an ephemeral OpenCode session for this single turn.
+    // Deny OpenCode's built-in shell/file tools so Gitu's own supervised coding
+    // and cowork executor runs every read/edit/command with real-time UI steps.
     const createRes = await fetch(`${baseUrl}/session`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ title: 'gitu' }),
+      body: JSON.stringify({
+        title: 'gitu',
+        permission: [{ permission: '*', pattern: '*', action: 'deny' }],
+      }),
       signal: input.signal ?? AbortSignal.timeout(15_000),
     });
     if (!createRes.ok) {
@@ -576,6 +851,8 @@ class OpenCodeServeDaemon {
       });
 
       const tracker = createOpenCodeSseTurnTracker(sessionId, {
+        submittedPrompt: input.prompt,
+        onStatus: input.onStatus,
         onTextDelta: input.onTextDelta,
         onReasoningDelta: input.onReasoningDelta,
         onUsage: input.onUsage,
@@ -687,10 +964,27 @@ class OpenCodeServeDaemon {
           if (msgsRes?.ok) {
             const list = (await msgsRes.json().catch(() => [])) as unknown[];
             const parts: string[] = [];
+            let recoveredErr: { msg: string; statusCode?: number; isRetryable?: boolean } | undefined;
             for (const entry of Array.isArray(list) ? list : []) {
               const rec = asRec(entry);
               const info = asRec(rec?.['info']);
               if (info?.['role'] !== 'assistant') continue;
+              const errObj = asRec(info['error']);
+              if (errObj) {
+                const data = asRec(errObj['data']);
+                const msg =
+                  (typeof data?.['message'] === 'string' && data['message'].trim()) ||
+                  (typeof errObj['message'] === 'string' && errObj['message'].trim()) ||
+                  (typeof errObj['name'] === 'string' && errObj['name']) ||
+                  '';
+                if (msg) {
+                  recoveredErr = {
+                    msg,
+                    statusCode: typeof data?.['statusCode'] === 'number' ? data['statusCode'] : undefined,
+                    isRetryable: typeof data?.['isRetryable'] === 'boolean' ? data['isRetryable'] : undefined,
+                  };
+                }
+              }
               const msgParts = Array.isArray(rec?.['parts']) ? (rec['parts'] as unknown[]) : [];
               for (const p of msgParts) {
                 const pr = asRec(p);
@@ -703,6 +997,12 @@ class OpenCodeServeDaemon {
             if (recovered) {
               input.onTextDelta?.(recovered);
               return { ...result, text: recovered };
+            }
+            if (recoveredErr) {
+              const err = new Error(recoveredErr.msg) as Error & { statusCode?: number; isRetryable?: boolean };
+              if (recoveredErr.statusCode !== undefined) err.statusCode = recoveredErr.statusCode;
+              if (recoveredErr.isRetryable !== undefined) err.isRetryable = recoveredErr.isRetryable;
+              throw err;
             }
           }
         }
@@ -727,6 +1027,7 @@ class OpenCodeServeDaemon {
     this.baseUrl = undefined;
     this.binaryPath = undefined;
     this.startPromise = undefined;
+    this.liveProvidersCache = undefined;
     killDaemonTree(c);
   }
 }
@@ -737,6 +1038,7 @@ interface ActiveCodexTurn {
   text: string;
   reasoning: string;
   usage?: LlmUsage;
+  onStatus?: (text: string) => void;
   onTextDelta?: (delta: string) => void;
   onReasoningDelta?: (delta: string) => void;
   onUsage?: (usage: LlmUsage) => void;
@@ -758,6 +1060,7 @@ export function applyCodexAppServerNotification(
     text: string;
     reasoning: string;
     usage?: LlmUsage;
+    onStatus?: (text: string) => void;
     onTextDelta?: (delta: string) => void;
     onReasoningDelta?: (delta: string) => void;
     onUsage?: (usage: LlmUsage) => void;
@@ -795,6 +1098,22 @@ export function applyCodexAppServerNotification(
     if (inputTokens > 0 || outputTokens > 0) {
       turn.usage = { inputTokens, outputTokens, cachedTokens };
       turn.onUsage?.(turn.usage);
+    }
+    return;
+  }
+
+  if (method === 'item/started') {
+    const item = asRec(params['item']);
+    const itemType = typeof item?.['type'] === 'string' ? item['type'] : '';
+    if (itemType && itemType !== 'agentMessage' && itemType !== 'agent_message' && itemType !== 'reasoning' && itemType !== 'userMessage') {
+      const cmd =
+        (typeof item?.['command'] === 'string' && item['command']) ||
+        (Array.isArray(item?.['command']) ? (item['command'] as unknown[]).map(String).join(' ') : '') ||
+        (typeof item?.['tool'] === 'string' && item['tool']) ||
+        (typeof item?.['query'] === 'string' && item['query']) ||
+        '';
+      const summary = summarizeCliToolStatus(itemType, cmd ? { command: cmd } : undefined);
+      if (summary) turn.onStatus?.(summary);
     }
     return;
   }
@@ -1028,6 +1347,7 @@ class CodexAppServerDaemon {
         set usage(v) {
           turn.usage = v;
         },
+        onStatus: turn.onStatus,
         onTextDelta: turn.onTextDelta,
         onReasoningDelta: turn.onReasoningDelta,
         onUsage: turn.onUsage,
@@ -1109,6 +1429,7 @@ class CodexAppServerDaemon {
         threadId,
         text: '',
         reasoning: '',
+        onStatus: input.onStatus,
         onTextDelta: input.onTextDelta,
         onReasoningDelta: input.onReasoningDelta,
         onUsage: input.onUsage,

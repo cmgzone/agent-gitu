@@ -118,6 +118,7 @@ pub enum CodingBrowserCommand {
     Scroll(f64, f64, f64),
     Type(String),
     Press(String),
+    SetViewport(u32, u32),
 }
 
 pub fn fit_browser_rect(container: Rect, frame_size: [usize; 2]) -> Rect {
@@ -1468,7 +1469,7 @@ fn coding_activity_for(
         {
             return (CodingActivityKind::Editing, status.to_string());
         }
-        if lower.contains("starting") {
+        if lower.contains("starting") || lower.contains("compacting") {
             return (CodingActivityKind::Thinking, status.to_string());
         }
         if lower.starts_with("run") || lower.starts_with("shell") || lower.starts_with("exec") || lower.starts_with("install") {
@@ -8450,6 +8451,39 @@ pub fn show_coding_view_with_logos(
                                         action.browser_cmd = Some(CodingBrowserCommand::Navigate(purl));
                                     }
                                 }
+
+                                // Device viewport presets (Desktop / Tablet / Mobile)
+                                let cur_w = state.browser.frame_size[0] as u32;
+                                let cur_h = state.browser.frame_size[1] as u32;
+                                for (lbl, vw, vh) in [
+                                    ("Desktop", 1440u32, 900u32),
+                                    ("Tablet", 768u32, 1024u32),
+                                    ("Mobile", 375u32, 812u32),
+                                ] {
+                                    let active = cur_w == vw && cur_h == vh;
+                                    let btn = egui::Button::new(
+                                        egui::RichText::new(lbl)
+                                            .font(if active { medium_font(10.0) } else { regular_font(10.0) })
+                                            .color(if active { TEXT_PRIMARY() } else { TEXT_MUTED() }),
+                                    )
+                                    .fill(if active { BG_ELEVATED() } else { BG_CARD() })
+                                    .stroke(Stroke::new(1.0, if active { BORDER_STRONG() } else { BORDER_HAIRLINE() }))
+                                    .corner_radius(CornerRadius::same(6));
+                                    if ui
+                                        .add(btn)
+                                        .on_hover_text(format!("{lbl} view ({vw}×{vh})"))
+                                        .clicked()
+                                    {
+                                        action.browser_cmd = Some(CodingBrowserCommand::SetViewport(vw, vh));
+                                    }
+                                }
+                                if cur_w > 0 && cur_h > 0 {
+                                    ui.label(
+                                        egui::RichText::new(format!("{cur_w}×{cur_h}"))
+                                            .font(regular_font(9.5))
+                                            .color(TEXT_FAINT()),
+                                    );
+                                }
                             });
 
                             ui.add_space(8.0);
@@ -10435,6 +10469,21 @@ mod tests {
             normal_v_triggered = clipboard_paste_gesture(ctx);
         });
         assert!(!normal_v_triggered, "typing normal letter v must not trigger paste");
+    }
+
+    #[test]
+    fn coding_activity_maps_compacting_and_cli_starting_to_thinking_icon() {
+        let (k1, l1) = coding_activity_for(&[], "Compacting…", "");
+        assert_eq!(k1, CodingActivityKind::Thinking);
+        assert_eq!(l1, "Compacting…");
+
+        let (k2, l2) = coding_activity_for(&[], "OpenCode starting…", "");
+        assert_eq!(k2, CodingActivityKind::Thinking);
+        assert_eq!(l2, "OpenCode starting…");
+
+        let (k3, l3) = coding_activity_for(&[], "Editing app.ts…", "");
+        assert_eq!(k3, CodingActivityKind::Editing);
+        assert_eq!(l3, "Editing app.ts…");
     }
 
     #[test]

@@ -7,6 +7,7 @@ export interface BrowserState {
   loading: boolean;
   driving?: boolean;
   control?: 'agent' | 'user';
+  viewport?: { width: number; height: number };
 }
 
 export interface BrowserScreenshot {

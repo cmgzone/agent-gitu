@@ -327,22 +327,85 @@ export function formatBrowserEvidence(e: BrowserEvidence): string {
 
 export const VIEWPORT_PRESETS: Record<string, { width: number; height: number }> = {
   mobile: { width: 375, height: 812 },
+  'mobile-sm': { width: 375, height: 667 },
+  'mobile-lg': { width: 390, height: 844 },
+  iphone: { width: 390, height: 844 },
+  'mobile-landscape': { width: 812, height: 375 },
   tablet: { width: 768, height: 1024 },
+  ipad: { width: 768, height: 1024 },
+  'tablet-landscape': { width: 1024, height: 768 },
+  laptop: { width: 1280, height: 800 },
   desktop: { width: 1440, height: 900 },
+  wide: { width: 1920, height: 1080 },
 };
+
+export const VIEWPORT_MIN_DIM = 240;
+export const VIEWPORT_MAX_WIDTH = 3840;
+export const VIEWPORT_MAX_HEIGHT = 2160;
+
+export function resolveSingleViewport(
+  params: Record<string, unknown>,
+): { width: number; height: number; preset?: string } | undefined {
+  const rawSpec = params['viewport'] ?? params['device'] ?? params['preset'];
+  if (typeof rawSpec === 'string' && rawSpec.trim()) {
+    const key = rawSpec.trim().toLowerCase();
+    const preset = VIEWPORT_PRESETS[key];
+    if (preset) return { ...preset, preset: key };
+    const m = /^(\d{3,4})\s*[x×,]\s*(\d{3,4})$/i.exec(key);
+    if (m) {
+      const width = Math.round(Number(m[1]));
+      const height = Math.round(Number(m[2]));
+      if (width >= VIEWPORT_MIN_DIM && width <= VIEWPORT_MAX_WIDTH && height >= VIEWPORT_MIN_DIM && height <= VIEWPORT_MAX_HEIGHT) {
+        return { width, height };
+      }
+    }
+    return undefined;
+  }
+  if (rawSpec && typeof rawSpec === 'object' && !Array.isArray(rawSpec)) {
+    const obj = rawSpec as Record<string, unknown>;
+    const w = Number(obj['width']);
+    const h = Number(obj['height']);
+    if (Number.isFinite(w) && Number.isFinite(h)) {
+      const width = Math.round(w);
+      const height = Math.round(h);
+      if (width >= VIEWPORT_MIN_DIM && width <= VIEWPORT_MAX_WIDTH && height >= VIEWPORT_MIN_DIM && height <= VIEWPORT_MAX_HEIGHT) {
+        return { width, height };
+      }
+    }
+    return undefined;
+  }
+  if (params['width'] !== undefined || params['height'] !== undefined) {
+    const w = Number(params['width']);
+    const h = Number(params['height']);
+    if (!Number.isFinite(w) || !Number.isFinite(h)) return undefined;
+    const width = Math.round(w);
+    const height = Math.round(h);
+    if (width < VIEWPORT_MIN_DIM || width > VIEWPORT_MAX_WIDTH || height < VIEWPORT_MIN_DIM || height > VIEWPORT_MAX_HEIGHT) {
+      return undefined;
+    }
+    return { width, height };
+  }
+  return undefined;
+}
 
 export function resolveViewports(spec: unknown): { width: number; height: number }[] | undefined {
   if (spec === undefined) return undefined;
   const names = Array.isArray(spec) ? spec.map(String) : [String(spec)];
   const out: { width: number; height: number }[] = [];
   for (const name of names) {
-    const preset = VIEWPORT_PRESETS[name.toLowerCase()];
+    const preset = VIEWPORT_PRESETS[name.trim().toLowerCase()];
     if (preset) {
       out.push(preset);
       continue;
     }
-    const m = /^(\d{3,4})x(\d{3,4})$/i.exec(name.trim());
-    if (m) out.push({ width: Number(m[1]), height: Number(m[2]) });
+    const m = /^(\d{3,4})\s*[x×]\s*(\d{3,4})$/i.exec(name.trim());
+    if (m) {
+      const width = Number(m[1]);
+      const height = Number(m[2]);
+      if (width >= VIEWPORT_MIN_DIM && width <= VIEWPORT_MAX_WIDTH && height >= VIEWPORT_MIN_DIM && height <= VIEWPORT_MAX_HEIGHT) {
+        out.push({ width, height });
+      }
+    }
   }
   return out.length > 0 ? out : undefined;
 }

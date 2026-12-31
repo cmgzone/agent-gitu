@@ -351,7 +351,7 @@ ${process.platform === 'win32' ? '- Host command shell: Windows PowerShell (powe
   web_fetch is intentionally anonymous. For a saved provider connection, use the exact id from UNIVERSAL CAPABILITIES with capability_action; it runs through the secure shared runtime, never through web_fetch headers. Only when a capability is missing from that catalog should you fetch official documentation and propose a connection_operation.
   - agent_status {} or {"id":"sub-..."} (poll background specialist agents and read their summaries)
 - browse       full human-like browser control:
-                 {"action":"navigate","url":"http://localhost:3000"} | {"action":"screenshot"} | {"action":"evidence"} | {"action":"back"|"forward"|"reload"}
+                 {"action":"navigate","url":"http://localhost:3000"} | {"action":"resize","viewport":"mobile|tablet|laptop|desktop|wide"} (or {"action":"resize","width":390,"height":844}) | {"action":"screenshot"} | {"action":"evidence"} | {"action":"back"|"forward"|"reload"}
                  {"action":"click","selector":"#submit"} (preferred) or {"action":"click","x":120,"y":340}
                  {"action":"hover","x":10,"y":20} | {"action":"scroll","x":640,"y":450,"deltaY":400} (positive = down)
                  {"action":"fill","selector":"input[name=email]","text":"value"} (forms; works with React/Vue inputs)

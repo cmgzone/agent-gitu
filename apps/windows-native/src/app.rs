@@ -7426,6 +7426,7 @@ impl eframe::App for PikpamApp {
                                             | CodingBrowserCommand::Scroll(_, _, _)
                                             | CodingBrowserCommand::Type(_)
                                             | CodingBrowserCommand::Press(_)
+                                            | CodingBrowserCommand::SetViewport(_, _)
                                     ) && self.coding_state.browser.control != "user";
                                     let payload = match cmd {
                                         CodingBrowserCommand::Navigate(url) => json!({ "action": "navigate", "url": url }),
@@ -7439,6 +7440,7 @@ impl eframe::App for PikpamApp {
                                         CodingBrowserCommand::Scroll(x, y, dy) => json!({ "action": "scroll", "x": x, "y": y, "deltaY": dy }),
                                         CodingBrowserCommand::Type(text) => json!({ "action": "type", "text": text }),
                                         CodingBrowserCommand::Press(key) => json!({ "action": "press", "key": key }),
+                                        CodingBrowserCommand::SetViewport(w, h) => json!({ "action": "viewport", "width": w, "height": h }),
                                     };
                                     let tx = self.tx.clone();
                                     let ctx_c = ctx.clone();

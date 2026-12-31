@@ -321,7 +321,7 @@ export const COWORK_TOOLS: CoworkToolDoc[] = [
   },
   {
     name: 'browse',
-    doc: 'Drive the browser: navigate/evidence/screenshot/click/fill/select/press/type/scroll/back/forward/reload/wait. params: {"action":"navigate","url":"https://example.com"} | {"action":"evidence"} | {"action":"click","selector":"..."} | {"action":"fill","selector":"...","text":"..."}. Browser workflow skill is included.',
+    doc: 'Drive the browser: navigate/resize/evidence/screenshot/click/fill/select/press/type/scroll/back/forward/reload/wait. params: {"action":"navigate","url":"https://example.com"} | {"action":"resize","viewport":"mobile|tablet|laptop|desktop|wide"} (or {"action":"resize","width":390,"height":844}) | {"action":"evidence"} | {"action":"click","selector":"..."} | {"action":"fill","selector":"...","text":"..."}. Browser workflow skill is included.',
   },
   {
     name: 'conversation_history',

@@ -194,7 +194,16 @@ export class ServerBrowser implements BrowserBridge {
     } catch {
       /* history probing is best-effort; state still reports url/title */
     }
-    this.current = { available: true, url: page.url(), title: await page.title(), canBack, canForward, loading: false };
+    const vp = page.viewportSize();
+    this.current = {
+      available: true,
+      url: page.url(),
+      title: await page.title(),
+      canBack,
+      canForward,
+      loading: false,
+      ...(vp ? { viewport: { width: vp.width, height: vp.height } } : {}),
+    };
     return this.state();
   }
   private async mutate(action: (p: Page) => Promise<unknown>): Promise<BrowserState> {
@@ -323,10 +332,12 @@ export class ServerBrowser implements BrowserBridge {
       } else {
         throw new Error('Unsupported browser input.');
       }
-    } else if (action === 'viewport') {
-      const width = Number(args['width']),
-        height = Number(args['height']);
-      if (!Number.isInteger(width) || !Number.isInteger(height) || width < 320 || width > 1920 || height < 240 || height > 1440) throw new Error('Invalid viewport.');
+    } else if (action === 'viewport' || action === 'resize') {
+      const width = Math.round(Number(args['width'])),
+        height = Math.round(Number(args['height']));
+      if (!Number.isFinite(width) || !Number.isFinite(height) || width < 240 || width > 3840 || height < 240 || height > 2160) {
+        throw new Error('Invalid viewport (width 240..3840, height 240..2160).');
+      }
       await page.setViewportSize({ width, height });
     } else if (action === 'close-tab') {
       const pages = this.context!.pages();

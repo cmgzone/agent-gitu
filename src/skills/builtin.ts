@@ -127,7 +127,7 @@ The callable tool names "browse" and "browser" are exact aliases. Prefer the can
 1. Start with browse {"action":"navigate","url":"http://localhost:3000"} and confirm the page state before interacting.
 2. Prefer browse {"action":"evidence"} after navigation and edits for DOM, accessibility, overflow, clipping, and console checks.
 3. Exercise the requested interaction path with browse click/fill/select/press/type/scroll/wait actions; do not treat a screenshot alone as proof that behavior works.
-4. Check responsive behavior with evidence viewports ["mobile","tablet","desktop"] when the task affects layout.
+4. Check responsive behavior with browse {"action":"resize","viewport":"mobile|tablet|desktop"} (or explicit width/height) before taking device screenshots, or evidence viewports ["mobile","tablet","desktop"] when the task affects layout.
 5. Use browse {"action":"screenshot"} when a visual criterion needs pixels, and ground visual claims in the captured result.
 6. If the browser is unavailable, report the missing capability and use the strongest non-browser verification available; never claim browser verification passed.`,
 });

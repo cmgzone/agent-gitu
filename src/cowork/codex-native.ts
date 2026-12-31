@@ -268,6 +268,14 @@ export async function runNativeCoworkTurn(input: {
       onEvent: async (method, params) => {
         const guidance = input.takeSteering?.() ?? [];
         if (guidance.length) await runtime.steer?.(guidance.join('\n\n'));
+        if (method === 'compaction/started') {
+          input.onProgress?.('', undefined, undefined, 'Compacting…', '');
+          return;
+        }
+        if (method === 'compaction/completed') {
+          input.onProgress?.('', undefined, undefined, undefined, '');
+          return;
+        }
         if (method === 'item/agentMessage/delta') {
           const id = typeof params['itemId'] === 'string' ? params['itemId'] : undefined;
           if (id && messageId && id !== messageId) narration = '';

@@ -461,6 +461,11 @@ export function summarizeParams(tool: string, params: Record<string, unknown>): 
       if (a === 'scroll') return `browse scroll ${params['deltaY'] ?? 300}px`;
       if (a === 'press') return `browse press ${params['key']}`;
       if (a === 'hover') return `browse hover (${params['x']}, ${params['y']})`;
+      if (a === 'resize' || a === 'viewport' || a === 'set_viewport') {
+        const spec = params['viewport'] ?? params['device'] ?? params['preset'];
+        if (typeof spec === 'string' && spec.trim()) return `browse resize ${spec.trim()}`;
+        return `browse resize ${params['width'] ?? '?'}x${params['height'] ?? '?'}`;
+      }
       if (a === 'wait') return `browse wait ${params['ms'] ?? 1000}ms`;
       return `browse ${a}`;
     }

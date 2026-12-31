@@ -8,12 +8,17 @@ import {
   applyCodexAppServerNotification,
   createOpenCodeSseTurnTracker,
   parseOpenCodeProvidersPayload,
+  resolveOpenCodeActiveModel,
 } from '../src/llm/cli-daemons.js';
 import {
   CliHarnessClient,
   configureCliHarnesses,
   discoverOpenCodeModelsFromDisk,
 } from '../src/llm/cli-harnesses.js';
+import { createProseStreamer } from '../src/agent/action-parser.js';
+import { visibleCoworkText } from '../src/cowork/visible-text.js';
+import { toolBrowse, validateToolParams, type ToolContext } from '../src/tools/tools.js';
+import type { BrowserBridge, BrowserState } from '../src/browser/browser.js';
 import { CHATGPT_PI_PROVIDER, configurePiChatgpt } from '../src/llm/pi-chatgpt.js';
 import { PiSubscriptionClient } from '../src/llm/pi-subscription-client.js';
 import type { PiModelRuntime, PiSdk } from '../src/llm/pi/sdk.js';
@@ -341,5 +346,201 @@ describe('Pi-style real-time streaming across non-OpenAI-compat providers', () =
       reasoning: 'Analyzing',
       usage: { inputTokens: 30, outputTokens: 12, cachedTokens: 15 },
     });
+  });
+
+  it('suppresses OpenCode SSE user prompt echoes (in-order and out-of-order) and forwards tool status', () => {
+    const textDeltas: string[] = [];
+    const statuses: string[] = [];
+    let idleCount = 0;
+
+    const tracker = createOpenCodeSseTurnTracker('ses_echo', {
+      submittedPrompt: 'User: COMPACTED HISTORY — 33 earlier messages',
+      onTextDelta: (d) => textDeltas.push(d),
+      onStatus: (s) => statuses.push(s),
+      onIdle: () => {
+        idleCount += 1;
+      },
+    });
+
+    // Out-of-order user part arrives BEFORE message.updated identifies role='user'.
+    tracker.processEvent({
+      type: 'message.part.updated',
+      properties: {
+        sessionID: 'ses_echo',
+        part: { id: 'p_u1', messageID: 'm_user', type: 'text', text: 'User: COMPACTED HISTORY — 33 earlier messages' },
+      },
+    });
+    tracker.processEvent({
+      type: 'message.updated',
+      properties: { info: { id: 'm_user', sessionID: 'ses_echo', role: 'user' } },
+    });
+
+    // Out-of-order assistant part arrives BEFORE message.updated identifies role='assistant'.
+    tracker.processEvent({
+      type: 'message.part.updated',
+      properties: {
+        sessionID: 'ses_echo',
+        part: { id: 'p_a1', messageID: 'm_asst', type: 'text', text: 'Real reply' },
+      },
+    });
+    tracker.processEvent({
+      type: 'message.updated',
+      properties: { info: { id: 'm_asst', sessionID: 'ses_echo', role: 'assistant' } },
+    });
+    tracker.processEvent({
+      type: 'message.part.updated',
+      properties: {
+        sessionID: 'ses_echo',
+        part: {
+          id: 'p_t1',
+          messageID: 'm_asst',
+          type: 'tool',
+          tool: 'edit',
+          state: { status: 'running', input: { filePath: 'src/app.ts' } },
+        },
+      },
+    });
+    tracker.processEvent({
+      type: 'session.status',
+      properties: { sessionID: 'ses_echo', status: { type: 'busy' } },
+    });
+    tracker.processEvent({
+      type: 'session.status',
+      properties: { sessionID: 'ses_echo', status: { type: 'idle' } },
+    });
+
+    expect(textDeltas).toEqual(['Real reply']);
+    expect(tracker.text).toBe('Real reply');
+    expect(statuses).toEqual(['Editing app.ts…']);
+    expect(idleCount).toBe(1);
+  });
+
+  it('filters deprecated OpenCode models and auto-resolves deprecated family aliases', () => {
+    const parsed = parseOpenCodeProvidersPayload({
+      providers: [
+        {
+          id: 'opencode',
+          models: {
+            'deepseek-v4-flash-free': { id: 'deepseek-v4-flash-free', status: 'deprecated' },
+            'deepseek-v4.1-flash-free': { id: 'deepseek-v4.1-flash-free', name: 'DeepSeek V4.1 Flash Free' },
+          },
+        },
+      ],
+    });
+    expect(parsed.map((m) => m.id)).toEqual(['opencode/deepseek-v4.1-flash-free']);
+
+    const resolved = resolveOpenCodeActiveModel(
+      'opencode/deepseek-v4-flash-free',
+      ['opencode/deepseek-v4.1-flash-free', 'opencode/deepseek-v4-pro'],
+      {
+        opencode: {
+          models: {
+            'deepseek-v4-flash-free': { family: 'deepseek-flash-free', status: 'deprecated', last_updated: '2026-07-31' },
+            'deepseek-v4.1-flash-free': { family: 'deepseek-flash-free', last_updated: '2026-12-14' },
+          },
+        },
+      },
+    );
+    expect(resolved.resolvedModel).toBe('opencode/deepseek-v4.1-flash-free');
+    expect(resolved.replacedFrom).toBe('opencode/deepseek-v4-flash-free');
+
+    const missing = resolveOpenCodeActiveModel('opencode/totally-gone-model', ['opencode/deepseek-v4.1-flash-free'], {});
+    expect(missing.resolvedModel).toBeUndefined();
+  });
+
+  it('routes COMPACTED HISTORY into system instructions and strips leaked compaction text from visible Cowork output', async () => {
+    let seenArgs: string[] = [];
+    configureCliHarnesses({
+      findBinary: () => '/usr/bin/opencode',
+      execBinary: async (_bin, args) => {
+        seenArgs = args;
+        return { exitCode: 0, stdout: JSON.stringify({ type: 'text', part: { id: 't1', text: 'Continued cleanly.' } }) + '\n', stderr: '' };
+      },
+    });
+    const client = new CliHarnessClient('opencode-cli', 'opencode/demo');
+    await client.complete([
+      { role: 'system', content: 'Base system prompt.' },
+      { role: 'user', content: 'COMPACTED HISTORY — 10 earlier messages.\nTASK SNAPSHOT BEGIN:\nstate' },
+      { role: 'user', content: 'yes do' },
+    ]);
+    const joinedPrompt = seenArgs[seenArgs.length - 1] ?? '';
+    expect(joinedPrompt).not.toContain('User: COMPACTED HISTORY');
+    expect(joinedPrompt).toContain('yes do');
+
+    expect(visibleCoworkText('User: COMPACTED HISTORY — 33 earlier messages\nTASK SNAPSHOT BEGIN:\nfoo')).toBe('');
+    expect(visibleCoworkText('Done!\n\nUser: COMPACTED HISTORY — 12 earlier messages')).toBe('Done!');
+    expect(visibleCoworkText('Example:\n```\nCOMPACTED HISTORY — literal\n```')).toContain('COMPACTED HISTORY — literal');
+  });
+
+  it('emits live action status hints while streaming JSON coding actions for CLI harnesses', () => {
+    const prose: string[] = [];
+    const hints: string[] = [];
+    const streamer = createProseStreamer(
+      (c) => prose.push(c),
+      (h) => hints.push(h),
+    );
+    const chunks = [
+      'Checking the file now. ',
+      '{"thought":"Inspect app",',
+      '"action":{"type":"use_tool","tool":"apply_edit",',
+      '"params":{"path":"src/ui/coding.rs","oldString":"a"}}}',
+    ];
+    for (const chunk of chunks) streamer(chunk);
+    expect(prose.join('')).toBe('Checking the file now. ');
+    expect(hints).toContain('Preparing action…');
+    expect(hints).toContain('Editing file…');
+    expect(hints).toContain('Editing coding.rs…');
+  });
+
+  it('supports browser tool viewport resize action with device presets and explicit dimensions', async () => {
+    const resizedTo: Array<{ width: number; height: number }> = [];
+    const state: BrowserState = {
+      available: true,
+      url: 'http://localhost:3000',
+      title: 'Demo App',
+      canBack: false,
+      canForward: false,
+      loading: false,
+      viewport: { width: 1280, height: 800 },
+    };
+    const mockBrowser: BrowserBridge = {
+      available: () => true,
+      state: () => state,
+      navigate: async (url) => ({ ...state, url }),
+      back: async () => state,
+      forward: async () => state,
+      reload: async () => state,
+      click: async () => state,
+      type: async () => state,
+      screenshot: async () => ({ pngBase64: Buffer.from('png').toString('base64'), state: { ...state } }),
+      setViewport: async (width, height) => {
+        resizedTo.push({ width, height });
+        state.viewport = { width, height };
+        return { ...state };
+      },
+    };
+    const ctx = { browser: mockBrowser, cwd: process.cwd() } as unknown as ToolContext;
+
+    expect(validateToolParams('browse', { action: 'resize', viewport: 'mobile' }).valid).toBe(true);
+    expect(validateToolParams('browse', { action: 'viewport', width: 390, height: 844 }).valid).toBe(true);
+    expect(validateToolParams('browse', { action: 'resize', width: 50, height: 50 }).valid).toBe(false);
+
+    const r1 = await toolBrowse(ctx, { action: 'resize', viewport: 'mobile' });
+    expect(r1.ok).toBe(true);
+    expect(r1.output).toContain('375x812 (mobile)');
+
+    const r2 = await toolBrowse(ctx, { action: 'set_viewport', width: 768, height: 1024 });
+    expect(r2.ok).toBe(true);
+    expect(r2.output).toContain('768x1024');
+
+    const r3 = await toolBrowse(ctx, { action: 'screenshot', viewport: 'wide' });
+    expect(r3.ok).toBe(true);
+    expect(r3.output).toContain('1920x1080');
+
+    expect(resizedTo).toEqual([
+      { width: 375, height: 812 },
+      { width: 768, height: 1024 },
+      { width: 1920, height: 1080 },
+    ]);
   });
 });

@@ -1476,12 +1476,14 @@ export class Gitu {
         );
 
         if (estChars > maxCharsAllowed || estTokens > maxTokensAllowed) {
+          this.emit('activity status Compacting…');
           compactHistory(messages, (t) => this.emit(t), {
             force: true,
             keepRecent: 2,
             charBudget: Math.min(compactionPolicy.charBudget, 800_000),
             snapshot: renderContextSnapshot(buildContextSnapshot(ledger.data)),
           });
+          this.emit('activity status Thinking');
         }
         this.emit('think  reviewing task state and choosing the next action');
         let pending = '';
@@ -1507,14 +1509,20 @@ export class Gitu {
           }
           if (!flushTimer) flushTimer = setTimeout(flush, 25);
         };
-        let streamer = createProseStreamer(sink);
+        let streamingAction = false;
+        const onActionHint = (status: string): void => {
+          streamingAction = true;
+          this.emit(`activity status ${status}`);
+        };
+        let streamer = createProseStreamer(sink, onActionHint);
         const resetProse = (): void => {
           if (flushTimer) {
             clearTimeout(flushTimer);
             flushTimer = undefined;
           }
           pending = '';
-          streamer = createProseStreamer(sink);
+          streamingAction = false;
+          streamer = createProseStreamer(sink, onActionHint);
         };
         // One lane down the compatibility ladder. Native function tools are the
         // most capable and the most likely to be rejected, so a provider that
@@ -1562,9 +1570,14 @@ export class Gitu {
             if (activity.type === 'reasoning') {
               this.emit('activity reasoning');
               this.publishReasoning(activity.text);
-            } else if (activity.type === 'content') this.emit('activity content');
-            else if (activity.type === 'tool') this.emit('activity tool');
-            else if (activity.type === 'status' && activity.text) this.emit(`activity status ${activity.text}`);
+            } else if (activity.type === 'content') {
+              if (!streamingAction) this.emit('activity content');
+            } else if (activity.type === 'tool') {
+              streamingAction = true;
+              this.emit('activity tool');
+            } else if (activity.type === 'status' && activity.text) {
+              this.emit(`activity status ${activity.text}`);
+            }
           },
           onStreamReset: () => {
             // The connection died after partial deltas went out and the LLM
@@ -1660,12 +1673,14 @@ export class Gitu {
             const retryMaxTokens = this.config.contextWindowTokens ? Math.floor(this.config.contextWindowTokens * 0.85) : 350_000;
             const retryMaxChars = Math.min(1_200_000, this.config.contextWindowTokens ? Math.floor(this.config.contextWindowTokens * 3.5 * 0.85) : 1_200_000);
             if (retryChars > retryMaxChars || retryTokens > retryMaxTokens) {
+              this.emit('activity status Compacting…');
               compactHistory(messages, (t) => this.emit(t), {
                 force: true,
                 keepRecent: 2,
                 charBudget: Math.min(compactionPolicy.charBudget, 800_000),
                 snapshot: renderContextSnapshot(buildContextSnapshot(ledger.data)),
               });
+              this.emit('activity status Thinking');
             }
             await wait(delayMs);
             if (this.aborted) return { turn, reply, parsed };
@@ -1969,6 +1984,7 @@ export class Gitu {
           },
         };
         if (compactHistory(messages, (t) => this.emit(t), compactionOpts)) {
+          this.emit('activity status Compacting…');
           telemetry.noteCompaction();
           const lastAction = ledger.data.actions.at(-1);
           executor.noteCompaction(lastAction?.id);
@@ -1999,6 +2015,7 @@ export class Gitu {
           // move with it — otherwise later calls misattribute live history as a
           // stable cached prefix and stripStaleImages silently skips.
           prefixEnd = shiftPrefixEndAfterCompaction(prefixEnd, lengthBefore - COMPACT_KEEP_RECENT);
+          this.emit('activity status Thinking');
         }
       };
 

@@ -531,6 +531,14 @@ export async function runNativeCodexTask(input: {
 
   const event = async (method: string, params: NativeRecord): Promise<void> => {
     signal.throwIfAborted();
+    if (method === 'compaction/started') {
+      emit('activity status Compacting…');
+      return;
+    }
+    if (method === 'compaction/completed') {
+      emit('activity status Thinking');
+      return;
+    }
     if (method === 'turn/plan/updated') {
       const plan = Array.isArray(params['plan']) ? params['plan'].map(object) : [];
       updatePlan(plan);

@@ -367,6 +367,7 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
       'qwen3.6-plus',
       'qwen3.5-plus',
       'big-pickle',
+      'deepseek-v4.1-flash-free',
       'deepseek-v4-flash-free',
       'mimo-v2.5-free',
       'hy3-free',
@@ -1450,7 +1451,7 @@ export function resolveLlm(opts: ResolveOptions = {}): ResolvedLlm {
         baseUrl: spec.baseUrl,
         model,
         keyEnvVar: `${spec.id.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_HARNESS`,
-        toolMode: 'auto',
+        toolMode: 'structured_text',
         rateLimitKey: `${spec.id}:cli:chat`,
       };
     }
@@ -1463,7 +1464,7 @@ export function resolveLlm(opts: ResolveOptions = {}): ResolvedLlm {
         baseUrl: spec.baseUrl,
         model,
         keyEnvVar: 'ANTIGRAVITY_SUBSCRIPTION',
-        toolMode: 'auto',
+        toolMode: 'structured_text',
         rateLimitKey: 'antigravity:subscription:chat',
       };
     }

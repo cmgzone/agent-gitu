@@ -12,8 +12,8 @@ set -euo pipefail
 
 ROOT_DIR="${PIKPAM_REPO_DIR:-$(pwd)}"
 VERSION="$(node -p "JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).version" "$ROOT_DIR/package.json")"
-BIN_PATH="${PIKPAM_LINUX_BIN:?PIKPAM_LINUX_BIN must point to built Linux pikpam binary}"
-SERVER_DIR="${PIKPAM_LINUX_SERVER_DIR:?PIKPAM_LINUX_SERVER_DIR must point to staged Linux local-server directory}"
+BIN_PATH="${PIKPAM_LINUX_BIN:-$ROOT_DIR/apps/windows-native/target/release/pikpam}"
+SERVER_DIR="${PIKPAM_LINUX_SERVER_DIR:-$ROOT_DIR/.release/agent-gitu-${VERSION}-linux-x64}"
 OUT_DIR="${PIKPAM_OUT_DIR:-$ROOT_DIR/.release}"
 ICON_PNG="$ROOT_DIR/assets/agent-gitu-icon.png"
 

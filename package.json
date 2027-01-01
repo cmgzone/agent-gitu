@@ -40,7 +40,9 @@
     "eval:summary": "tsx scripts/eval-summary.ts",
     "gitu": "tsx src/cli.ts",
     "hermes": "npm run gitu",
-    "package:cli": "npm run build && node scripts/package-cli.mjs"
+    "package:cli": "npm run build && node scripts/package-cli.mjs",
+    "package:windows": "node scripts/package-windows-installer.mjs",
+    "package:linux": "bash scripts/package-linux-installers.sh"
   },
   "engines": {
     "node": ">=22.22.3"

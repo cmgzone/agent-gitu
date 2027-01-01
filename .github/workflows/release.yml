@@ -2,6 +2,7 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 
@@ -39,21 +40,123 @@ jobs:
             .release/*.tar.gz.sha256
           if-no-files-found: error
 
+  linux-installers:
+    name: Build Linux desktop installers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/windows-native
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libgtk-3-dev libxkbcommon-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libasound2-dev rpm dpkg-dev file curl ca-certificates
+      - run: npm ci
+      - name: Build local server and app
+        run: npm run package:cli
+      - name: Build native Linux app
+        run: cargo build --release --manifest-path apps/windows-native/Cargo.toml
+      - name: Package Linux installers (.deb, .rpm, .AppImage)
+        run: npm run package:linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-desktop-installers
+          path: |
+            .release/Pikpam-*.deb
+            .release/Pikpam-*.deb.sha256
+            .release/Pikpam-*.rpm
+            .release/Pikpam-*.rpm.sha256
+            .release/Pikpam-*.AppImage
+            .release/Pikpam-*.AppImage.sha256
+          if-no-files-found: error
+
+  windows-installer:
+    name: Build Windows desktop installer
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/windows-native
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - run: npm ci
+      - name: Build local server and app
+        run: npm run package:cli
+      - name: Build native Windows app
+        run: cargo build --release --manifest-path apps/windows-native/Cargo.toml
+      - name: Package Windows installer (Pikpam-Setup)
+        run: npm run package:windows
+      - name: Verify Windows installer outputs
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          $setup = ".release/Pikpam-Setup-$version.exe"
+          if (-not (Test-Path $setup)) { throw "Missing $setup" }
+          if (-not (Test-Path "$setup.sha256")) { throw "Missing $setup.sha256" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop-installer
+          path: |
+            .release/Pikpam-Setup-*.exe
+            .release/Pikpam-Setup-*.exe.sha256
+          if-no-files-found: error
+
   publish:
-    name: Publish release assets
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: Publish GitHub release
+    needs: [build, linux-installers, windows-installer]
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: actions/download-artifact@v4
         with:
           pattern: server-*
           merge-multiple: true
           path: release-assets
-      - uses: softprops/action-gh-release@v2
+      - uses: actions/download-artifact@v4
         with:
-          files: |
-            release-assets/*
-          generate_release_notes: true
+          name: linux-desktop-installers
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-desktop-installer
+          path: release-assets
+      - name: Publish verified packages
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v$(node -p "require('./package.json').version")"
+          fi
+          echo "Publishing release $TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Updating existing release $TAG"
+          elif git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Pikpam $TAG" --generate-notes
+          else
+            gh release create "$TAG" --target "${GITHUB_SHA}" --title "Pikpam $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" release-assets/* --clobber

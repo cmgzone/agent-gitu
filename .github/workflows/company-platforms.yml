@@ -88,23 +88,36 @@ jobs:
       - run: sudo --preserve-env=CI,GITHUB_ACTIONS,PATH "$(command -v node)" deploy/computer-quota-smoke.mjs
   windows-desktop:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22.22.3
           cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/windows-native
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
       - run: npm ci --no-audit --no-fund
-      - run: npm run dist
-      - run: node scripts/desktop-installer-smoke.mjs
+      - run: npm run package:cli
+      - run: cargo build --release --manifest-path apps/windows-native/Cargo.toml
+      - run: npm run package:windows
+      - name: Verify Windows installer outputs
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          $setup = ".release/Pikpam-Setup-$version.exe"
+          if (-not (Test-Path $setup)) { throw "Missing $setup" }
+          if (-not (Test-Path "$setup.sha256")) { throw "Missing $setup.sha256" }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-desktop-installer
           path: |
-            release/Agent-Gitu-Setup-*.exe
-            release/Agent-Gitu-Setup-*.exe.sha256
-            release/Agent-Gitu-Portable-*.exe
+            .release/Pikpam-Setup-*.exe
+            .release/Pikpam-Setup-*.exe.sha256
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [platforms, linux-container, windows-desktop]
@@ -125,4 +138,8 @@ jobs:
       - name: Publish verified packages
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" release-assets/* scripts/install.sh scripts/install.ps1 scripts/install-desktop.sh --verify-tag --generate-notes
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          fi
+          gh release upload "$GITHUB_REF_NAME" release-assets/* scripts/install.sh scripts/install.ps1 --clobber

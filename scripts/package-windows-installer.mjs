@@ -6,15 +6,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import {
-  cpSync,
-  createReadStream,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { cpSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const root = process.cwd();
@@ -28,9 +20,7 @@ const stagedServer = path.join(releaseDir, `agent-gitu-${version}-win32-x64`);
 const bundleDir = path.join(root, 'dist-windows', 'Pikpam');
 
 if (!existsSync(exePath)) {
-  throw new Error(
-    `Missing ${exePath}. Build it first with: cargo build --release --manifest-path apps/windows-native/Cargo.toml`,
-  );
+  throw new Error(`Missing ${exePath}. Build it first with: cargo build --release --manifest-path apps/windows-native/Cargo.toml`);
 }
 if (!existsSync(path.join(stagedServer, 'app', 'dist', 'bundle', 'cli.js'))) {
   throw new Error(`Missing staged Windows local server at ${stagedServer}. Run npm run package:cli first.`);
@@ -46,16 +36,27 @@ async function writeSha256(filePath) {
 }
 
 function findIscc() {
-  const candidates = [
-    process.env.ISCC_PATH,
-    path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Inno Setup 6', 'ISCC.exe'),
-    'C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe',
-    'C:\\Program Files\\Inno Setup 6\\ISCC.exe',
-  ].filter(Boolean);
-  for (const c of candidates) {
+  const roots = [path.join(process.env.LOCALAPPDATA || '', 'Programs'), 'C:\\Program Files (x86)', 'C:\\Program Files'];
+  const candidates = [process.env.ISCC_PATH];
+  for (const root of roots) {
+    if (!root || !existsSync(root)) continue;
+    let entries = [];
+    try {
+      entries = readdirSync(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory() && /^Inno Setup/i.test(entry.name)) {
+        candidates.push(path.join(root, entry.name, 'ISCC.exe'));
+      }
+    }
+  }
+  candidates.push('C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe', 'C:\\Program Files\\Inno Setup 6\\ISCC.exe');
+  for (const c of candidates.filter(Boolean)) {
     if (existsSync(c)) return c;
   }
-  throw new Error('Inno Setup 6 (ISCC.exe) not found. Install JRSoftware.InnoSetup first.');
+  throw new Error('Inno Setup (ISCC.exe) not found. Install JRSoftware.InnoSetup first.');
 }
 
 // 1. Assemble combined portable bundle (pikpam.exe + local-server/)

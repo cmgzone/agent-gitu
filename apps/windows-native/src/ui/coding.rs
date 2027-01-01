@@ -26,7 +26,9 @@ use crate::ui::lang_icons::{
     detect_lang_from_command, detect_lang_from_fence, detect_lang_from_path,
     detect_lang_from_stack, paint_lang_icon, paint_lang_icon_mono, LangKind,
 };
-use crate::ui::markdown::{measure_markdown_width, render_rich_markdown, MarkdownStyle};
+use crate::ui::markdown::{
+    measure_markdown_width, render_rich_markdown, sanitize_visible_reasoning, MarkdownStyle,
+};
 use crate::ui::chat::{blend_color, collapse_long_prompt, paint_prompt_chevron};
 use base64::Engine as _;
 use eframe::egui::{
@@ -3633,7 +3635,7 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
                     }
                 }
             }
-            "ok" | "error" | "denied" | "blocked" => {
+            "ok" | "error" | "err" | "denied" | "blocked" => {
                 let next_status = match tag {
                     "ok" => ToolStepStatus::Done,
                     "denied" | "blocked" => ToolStepStatus::Blocked,
@@ -3648,12 +3650,15 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
                             }
                         }
                     }
+                    if tag == "err" && step.output.is_empty() && !body.is_empty() {
+                        step.output = body.to_string();
+                    }
                     last_output_step_id = Some(step.id);
                     feed.live_status = "Reviewing result…".into();
                 } else if tag != "ok" && !body.is_empty() {
-                    let tone = if tag == "error" { ACCENT_RED() } else { ACCENT_AMBER() };
+                    let tone = if tag == "error" || tag == "err" { ACCENT_RED() } else { ACCENT_AMBER() };
                     feed.items.push(CodingFeedItem::Note {
-                        label: tag.to_ascii_uppercase(),
+                        label: if tag == "err" { "ERROR".into() } else { tag.to_ascii_uppercase() },
                         text: body.to_string(),
                         tone,
                     });
@@ -3829,6 +3834,17 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
         }
     }
 
+    // Strip encrypted/opaque reasoning blobs (e.g. PikRouter/SubQ `rt1.prd1.*`
+    // and base64 ciphertext chunks) from every ThinkingBlock so they never leak
+    // into the timeline even when reading remote or historical runs.
+    for it in &mut feed.items {
+        if let CodingFeedItem::ThinkingBlock { text, .. } = it {
+            if !text.is_empty() {
+                *text = sanitize_visible_reasoning(text);
+            }
+        }
+    }
+
     recompute_group_metadata(&mut feed.items);
 
     if !run.is_running() {
@@ -3839,9 +3855,24 @@ pub fn build_coding_feed(run: &Run, events: &[RunEvent], frames: &[RunFrame]) ->
         }
         feed.live_status.clear();
         if let Some(summary) = run.report.as_ref().map(|r| r.summary.trim()).filter(|s| !s.is_empty()) {
-            let has_reply = feed.items.iter().rev().take_while(|item| !matches!(item, CodingFeedItem::UserMessage(_)))
+            // Only count an AssistantMessage that appeared AFTER all tool steps
+            // and thinking blocks in the latest turn — pre-tool narration (e.g.
+            // "I'm running 3 independent checks in parallel.") must never hide
+            // the final completion answer.
+            let has_final_reply = feed
+                .items
+                .iter()
+                .rev()
+                .take_while(|item| {
+                    !matches!(
+                        item,
+                        CodingFeedItem::UserMessage(_)
+                            | CodingFeedItem::StepGroup { .. }
+                            | CodingFeedItem::ThinkingBlock { .. }
+                    )
+                })
                 .any(|item| matches!(item, CodingFeedItem::AssistantMessage(_)));
-            if !has_reply {
+            if !has_final_reply {
                 feed.items.push(CodingFeedItem::AssistantMessage(summary.to_string()));
             }
         }
@@ -5114,13 +5145,18 @@ fn paint_coding_feed_item(
                 ui.add_space(10.0);
             }
             CodingFeedItem::ThinkingBlock { id, text, duration_secs, active } => {
-                let expanded = state.expanded_thinking.contains(id);
+                let visible_thought = sanitize_visible_reasoning(text);
+                let has_thought_text = !visible_thought.is_empty();
+                let expanded = has_thought_text && state.expanded_thinking.contains(id);
                 ui.horizontal(|ui| {
                     ui.add_space(left_pad);
                     ui.vertical(|ui| {
                         ui.set_width(content_w);
-                        let (hr, hresp) = ui.allocate_exact_size(vec2(content_w, 22.0), Sense::click());
-                        if hresp.hovered() {
+                        let (hr, hresp) = ui.allocate_exact_size(
+                            vec2(content_w, 22.0),
+                            if has_thought_text { Sense::click() } else { Sense::hover() },
+                        );
+                        if has_thought_text && hresp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                         if *active {
@@ -5140,33 +5176,38 @@ fn paint_coding_feed_item(
                             );
                             ui.ctx().request_repaint();
                         } else {
-                            let col = if hresp.hovered() { TEXT_SECONDARY() } else { TEXT_MUTED() };
-                            paint_chevron(ui.painter(), pos2(hr.min.x + 5.0, hr.center().y), 3.5, expanded, col);
-                            paint_brain(ui.painter(), pos2(hr.min.x + 17.0, hr.center().y), 12.5, col);
+                            let col = if has_thought_text && hresp.hovered() { TEXT_SECONDARY() } else { TEXT_MUTED() };
+                            let brain_x = if has_thought_text {
+                                paint_chevron(ui.painter(), pos2(hr.min.x + 5.0, hr.center().y), 3.5, expanded, col);
+                                hr.min.x + 17.0
+                            } else {
+                                hr.min.x + 7.0
+                            };
+                            paint_brain(ui.painter(), pos2(brain_x, hr.center().y), 12.5, col);
                             let lbl = duration_secs
                                 .map(|d| format!("Thought for {}", format_duration_short(d)))
                                 .unwrap_or_else(|| "Thought process".to_string());
                             ui.painter().text(
-                                pos2(hr.min.x + 28.0, hr.center().y),
+                                pos2(brain_x + 11.0, hr.center().y),
                                 Align2::LEFT_CENTER,
                                 lbl,
                                 regular_font(11.5),
                                 col,
                             );
                         }
-                        if hresp.clicked() && !text.trim().is_empty() {
+                        if has_thought_text && hresp.clicked() {
                             if expanded {
                                 state.expanded_thinking.remove(id);
                             } else {
                                 state.expanded_thinking.insert(*id);
                             }
                         }
-                        if expanded && !text.trim().is_empty() {
+                        if expanded {
                             ui.horizontal(|ui| {
                                 ui.add_space(12.0);
                                 let t_inner = ui.vertical(|ui| {
                                     ui.set_width((content_w - 16.0).max(160.0));
-                                    ui.add(egui::Label::new(egui::RichText::new(text.trim()).font(regular_font(11.2)).color(TEXT_MUTED())).selectable(true).wrap());
+                                    ui.add(egui::Label::new(egui::RichText::new(&visible_thought).font(regular_font(11.2)).color(TEXT_MUTED())).selectable(true).wrap());
                                 });
                                 let tr = t_inner.response.rect;
                                 ui.painter().rect_filled(
@@ -10472,6 +10513,33 @@ mod tests {
     }
 
     #[test]
+    fn completed_turn_shows_report_summary_even_after_pre_tool_narration() {
+        let mut run = Run::default();
+        run.run_id = "r-summary".into();
+        run.goal = "tell me about this app".into();
+        run.status = "completed".into();
+        run.report = Some(crate::models::RunReport {
+            summary: "## What this app is\n\nclick-up is an embeddable chat widget.".into(),
+            ..Default::default()
+        });
+        let events = vec![
+            RunEvent { i: 1, t: "2026-12-31T20:00:00Z".into(), text: "user-msg ok".into(), typed: None },
+            RunEvent { i: 2, t: "2026-12-31T20:00:01Z".into(), text: "say I’m running 3 independent checks in parallel.".into(), typed: None },
+            RunEvent { i: 3, t: "2026-12-31T20:00:01Z".into(), text: "run      read package.json — Inspect package".into(), typed: None },
+            RunEvent { i: 4, t: "2026-12-31T20:00:02Z".into(), text: "ok        read package.json (200ms)".into(), typed: None },
+            RunEvent { i: 5, t: "2026-12-31T20:00:03Z".into(), text: "activity reasoning-delta \"Summarizing findings\"".into(), typed: None },
+            RunEvent { i: 6, t: "2026-12-31T20:00:05Z".into(), text: "done     completed — ## What this app is".into(), typed: None },
+            RunEvent { i: 7, t: "2026-12-31T20:00:05Z".into(), text: "run finished: completed".into(), typed: None },
+        ];
+        let feed = build_coding_feed(&run, &events, &[]);
+        assert!(
+            matches!(feed.items.last(), Some(CodingFeedItem::AssistantMessage(s)) if s.contains("click-up is an embeddable chat widget")),
+            "final report summary must appear after pre-tool narration, step group, and thinking block: {:?}",
+            feed.items
+        );
+    }
+
+    #[test]
     fn coding_activity_maps_compacting_and_cli_starting_to_thinking_icon() {
         let (k1, l1) = coding_activity_for(&[], "Compacting…", "");
         assert_eq!(k1, CodingActivityKind::Thinking);
@@ -10542,5 +10610,34 @@ mod tests {
         );
         assert_eq!(format_new_thread_heading(Some("   ")), "What should we build?");
         assert_eq!(format_new_thread_heading(None), "What should we build?");
+    }
+
+    #[test]
+    fn strips_encrypted_pikrouter_reasoning_and_stops_failed_err_step_spinner() {
+        let run = Run {
+            run_id: "r-pikrouter-opaque".into(),
+            goal: "tell me about this app".into(),
+            status: "running".into(),
+            ..Default::default()
+        };
+        let events = vec![
+            RunEvent { i: 1, t: "2027-01-01T10:40:00Z".into(), text: "activity reasoning".into(), typed: None },
+            RunEvent { i: 2, t: "2027-01-01T10:40:01Z".into(), text: "activity reasoning-delta \"rt1.prd1.UHvCWSGG0ktcRbDTRM+SpseWkk6KHQs0ltnV6XcdOw4Caw78oJF/csLXyu9guqnxwL8ulZco9WbWKfD+YhcCO3E+\"".into(), typed: None },
+            RunEvent { i: 3, t: "2027-01-01T10:40:01Z".into(), text: "activity reasoning-delta \"dlESRtzmJ6wEfW8Zvu3BOPOEOw==\"".into(), typed: None },
+            RunEvent { i: 4, t: "2027-01-01T10:40:02Z".into(), text: "run run_command grep -o -i \"redeploy\" dist-client/assets/CloudPage-Dlkhw34K.js".into(), typed: None },
+            RunEvent { i: 5, t: "2027-01-01T10:40:03Z".into(), text: "err 'grep' is not recognized as an internal or external command".into(), typed: None },
+        ];
+        let feed = build_coding_feed(&run, &events, &[]);
+        let thought = feed.items.iter().find_map(|it| match it {
+            CodingFeedItem::ThinkingBlock { text, active, .. } => Some((text.as_str(), *active)),
+            _ => None,
+        });
+        assert_eq!(thought, Some(("", false)));
+        let step = feed.items.iter().find_map(|it| match it {
+            CodingFeedItem::StepGroup { steps, .. } => steps.first(),
+            _ => None,
+        }).expect("expected command step");
+        assert_eq!(step.status, ToolStepStatus::Error);
+        assert!(step.output.contains("not recognized"));
     }
 }

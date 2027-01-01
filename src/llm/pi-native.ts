@@ -35,6 +35,7 @@ import {
   type PiThinkingLevel,
 } from './pi/sdk.js';
 import { peekCachedLiveModelInfo, peekCachedLiveModels, pickLiveDefaultModel, providerKey, PROVIDERS, providerSpec } from './providers.js';
+import { createReasoningStreamSanitizer } from './reasoning-sanitize.js';
 import { loadWorkspaceSettings } from '../workspace/home.js';
 
 function record(value: unknown): NativeRecord {
@@ -819,6 +820,12 @@ export class PiNativeRuntime implements NativeTaskRuntime {
         let narration = '';
         let itemId = '';
         let lastError: unknown;
+        const reasoningSanitizer = createReasoningStreamSanitizer();
+
+        const flushReasoning = (): void => {
+          const tail = reasoningSanitizer.flush();
+          if (tail) emit('item/reasoning/delta', { itemId, delta: tail });
+        };
 
         unsubscribe = session.subscribe((event: PiSessionEvent) => {
           const kind = String(event['type'] ?? '');
@@ -840,25 +847,44 @@ export class PiNativeRuntime implements NativeTaskRuntime {
             if (message['role'] === 'assistant') {
               itemId = `pi-msg-${++this.messages}`;
               narration = '';
+              reasoningSanitizer.reset();
               emit('item/started', { item: { type: 'agentMessage', id: itemId } });
             }
             return;
           }
           if (kind === 'message_update') {
             const update = record(event['assistantMessageEvent']);
+            const updateType = String(update['type'] ?? '');
+            if (updateType === 'thinking_start') {
+              reasoningSanitizer.reset();
+              emit('item/reasoning/started', { itemId });
+              return;
+            }
+            if (updateType === 'thinking_end') {
+              flushReasoning();
+              emit('item/reasoning/completed', { itemId });
+              return;
+            }
+            if (updateType === 'text_start' || updateType === 'toolcall_start') {
+              flushReasoning();
+              return;
+            }
             const delta = typeof update['delta'] === 'string' ? update['delta'] : '';
             if (!delta) return;
-            if (update['type'] === 'text_delta') {
+            if (updateType === 'text_delta') {
+              flushReasoning();
               narration += delta;
               emit('item/agentMessage/delta', { itemId, delta });
-            } else if (update['type'] === 'thinking_delta') {
-              emit('item/reasoning/delta', { itemId, delta });
+            } else if (updateType === 'thinking_delta') {
+              const safeDelta = reasoningSanitizer.push(delta);
+              if (safeDelta) emit('item/reasoning/delta', { itemId, delta: safeDelta });
             }
             return;
           }
           if (kind === 'message_end') {
             const message = record(event['message']);
             if (message['role'] !== 'assistant') return;
+            flushReasoning();
             if (message['stopReason'] === 'error' && message['errorMessage']) {
               lastError = message['errorMessage'];
             }

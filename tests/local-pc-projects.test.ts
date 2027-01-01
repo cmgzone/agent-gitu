@@ -575,10 +575,13 @@ describe('Local PC (laptop) cloud projects', () => {
     expect(finished.status).toBe('completed');
     const eventTexts = finished.events.map((event) => event.text);
     expect(eventTexts.join('\n')).not.toContain('DSML');
-    expect(eventTexts.some((text) => text.startsWith('run list_files'))).toBe(true);
-    expect(eventTexts.some((text) => text.startsWith('run read_file'))).toBe(true);
-    expect(eventTexts.some((text) => text.startsWith('run edit_file'))).toBe(true);
-    expect(eventTexts.some((text) => text.startsWith('err '))).toBe(false);
+    expect(eventTexts.some((text) => text.startsWith('run list '))).toBe(true);
+    expect(eventTexts.some((text) => text.startsWith('run read '))).toBe(true);
+    expect(eventTexts.some((text) => text.startsWith('run edit '))).toBe(true);
+    expect(eventTexts.some((text) => /^lines\s+src\/index\.ts\s+\+1\s+-1\s+lines/.test(text))).toBe(true);
+    expect(eventTexts.some((text) => /^ok edit src\/index\.ts \(\d+ms\)$/.test(text))).toBe(true);
+    expect(eventTexts.some((text) => text.startsWith('out '))).toBe(true);
+    expect(eventTexts.some((text) => text.startsWith('error '))).toBe(false);
     expect(eventTexts.some((text) => text === 'say Updated src/index.ts on your laptop.')).toBe(true);
 
     // Tool outputs from the laptop actually reached the model.
@@ -663,8 +666,8 @@ describe('Local PC (laptop) cloud projects', () => {
     const eventTexts = finished.events.map((event) => event.text);
     expect(eventTexts.join('\n')).not.toMatch(/DSML/i);
     expect(eventTexts.join('\n')).not.toContain('<');
-    expect(eventTexts.some((text) => text.startsWith('run list_files'))).toBe(true);
-    expect(eventTexts.some((text) => text.startsWith('ok '))).toBe(true);
+    expect(eventTexts.some((text) => text.startsWith('run list '))).toBe(true);
+    expect(eventTexts.some((text) => /^ok list .* \(\d+ms\)$/.test(text))).toBe(true);
     expect(eventTexts.some((text) => text === 'say Listed the laptop folder.')).toBe(true);
     const streamed = eventTexts
       .filter((text) => text.startsWith('tdelta '))
@@ -735,7 +738,8 @@ describe('Local PC (laptop) cloud projects', () => {
     expect(finished.status).toBe('completed');
     const eventTexts = finished.events.map((event) => event.text);
     expect(eventTexts.some((text) => text.startsWith('warn native tool calling was rejected'))).toBe(true);
-    expect(eventTexts.some((text) => text.startsWith('run search_files'))).toBe(true);
+    expect(eventTexts.some((text) => text.startsWith('run search '))).toBe(true);
+    expect(eventTexts.some((text) => /^ok search .* \(\d+ms\)$/.test(text))).toBe(true);
     expect(eventTexts.some((text) => text === 'say Found the answer in the laptop project.')).toBe(true);
     expect(eventTexts.join('\n')).not.toContain('<tool_call>');
     expect(eventTexts.join('\n')).not.toContain('"arguments"');

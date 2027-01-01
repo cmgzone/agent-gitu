@@ -1,10 +1,13 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { OpenAiCompatClient, type LlmClient } from './llm.js';
 import { PiNativeRuntime } from './pi-native.js';
 import { CHATGPT_PI_PROVIDER, subscriptionModelContextWindow } from './pi-chatgpt.js';
 import { CLAUDE_PI_PROVIDER } from './pi-claude.js';
 import { GITHUB_COPILOT_PI_PROVIDER } from './pi-copilot.js';
 import { AntigravitySubscriptionClient } from './antigravity-client.js';
-import { CliHarnessClient, isCliHarnessId, peekCachedCliHarnessDefaultModel } from './cli-harnesses.js';
+import { peekCachedAntigravityModel } from './antigravity-subscription.js';
+import { CliHarnessClient, isCliHarnessId, peekCachedCliHarnessDefaultModel, peekCachedCliHarnessModel } from './cli-harnesses.js';
 import { PiSubscriptionClient } from './pi-subscription-client.js';
 import { selectedRuntime } from './runtime-mode.js';
 import type { NativeTaskRuntime } from './native-task.js';
@@ -166,9 +169,13 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
     label: 'OpenAI',
     baseUrl: 'https://api.openai.com/v1',
     keyEnvVars: ['HERMES_OPENAI_API_KEY', 'OPENAI_API_KEY'],
-    defaultModel: 'gpt-4.1-mini',
-    models: ['gpt-4.1-mini', 'gpt-4.1', 'gpt-4o'],
+    // OpenAI models are loaded dynamically from live /v1/models (and active
+    // non-deprecated entries in live models.dev before a key is added) so
+    // retired models like gpt-4.1-mini or gpt-4o are never hardcoded.
+    defaultModel: '',
+    models: [],
     effortLevels: ['low', 'medium', 'high'],
+    authoritativeLiveModels: true,
     capabilities: { streamingTools: true },
   },
   deepseek: {
@@ -496,6 +503,8 @@ export interface ModelInfo {
   maxReasoningTokens?: number;
   inputPricePerMillion?: number;
   outputPricePerMillion?: number;
+  /** Optional Unix timestamp (seconds) reported by OpenAI-style /v1/models. */
+  created?: number;
 }
 
 /** Provider-specific limits, USD prices per one million tokens, and live modality. */
@@ -504,6 +513,12 @@ export interface ModelMetadata {
   canonicalModelId?: string;
   /** Display name from the live models.dev catalog. */
   displayName?: string;
+  /** Lifecycle status from models.dev (e.g. "deprecated"). */
+  status?: string;
+  /** Release date (YYYY-MM-DD) from models.dev for newest-first ordering. */
+  releaseDate?: string;
+  /** Whether the model supports tool calling in models.dev. */
+  toolCall?: boolean;
   contextTokens?: number;
   inputTokens?: number;
   outputTokens?: number;
@@ -673,16 +688,58 @@ export function freeModelFallback(providerId: string, model: string): string | u
   return candidate;
 }
 
-/**
- * Fetch provider-specific limits and token prices from Models.dev. The catalog
- * is public and refreshed every ten minutes; callers still work when it is
- * unavailable and simply receive no pricing metadata for unknown models.
- */
-export async function fetchModelCatalog(timeoutMs = 2500): Promise<ModelCatalog | undefined> {
-  if (catalogCache && Date.now() < catalogExpiresAt) return catalogCache;
-  if (Date.now() < catalogRetryAt) return undefined;
-  if (catalogPending) return catalogPending;
+const MODEL_CATALOG_DISK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const LIVE_MODELS_DISK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
+function isTestRuntime(): boolean {
+  return Boolean(process.env['VITEST'] || process.env['NODE_ENV'] === 'test');
+}
+
+function modelCatalogDiskPath(): string | undefined {
+  if (isTestRuntime()) return undefined;
+  try {
+    return path.join(ensureGituHome().cache, 'models-dev-catalog.json');
+  } catch {
+    return undefined;
+  }
+}
+
+function liveModelsDiskPath(): string | undefined {
+  if (isTestRuntime()) return undefined;
+  try {
+    return path.join(ensureGituHome().cache, 'live-models-cache.json');
+  } catch {
+    return undefined;
+  }
+}
+
+function atomicWriteJsonFile(filePath: string, payload: string): void {
+  try {
+    mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, payload, 'utf8');
+    renameSync(tmp, filePath);
+  } catch {
+    /* best-effort cache persistence must never break discovery */
+  }
+}
+
+function hydrateModelCatalogFromDisk(diskPath = modelCatalogDiskPath()): { catalog: ModelCatalog; fresh: boolean } | undefined {
+  if (!diskPath || !existsSync(diskPath)) return undefined;
+  try {
+    const raw = JSON.parse(readFileSync(diskPath, 'utf8')) as { savedAt?: number; data?: unknown };
+    const savedAt = typeof raw?.savedAt === 'number' ? raw.savedAt : 0;
+    if (!savedAt || Date.now() - savedAt > MODEL_CATALOG_DISK_MAX_AGE_MS) return undefined;
+    const catalog = parseModelCatalog(raw.data);
+    if (catalog.size === 0) return undefined;
+    return { catalog, fresh: Date.now() - savedAt < MODEL_CATALOG_TTL_MS };
+  } catch {
+    return undefined;
+  }
+}
+
+function refreshModelCatalogFromNetwork(timeoutMs: number, diskPath = modelCatalogDiskPath()): Promise<ModelCatalog | undefined> {
+  if (catalogPending) return catalogPending;
   catalogPending = (async (): Promise<ModelCatalog | undefined> => {
     try {
       const controller = new AbortController();
@@ -693,18 +750,21 @@ export async function fetchModelCatalog(timeoutMs = 2500): Promise<ModelCatalog 
         // HTTP-level failures must back off too, or every resolution hammers
         // the catalog endpoint until it happens to succeed.
         catalogRetryAt = Date.now() + MODEL_CATALOG_RETRY_MS;
-        return undefined;
+        return catalogCache;
       }
       const data = (await res.json()) as unknown;
       const catalog = parseModelCatalog(data);
-      if (catalog.size === 0) return undefined;
+      if (catalog.size === 0) return catalogCache;
       catalogCache = catalog;
       catalogExpiresAt = Date.now() + MODEL_CATALOG_TTL_MS;
       catalogRetryAt = 0;
+      if (diskPath) {
+        atomicWriteJsonFile(diskPath, JSON.stringify({ savedAt: Date.now(), data }));
+      }
       return catalog;
     } catch {
       catalogRetryAt = Date.now() + MODEL_CATALOG_RETRY_MS;
-      return undefined;
+      return catalogCache;
     } finally {
       catalogPending = undefined;
     }
@@ -712,10 +772,66 @@ export async function fetchModelCatalog(timeoutMs = 2500): Promise<ModelCatalog 
   return catalogPending;
 }
 
+/**
+ * Fetch provider-specific limits and token prices from Models.dev. Uses
+ * stale-while-revalidate disk caching (outside tests) so restarts return
+ * previously discovered live metadata immediately while refreshing in the
+ * background — zero hardcoded model lists.
+ */
+export async function fetchModelCatalog(timeoutMs = 2500): Promise<ModelCatalog | undefined> {
+  if (catalogCache && Date.now() < catalogExpiresAt) return catalogCache;
+  if (!catalogCache) {
+    const disk = hydrateModelCatalogFromDisk();
+    if (disk) {
+      catalogCache = disk.catalog;
+      catalogExpiresAt = Date.now() + (disk.fresh ? MODEL_CATALOG_TTL_MS : 60_000);
+      if (!disk.fresh && Date.now() >= catalogRetryAt) {
+        void refreshModelCatalogFromNetwork(timeoutMs);
+      }
+      return catalogCache;
+    }
+  }
+  if (Date.now() < catalogRetryAt) return catalogCache;
+  return refreshModelCatalogFromNetwork(timeoutMs);
+}
+
 /** Return live metadata for a model served by one of Agent Gitu's providers. */
 export function modelMetadataFor(catalog: ModelCatalog | undefined, providerId: string, model: string): ModelMetadata | undefined {
   const catalogProvider = CATALOG_PROVIDER_IDS[providerId] ?? providerId;
-  const metadata = catalog?.get(catalogProvider)?.get(model);
+  let metadata = catalog?.get(catalogProvider)?.get(model);
+  if (!metadata && providerId === 'opencode-cli') {
+    const slash = model.indexOf('/');
+    if (slash > 0 && slash < model.length - 1) {
+      const subProvider = model.slice(0, slash);
+      const subModel = model.slice(slash + 1);
+      metadata = catalog?.get(subProvider)?.get(subModel);
+    }
+  }
+  if (isCliHarnessId(providerId)) {
+    const cached = peekCachedCliHarnessModel(providerId, model);
+    if (cached?.contextTokens && !metadata?.contextTokens) {
+      metadata = {
+        ...metadata,
+        contextTokens: cached.contextTokens,
+        vision: metadata?.vision ?? cached.vision,
+        ...(cached.displayName && !metadata?.displayName ? { displayName: cached.displayName } : {}),
+        source: metadata?.source ?? 'models.dev',
+      };
+    }
+  }
+  if (providerId === 'antigravity') {
+    if (!metadata) metadata = catalog?.get('google')?.get(model);
+    const cached = peekCachedAntigravityModel(model);
+    if (cached?.contextTokens && !metadata?.contextTokens) {
+      metadata = {
+        ...metadata,
+        contextTokens: cached.contextTokens,
+        vision: metadata?.vision ?? cached.vision,
+        ...(cached.displayName && !metadata?.displayName ? { displayName: cached.displayName } : {}),
+        source: metadata?.source ?? 'models.dev',
+      };
+    }
+  }
   if (providerId === 'chatgpt') {
     const contextTokens = subscriptionModelContextWindow(model);
     if (contextTokens) return { ...metadata, contextTokens, source: 'pi-catalog' };
@@ -759,6 +875,9 @@ export function parseModelCatalog(value: unknown): ModelCatalog {
       const metadata: ModelMetadata = {
         ...(typeof model['canonical_model_id'] === 'string' && /^[a-z0-9-]+\/[a-z0-9._:/-]+$/i.test(model['canonical_model_id']) ? { canonicalModelId: model['canonical_model_id'] } : {}),
         ...(modelNameFromRaw({ ...model, id: modelId }) ? { displayName: modelNameFromRaw({ ...model, id: modelId }) } : {}),
+        ...(typeof model['status'] === 'string' && model['status'].trim() ? { status: model['status'].trim().toLowerCase() } : {}),
+        ...(typeof model['release_date'] === 'string' && model['release_date'].trim() ? { releaseDate: model['release_date'].trim() } : {}),
+        ...(typeof model['tool_call'] === 'boolean' ? { toolCall: model['tool_call'] } : {}),
         contextTokens: finiteNumber(limit['context']),
         inputTokens: finiteNumber(limit['input']),
         outputTokens: finiteNumber(limit['output']),
@@ -768,7 +887,17 @@ export function parseModelCatalog(value: unknown): ModelCatalog {
         vision: catalogModelVision(model),
         source: 'models.dev',
       };
-      if (Object.values(metadata).some((v) => typeof v === 'number') || metadata.vision !== undefined || metadata.canonicalModelId || metadata.displayName) models.set(modelId, metadata);
+      if (
+        Object.values(metadata).some((v) => typeof v === 'number') ||
+        metadata.vision !== undefined ||
+        metadata.canonicalModelId ||
+        metadata.displayName ||
+        metadata.status ||
+        metadata.releaseDate ||
+        metadata.toolCall !== undefined
+      ) {
+        models.set(modelId, metadata);
+      }
     }
     if (models.size > 0) catalog.set(providerId, models);
   }
@@ -885,6 +1014,85 @@ export function pickLiveDefaultModel(
   return nonFree?.id ?? liveModels[0]?.id ?? '';
 }
 
+const OPENAI_NON_CHAT_OR_LEGACY_RE =
+  /^(?:text-embedding-|embedding-|whisper-|tts-|dall-e-|gpt-image-|sora-|omni-moderation|text-moderation|moderation-|babbage-|davinci-|ada\b|curie\b|gpt-3\.5|gpt-4-(?:0314|0613|32k|vision-preview|1106-preview|0125-preview|turbo-preview)|chatgpt-4o-latest|o1-preview|o1-mini|codex-mini-latest|ft:)|(?:-(?:realtime|audio|transcribe|tts|instruct)(?:-|$)|-search-preview)/i;
+const DATED_SNAPSHOT_SUFFIX_RE = /-\d{4}-\d{2}-\d{2}$/;
+
+/** Look up OpenAI metadata for an id or its undated alias (e.g. `gpt-4.1-mini-2025-04-14` -> `gpt-4.1-mini`). */
+function openAiCatalogMetaFor(catalog: ModelCatalog | undefined, modelId: string): ModelMetadata | undefined {
+  const map = catalog?.get('openai');
+  if (!map) return undefined;
+  const direct = map.get(modelId);
+  if (direct) return direct;
+  const base = modelId.replace(DATED_SNAPSHOT_SUFFIX_RE, '');
+  return base !== modelId ? map.get(base) : undefined;
+}
+
+/** True when an OpenAI model id is an active chat/agent model (not deprecated, embedding, TTS, image, or retired legacy). */
+export function isOpenAiAgentChatModel(modelId: string, meta?: ModelMetadata): boolean {
+  const id = modelId.trim();
+  if (!id) return false;
+  if (meta?.status === 'deprecated') return false;
+  if (meta?.toolCall === false) return false;
+  if (OPENAI_NON_CHAT_OR_LEGACY_RE.test(id)) return false;
+  return true;
+}
+
+/** Filter and sort OpenAI `/v1/models` results: drops deprecated/non-chat models and orders active releases newest-first. */
+export function filterAndSortOpenAiLiveModels(
+  models: readonly ModelInfo[],
+  catalog: ModelCatalog | undefined,
+): ModelInfo[] {
+  const kept = models.filter((m) => isOpenAiAgentChatModel(m.id, openAiCatalogMetaFor(catalog, m.id)));
+  return kept.sort((a, b) => {
+    const aSnap = DATED_SNAPSHOT_SUFFIX_RE.test(a.id) ? 1 : 0;
+    const bSnap = DATED_SNAPSHOT_SUFFIX_RE.test(b.id) ? 1 : 0;
+    if (aSnap !== bSnap) return aSnap - bSnap;
+    const aDate = openAiCatalogMetaFor(catalog, a.id)?.releaseDate ?? '';
+    const bDate = openAiCatalogMetaFor(catalog, b.id)?.releaseDate ?? '';
+    if (aDate !== bDate) return bDate.localeCompare(aDate);
+    const aCreated = a.created ?? 0;
+    const bCreated = b.created ?? 0;
+    if (aCreated !== bCreated) return bCreated - aCreated;
+    return b.id.localeCompare(a.id);
+  });
+}
+
+/** Build active, non-deprecated model entries directly from the live `models.dev` catalog (zero hardcoded model ids). */
+export function dynamicCatalogModelsForProvider(
+  catalog: ModelCatalog | undefined,
+  providerId: string,
+): ModelInfo[] {
+  const catalogProvider = CATALOG_PROVIDER_IDS[providerId] ?? providerId;
+  const map = catalog?.get(catalogProvider);
+  if (!map || map.size === 0) return [];
+  const entries: { info: ModelInfo; releaseDate: string }[] = [];
+  for (const [id, meta] of map.entries()) {
+    if (meta.status === 'deprecated') continue;
+    if (providerId === 'openai' && !isOpenAiAgentChatModel(id, meta)) continue;
+    entries.push({
+      info: {
+        id,
+        ...(meta.displayName ? { name: meta.displayName } : {}),
+        ...(meta.vision !== undefined ? { vision: meta.vision } : {}),
+        ...(meta.contextTokens ? { contextWindow: meta.contextTokens } : {}),
+        ...(meta.outputTokens ? { maxOutputTokens: meta.outputTokens } : {}),
+        ...(meta.inputPricePerMillion !== undefined ? { inputPricePerMillion: meta.inputPricePerMillion } : {}),
+        ...(meta.outputPricePerMillion !== undefined ? { outputPricePerMillion: meta.outputPricePerMillion } : {}),
+      },
+      releaseDate: meta.releaseDate ?? '',
+    });
+  }
+  entries.sort((a, b) => {
+    const aSnap = DATED_SNAPSHOT_SUFFIX_RE.test(a.info.id) ? 1 : 0;
+    const bSnap = DATED_SNAPSHOT_SUFFIX_RE.test(b.info.id) ? 1 : 0;
+    if (aSnap !== bSnap) return aSnap - bSnap;
+    if (a.releaseDate !== b.releaseDate) return b.releaseDate.localeCompare(a.releaseDate);
+    return b.info.id.localeCompare(a.info.id);
+  });
+  return entries.map((e) => e.info);
+}
+
 export async function fetchLiveModels(opts: {
   baseUrl: string;
   modelsUrl?: string;
@@ -913,7 +1121,12 @@ export async function fetchLiveModels(opts: {
           : undefined;
     if (!rows) return undefined;
     return rows
-      .filter((m): m is Record<string, unknown> => isRecord(m) && typeof m['id'] === 'string')
+      .filter((m): m is Record<string, unknown> => {
+        if (!isRecord(m) || typeof m['id'] !== 'string') return false;
+        if (m['deprecated'] === true) return false;
+        if (typeof m['status'] === 'string' && m['status'].trim().toLowerCase() === 'deprecated') return false;
+        return true;
+      })
       .map((m) => {
         const pricing = isRecord(m['pricing']) ? (m['pricing'] as Record<string, unknown>) : undefined;
         const promptPrice = typeof pricing?.['promptUsdPerM'] === 'number' ? pricing['promptUsdPerM'] : undefined;
@@ -932,6 +1145,7 @@ export async function fetchLiveModels(opts: {
         const reasoning = typeof caps?.['reasoning'] === 'boolean' ? caps['reasoning'] : undefined;
         const supportsReasoningEffort =
           typeof m['supports_reasoning_effort'] === 'boolean' ? m['supports_reasoning_effort'] : undefined;
+        const created = typeof m['created'] === 'number' && Number.isFinite(m['created']) ? m['created'] : undefined;
         return {
           id: m['id'] as string,
           ownedBy: typeof m['owned_by'] === 'string' ? (m['owned_by'] as string) : undefined,
@@ -945,6 +1159,7 @@ export async function fetchLiveModels(opts: {
           ...(maxReasoningTokens ? { maxReasoningTokens } : {}),
           ...(promptPrice !== undefined ? { inputPricePerMillion: promptPrice } : {}),
           ...(completionPrice !== undefined ? { outputPricePerMillion: completionPrice } : {}),
+          ...(created !== undefined ? { created } : {}),
         };
       })
       .sort((a, b) => a.id.localeCompare(b.id));
@@ -958,9 +1173,71 @@ const liveModelsCache = new Map<string, { models: ModelInfo[]; expiresAt: number
 const liveModelsPending = new Map<string, Promise<ModelInfo[] | undefined>>();
 const LIVE_MODELS_TTL_MS = 10 * 60 * 1000;
 const LIVE_MODELS_MISS_TTL_MS = 60 * 1000;
+let liveModelsDiskHydrated = false;
 
-export function clearLiveModelsCache(): void {
+interface LiveModelsDiskPayload {
+  version: 1;
+  entries: Record<string, { models: ModelInfo[]; savedAt: number }>;
+}
+
+/**
+ * Hydrate RAM `liveModelsCache` from a previously saved live `/models` disk
+ * snapshot (credential-free, URL-keyed only). Exported for unit testing.
+ */
+export function hydrateLiveModelsCacheFromDisk(diskPath = liveModelsDiskPath()): number {
+  if (!diskPath || !existsSync(diskPath)) return 0;
+  try {
+    const raw = JSON.parse(readFileSync(diskPath, 'utf8')) as Partial<LiveModelsDiskPayload>;
+    if (raw?.version !== 1 || !raw.entries || typeof raw.entries !== 'object') return 0;
+    const now = Date.now();
+    let count = 0;
+    for (const [key, entry] of Object.entries(raw.entries)) {
+      if (!entry || !Array.isArray(entry.models) || entry.models.length === 0) continue;
+      const savedAt = typeof entry.savedAt === 'number' ? entry.savedAt : 0;
+      if (!savedAt || now - savedAt > LIVE_MODELS_DISK_MAX_AGE_MS) continue;
+      if (!liveModelsCache.has(key)) {
+        // Fresh entries keep their remaining TTL; older-than-TTL entries stay
+        // expired so SWR serves them immediately and refreshes in background.
+        liveModelsCache.set(key, {
+          models: entry.models,
+          expiresAt: savedAt + LIVE_MODELS_TTL_MS,
+        });
+        count += 1;
+      }
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+/** Persist non-empty live `/models` discoveries to disk (no secrets). Exported for unit testing. */
+export function persistLiveModelsCacheToDisk(diskPath = liveModelsDiskPath()): void {
+  if (!diskPath) return;
+  const entries: LiveModelsDiskPayload['entries'] = {};
+  const now = Date.now();
+  for (const [key, entry] of liveModelsCache.entries()) {
+    if (!entry.models.length) continue;
+    const savedAt = Math.min(now, Math.max(0, entry.expiresAt - LIVE_MODELS_TTL_MS));
+    entries[key] = { models: entry.models, savedAt: savedAt > 0 ? savedAt : now };
+  }
+  if (Object.keys(entries).length === 0) return;
+  atomicWriteJsonFile(diskPath, JSON.stringify({ version: 1, entries }));
+}
+
+export function clearLiveModelsCache(opts?: { clearDisk?: boolean; diskPath?: string }): void {
   liveModelsCache.clear();
+  liveModelsDiskHydrated = false;
+  if (opts?.clearDisk) {
+    const p = opts.diskPath ?? liveModelsDiskPath();
+    if (p) {
+      try {
+        unlinkSync(p);
+      } catch {
+        /* ignore missing cache file */
+      }
+    }
+  }
 }
 
 export function peekCachedLiveDefaultModel(
@@ -1039,37 +1316,53 @@ export async function cachedLiveModels(opts: {
   apiKey: string;
   timeoutMs?: number;
   forceRefresh?: boolean;
+  diskPath?: string;
 }): Promise<ModelInfo[] | undefined> {
   const key = liveModelsCacheKey(opts);
+  if (!liveModelsDiskHydrated && !opts.forceRefresh) {
+    liveModelsDiskHydrated = true;
+    hydrateLiveModelsCacheFromDisk(opts.diskPath);
+  }
+  const runFetch = (): Promise<ModelInfo[] | undefined> => {
+    const existing = liveModelsPending.get(key);
+    if (existing) return existing;
+    const task = (async (): Promise<ModelInfo[] | undefined> => {
+      const fetched = await fetchLiveModels(opts);
+      if (fetched && fetched.length > 0) {
+        liveModelsCache.set(key, { models: fetched, expiresAt: Date.now() + LIVE_MODELS_TTL_MS });
+        persistLiveModelsCacheToDisk(opts.diskPath);
+      } else {
+        const prior = liveModelsCache.get(key);
+        // Preserve prior known metadata on transient refresh failure while backing off retries.
+        liveModelsCache.set(key, {
+          models: prior?.models.length ? prior.models : [],
+          expiresAt: Date.now() + LIVE_MODELS_MISS_TTL_MS,
+        });
+      }
+      return fetched && fetched.length > 0 ? fetched : undefined;
+    })();
+    void task.catch(() => {}).finally(() => {
+      if (liveModelsPending.get(key) === task) liveModelsPending.delete(key);
+    });
+    liveModelsPending.set(key, task);
+    return task;
+  };
+
   if (opts.forceRefresh) {
     liveModelsCache.delete(key);
-  } else {
-    const hit = liveModelsCache.get(key);
-    if (hit && Date.now() < hit.expiresAt) return hit.models.length > 0 ? hit.models : undefined;
-    // Dedupe concurrent misses: parallel callers must not stampede the provider
-    // with identical /models requests (and race-cache-overwrite each other).
-    const pending = liveModelsPending.get(key);
-    if (pending) return pending;
+    return runFetch();
   }
-  const task = (async (): Promise<ModelInfo[] | undefined> => {
-    const fetched = await fetchLiveModels(opts);
-    if (fetched && fetched.length > 0) {
-      liveModelsCache.set(key, { models: fetched, expiresAt: Date.now() + LIVE_MODELS_TTL_MS });
-    } else {
-      const prior = liveModelsCache.get(key);
-      // Preserve prior known metadata on transient refresh failure while backing off retries.
-      liveModelsCache.set(key, {
-        models: prior?.models.length ? prior.models : [],
-        expiresAt: Date.now() + LIVE_MODELS_MISS_TTL_MS,
-      });
-    }
-    return fetched && fetched.length > 0 ? fetched : undefined;
-  })();
-  void task.catch(() => {}).finally(() => {
-    if (liveModelsPending.get(key) === task) liveModelsPending.delete(key);
-  });
-  liveModelsPending.set(key, task);
-  return task;
+
+  const hit = liveModelsCache.get(key);
+  if (hit && Date.now() < hit.expiresAt) return hit.models.length > 0 ? hit.models : undefined;
+  // Stale-while-revalidate: if we already have real models discovered earlier
+  // (from RAM or disk snapshot), return them immediately and refresh live in
+  // the background so the model picker opens instantaneously with zero hardcoding.
+  if (hit && hit.models.length > 0) {
+    void runFetch();
+    return hit.models;
+  }
+  return runFetch();
 }
 
 /** Image-input flag from a cached live /models list; undefined when the list has no such entry or publishes no modality. */
@@ -1303,7 +1596,7 @@ function build(
         }
       : undefined;
   const cachedLiveDefault = !requestedModel && !env['HERMES_MODEL'] && authoritativeSpec
-    ? peekCachedLiveDefaultModel(authoritativeSpec)
+    ? peekCachedLiveDefaultModel(authoritativeSpec) ?? dynamicCatalogModelsForProvider(peekModelCatalog(), providerId)[0]?.id
     : undefined;
   const explicit = requestedModel ?? env['HERMES_MODEL'];
   // A provider that owns its model list may retire an id between runs. When the

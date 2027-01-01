@@ -402,7 +402,21 @@ export class LocalLinkExecutor {
           const safe = this.resolveSafePath(rawPath, true);
           const ctx = this.createToolContext(safe.matchedRoot, safe.allowedRoots);
           const result = toolWriteFile(ctx, { ...params, path: safe.path });
-          return { ok: result.ok, output: result.output, ...(result.ok ? {} : { error: result.output }) };
+          const diff = (result.payload as { diff?: unknown } | undefined)?.diff;
+          return {
+            ok: result.ok,
+            output: result.output,
+            ...(result.ok ? {} : { error: result.output }),
+            ...(result.ok && (result.linesAdded !== undefined || result.linesRemoved !== undefined || diff)
+              ? {
+                  data: {
+                    ...(result.linesAdded !== undefined ? { linesAdded: result.linesAdded } : {}),
+                    ...(result.linesRemoved !== undefined ? { linesRemoved: result.linesRemoved } : {}),
+                    ...(diff ? { diff } : {}),
+                  },
+                }
+              : {}),
+          };
         }
 
         case 'drop_file': {

@@ -4,6 +4,7 @@ import type { CodingEventPayload } from './events.js';
 import type { WorkspaceRef } from './workspace.js';
 import type { ToolResult, CompletionReport } from '../types.js';
 import { nowIso, shortId } from '../util.js';
+import { sanitizeVisibleReasoning } from '../llm/reasoning-sanitize.js';
 
 export interface PrivateCodingEventSink {
   legacy: (line: string) => void;
@@ -50,9 +51,10 @@ export function createPrivateCodingProgressBridge(emit?: PrivateCodingEventSink)
   let activeTool: { tool: string; summary: string } | undefined;
   return (update) => {
     if (!emit || !update) return;
-    if (update.reasoning && update.reasoning !== lastReasoning) {
-      lastReasoning = update.reasoning;
-      emit.native({ type: 'reasoning', text: update.reasoning.slice(-4000) });
+    const cleanReasoning = update.reasoning ? sanitizeVisibleReasoning(update.reasoning) : '';
+    if (cleanReasoning && cleanReasoning !== lastReasoning) {
+      lastReasoning = cleanReasoning;
+      emit.native({ type: 'reasoning', text: cleanReasoning.slice(-4000) });
     }
     if (update.phase === 'thinking' && update.detail && !update.tool) {
       emit.legacy(`think  ${update.detail}`);

@@ -10,6 +10,7 @@ import { LlmError, type LlmClient, type LlmContentPart, type LlmDeltaHandler, ty
 import type { NativeTaskRuntime } from './native-task.js';
 import { CHATGPT_PI_PROVIDER, piModelRuntime } from './pi-chatgpt.js';
 import { classifyPiError, thinkingLevelFor } from './pi-native.js';
+import { createReasoningStreamSanitizer, sanitizeVisibleReasoning } from './reasoning-sanitize.js';
 
 function contentText(content: string | LlmContentPart[]): string {
   if (typeof content === 'string') return content;
@@ -90,7 +91,8 @@ export class PiSubscriptionClient implements LlmClient {
           cachedTokens: (response.usage.cacheRead ?? 0) + (response.usage.cacheWrite ?? 0),
         });
       }
-      const reasoning = response.content.map((part) => (part.type === 'thinking' ? (part.thinking ?? '') : '')).join('');
+      const rawReasoning = response.content.map((part) => (part.type === 'thinking' ? (part.thinking ?? '') : '')).join('');
+      const reasoning = sanitizeVisibleReasoning(rawReasoning);
       if (reasoning) this.lastReasoning = reasoning;
       return response.content.map((part) => (part.type === 'text' ? (part.text ?? '') : '')).join('');
     } catch (error) {
@@ -153,20 +155,36 @@ export class PiSubscriptionClient implements LlmClient {
 
       let streamedText = '';
       let streamedReasoning = '';
+      const reasoningSanitizer = createReasoningStreamSanitizer();
+      const flushStreamReasoning = (): void => {
+        const tail = reasoningSanitizer.flush();
+        if (tail) {
+          streamedReasoning += tail;
+          opts.onActivity?.({ type: 'reasoning', text: streamedReasoning });
+          opts.onReasoningDelta?.(tail);
+        }
+      };
       for await (const ev of stream) {
         if (opts.signal?.aborted) {
           throw new LlmError('The model request was stopped by the user.', { kind: 'aborted' });
         }
         if (ev.type === 'thinking_delta' && typeof ev.delta === 'string' && ev.delta) {
-          streamedReasoning += ev.delta;
-          opts.onActivity?.({ type: 'reasoning', text: ev.delta });
-          opts.onReasoningDelta?.(ev.delta);
+          const safe = reasoningSanitizer.push(ev.delta);
+          if (safe) {
+            streamedReasoning += safe;
+            opts.onActivity?.({ type: 'reasoning', text: streamedReasoning });
+            opts.onReasoningDelta?.(safe);
+          } else {
+            opts.onActivity?.({ type: 'reasoning' });
+          }
         } else if (ev.type === 'text_delta' && typeof ev.delta === 'string' && ev.delta) {
+          flushStreamReasoning();
           streamedText += ev.delta;
           opts.onActivity?.({ type: 'content' });
           onDelta(ev.delta);
         }
       }
+      flushStreamReasoning();
 
       const response = await stream.result();
       if (response.stopReason === 'error') throw new Error(response.errorMessage || 'The model request failed.');
@@ -178,8 +196,9 @@ export class PiSubscriptionClient implements LlmClient {
           cachedTokens: (response.usage.cacheRead ?? 0) + (response.usage.cacheWrite ?? 0),
         });
       }
-      const finalReasoning =
+      const rawFinalReasoning =
         response.content.map((part) => (part.type === 'thinking' ? (part.thinking ?? '') : '')).join('') || streamedReasoning;
+      const finalReasoning = sanitizeVisibleReasoning(rawFinalReasoning);
       if (finalReasoning) {
         this.lastReasoning = finalReasoning;
         if (!streamedReasoning) {

@@ -1092,13 +1092,15 @@ export const COWORK_WORKBENCH_JS = String.raw`
       );
     }
     if (entry.reasoningText && entry.reasoningText.trim()) {
-      var rt = entry.reasoningText.trim();
-      parts.push(
-        '<details class="cw-wb-think" data-step-key="think">' +
-          '<summary>Thought process (' + rt.length + ' chars)</summary>' +
-          '<pre>' + esc(rt) + '</pre>' +
-        '</details>'
-      );
+      var rt = typeof sanitizeReasoningText === 'function' ? sanitizeReasoningText(entry.reasoningText) : entry.reasoningText.trim();
+      if (rt) {
+        parts.push(
+          '<details class="cw-wb-think" data-step-key="think">' +
+            '<summary>Thought process (' + rt.length + ' chars)</summary>' +
+            '<pre>' + esc(rt) + '</pre>' +
+          '</details>'
+        );
+      }
     }
     var items = entry.feedItems || [];
     for (var i = 0; i < items.length; i++) {

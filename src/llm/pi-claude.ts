@@ -39,6 +39,7 @@ export interface ClaudeLoginStart {
   authUrl?: string;
   loginId?: string;
   needsCode?: boolean;
+  instructions?: string;
 }
 
 export interface PiClaudeDeps {
@@ -86,6 +87,7 @@ let activeLogin:
       loginId: string;
       authUrl: string;
       needsCode: boolean;
+      instructions?: string;
       submitCode?: (code: string) => void;
       completion: Promise<boolean>;
       abort: AbortController;
@@ -162,12 +164,13 @@ function describe(login: NonNullable<typeof activeLogin>): ClaudeLoginStart {
     authUrl: login.authUrl,
     loginId: login.loginId,
     needsCode: login.needsCode,
+    ...(login.instructions ? { instructions: login.instructions } : {}),
   };
 }
 
-export async function startClaudeLogin(): Promise<ClaudeLoginStart> {
+export async function startClaudeLogin(opts?: { remote?: boolean }): Promise<ClaudeLoginStart> {
   if (loginStart) return loginStart;
-  const work = beginLogin();
+  const work = beginLogin(Boolean(opts?.remote));
   loginStart = work;
   try {
     return await work;
@@ -176,20 +179,29 @@ export async function startClaudeLogin(): Promise<ClaudeLoginStart> {
   }
 }
 
-async function beginLogin(): Promise<ClaudeLoginStart> {
+async function beginLogin(remote = false): Promise<ClaudeLoginStart> {
   if (activeLogin) return describe(activeLogin);
   if ((await claudeSubscriptionInfo(true)).signedIn) return { alreadySignedIn: true };
 
   const runtime = await runtimeForClaude();
-  const hosted = Boolean(process.env['AGENT_GITU_PUBLIC_ORIGIN']);
+  const hosted = remote || Boolean(process.env['AGENT_GITU_PUBLIC_ORIGIN']);
   const abort = new AbortController();
   const loginId = randomUUID();
 
+  let settledAnnounce = false;
   let announce: (instructions: { authUrl: string }) => void = () => {};
   let failBeforeAnnounce: (error: Error) => void = () => {};
   const announced = new Promise<{ authUrl: string }>((resolve, reject) => {
-    announce = resolve;
-    failBeforeAnnounce = reject;
+    announce = (info) => {
+      if (settledAnnounce) return;
+      settledAnnounce = true;
+      resolve(info);
+    };
+    failBeforeAnnounce = (err) => {
+      if (settledAnnounce) return;
+      settledAnnounce = true;
+      reject(err);
+    };
   });
 
   let pendingCodeResolver: ((code: string) => void) | undefined;
@@ -261,7 +273,10 @@ async function beginLogin(): Promise<ClaudeLoginStart> {
   activeLogin = {
     loginId,
     authUrl: instructions.authUrl,
-    needsCode: hosted,
+    needsCode: true,
+    instructions: hosted
+      ? 'Sign in with Claude in your browser, copy the code shown after approval, and paste it below.'
+      : 'Sign in with Claude in your browser. If the callback page cannot connect, copy the code or redirect URL and paste it below.',
     submitCode: (code: string) => {
       if (pendingCodeResolver) pendingCodeResolver(code);
       else queuedCode = code;

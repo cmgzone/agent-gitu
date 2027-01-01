@@ -17,7 +17,10 @@ use crate::models::{
     TeamMessage, TeamMission, TeamProfileData, TeamProgress, TeamRequest, TeamThread, TeamWidget, TeamWorkItem,
     Teammate, TeammateAvatar, UsageSummaryResponse,
 };
-use crate::storage::{clear_account_prefs, clear_session, load_prefs, load_session, save_prefs, save_session};
+use crate::storage::{
+    clear_account_prefs, clear_models_cache, clear_session, load_models_cache, load_prefs,
+    load_session, save_models_cache, save_prefs, save_session,
+};
 use crate::system::{open_url, query_system_disk_usage, DiskUsage, TrayHandle};
 use crate::theme::{
     apply_theme_mode, apply_ui_scale, configure_style_and_fonts, is_light_mode, normalize_ui_scale,
@@ -332,6 +335,11 @@ impl PikpamApp {
             setup_wizard.open_for_onboarding(None);
         }
         let initial_pikfly_mode = crate::pikfly::PikflyMode::from_str(&prefs.pikfly_mode);
+        let initial_models_catalog = if has_saved_session {
+            load_models_cache()
+        } else {
+            None
+        };
         let mut app = Self {
             rt,
             tx,
@@ -393,7 +401,7 @@ impl PikpamApp {
             run_checkpoints: HashMap::new(),
             git_status: None,
             git_diff: String::new(),
-            models_catalog: None,
+            models_catalog: initial_models_catalog,
             inbox_state: None,
             inbox_messages: HashMap::new(),
             inbox_workspaces: HashMap::new(),
@@ -1634,6 +1642,7 @@ impl PikpamApp {
         self.git_diff.clear();
 
         self.models_catalog = None;
+        clear_models_cache();
         self.inbox_state = None;
         self.inbox_messages.clear();
         self.inbox_workspaces.clear();
@@ -1689,14 +1698,23 @@ impl PikpamApp {
         self.stop_all_streams();
         self.gitu_client = Some(client.clone());
 
+        // Fetch models independently so the picker never waits behind slower
+        // startup endpoints (connected_apps, usage, inbox, etc.).
+        let tx_models = self.tx.clone();
+        let ctx_models = self.egui_ctx.clone();
+        let c_models = client.clone();
+        self.rt.spawn(async move {
+            let _ = tx_models.send(AppEvent::ModelsLoaded(c_models.models_catalog(false).await));
+            ctx_models.request_repaint();
+        });
+
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         let c = client.clone();
         self.rt.spawn(async move {
-            let (agents_r, convs_r, models_r, sched_r, inbox_r, proj_r, skills_r, specs_r, apps_r, usage_r, runs_r, spaces_r, ob_r) = tokio::join!(
+            let (agents_r, convs_r, sched_r, inbox_r, proj_r, skills_r, specs_r, apps_r, usage_r, runs_r, spaces_r, ob_r) = tokio::join!(
                 c.list_agents_full(),
                 c.list_conversations(),
-                c.models_catalog(false),
                 c.schedules(),
                 c.inbox_state(),
                 c.list_projects(),
@@ -1712,7 +1730,6 @@ impl PikpamApp {
                 let _ = tx.send(AppEvent::AgentsLoaded(Ok(a.agents)));
             }
             let _ = tx.send(AppEvent::ConversationsLoaded(convs_r));
-            let _ = tx.send(AppEvent::ModelsLoaded(models_r));
             let _ = tx.send(AppEvent::SchedulesLoaded(sched_r));
             let _ = tx.send(AppEvent::InboxStateLoaded(inbox_r));
             let _ = tx.send(AppEvent::ProjectsLoaded(proj_r));
@@ -3602,6 +3619,7 @@ impl PikpamApp {
                             .unwrap_or(&pid);
                         self.show_toast("Provider connected", format!("Signed in to {label}."), false);
                     }
+                    save_models_cache(&cat);
                     self.models_catalog = Some(cat);
                 }
                 AppEvent::ProviderKeySaved { env_var, result } => match result {
@@ -3634,52 +3652,150 @@ impl PikpamApp {
                 },
                 AppEvent::ProviderOAuthStarted { provider_id, result } => match result {
                     Ok(info) => {
-                        if let Some(url) = info.resolved_url() {
-                            open_url(url);
-                        }
-                        if let Some(uc) = info.user_code.as_deref().filter(|s| !s.trim().is_empty()) {
-                            self.egui_ctx.copy_text(uc.to_string());
-                        }
-                        let lid = info.login_id.clone().unwrap_or_default();
-                        let user_code = info.user_code.clone().filter(|s| !s.trim().is_empty());
-                        self.secondary_state.provider_oauth_pending.insert(
-                            provider_id.clone(),
-                            crate::ui::views::PendingOAuthFlow {
-                                login_id: lid,
-                                auth_url: info.resolved_url().map(|s| s.to_string()),
-                                user_code: user_code.clone(),
-                                needs_code: info.needs_code,
-                                instructions: info.instructions.clone(),
-                            },
-                        );
-                        self.show_toast(
-                            "Sign-in opened",
-                            if let Some(code) = user_code {
-                                format!("Enter verification code {code} in your browser (copied to clipboard and shown in Settings).")
-                            } else if info.needs_code {
-                                format!("Finish signing in to {provider_id} in your browser, then paste the code in Settings.")
-                            } else {
-                                format!("Finish signing in to {provider_id} in your browser — Settings will update automatically.")
-                            },
-                            false,
-                        );
-                        if let Some(c) = self.gitu_client.clone() {
-                            let tx = self.tx.clone();
-                            let ctx = self.egui_ctx.clone();
-                            let watch_pid = provider_id.clone();
-                            self.rt.spawn(async move {
-                                for _ in 0..45 {
-                                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                                    if let Ok(cat) = c.models_catalog(true).await {
-                                        let done = cat.providers.iter().any(|p| p.id == watch_pid && p.signed_in);
-                                        let _ = tx.send(AppEvent::ModelsLoaded(Ok(cat)));
-                                        ctx.request_repaint();
-                                        if done {
+                        if info.already_signed_in {
+                            self.secondary_state.provider_oauth_pending.remove(&provider_id);
+                            self.show_toast("Provider connected", format!("Already signed in to {provider_id}. Refreshing models…"), false);
+                            if let Some(c) = self.gitu_client.clone() {
+                                let tx = self.tx.clone();
+                                let ctx = self.egui_ctx.clone();
+                                self.rt.spawn(async move {
+                                    let _ = tx.send(AppEvent::ModelsLoaded(c.models_catalog(true).await));
+                                    ctx.request_repaint();
+                                });
+                            }
+                        } else {
+                            let resolved_url = info.resolved_url().map(|s| s.to_string());
+                            if let Some(uc) = info.user_code.as_deref().filter(|s| !s.trim().is_empty()) {
+                                self.egui_ctx.copy_text(uc.to_string());
+                            }
+                            let lid = info.login_id.clone().unwrap_or_default();
+                            let user_code = info.user_code.clone().filter(|s| !s.trim().is_empty());
+                            let is_remote_server = !crate::local_server::is_loopback_url(&self.session.server_url);
+                            let loopback_target = resolved_url.as_deref().and_then(extract_loopback_oauth_redirect);
+                            let mut relayed_browser_open = false;
+
+                            // When connected to a remote/Cloud server and the OAuth URL redirects
+                            // to a loopback callback (e.g. http://127.0.0.1:1455/auth/callback),
+                            // bind a temporary local relay listener on this laptop BEFORE opening
+                            // the browser so Chrome never hits ERR_CONNECTION_REFUSED.
+                            if is_remote_server {
+                                if let (Some((port, expected_path)), Some(url_to_open), Some(c)) =
+                                    (loopback_target, resolved_url.clone(), self.gitu_client.clone())
+                                {
+                                    relayed_browser_open = true;
+                                    let tx_r = self.tx.clone();
+                                    let ctx_r = self.egui_ctx.clone();
+                                    let pid_r = provider_id.clone();
+                                    let lid_r = lid.clone();
+                                    self.rt.spawn(async move {
+                                        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                                        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await;
+                                        open_url(&url_to_open);
+                                        let Ok(listener) = listener else {
+                                            return;
+                                        };
+                                        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
+                                        for _ in 0..8 {
+                                            let Some(rem) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+                                                break;
+                                            };
+                                            let Ok(Ok((mut socket, _))) = tokio::time::timeout(rem, listener.accept()).await else {
+                                                break;
+                                            };
+                                            let mut buf = vec![0u8; 16_384];
+                                            let Ok(Ok(n)) = tokio::time::timeout(std::time::Duration::from_secs(10), socket.read(&mut buf)).await else {
+                                                continue;
+                                            };
+                                            if n == 0 {
+                                                continue;
+                                            }
+                                            let req_str = String::from_utf8_lossy(&buf[..n]);
+                                            let req_target = req_str
+                                                .lines()
+                                                .next()
+                                                .and_then(|l| l.split_whitespace().nth(1))
+                                                .unwrap_or("/");
+                                            let req_path = req_target.split('?').next().unwrap_or("/");
+                                            if req_path != expected_path {
+                                                let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                                                continue;
+                                            }
+                                            let callback_url = format!("http://127.0.0.1:{port}{req_target}");
+                                            let submit_res = c.submit_provider_oauth_code(&pid_r, &lid_r, &callback_url).await;
+                                            let (status_line, html) = match &submit_res {
+                                                Ok(_) => (
+                                                    "HTTP/1.1 200 OK",
+                                                    "<!doctype html><html><body style=\"font-family:system-ui,sans-serif;background:#111;color:#eee;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2>&#10003; Signed in to Pikpam</h2><p style=\"color:#9aa\">Connection forwarded to your Cloud server. You can close this tab.</p></div></body></html>".to_string(),
+                                                ),
+                                                Err(err) => (
+                                                    "HTTP/1.1 400 Bad Request",
+                                                    format!("<!doctype html><html><body style=\"font-family:system-ui,sans-serif;background:#111;color:#eee;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\"><div style=\"text-align:center;max-width:520px;padding:24px\"><h2>Sign-in could not complete</h2><p style=\"color:#f88\">{}</p><p style=\"color:#9aa\">Return to Pikpam Settings to retry or paste the callback URL.</p></div></body></html>", err.replace('<', "&lt;").replace('>', "&gt;")),
+                                                ),
+                                            };
+                                            let resp = format!(
+                                                "{status_line}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                                                html.len()
+                                            );
+                                            let _ = socket.write_all(resp.as_bytes()).await;
+                                            let _ = socket.shutdown().await;
+                                            let _ = tx_r.send(AppEvent::ProviderOAuthCodeSubmitted {
+                                                provider_id: pid_r,
+                                                result: submit_res,
+                                            });
+                                            ctx_r.request_repaint();
                                             break;
                                         }
-                                    }
+                                    });
                                 }
-                            });
+                            }
+
+                            if !relayed_browser_open {
+                                if let Some(url) = resolved_url.as_deref() {
+                                    open_url(url);
+                                }
+                            }
+
+                            self.secondary_state.provider_oauth_pending.insert(
+                                provider_id.clone(),
+                                crate::ui::views::PendingOAuthFlow {
+                                    login_id: lid,
+                                    auth_url: resolved_url,
+                                    user_code: user_code.clone(),
+                                    needs_code: info.needs_code,
+                                    instructions: info.instructions.clone(),
+                                },
+                            );
+                            self.show_toast(
+                                "Sign-in opened",
+                                if let Some(code) = user_code {
+                                    format!("Enter verification code {code} in your browser (copied to clipboard and shown in Settings).")
+                                } else if relayed_browser_open {
+                                    format!("Finish signing in to {provider_id} in your browser — Pikpam will relay the callback to your Cloud server automatically.")
+                                } else if info.needs_code {
+                                    format!("Finish signing in to {provider_id} in your browser, then paste the code or callback URL in Settings.")
+                                } else {
+                                    format!("Finish signing in to {provider_id} in your browser — Settings will update automatically.")
+                                },
+                                false,
+                            );
+                            if let Some(c) = self.gitu_client.clone() {
+                                let tx = self.tx.clone();
+                                let ctx = self.egui_ctx.clone();
+                                let watch_pid = provider_id.clone();
+                                self.rt.spawn(async move {
+                                    for _ in 0..45 {
+                                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                                        if let Ok(cat) = c.models_catalog(true).await {
+                                            let done = cat.providers.iter().any(|p| p.id == watch_pid && p.signed_in);
+                                            let _ = tx.send(AppEvent::ModelsLoaded(Ok(cat)));
+                                            ctx.request_repaint();
+                                            if done {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                });
+                            }
                         }
                     }
                     Err(e) => self.show_toast("Sign-in failed", e, true),
@@ -12118,6 +12234,31 @@ impl PikpamApp {
     }
 }
 
+/// Extracts `(port, pathname)` when an OAuth authorize URL contains a loopback
+/// `redirect_uri` (e.g. `http://127.0.0.1:1455/auth/callback` or
+/// `http://localhost:53692/callback`) so the desktop app can temporarily relay
+/// callbacks to a remote Cloud server without hitting `ERR_CONNECTION_REFUSED`.
+pub(crate) fn extract_loopback_oauth_redirect(auth_url: &str) -> Option<(u16, String)> {
+    let parsed = url::Url::parse(auth_url.trim()).ok()?;
+    let redirect = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_uri")
+        .map(|(_, v)| v.into_owned())?;
+    let redir = url::Url::parse(redirect.trim()).ok()?;
+    if redir.scheme() != "http" {
+        return None;
+    }
+    let host = redir.host_str()?.to_ascii_lowercase();
+    if host != "127.0.0.1" && host != "localhost" {
+        return None;
+    }
+    let port = redir.port()?;
+    if port < 1024 {
+        return None;
+    }
+    Some((port, redir.path().to_string()))
+}
+
 pub(crate) fn step_smooth_keyboard_scroll(remaining: &mut f32, dt: f32) -> f32 {
     if remaining.abs() < 0.5 {
         let out = *remaining;
@@ -12152,5 +12293,18 @@ mod scroll_tests {
         assert_eq!(rem, 0.0);
         assert!(steps > 2 && steps < 60);
         assert!((total - (-300.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn extracts_loopback_oauth_redirect_port_and_path_safely() {
+        let codex = "https://auth.openai.com/oauth/authorize?response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=abc";
+        assert_eq!(
+            extract_loopback_oauth_redirect(codex),
+            Some((1455, "/auth/callback".to_string()))
+        );
+        let remote = "https://claude.ai/oauth/authorize?redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback";
+        assert_eq!(extract_loopback_oauth_redirect(remote), None);
+        let priv_port = "https://example.com/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A80%2Fcb";
+        assert_eq!(extract_loopback_oauth_redirect(priv_port), None);
     }
 }

@@ -562,6 +562,9 @@
             if (usable) {
               subControls = '<button type="button" class="btn ghost"' + (sub.signOutId ? ' id="' + sub.signOutId + '"' : '') + ' data-sub-signout="' + esc(p.id) + '">' + esc(sub.signOutLabel) + '</button>' +
                 '<div class="hint">' + esc(sub.connectedHint) + (p.planType ? ' (' + esc(p.planType) + ')' : '') + '. Your sign-in is stored on this device only; signing out removes it.</div>';
+            } else if (p.cliInstallable && p.available === false) {
+              subControls = '<button type="button" class="btn dark" data-cli-install="' + esc(p.id) + '">' + esc(p.cliInstallLabel || 'Download & Attach CLI') + '</button>' +
+                '<div class="hint">' + esc(p.error || sub.disconnectedHint) + '</div>';
             } else {
               var unavailableNote = p.available === false && p.error ? p.error : sub.disconnectedHint;
               subControls = '<button type="button" class="btn dark"' + (sub.signInId ? ' id="' + sub.signInId + '"' : '') + ' data-sub-signin="' + esc(p.id) + '"' + (p.available === false ? ' disabled' : '') + '>' + esc(sub.signInLabel) + '</button>' +
@@ -657,7 +660,7 @@
                 providerLabel: sub.name,
                 eyebrow: sub.eyebrow,
                 statusEndpoint: sub.apiBase + '/auth',
-                codeEndpoint: sub.apiBase === '/api/chatgpt' ? '' : sub.apiBase + '/code',
+                codeEndpoint: sub.apiBase + '/code',
                 onConnected: function () {
                   toast(sub.name + ' connected');
                   loadModelCatalog(true).then(function () { renderSettings(); });

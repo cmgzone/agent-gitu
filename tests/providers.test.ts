@@ -804,6 +804,7 @@ describe('resolvePiMaxTokens and stale-while-revalidate live metadata', () => {
 
   it('preserves last-known live model metadata after TTL expiry so agents never drop back to 128k', async () => {
     clearLiveModelsCache();
+    const originalFetch = globalThis.fetch;
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date('2026-12-30T10:00:00Z'));
@@ -831,6 +832,7 @@ describe('resolvePiMaxTokens and stale-while-revalidate live metadata', () => {
       expect(preserved?.maxPromptChars).toBe(18_000_000);
       expect(preserved?.maxReasoningTokens).toBe(4_096);
     } finally {
+      globalThis.fetch = originalFetch;
       vi.useRealTimers();
     }
   });

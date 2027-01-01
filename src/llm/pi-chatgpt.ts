@@ -190,10 +190,10 @@ export function chatgptLoginPending(): boolean {
   return Boolean(activeLogin);
 }
 
-/** Hosted apps use device authorization; desktops keep the local browser flow. */
-export async function startChatgptLogin(): Promise<ChatgptLoginStart> {
+/** Hosted/remote servers use device authorization; desktops keep the local browser flow. */
+export async function startChatgptLogin(opts?: { remote?: boolean }): Promise<ChatgptLoginStart> {
   if (loginStart) return loginStart;
-  const work = beginLogin();
+  const work = beginLogin(Boolean(opts?.remote));
   loginStart = work;
   try {
     return await work;
@@ -213,112 +213,137 @@ function describe(login: NonNullable<typeof activeLogin>): ChatgptLoginStart {
   };
 }
 
-async function beginLogin(): Promise<ChatgptLoginStart> {
+async function beginLogin(remote = false): Promise<ChatgptLoginStart> {
   if (activeLogin) return describe(activeLogin);
   if ((await chatgptSubscriptionInfo(true)).signedIn) return { alreadySignedIn: true };
 
   const runtime = await modelRuntime();
-  const hosted = Boolean(process.env['AGENT_GITU_PUBLIC_ORIGIN']);
-  const abort = new AbortController();
-  const loginId = randomUUID();
+  const hosted = remote || Boolean(process.env['AGENT_GITU_PUBLIC_ORIGIN']);
 
-  let announce: (instructions: { authUrl: string; userCode?: string; needsCode?: boolean; instructions?: string }) => void = () => {};
-  let failBeforeAnnounce: (error: Error) => void = () => {};
-  const announced = new Promise<{ authUrl: string; userCode?: string; needsCode?: boolean; instructions?: string }>((resolve, reject) => {
-    announce = resolve;
-    failBeforeAnnounce = reject;
-  });
+  const runMethod = async (preferredMethod: 'device_code' | 'browser'): Promise<ChatgptLoginStart> => {
+    const abort = new AbortController();
+    const loginId = randomUUID();
 
-  let pendingCodeResolver: ((code: string) => void) | undefined;
-  let queuedCode: string | undefined;
-
-  const interaction: PiAuthInteraction = {
-    signal: abort.signal,
-    prompt: (request) => {
-      if (request.type === 'select') {
-        const wanted = hosted ? 'device_code' : 'browser';
-        const offered = request.options?.map((option) => option.id) ?? [];
-        return Promise.resolve(offered.includes(wanted) ? wanted : (offered[0] ?? wanted));
-      }
-      if (queuedCode !== undefined) {
-        const value = queuedCode;
-        queuedCode = undefined;
-        return Promise.resolve(value);
-      }
-      return new Promise<string>((resolve, reject) => {
-        const cancel = (): void => {
-          pendingCodeResolver = undefined;
-          reject(new Error('Login cancelled'));
-        };
-        if (abort.signal.aborted || request.signal?.aborted) return cancel();
-        pendingCodeResolver = (code: string) => {
-          pendingCodeResolver = undefined;
-          resolve(code);
-        };
-        abort.signal.addEventListener('abort', cancel, { once: true });
-        request.signal?.addEventListener('abort', cancel, { once: true });
-      });
-    },
-    notify: (event) => {
-      if (event.type === 'auth_url' && typeof event['url'] === 'string') {
-        announce({
-          authUrl: event['url'],
-          needsCode: true,
-          instructions: 'Sign in with ChatGPT in your browser. If the callback page cannot connect, paste the redirect URL or code below.',
-        });
-      }
-      if (event.type === 'device_code' && typeof event['userCode'] === 'string' && typeof event['verificationUri'] === 'string') {
-        announce({
-          authUrl: event['verificationUri'],
-          userCode: event['userCode'],
-          needsCode: false,
-          instructions: 'Open the ChatGPT verification page and enter the code shown below.',
-        });
-      }
-    },
-  };
-
-  let completionError: Error | undefined;
-  const completion = runtime
-    .login(CHATGPT_PI_PROVIDER, 'oauth', interaction, { agentName: 'agent_gitu' })
-    .then(() => true)
-    .catch((error: unknown) => {
-      const err = error instanceof Error ? error : new Error(String(error));
-      completionError = err;
-      failBeforeAnnounce(err);
-      return false;
-    })
-    .finally(() => {
-      if (activeLogin?.loginId === loginId) {
-        clearTimeout(activeLogin.timeout);
-        activeLogin = undefined;
-      }
-      invalidate();
+    let settledAnnounce = false;
+    let announce: (instructions: { authUrl: string; userCode?: string; needsCode?: boolean; instructions?: string }) => void = () => {};
+    let failBeforeAnnounce: (error: Error) => void = () => {};
+    const announced = new Promise<{ authUrl: string; userCode?: string; needsCode?: boolean; instructions?: string }>((resolve, reject) => {
+      announce = (info) => {
+        if (settledAnnounce) return;
+        settledAnnounce = true;
+        resolve(info);
+      };
+      failBeforeAnnounce = (err) => {
+        if (settledAnnounce) return;
+        settledAnnounce = true;
+        reject(err);
+      };
     });
 
-  const timeout = setTimeout(() => abort.abort(), LOGIN_TIMEOUT_MS);
-  timeout.unref?.();
-  let instructions: { authUrl: string; userCode?: string; needsCode?: boolean; instructions?: string };
-  try {
-    instructions = await announced;
-  } catch (error) {
-    clearTimeout(timeout);
-    abort.abort();
-    throw new Error(`ChatGPT sign-in could not start: ${(error as Error).message}`);
-  }
-  activeLogin = {
-    loginId,
-    ...instructions,
-    submitCode: (code: string) => {
-      if (pendingCodeResolver) pendingCodeResolver(code);
-      else queuedCode = code;
-    },
-    getError: () => completionError,
-    completion,
-    abort,
-    timeout,
+    let pendingCodeResolver: ((code: string) => void) | undefined;
+    let queuedCode: string | undefined;
+
+    const interaction: PiAuthInteraction = {
+      signal: abort.signal,
+      prompt: (request) => {
+        if (request.type === 'select') {
+          const offered = request.options?.map((option) => option.id) ?? [];
+          return Promise.resolve(offered.includes(preferredMethod) ? preferredMethod : (offered[0] ?? preferredMethod));
+        }
+        if (queuedCode !== undefined) {
+          const value = queuedCode;
+          queuedCode = undefined;
+          return Promise.resolve(value);
+        }
+        return new Promise<string>((resolve, reject) => {
+          const cancel = (): void => {
+            pendingCodeResolver = undefined;
+            reject(new Error('Login cancelled'));
+          };
+          if (abort.signal.aborted || request.signal?.aborted) return cancel();
+          pendingCodeResolver = (code: string) => {
+            pendingCodeResolver = undefined;
+            resolve(code);
+          };
+          abort.signal.addEventListener('abort', cancel, { once: true });
+          request.signal?.addEventListener('abort', cancel, { once: true });
+        });
+      },
+      notify: (event) => {
+        if (event.type === 'auth_url' && typeof event['url'] === 'string') {
+          announce({
+            authUrl: event['url'],
+            needsCode: true,
+            instructions: 'Sign in with ChatGPT in your browser. If the 127.0.0.1 callback page cannot connect, copy the full URL from your browser address bar and paste it below.',
+          });
+        }
+        if (event.type === 'device_code' && typeof event['userCode'] === 'string' && typeof event['verificationUri'] === 'string') {
+          announce({
+            authUrl: event['verificationUri'],
+            userCode: event['userCode'],
+            needsCode: false,
+            instructions: 'Open the ChatGPT verification page and enter the code shown below.',
+          });
+        }
+      },
+    };
+
+    let completionError: Error | undefined;
+    const completion = runtime
+      .login(CHATGPT_PI_PROVIDER, 'oauth', interaction, { agentName: 'agent_gitu' })
+      .then(() => true)
+      .catch((error: unknown) => {
+        const err = error instanceof Error ? error : new Error(String(error));
+        completionError = err;
+        failBeforeAnnounce(err);
+        return false;
+      })
+      .finally(() => {
+        if (activeLogin?.loginId === loginId) {
+          clearTimeout(activeLogin.timeout);
+          activeLogin = undefined;
+        }
+        invalidate();
+      });
+
+    const timeout = setTimeout(() => abort.abort(), LOGIN_TIMEOUT_MS);
+    timeout.unref?.();
+    let instructions: { authUrl: string; userCode?: string; needsCode?: boolean; instructions?: string };
+    try {
+      instructions = await announced;
+    } catch (error) {
+      clearTimeout(timeout);
+      abort.abort();
+      throw error;
+    }
+    activeLogin = {
+      loginId,
+      ...instructions,
+      submitCode: (code: string) => {
+        if (pendingCodeResolver) pendingCodeResolver(code);
+        else queuedCode = code;
+      },
+      getError: () => completionError,
+      completion,
+      abort,
+      timeout,
+    };
+    return describe(activeLogin);
   };
-  return describe(activeLogin);
+
+  try {
+    return await runMethod(hosted ? 'device_code' : 'browser');
+  } catch (error) {
+    const msg = (error as Error).message || String(error);
+    if (hosted && /device code|404|not enabled/i.test(msg)) {
+      try {
+        return await runMethod('browser');
+      } catch (fallbackErr) {
+        throw new Error(`ChatGPT sign-in could not start: ${(fallbackErr as Error).message}`);
+      }
+    }
+    throw new Error(`ChatGPT sign-in could not start: ${msg}`);
+  }
 }
 
 /** Submit a pasted authorization code or redirect URL for a pending ChatGPT browser login. */

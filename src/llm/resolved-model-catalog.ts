@@ -7,7 +7,9 @@ import { modelBrandFor, providerBrandFor } from './model-brand.js';
 import {
   allProviderSpecs,
   cachedLiveModels,
+  dynamicCatalogModelsForProvider,
   fetchModelCatalog,
+  filterAndSortOpenAiLiveModels,
   isFreeModel,
   modelMetadataFor,
   pickLiveDefaultModel,
@@ -42,7 +44,7 @@ function normalizeModels(models: readonly ModelInfo[]): ModelInfo[] {
     const id = model.id.trim();
     if (!id) continue;
     const existing = unique.get(id);
-    if (!existing) unique.set(id, { id, vision: model.vision, ...(model.ownedBy ? { ownedBy: model.ownedBy } : {}), ...(model.name ? { name: model.name } : {}), ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}), ...(model.maxOutputTokens ? { maxOutputTokens: model.maxOutputTokens } : {}), ...(model.inputPricePerMillion !== undefined ? { inputPricePerMillion: model.inputPricePerMillion } : {}), ...(model.outputPricePerMillion !== undefined ? { outputPricePerMillion: model.outputPricePerMillion } : {}) });
+    if (!existing) unique.set(id, { id, vision: model.vision, ...(model.ownedBy ? { ownedBy: model.ownedBy } : {}), ...(model.name ? { name: model.name } : {}), ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}), ...(model.maxOutputTokens ? { maxOutputTokens: model.maxOutputTokens } : {}), ...(model.inputPricePerMillion !== undefined ? { inputPricePerMillion: model.inputPricePerMillion } : {}), ...(model.outputPricePerMillion !== undefined ? { outputPricePerMillion: model.outputPricePerMillion } : {}), ...(model.created !== undefined ? { created: model.created } : {}) });
     else {
       if (existing.vision === undefined) existing.vision = model.vision;
       if (!existing.ownedBy && model.ownedBy) existing.ownedBy = model.ownedBy;
@@ -51,6 +53,7 @@ function normalizeModels(models: readonly ModelInfo[]): ModelInfo[] {
       if (!existing.maxOutputTokens && model.maxOutputTokens) existing.maxOutputTokens = model.maxOutputTokens;
       if (existing.inputPricePerMillion === undefined && model.inputPricePerMillion !== undefined) existing.inputPricePerMillion = model.inputPricePerMillion;
       if (existing.outputPricePerMillion === undefined && model.outputPricePerMillion !== undefined) existing.outputPricePerMillion = model.outputPricePerMillion;
+      if (existing.created === undefined && model.created !== undefined) existing.created = model.created;
     }
   }
   return [...unique.values()];
@@ -156,7 +159,26 @@ export async function resolveModelCatalog(deps: ResolveModelCatalogOptions = {})
     }),
   );
   const [catalog, providerRows] = await Promise.all([catalogPromise, providerRowsPromise]);
-  const providers = providerRows.map(({ spec, keyInfo, subscription, models, live, defaultModel, isPiNativeSub, isCliHarness }) => ({
+  const providers = providerRows.map(({ spec, keyInfo, subscription, models: initialModels, live: initialLive, defaultModel: initialDefaultModel, isPiNativeSub, isCliHarness }) => {
+    let models = initialModels;
+    let live = initialLive;
+    let defaultModel = initialDefaultModel;
+    if (spec.id === 'openai') {
+      const filteredLive = live ? filterAndSortOpenAiLiveModels(models, catalog) : [];
+      if (filteredLive.length > 0) {
+        models = filteredLive;
+      } else {
+        const dynamicOpenAi = dynamicCatalogModelsForProvider(catalog, 'openai');
+        if (dynamicOpenAi.length > 0) {
+          models = dynamicOpenAi;
+          live = true;
+        }
+      }
+      if (models.length > 0 && (!defaultModel || !models.some((m) => m.id === defaultModel))) {
+        defaultModel = pickLiveDefaultModel(spec, models);
+      }
+    }
+    return ({
     id: spec.id,
     label: spec.label,
     ...(spec.custom ? {} : { brand: providerBrandFor(spec.id) }),
@@ -220,6 +242,7 @@ export async function resolveModelCatalog(deps: ResolveModelCatalogOptions = {})
     baseUrl: spec.baseUrl,
     custom: Boolean(spec.custom),
     toolMode: spec.toolMode ?? 'auto',
-  }));
+  });
+  });
   return { providers, defaultProvider: providers.find((p) => p.usable)?.id ?? 'alibaba' };
 }

@@ -9,7 +9,7 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { LlmError, type LlmClient, type LlmDeltaHandler, type LlmErrorKind, type LlmMessage, type LlmOptions, type LlmUsage } from './llm.js';
@@ -523,6 +523,7 @@ export function configureCliHarnesses(next?: Partial<CliHarnessDeps>): void {
   infoCache.clear();
   infoPending.clear();
   binaryPathCache.clear();
+  diskModelPeekCache.clear();
   openCodeFastEnvCache = undefined;
   infoGeneration++;
   stopAllCliDaemons();
@@ -538,9 +539,11 @@ export function invalidateCliHarnessCache(id?: CliHarnessId): void {
     infoCache.delete(id);
     infoPending.delete(`${id}:read`);
     infoPending.delete(`${id}:refresh`);
+    diskModelPeekCache.delete(id);
   } else {
     infoCache.clear();
     infoPending.clear();
+    diskModelPeekCache.clear();
   }
 }
 
@@ -548,6 +551,24 @@ export function peekCachedCliHarnessDefaultModel(id: CliHarnessId): string | und
   const hit = infoCache.get(id);
   if (!hit || hit.value.models.length === 0) return undefined;
   return hit.value.models.find((m) => m.isDefault)?.id ?? hit.value.models[0]?.id;
+}
+
+const diskModelPeekCache = new Map<CliHarnessId, { expiresAt: number; models: CliHarnessModel[] }>();
+
+export function peekCachedCliHarnessModel(id: CliHarnessId, modelId: string): CliHarnessModel | undefined {
+  const hit = infoCache.get(id);
+  if (hit && hit.value.models.length > 0) {
+    const found = hit.value.models.find((m) => m.id === modelId);
+    if (found) return found;
+  }
+  const diskHit = diskModelPeekCache.get(id);
+  if (diskHit && Date.now() < diskHit.expiresAt) {
+    return diskHit.models.find((m) => m.id === modelId);
+  }
+  if (deps.execBinary !== execHarnessProcess) return undefined;
+  const models = id === 'opencode-cli' ? discoverOpenCodeModelsFromDisk() : discoverCodexCliModelsFromDisk();
+  diskModelPeekCache.set(id, { expiresAt: Date.now() + 60_000, models });
+  return models.find((m) => m.id === modelId);
 }
 
 /**
@@ -1101,15 +1122,58 @@ export function cliHarnessLoginPending(id: CliHarnessId): boolean {
   return activeLogins.has(id);
 }
 
-/** Extract a human device verification code (e.g. ABCD-1234) from CLI stdout/stderr if present. */
+/** Extract a human device verification code (e.g. ABCD-1234 or ABCD-EF123) from CLI stdout/stderr if present. */
 function extractDeviceCode(text: string): string | undefined {
-  const labeled = /(?:code|enter(?:\s+code)?|user.?code)\s*[:=]\s*([A-Z0-9]{4,5}-[A-Z0-9]{4,5}|[A-Z0-9]{6,9})/i.exec(text);
-  if (labeled?.[1]) return labeled[1].toUpperCase();
-  const hyphen = /\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/.exec(text);
-  return hyphen?.[1];
+  const withoutUrls = text.replace(/https?:\/\/[^\s"'<>]+/gi, ' ');
+  const labeled = /(?:code|enter(?:\s+(?:this\s+)?(?:one-time\s+)?code)?|user.?code)\s*[:=]?\s*(?:\([^)]*\)\s*)?[\r\n\s]*([A-Z0-9]{4,5}-[A-Z0-9]{4,5}|[A-Z0-9]{6,9})/i.exec(
+    withoutUrls,
+  );
+  if (labeled?.[1] && /[A-Z0-9]/.test(labeled[1]) && (labeled[1].includes('-') || /\d/.test(labeled[1]))) {
+    return labeled[1].toUpperCase();
+  }
+  const hyphen = /\b([A-Z0-9]{4,5}-[A-Z0-9]{4,5})\b/.exec(withoutUrls);
+  if (hyphen?.[1] && /[A-Z]/.test(hyphen[1]) && /\d/.test(hyphen[1])) return hyphen[1];
+  return undefined;
 }
 
-export async function startCliHarnessLogin(id: CliHarnessId): Promise<CliHarnessLoginStart> {
+function parseLoopbackCallbackUrl(raw: string): { port: number; pathname: string; search: string } | undefined {
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return undefined;
+  }
+  if (u.protocol !== 'http:') return undefined;
+  const host = u.hostname.toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]') return undefined;
+  const port = Number(u.port);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return undefined;
+  return { port, pathname: u.pathname, search: u.search };
+}
+
+function expectedLoopbackTarget(authUrl?: string, fallback?: { port: number; pathname: string }): { port: number; pathname: string } | undefined {
+  if (authUrl) {
+    try {
+      const u = new URL(authUrl);
+      const redirect = u.searchParams.get('redirect_uri');
+      if (redirect) {
+        const parsed = parseLoopbackCallbackUrl(redirect);
+        if (parsed) return { port: parsed.port, pathname: parsed.pathname };
+      }
+    } catch {
+      /* ignore malformed authUrl */
+    }
+  }
+  return fallback;
+}
+
+function isHeadlessOrRemote(remote?: boolean): boolean {
+  if (remote || Boolean(process.env['AGENT_GITU_PUBLIC_ORIGIN'])) return true;
+  if (process.platform === 'linux' && !process.env['DISPLAY'] && !process.env['WAYLAND_DISPLAY']) return true;
+  return false;
+}
+
+export async function startCliHarnessLogin(id: CliHarnessId, opts?: { remote?: boolean }): Promise<CliHarnessLoginStart> {
   const existing = activeLogins.get(id);
   if (existing) {
     return {
@@ -1126,122 +1190,188 @@ export async function startCliHarnessLogin(id: CliHarnessId): Promise<CliHarness
   if (!binary) {
     throw new Error(`${def.label} is not installed yet. Click "${def.installLabel}" first.`);
   }
-  const child = deps.spawnBinary(binary, def.loginArgs);
-  const abort = new AbortController();
-  const loginId = randomUUID();
 
-  let settled = false;
-  let announce: (info: { authUrl?: string; userCode?: string; alreadyDone?: boolean }) => void = () => {};
-  let failAnnounce: (error: Error) => void = () => {};
-  const announced = new Promise<{ authUrl?: string; userCode?: string; alreadyDone?: boolean }>((resolve, reject) => {
-    announce = (info) => {
-      if (settled) return;
-      settled = true;
-      resolve(info);
-    };
-    failAnnounce = (err) => {
-      if (settled) return;
-      settled = true;
-      reject(err);
-    };
-  });
+  const remoteOrHeadless = isHeadlessOrRemote(opts?.remote);
+  const attemptLogin = async (loginArgs: string[]): Promise<CliHarnessLoginStart> => {
+    const child = deps.spawnBinary(binary, loginArgs);
+    const abort = new AbortController();
+    const loginId = randomUUID();
 
-  const logs: string[] = [];
-  const onOutput = (chunk: Buffer | string) => {
-    const text = String(chunk);
-    logs.push(text);
-    const joined = stripAnsi(logs.join(''));
-    const urlMatch = /https:\/\/[^\s"'<>]+/i.exec(joined);
-    const userCode = extractDeviceCode(joined);
-    if (urlMatch || userCode) {
-      announce({ ...(urlMatch ? { authUrl: urlMatch[0] } : {}), ...(userCode ? { userCode } : {}) });
-    }
-  };
-  child.stdout?.on('data', onOutput);
-  child.stderr?.on('data', onOutput);
-
-  const completion = new Promise<boolean>((resolve, reject) => {
-    child.once('error', (err) => {
-      failAnnounce(err instanceof Error ? err : new Error(String(err)));
-      reject(err);
+    let settled = false;
+    let announce: (info: { authUrl?: string; userCode?: string; alreadyDone?: boolean }) => void = () => {};
+    let failAnnounce: (error: Error) => void = () => {};
+    const announced = new Promise<{ authUrl?: string; userCode?: string; alreadyDone?: boolean }>((resolve, reject) => {
+      announce = (info) => {
+        if (settled) return;
+        settled = true;
+        resolve(info);
+      };
+      failAnnounce = (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
     });
-    child.once('exit', (code) => {
-      if (code === 0) {
-        announce({ alreadyDone: true });
-        resolve(true);
-      } else {
-        const msg = cleanCliMessage(logs.join('')) || `${def.binaryNames[0]} login exited with code ${code ?? 'unknown'}`;
-        failAnnounce(new Error(msg));
-        resolve(false);
+
+    const logs: string[] = [];
+    let partialTimer: NodeJS.Timeout | undefined;
+    const onOutput = (chunk: Buffer | string) => {
+      const text = String(chunk);
+      logs.push(text);
+      const joined = stripAnsi(logs.join(''));
+      const urlMatch = /https:\/\/[^\s"'<>]+/i.exec(joined);
+      const userCode = extractDeviceCode(joined);
+      if (urlMatch && userCode) {
+        if (partialTimer) clearTimeout(partialTimer);
+        announce({ authUrl: urlMatch[0], userCode });
+      } else if (urlMatch || userCode) {
+        // Give the CLI a brief 350ms window to print both URL and device code together.
+        if (!partialTimer) {
+          partialTimer = setTimeout(() => {
+            const latest = stripAnsi(logs.join(''));
+            const u = /https:\/\/[^\s"'<>]+/i.exec(latest);
+            const c = extractDeviceCode(latest);
+            announce({ ...(u ? { authUrl: u[0] } : {}), ...(c ? { userCode: c } : {}) });
+          }, 350);
+          partialTimer.unref?.();
+        }
       }
+    };
+    child.stdout?.on('data', onOutput);
+    child.stderr?.on('data', onOutput);
+
+    const completion = new Promise<boolean>((resolve, reject) => {
+      child.once('error', (err) => {
+        failAnnounce(err instanceof Error ? err : new Error(String(err)));
+        reject(err);
+      });
+      child.once('exit', (code) => {
+        if (code === 0) {
+          announce({ alreadyDone: true });
+          resolve(true);
+        } else {
+          const msg = cleanCliMessage(logs.join('')) || `${def.binaryNames[0]} login exited with code ${code ?? 'unknown'}`;
+          failAnnounce(new Error(msg));
+          resolve(false);
+        }
+      });
+    }).finally(() => {
+      if (partialTimer) clearTimeout(partialTimer);
+      const cur = activeLogins.get(id);
+      if (cur?.loginId === loginId) {
+        clearTimeout(cur.timeout);
+        activeLogins.delete(id);
+      }
+      invalidateCliHarnessCache(id);
     });
-  }).finally(() => {
-    const cur = activeLogins.get(id);
-    if (cur?.loginId === loginId) {
-      clearTimeout(cur.timeout);
-      activeLogins.delete(id);
+
+    abort.signal.addEventListener(
+      'abort',
+      () => {
+        terminateChildProcess(child);
+      },
+      { once: true },
+    );
+    const timeout = setTimeout(() => abort.abort(), 5 * 60_000);
+    timeout.unref?.();
+    const grace = setTimeout(() => {
+      const latest = stripAnsi(logs.join(''));
+      const u = /https:\/\/[^\s"'<>]+/i.exec(latest);
+      const c = extractDeviceCode(latest);
+      announce({ ...(u ? { authUrl: u[0] } : {}), ...(c ? { userCode: c } : {}) });
+    }, 4500);
+    grace.unref?.();
+
+    let initial: { authUrl?: string; userCode?: string; alreadyDone?: boolean };
+    try {
+      initial = await announced;
+    } catch (err) {
+      if (partialTimer) clearTimeout(partialTimer);
+      clearTimeout(grace);
+      clearTimeout(timeout);
+      abort.abort();
+      throw err;
     }
-    invalidateCliHarnessCache(id);
-  });
-
-  abort.signal.addEventListener(
-    'abort',
-    () => {
-      terminateChildProcess(child);
-    },
-    { once: true },
-  );
-  const timeout = setTimeout(() => abort.abort(), 5 * 60_000);
-  timeout.unref?.();
-  const grace = setTimeout(() => announce({}), 1800);
-  grace.unref?.();
-
-  let initial: { authUrl?: string; userCode?: string; alreadyDone?: boolean };
-  try {
-    initial = await announced;
-  } catch (err) {
+    if (partialTimer) clearTimeout(partialTimer);
     clearTimeout(grace);
-    clearTimeout(timeout);
-    abort.abort();
+    if (initial.alreadyDone) {
+      clearTimeout(timeout);
+      return { alreadySignedIn: true };
+    }
+
+    const instructions = initial.userCode
+      ? `Open the sign-in link and enter verification code ${initial.userCode}.`
+      : `Complete sign-in for ${def.label} in your browser. If the 127.0.0.1 callback page cannot connect, copy the full URL from your browser address bar and paste it below.`;
+    const entry = {
+      loginId,
+      ...(initial.authUrl ? { authUrl: initial.authUrl } : {}),
+      ...(initial.userCode ? { userCode: initial.userCode } : {}),
+      needsCode: !initial.userCode,
+      instructions,
+      child,
+      completion,
+      abort,
+      timeout,
+    };
+    activeLogins.set(id, entry);
+    return {
+      alreadySignedIn: false,
+      ...(entry.authUrl ? { authUrl: entry.authUrl } : {}),
+      loginId: entry.loginId,
+      ...(entry.userCode ? { userCode: entry.userCode } : {}),
+      needsCode: entry.needsCode,
+      instructions: entry.instructions,
+    };
+  };
+
+  // On remote/Cloud or headless Linux servers, prefer OpenAI Codex's official
+  // `--device-auth` flow so users never hit `127.0.0.1:1455 refused to connect`.
+  if (id === 'codex-cli' && remoteOrHeadless) {
+    try {
+      return await attemptLogin(['login', '--device-auth']);
+    } catch (err) {
+      const msg = (err as Error).message || '';
+      if (/unknown|unexpected|unrecognized|invalid.*device-auth|flag/i.test(msg)) {
+        try {
+          return await attemptLogin(def.loginArgs);
+        } catch (fallbackErr) {
+          throw new Error(`${def.label} sign-in could not start: ${(fallbackErr as Error).message}`);
+        }
+      }
+      throw new Error(`${def.label} sign-in could not start: ${msg}`);
+    }
+  }
+  try {
+    return await attemptLogin(def.loginArgs);
+  } catch (err) {
     throw new Error(`${def.label} sign-in could not start: ${(err as Error).message}`);
   }
-  clearTimeout(grace);
-  if (initial.alreadyDone) {
-    clearTimeout(timeout);
-    return { alreadySignedIn: true };
-  }
-
-  const instructions = initial.userCode
-    ? `Open the sign-in link and enter verification code ${initial.userCode}.`
-    : `Complete sign-in for ${def.label} in your browser, or paste the authorization code below if requested.`;
-  const entry = {
-    loginId,
-    ...(initial.authUrl ? { authUrl: initial.authUrl } : {}),
-    ...(initial.userCode ? { userCode: initial.userCode } : {}),
-    needsCode: !initial.userCode,
-    instructions,
-    child,
-    completion,
-    abort,
-    timeout,
-  };
-  activeLogins.set(id, entry);
-  return {
-    alreadySignedIn: false,
-    ...(entry.authUrl ? { authUrl: entry.authUrl } : {}),
-    loginId: entry.loginId,
-    ...(entry.userCode ? { userCode: entry.userCode } : {}),
-    needsCode: entry.needsCode,
-    instructions: entry.instructions,
-  };
 }
 
 export async function submitCliHarnessLoginCode(id: CliHarnessId, loginId: string, code: string): Promise<boolean> {
   const trimmed = code.trim();
-  if (!trimmed) throw new Error('Authorization code is required.');
+  if (!trimmed) throw new Error('Authorization code or callback URL is required.');
   const pending = activeLogins.get(id);
   if (!pending || (loginId && pending.loginId !== loginId)) {
     throw new Error('CLI sign-in session has expired. Start sign-in again.');
+  }
+  const loopback = parseLoopbackCallbackUrl(trimmed);
+  if (loopback) {
+    const fallbackTarget = id === 'codex-cli' ? { port: 1455, pathname: '/auth/callback' } : undefined;
+    const allowed = expectedLoopbackTarget(pending.authUrl, fallbackTarget);
+    if (!allowed || loopback.port !== allowed.port || loopback.pathname !== allowed.pathname) {
+      throw new Error('Callback URL does not match the active CLI sign-in session.');
+    }
+    const relayUrl = `http://127.0.0.1:${loopback.port}${loopback.pathname}${loopback.search}`;
+    const res = await fetch(relayUrl, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (res.status >= 400) {
+      const body = await res.text().catch(() => '');
+      throw new Error(body.trim() || `CLI callback listener rejected sign-in (HTTP ${res.status}).`);
+    }
+    return pending.completion;
   }
   pending.child.stdin?.write(trimmed + '\n');
   return pending.completion;
@@ -1907,6 +2037,12 @@ export class CliHarnessClient implements LlmClient {
       );
     };
     const system = messages.filter(isInternalContextMessage).map((message) => contentText(message.content));
+    if (opts.json || opts.tools?.length) {
+      const cliLabel = this.harnessId === 'opencode-cli' ? 'OpenCode' : 'Codex';
+      system.unshift(
+        `CRITICAL: You are acting strictly as Agent Gitu's reasoning engine. NEVER invoke built-in ${cliLabel} shell/file/patch/web tools directly. Always respond in plain text with your single Agent Gitu JSON action object so Agent Gitu executes tools inside the user's real workspace.`,
+      );
+    }
     if (opts.json) {
       system.push('Reply with a single valid JSON value and nothing else.');
     } else if (opts.tools?.length) {
@@ -1990,11 +2126,12 @@ export class CliHarnessClient implements LlmClient {
       }
     }
 
-    let tempPromptFile: string | undefined;
+    let tempPromptDir: string | undefined;
     try {
       let args: string[];
       let stdin: string | undefined;
       let env: NodeJS.ProcessEnv | undefined;
+      let runCwd: string | undefined = this.workingDirectory;
 
       if (this.harnessId === 'codex-cli') {
         args = def.buildRunArgs(this.model, fullPrompt);
@@ -2002,7 +2139,14 @@ export class CliHarnessClient implements LlmClient {
       } else {
         env = buildOpenCodeFastEnv(deps.env?.() ?? process.env);
         if (fullPrompt.length > OPENCODE_DIRECT_ARG_MAX_CHARS) {
-          tempPromptFile = path.join(os.tmpdir(), `gitu-opencode-prompt-${randomUUID()}.md`);
+          // Place the temp prompt file INSIDE a dedicated run directory and set
+          // `cwd` to that directory so `--file prompt.md` is strictly local to
+          // `cwd` — OpenCode auto-rejects `--file` outside `cwd` with
+          // `permission requested: external_directory (...); auto-rejecting`.
+          tempPromptDir = path.join(os.tmpdir(), `gitu-opencode-run-${randomUUID()}`);
+          mkdirSync(tempPromptDir, { recursive: true });
+          const tempPromptFile = path.join(tempPromptDir, 'prompt.md');
+          runCwd = tempPromptDir;
           if (systemText && transcript.trim() && transcript.length <= 12_000) {
             writeFileSync(tempPromptFile, systemText, 'utf8');
             args = [
@@ -2051,7 +2195,7 @@ export class CliHarnessClient implements LlmClient {
       const res = await deps.execBinary(binary, args, {
         timeoutMs: 180_000,
         signal: opts.signal,
-        ...(this.workingDirectory ? { cwd: this.workingDirectory } : {}),
+        ...(runCwd ? { cwd: runCwd } : {}),
         ...(env ? { env } : {}),
         ...(stdin !== undefined ? { stdin } : {}),
         ...(onStdoutChunk ? { onStdoutChunk } : {}),
@@ -2080,9 +2224,9 @@ export class CliHarnessClient implements LlmClient {
       const msg = (error as Error).message || `${def.label} request failed.`;
       throw classifyCliHarnessError(def.label, msg);
     } finally {
-      if (tempPromptFile) {
+      if (tempPromptDir) {
         try {
-          unlinkSync(tempPromptFile);
+          rmSync(tempPromptDir, { recursive: true, force: true });
         } catch {
           /* best effort cleanup */
         }

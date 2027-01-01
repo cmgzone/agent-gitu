@@ -73,7 +73,13 @@ export interface AntigravityDeps {
   execAgy: (
     binary: string,
     args: string[],
-    opts?: { timeoutMs?: number; signal?: AbortSignal; onStdoutChunk?: (chunk: string) => void },
+    opts?: {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      cwd?: string;
+      stdin?: string;
+      onStdoutChunk?: (chunk: string) => void;
+    },
   ) => Promise<AgyExecResult>;
   spawnLogin: (binary: string, args: string[]) => ChildProcess;
 }
@@ -124,19 +130,21 @@ function quoteWinCmd(arg: string): string {
   return `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1')}"`;
 }
 
-function spawnAgyProcess(binary: string, args: string[]): ChildProcess {
+function spawnAgyProcess(binary: string, args: string[], cwd?: string): ChildProcess {
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(binary)) {
     const cmdLine = `"${[quoteWinCmd(binary), ...args.map(quoteWinCmd)].join(' ')}"`;
     return spawn(process.env['ComSpec'] || 'cmd.exe', ['/d', '/s', '/c', cmdLine], {
       shell: false,
       windowsHide: true,
       windowsVerbatimArguments: true,
+      ...(cwd ? { cwd } : {}),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
   }
   return spawn(binary, args, {
     shell: false,
     windowsHide: true,
+    ...(cwd ? { cwd } : {}),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 }
@@ -144,10 +152,26 @@ function spawnAgyProcess(binary: string, args: string[]): ChildProcess {
 async function defaultExecAgy(
   binary: string,
   args: string[],
-  opts: { timeoutMs?: number; signal?: AbortSignal; onStdoutChunk?: (chunk: string) => void } = {},
+  opts: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    cwd?: string;
+    stdin?: string;
+    onStdoutChunk?: (chunk: string) => void;
+  } = {},
 ): Promise<AgyExecResult> {
   return await new Promise<AgyExecResult>((resolve, reject) => {
-    const child = spawnAgyProcess(binary, args);
+    const child = spawnAgyProcess(binary, args, opts.cwd);
+    if (child.stdin) {
+      child.stdin.on('error', () => {
+        /* ignore EPIPE if agy exits early */
+      });
+      if (opts.stdin !== undefined) {
+        child.stdin.end(opts.stdin, 'utf8');
+      } else {
+        child.stdin.end();
+      }
+    }
     const stdout: string[] = [];
     const stderr: string[] = [];
     let settled = false;
@@ -318,12 +342,16 @@ function parseAgyModelsOutput(raw: string): AntigravitySubscriptionModel[] {
         if (!id || seen.has(id)) continue;
         seen.add(id);
         const displayName = String(rec['displayName'] ?? rec['display_name'] ?? rec['label'] ?? '').trim() || undefined;
+        const limit = rec['limit'] && typeof rec['limit'] === 'object' ? (rec['limit'] as Record<string, unknown>) : undefined;
+        const rawCtx = Number(rec['contextWindow'] ?? rec['context_window'] ?? rec['contextTokens'] ?? limit?.['context'] ?? Number.NaN);
+        const contextTokens = Number.isFinite(rawCtx) && rawCtx > 0 ? Math.round(rawCtx) : undefined;
         out.push({
           id,
           ...(displayName && displayName !== id ? { displayName } : {}),
           vision: true,
           effortLevels: ['low', 'medium', 'high', 'max'],
           isDefault: Boolean(rec['default'] ?? rec['isDefault']),
+          ...(contextTokens ? { contextTokens } : {}),
         });
       }
     }
@@ -347,6 +375,12 @@ function parseAgyModelsOutput(raw: string): AntigravitySubscriptionModel[] {
     }
     return out;
   }
+}
+
+export function peekCachedAntigravityModel(modelId: string): AntigravitySubscriptionModel | undefined {
+  const hit = infoCache?.value.models;
+  if (!hit || hit.length === 0) return undefined;
+  return hit.find((m) => m.id === modelId);
 }
 
 export async function antigravitySubscriptionInfo(refresh = false): Promise<AntigravitySubscriptionInfo> {
@@ -419,9 +453,37 @@ function describe(login: NonNullable<typeof activeLogin>): AntigravityLoginStart
   };
 }
 
-export async function startAntigravityLogin(): Promise<AntigravityLoginStart> {
+function parseAgyLoopbackCallback(raw: string): { port: number; pathname: string; search: string } | undefined {
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return undefined;
+  }
+  if (u.protocol !== 'http:') return undefined;
+  const host = u.hostname.toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]') return undefined;
+  const port = Number(u.port);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return undefined;
+  return { port, pathname: u.pathname, search: u.search };
+}
+
+function expectedAgyLoopbackTarget(authUrl?: string): { port: number; pathname: string } | undefined {
+  if (!authUrl) return undefined;
+  try {
+    const u = new URL(authUrl);
+    const redirect = u.searchParams.get('redirect_uri');
+    if (!redirect) return undefined;
+    const parsed = parseAgyLoopbackCallback(redirect);
+    return parsed ? { port: parsed.port, pathname: parsed.pathname } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function startAntigravityLogin(opts?: { remote?: boolean }): Promise<AntigravityLoginStart> {
   if (loginStart) return loginStart;
-  const work = beginLogin();
+  const work = beginLogin(Boolean(opts?.remote));
   loginStart = work;
   try {
     return await work;
@@ -430,7 +492,7 @@ export async function startAntigravityLogin(): Promise<AntigravityLoginStart> {
   }
 }
 
-async function beginLogin(): Promise<AntigravityLoginStart> {
+async function beginLogin(remote = false): Promise<AntigravityLoginStart> {
   if (activeLogin) return describe(activeLogin);
   const current = await antigravitySubscriptionInfo(true);
   if (!current.available) {
@@ -441,7 +503,7 @@ async function beginLogin(): Promise<AntigravityLoginStart> {
   const binary = deps.findBinary();
   if (!binary) throw new Error('Install the Google Antigravity CLI (agy) first.');
 
-  const hosted = Boolean(process.env['AGENT_GITU_PUBLIC_ORIGIN']);
+  const hosted = remote || Boolean(process.env['AGENT_GITU_PUBLIC_ORIGIN']);
   const args = hosted ? ['login', '--no-browser'] : ['login'];
   const child = deps.spawnLogin(binary, args);
   const abort = new AbortController();
@@ -554,12 +616,29 @@ async function beginLogin(): Promise<AntigravityLoginStart> {
 
 export async function submitAntigravityLoginCode(loginId: string, code: string): Promise<boolean> {
   const trimmed = code.trim();
-  if (!trimmed) throw new Error('Authorization code is required.');
+  if (!trimmed) throw new Error('Authorization code or callback URL is required.');
   const pending = activeLogin;
   if (!pending || (loginId && pending.loginId !== loginId)) {
     const info = await antigravitySubscriptionInfo(true);
     if (info.signedIn) return true;
     throw new Error('Antigravity sign-in session has expired. Start sign-in again.');
+  }
+  const loopback = parseAgyLoopbackCallback(trimmed);
+  if (loopback) {
+    const allowed = expectedAgyLoopbackTarget(pending.authUrl);
+    if (!allowed || loopback.port !== allowed.port || loopback.pathname !== allowed.pathname) {
+      throw new Error('Callback URL does not match the active Antigravity sign-in session.');
+    }
+    const relayUrl = `http://127.0.0.1:${loopback.port}${loopback.pathname}${loopback.search}`;
+    const res = await fetch(relayUrl, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (res.status >= 400) {
+      const body = await res.text().catch(() => '');
+      throw new Error(body.trim() || `Antigravity callback listener rejected sign-in (HTTP ${res.status}).`);
+    }
+    return pending.completion;
   }
   pending.child.stdin?.write(trimmed + '\n');
   return pending.completion;

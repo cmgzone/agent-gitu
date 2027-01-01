@@ -36,7 +36,7 @@ import {
 import { resolveEmbedder } from '../llm/providers.js';
 import { recoveryBudgetTokens, reduceEffortOneLevel, type EffortLevel } from '../llm/output-budget.js';
 import { isNativeExecutionMode } from '../llm/native-task.js';
-import { isOpaqueReasoningChunk, sanitizeVisibleReasoning } from '../llm/reasoning-sanitize.js';
+import { createReasoningStreamSanitizer, sanitizeVisibleReasoning } from '../llm/reasoning-sanitize.js';
 import { computeResilientDelay, resilientLlm, sleepWithSignal } from '../llm/resilient.js';
 import { recoveringLlm } from './task-recovery.js';
 import {
@@ -1200,25 +1200,37 @@ export class Gitu {
         // controller that stop() aborts.
         this.abortController = new AbortController();
         if (this.aborted) this.abortController.abort();
+        const chatReasoningSanitizer = createReasoningStreamSanitizer();
+        const flushChatReasoning = () => {
+          const tail = chatReasoningSanitizer.flush();
+          if (tail) this.emit(`activity reasoning-delta ${JSON.stringify(tail)}`);
+        };
         const reply = await llm.completeStream(
           messages,
           {
             effort: effortPlan.llmEffort ?? this.config.effort,
             signal: this.abortController.signal,
             onReasoningDelta: (delta: string) => {
-              if (!isOpaqueReasoningChunk(delta)) this.emit(`activity reasoning-delta ${JSON.stringify(delta)}`);
+              const safe = chatReasoningSanitizer.push(delta);
+              if (safe) this.emit(`activity reasoning-delta ${JSON.stringify(safe)}`);
             },
-            onStreamReset: () => this.emit('activity reasoning-reset'),
+            onStreamReset: () => {
+              chatReasoningSanitizer.reset();
+              this.emit('activity reasoning-reset');
+            },
             onActivity: (activity: LlmActivityEvent) => {
               if (activity.type === 'reasoning') {
                 this.emit('activity reasoning');
                 this.publishReasoning(activity.text);
-              } else if (activity.type === 'content') this.emit('activity content');
-              else if (activity.type === 'status' && activity.text) this.emit(`activity status ${activity.text}`);
+              } else if (activity.type === 'content') {
+                flushChatReasoning();
+                this.emit('activity content');
+              } else if (activity.type === 'status' && activity.text) this.emit(`activity status ${activity.text}`);
             },
           },
           createProseStreamer((chunk) => this.emit(`tdelta ${chunk}`)),
         );
+        flushChatReasoning();
         const parsedReply = parseReplyAction(reply);
         const cutAt = proseCutIndex(reply);
         const prose = applyOutputHygiene((parsedReply && cutAt >= 0 ? reply.slice(0, cutAt) : reply).trim());
@@ -1571,8 +1583,10 @@ export class Gitu {
               this.emit('activity reasoning');
               this.publishReasoning(activity.text);
             } else if (activity.type === 'content') {
+              flushLoopReasoning();
               if (!streamingAction) this.emit('activity content');
             } else if (activity.type === 'tool') {
+              flushLoopReasoning();
               streamingAction = true;
               this.emit('activity tool');
             } else if (activity.type === 'status' && activity.text) {
@@ -1584,17 +1598,25 @@ export class Gitu {
             // client fell back to a full completion. Discard streamed state so
             // the authoritative final text is not overlaid on stale fragments.
             resetProse();
+            loopReasoningSanitizer.reset();
             this.emit('activity reasoning-reset');
           },
           onReasoningDelta: (delta: string) => {
-            if (!isOpaqueReasoningChunk(delta)) this.emit(`activity reasoning-delta ${JSON.stringify(delta)}`);
+            const safe = loopReasoningSanitizer.push(delta);
+            if (safe) this.emit(`activity reasoning-delta ${JSON.stringify(safe)}`);
           },
         });
+        const loopReasoningSanitizer = createReasoningStreamSanitizer();
+        const flushLoopReasoning = () => {
+          const tail = loopReasoningSanitizer.flush();
+          if (tail) this.emit(`activity reasoning-delta ${JSON.stringify(tail)}`);
+        };
         const callOnce = async (
           protocolMode: 'native' | 'structured_text' | 'text',
           maxTransportAttempts: number,
           override?: { effort?: EffortLevel; outputBudgetTokens?: number },
         ): Promise<LlmTurnResult> => {
+          loopReasoningSanitizer.reset();
           this.emit('activity reasoning-reset');
           this.emit('activity reasoning');
           let r: LlmTurnResult;
@@ -1613,6 +1635,7 @@ export class Gitu {
               throw err;
             }
           }
+          flushLoopReasoning();
           flush();
           telemetry.recordCall(messages, callUsage, prefixEnd, phase);
           return r;
@@ -4607,6 +4630,10 @@ export class Gitu {
       // the ledger so the completion report and details panel can surface them.
       ledger.data.memoryStats = memory.stats();
 
+      const finalSummaryText = report.summary.trim();
+      if (finalSummaryText && ((status === 'completed' && !conversationCompleted) || (conversationCompleted && !preservePausedWork))) {
+        this.emit(`say ${finalSummaryText}`);
+      }
       this.emit(conversationCompleted ? 'done     paused — waiting for your next instruction' : `done     ${status} — ${report.summary.slice(0, 160)}`);
       return { ledger, report };
     } finally {

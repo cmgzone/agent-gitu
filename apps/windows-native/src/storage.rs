@@ -155,6 +155,44 @@ pub fn load_session() -> Option<StoredSession> {
 
 pub fn clear_session() {
     let _ = fs::remove_file(session_path());
+    clear_models_cache();
+}
+
+fn models_cache_path() -> PathBuf {
+    app_data_dir().join("models_cache.json")
+}
+
+pub fn save_models_cache_at(path: &Path, cat: &crate::models::ModelsCatalogResponse) {
+    if cat.providers.is_empty() {
+        return;
+    }
+    if let Ok(data) = serde_json::to_vec(cat) {
+        let _ = atomic_write(path, &data);
+    }
+}
+
+pub fn load_models_cache_at(path: &Path) -> Option<crate::models::ModelsCatalogResponse> {
+    let bytes = fs::read(path).ok()?;
+    let cat: crate::models::ModelsCatalogResponse = serde_json::from_slice(&bytes).ok()?;
+    if cat.providers.is_empty() {
+        return None;
+    }
+    Some(cat)
+}
+
+/// Persists the most recent real `/api/models` discovery response locally so
+/// the model picker populates immediately on launch (stale-while-revalidate;
+/// zero hardcoded models) and refreshes silently as soon as the server responds.
+pub fn save_models_cache(cat: &crate::models::ModelsCatalogResponse) {
+    save_models_cache_at(&models_cache_path(), cat);
+}
+
+pub fn load_models_cache() -> Option<crate::models::ModelsCatalogResponse> {
+    load_models_cache_at(&models_cache_path())
+}
+
+pub fn clear_models_cache() {
+    let _ = fs::remove_file(models_cache_path());
 }
 
 /// Clears account- and workspace-scoped preferences when logging out completely
@@ -232,5 +270,45 @@ mod tests {
         assert_eq!(prefs.theme, "light");
         assert_eq!(prefs.accent, "violet");
         assert_eq!(prefs.ui_scale, "large");
+    }
+
+    #[test]
+    fn models_cache_round_trip_and_empty_guard() {
+        let dir = std::env::temp_dir().join(format!(
+            "pikpam_models_cache_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cache_file = dir.join("models_cache.json");
+
+        // Empty catalogs must never overwrite or create a cache file.
+        let empty = crate::models::ModelsCatalogResponse::default();
+        save_models_cache_at(&cache_file, &empty);
+        assert!(load_models_cache_at(&cache_file).is_none());
+
+        let mut cat = crate::models::ModelsCatalogResponse::default();
+        cat.provider = Some("pikrouter".into());
+        cat.model = Some("discovered-model-1".into());
+        cat.providers.push(crate::models::ModelProviderInfo {
+            id: "pikrouter".into(),
+            label: "Pikrouter".into(),
+            usable: true,
+            has_key: true,
+            models: vec![crate::models::ModelOption {
+                id: "discovered-model-1".into(),
+                label: Some("Discovered Model 1".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        save_models_cache_at(&cache_file, &cat);
+
+        let loaded = load_models_cache_at(&cache_file).expect("cached catalog should load");
+        assert_eq!(loaded.provider.as_deref(), Some("pikrouter"));
+        assert_eq!(loaded.model.as_deref(), Some("discovered-model-1"));
+        assert_eq!(loaded.providers.len(), 1);
+        assert_eq!(loaded.providers[0].models.len(), 1);
+        assert_eq!(loaded.providers[0].models[0].id, "discovered-model-1");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -106,6 +106,11 @@ if (bundleText.includes('new URL("./ui-assets/",import.meta.url)')) {
 if (/join\([^)]*__dirname[^)]*["']photon_rs_bg\.wasm["']\)/.test(bundleText)) {
   throw new Error('Bundle integrity check failed: @silvia-odwyer/photon-node was inlined into dist/bundle/cli.js instead of staying external.');
 }
+for (const oauthMarker of ['https://auth.openai.com', 'https://claude.ai/oauth/authorize', 'login/device/code']) {
+  if (!bundleText.includes(oauthMarker)) {
+    throw new Error(`Bundle integrity check failed: built-in Pi OAuth flow (${oauthMarker}) was not bundled into dist/bundle/cli.js.`);
+  }
+}
 console.log(`Bundled CLI server -> dist/bundle/cli.js (${sizeMb} MB).`);
 if (process.env.GITU_BUNDLE_ANALYZE === '1' && result.metafile) {
   const byPkg = new Map();

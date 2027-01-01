@@ -9,7 +9,7 @@
  * reasoning streaming matching Pi.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -366,6 +366,7 @@ export function createOpenCodeSseTurnTracker(
   callbacks: {
     submittedPrompt?: string;
     onStatus?: (text: string) => void;
+    onPermissionAsked?: (requestId: string, permission: string) => void;
     onTextDelta?: (delta: string) => void;
     onReasoningDelta?: (delta: string) => void;
     onUsage?: (usage: LlmUsage) => void;
@@ -583,6 +584,13 @@ export function createOpenCodeSseTurnTracker(
       return;
     }
 
+    if (type === 'permission.asked') {
+      const reqId = typeof props['id'] === 'string' ? props['id'] : '';
+      const perm = typeof props['permission'] === 'string' ? props['permission'] : '';
+      if (reqId) callbacks.onPermissionAsked?.(reqId, perm);
+      return;
+    }
+
     if (type === 'session.idle') {
       callbacks.onIdle?.();
       return;
@@ -591,8 +599,33 @@ export function createOpenCodeSseTurnTracker(
     if (type === 'session.status') {
       const status = asRec(props['status']);
       const statusType = typeof status?.['type'] === 'string' ? status['type'] : '';
-      if (statusType === 'busy' || statusType === 'retry') {
+      if (statusType === 'busy') {
         sawBusy = true;
+      } else if (statusType === 'retry') {
+        sawBusy = true;
+        const retryMsg = typeof status?.['message'] === 'string' ? status['message'].trim() : '';
+        const action = asRec(status?.['action']);
+        const reason = typeof action?.['reason'] === 'string' ? action['reason'].toLowerCase() : '';
+        const actionMsg = typeof action?.['message'] === 'string' ? action['message'].trim() : '';
+        const nextAt = typeof status?.['next'] === 'number' ? status['next'] : undefined;
+        const attempt = typeof status?.['attempt'] === 'number' ? status['attempt'] : 1;
+        const waitMs = nextAt !== undefined ? nextAt - Date.now() : 0;
+        const combined = [retryMsg, actionMsg].filter(Boolean).join(' — ');
+        const isTerminalRefusal =
+          /free_tier|quota|billing|auth|forbidden|payment/.test(reason) ||
+          /free usage|free limit|subscribe to opencode|quota|billing|unauthorized|invalid api key|model not found|insufficient credits/i.test(
+            combined,
+          ) ||
+          waitMs > 30_000;
+        if (isTerminalRefusal) {
+          callbacks.onError?.(
+            combined || `OpenCode rate/usage limit reached (next retry in ${Math.max(1, Math.round(waitMs / 1000))}s).`,
+            429,
+            false,
+          );
+        } else if (retryMsg) {
+          callbacks.onStatus?.(`Retrying (${attempt}): ${retryMsg.slice(0, 60)}…`);
+        }
       } else if (statusType === 'idle' && (sawAssistantActivity || sawBusy)) {
         callbacks.onIdle?.();
       }
@@ -620,6 +653,7 @@ class OpenCodeServeDaemon {
   private startPromise?: Promise<string>;
   private lastStderr = '';
   private liveProvidersCache?: { fetchedAt: number; models: DaemonDiscoveredModel[] };
+  private providersPromise?: Promise<DaemonDiscoveredModel[] | undefined>;
 
   isWarm(binary: string): boolean {
     return Boolean(
@@ -680,8 +714,25 @@ class OpenCodeServeDaemon {
     const port = await allocateLoopbackPort();
     const baseUrl = `http://127.0.0.1:${port}`;
     this.lastStderr = '';
+    // Run `opencode serve --pure` in a dedicated empty non-git scratch dir so
+    // OpenCode skips multi-second git snapshots, repo file watchers, and
+    // worktree scans on every turn while keeping Gitu's own executor in charge
+    // of the real workspace.
+    const daemonCwd = path.join(os.tmpdir(), 'gitu-opencode-daemon');
+    try {
+      mkdirSync(daemonCwd, { recursive: true });
+    } catch {
+      /* fall back to default cwd if tmpdir is unwritable */
+    }
+    const mergedEnv: NodeJS.ProcessEnv = {
+      ...(env ?? process.env),
+      ...(!(env ?? process.env)['OPENCODE_CONFIG_CONTENT']
+        ? { OPENCODE_CONFIG_CONTENT: JSON.stringify({ snapshot: false, watcher: { ignore: ['**/*'] } }) }
+        : {}),
+    };
     const child = spawnDaemonChild(binary, ['serve', '--pure', '--hostname', '127.0.0.1', '--port', String(port)], {
-      env,
+      cwd: existsSync(daemonCwd) ? daemonCwd : undefined,
+      env: mergedEnv,
     });
     this.child = child;
     this.binaryPath = binary;
@@ -745,25 +796,48 @@ class OpenCodeServeDaemon {
     ) {
       return this.liveProvidersCache.models;
     }
-    try {
-      const res = await fetch(`${this.baseUrl}/config/providers`, {
-        method: 'GET',
-        signal: AbortSignal.timeout(5_000),
-      });
-      if (!res.ok) return undefined;
-      const json = (await res.json()) as unknown;
-      const parsed = parseOpenCodeProvidersPayload(json);
-      if (parsed.length > 0) {
-        this.liveProvidersCache = { fetchedAt: Date.now(), models: parsed };
-        return parsed;
+    // Share one in-flight `/config/providers` fetch with a generous 45s timeout:
+    // aborting OpenCode's first-boot `/config/providers` mid-init interrupts its
+    // memoized Effect.js Provider layer and poisons the daemon with HTTP 499.
+    if (!forceRefresh && this.providersPromise) {
+      return await this.providersPromise;
+    }
+    const url = `${this.baseUrl}/config/providers`;
+    const req = (async (): Promise<DaemonDiscoveredModel[] | undefined> => {
+      try {
+        const res = await fetch(url, {
+          method: 'GET',
+          signal: AbortSignal.timeout(45_000),
+        });
+        if (res.status === 499 || res.status >= 500) {
+          this.stop();
+          return undefined;
+        }
+        if (!res.ok) return undefined;
+        const json = (await res.json()) as unknown;
+        const parsed = parseOpenCodeProvidersPayload(json);
+        if (parsed.length > 0) {
+          this.liveProvidersCache = { fetchedAt: Date.now(), models: parsed };
+          return parsed;
+        }
+        return undefined;
+      } catch {
+        return undefined;
       }
-      return undefined;
-    } catch {
-      return undefined;
+    })();
+    this.providersPromise = req;
+    try {
+      return await req;
+    } finally {
+      if (this.providersPromise === req) this.providersPromise = undefined;
     }
   }
 
   async runTurn(input: DaemonTurnInput): Promise<DaemonTurnResult> {
+    return await this.runTurnInternal(input, true);
+  }
+
+  private async runTurnInternal(input: DaemonTurnInput, allowRestart: boolean): Promise<DaemonTurnResult> {
     let modelSpec = parseOpenCodeModelSpec(input.model);
     if (!modelSpec) {
       throw new Error(`Invalid OpenCode model format: ${input.model}`);
@@ -776,6 +850,10 @@ class OpenCodeServeDaemon {
     // async worker with a generic "Unexpected server error" instead of surfacing
     // the missing model clearly; resolve unambiguous successors or fail fast.
     const liveModels = await this.listModelsIfWarm(input.binary);
+    if (!this.isWarm(input.binary) && allowRestart) {
+      // Daemon was poisoned (HTTP 499/5xx) and stopped by listModelsIfWarm; restart once.
+      return await this.runTurnInternal(input, false);
+    }
     if (liveModels && liveModels.length > 0) {
       const resolved = resolveOpenCodeActiveModel(
         input.model,
@@ -800,15 +878,13 @@ class OpenCodeServeDaemon {
     }
 
     // 1. Create an ephemeral OpenCode session for this single turn.
-    // Deny OpenCode's built-in shell/file tools so Gitu's own supervised coding
-    // and cowork executor runs every read/edit/command with real-time UI steps.
+    // Note: keep OpenCode's default session permission/tools intact so OpenCode's
+    // free-tier gateway does not reject requests; any unexpected permission ask
+    // is rejected live via `permission.asked` SSE events below.
     const createRes = await fetch(`${baseUrl}/session`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        title: 'gitu',
-        permission: [{ permission: '*', pattern: '*', action: 'deny' }],
-      }),
+      body: JSON.stringify({ title: 'gitu' }),
       signal: input.signal ?? AbortSignal.timeout(15_000),
     });
     if (!createRes.ok) {
@@ -850,9 +926,21 @@ class OpenCodeServeDaemon {
         finishReject = reject;
       });
 
+      const turnStartedAt = Date.now();
       const tracker = createOpenCodeSseTurnTracker(sessionId, {
         submittedPrompt: input.prompt,
         onStatus: input.onStatus,
+        onPermissionAsked: (requestId) => {
+          void fetch(`${baseUrl}/permission/${encodeURIComponent(requestId)}/reply`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              reply: 'reject',
+              message: 'Built-in OpenCode tools are disabled in Agent Gitu. Reply directly with your Gitu JSON action.',
+            }),
+            signal: AbortSignal.timeout(3_000),
+          }).catch(() => undefined);
+        },
         onTextDelta: input.onTextDelta,
         onReasoningDelta: input.onReasoningDelta,
         onUsage: input.onUsage,
@@ -870,6 +958,10 @@ class OpenCodeServeDaemon {
           if (resolved) return;
           resolved = true;
           sseAbort.abort();
+          void fetch(`${baseUrl}/session/${encodeURIComponent(sessionId)}/abort`, {
+            method: 'POST',
+            signal: AbortSignal.timeout(3_000),
+          }).catch(() => undefined);
           const err = new Error(msg) as Error & { statusCode?: number; isRetryable?: boolean };
           if (statusCode !== undefined) err.statusCode = statusCode;
           if (isRetryable !== undefined) err.isRetryable = isRetryable;
@@ -1005,6 +1097,13 @@ class OpenCodeServeDaemon {
               throw err;
             }
           }
+          // Fast empty idle (< 2.5s) with zero text/reasoning/error indicates a
+          // poisoned OpenCode daemon (e.g. interrupted Effect Provider fiber).
+          // Restart the daemon cleanly once instead of falling back to slow CLI.
+          if (!result.reasoning && Date.now() - turnStartedAt < 2_500 && allowRestart) {
+            this.stop();
+            return await this.runTurnInternal(input, false);
+          }
         }
         return result;
       } finally {
@@ -1028,6 +1127,7 @@ class OpenCodeServeDaemon {
     this.binaryPath = undefined;
     this.startPromise = undefined;
     this.liveProvidersCache = undefined;
+    this.providersPromise = undefined;
     killDaemonTree(c);
   }
 }

@@ -49,6 +49,7 @@ import nodePath from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import { Gitu } from '../agent/gitu.js';
+import { diffFileContents, type FileDiff } from '../tools/diff.js';
 import { providerRecoveryDelay } from '../agent/task-recovery.js';
 import { createGitu, type GituFactoryDependencies } from '../coding/gitu-factory.js';
 import { GituSessionRuntime, type GituCodingSession } from '../coding/session-runtime.js';
@@ -184,9 +185,10 @@ import { githubCopilotSubscriptionInfo, githubCopilotLoginPending, githubCopilot
 import { antigravitySubscriptionInfo, antigravityLoginPending, antigravityLogout, startAntigravityLogin, submitAntigravityLoginCode, type AntigravityLoginStart, type AntigravitySubscriptionInfo } from '../llm/antigravity-subscription.js';
 import { cliHarnessInfo, cliHarnessLoginPending, installCliProvider, isCliHarnessId, startCliHarnessLogin, submitCliHarnessLoginCode, type CliHarnessId, type CliHarnessInfo } from '../llm/cli-harnesses.js';
 import { stopAllCliDaemons } from '../llm/cli-daemons.js';
-import { PROVIDERS, ProviderError, allProviderSpecs, cachedLiveModels, fetchModelCatalog, freeModelFallback, isFreeModel, modelCapabilityTier, modelMetadataFor, peekCachedLiveModelInfo, peekCachedLiveModels, peekModelCatalog, pickLiveDefaultModel, providerKey, providerSpec, resolveCachedImageSupport, resolveImageSupport, resolveLlm, usageCostUsd } from '../llm/providers.js';
+import { PROVIDERS, ProviderError, allProviderSpecs, cachedLiveModels, clearLiveModelsCache, fetchModelCatalog, freeModelFallback, isFreeModel, modelCapabilityTier, modelMetadataFor, peekCachedLiveModelInfo, peekCachedLiveModels, peekModelCatalog, pickLiveDefaultModel, providerKey, providerSpec, resolveCachedImageSupport, resolveImageSupport, resolveLlm, usageCostUsd } from '../llm/providers.js';
 import { resolveModelCatalog } from '../llm/resolved-model-catalog.js';
 import { resolveEmbedder } from '../llm/providers.js';
+import { createReasoningStreamSanitizer } from '../llm/reasoning-sanitize.js';
 import { mergedEnv, removeStoredKey, setStoredKey, storedKeyVars } from '../llm/keys.js';
 import { DEFAULT_PIKROUTER_CREDITS_URL, loginPikRouter, registerPikRouter, fetchPikRouterCredits, usdToPikRouterCredits, formatPikRouterCredits, buildPikRouterTopupUrl, type PikRouterCreditsResponse } from '../llm/pikrouter.js';
 import { getVault } from '../vault/vault.js';
@@ -570,12 +572,12 @@ export interface GituServerConfig {
   chiefOfStaff?: ChiefOfStaffConfig | false;
   /** Injectable for tests; production asks pi about the stored ChatGPT sign-in. */
   chatgptSubscriptionInfo?: () => Promise<ChatgptSubscriptionInfo>;
-  startChatgptLogin?: () => Promise<ChatgptLoginStart>;
+  startChatgptLogin?: (opts?: { remote?: boolean }) => Promise<ChatgptLoginStart>;
   submitChatgptLoginCode?: (loginId: string, code: string) => Promise<boolean>;
   /** Injectable for tests; production removes the stored ChatGPT sign-in from pi. */
   chatgptLogout?: () => Promise<void>;
   claudeSubscriptionInfo?: () => Promise<ClaudeSubscriptionInfo>;
-  startClaudeLogin?: () => Promise<ClaudeLoginStart>;
+  startClaudeLogin?: (opts?: { remote?: boolean }) => Promise<ClaudeLoginStart>;
   submitClaudeLoginCode?: (loginId: string, code: string) => Promise<boolean>;
   claudeLogout?: () => Promise<void>;
   githubCopilotSubscriptionInfo?: () => Promise<CopilotSubscriptionInfo>;
@@ -583,7 +585,7 @@ export interface GituServerConfig {
   submitGithubCopilotLoginCode?: (loginId: string, code: string) => Promise<boolean>;
   githubCopilotLogout?: () => Promise<void>;
   antigravitySubscriptionInfo?: () => Promise<AntigravitySubscriptionInfo>;
-  startAntigravityLogin?: () => Promise<AntigravityLoginStart>;
+  startAntigravityLogin?: (opts?: { remote?: boolean }) => Promise<AntigravityLoginStart>;
   submitAntigravityLoginCode?: (loginId: string, code: string) => Promise<boolean>;
   antigravityLogout?: () => Promise<void>;
   cliHarnessInfo?: (id: CliHarnessId, refresh?: boolean) => Promise<CliHarnessInfo>;
@@ -784,6 +786,13 @@ export class GituServer {
   /** Cached PikRouter credits balance & usage info. */
   private cachedPikCredits?: { data: PikRouterCreditsResponse; ts: number };
   private fetchingPikCredits = false;
+  /** Stale-while-revalidate snapshot of the last live `/api/models` discovery (no secrets, no hardcoded models). */
+  private modelsCatalogSnapshot?: {
+    fingerprint: string;
+    at: number;
+    data: Awaited<ReturnType<typeof resolveModelCatalog>>;
+  };
+  private modelsCatalogRefreshPending?: Promise<Awaited<ReturnType<typeof resolveModelCatalog>>>;
   /** Per-delegated-session teardown (MCP clients), released when the run settles. */
   private readonly delegatedSessionResources = new Map<string, () => void>();
   private readonly coworkSubscribers = new Map<string, Set<(progressOnly?: boolean) => void>>();
@@ -2020,7 +2029,60 @@ export class GituServer {
     const startupRoots = new Map<string, string | undefined>([[this.config.cwd, root]]);
     if (root) startupRoots.set(root, root);
     await this.restoreSessions(startupRoots);
+    // Warm the live model catalog in the background on boot (outside unit tests)
+    // so the desktop and web model pickers receive real models instantaneously.
+    if (!process.env['VITEST'] && process.env['NODE_ENV'] !== 'test') {
+      void this.resolveModelsCatalogFast(false).catch(() => undefined);
+    }
     return (server.address() as AddressInfo).port;
+  }
+
+  private modelsCatalogFingerprint(): string {
+    const specs = allProviderSpecs();
+    const parts = Object.values(specs)
+      .map((s) => `${s.id}:${s.baseUrl}:${providerKey(s) ? '1' : '0'}`)
+      .sort();
+    return parts.join('|');
+  }
+
+  private async resolveModelsCatalogFast(forceRefresh: boolean): Promise<Awaited<ReturnType<typeof resolveModelCatalog>>> {
+    const isTest = Boolean(process.env['VITEST'] || process.env['NODE_ENV'] === 'test');
+    const fp = this.modelsCatalogFingerprint();
+    const runLive = (refresh: boolean): Promise<Awaited<ReturnType<typeof resolveModelCatalog>>> => {
+      if (!refresh && this.modelsCatalogRefreshPending) return this.modelsCatalogRefreshPending;
+      const work = resolveModelCatalog({
+        chatgptSubscriptionInfo: this.config.chatgptSubscriptionInfo,
+        claudeSubscriptionInfo: this.config.claudeSubscriptionInfo,
+        githubCopilotSubscriptionInfo: this.config.githubCopilotSubscriptionInfo,
+        antigravitySubscriptionInfo: this.config.antigravitySubscriptionInfo,
+        ...(this.config.cliHarnessInfo ? { cliHarnessInfo: this.config.cliHarnessInfo } : {}),
+        ...(refresh ? { forceRefresh: true } : {}),
+      }).then((data) => {
+        if (!isTest) {
+          this.modelsCatalogSnapshot = { fingerprint: this.modelsCatalogFingerprint(), at: Date.now(), data };
+        }
+        return data;
+      });
+      if (!refresh) {
+        this.modelsCatalogRefreshPending = work;
+        void work.catch(() => undefined).finally(() => {
+          if (this.modelsCatalogRefreshPending === work) this.modelsCatalogRefreshPending = undefined;
+        });
+      }
+      return work;
+    };
+
+    if (isTest || forceRefresh) {
+      return await runLive(forceRefresh);
+    }
+    const snap = this.modelsCatalogSnapshot;
+    if (snap && snap.fingerprint === fp) {
+      if (Date.now() - snap.at > 60_000) {
+        void runLive(false).catch(() => undefined);
+      }
+      return snap.data;
+    }
+    return await runLive(false);
   }
 
   /**
@@ -14398,6 +14460,8 @@ export class GituServer {
           removeStoredKey('PIKROUTER_TOKEN');
           removeStoredKey('PIKPAM_API_KEY');
           this.cachedPikCredits = undefined;
+          this.modelsCatalogSnapshot = undefined;
+          clearLiveModelsCache({ clearDisk: true });
           try {
             this.connections.remove('pikpam');
           } catch {
@@ -15834,14 +15898,10 @@ export class GituServer {
     }
     if (method === 'GET' && path === '/api/models') {
       const forceRefresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
-      this.sendJson(res, 200, {...await resolveModelCatalog({
-        chatgptSubscriptionInfo: this.config.chatgptSubscriptionInfo,
-        claudeSubscriptionInfo: this.config.claudeSubscriptionInfo,
-        githubCopilotSubscriptionInfo: this.config.githubCopilotSubscriptionInfo,
-        antigravitySubscriptionInfo: this.config.antigravitySubscriptionInfo,
-        ...(this.config.cliHarnessInfo ? { cliHarnessInfo: this.config.cliHarnessInfo } : {}),
-        ...(forceRefresh ? { forceRefresh: true } : {}),
-      }),selection:readRuntimeSelection()});
+      this.sendJson(res, 200, {
+        ...(await this.resolveModelsCatalogFast(forceRefresh)),
+        selection: readRuntimeSelection(),
+      });
       return;
     }
 
@@ -16878,9 +16938,26 @@ export class GituServer {
       return;
     }
 
+    const isRemoteOAuthRequest = (): boolean => {
+      if (process.env['AGENT_GITU_PUBLIC_ORIGIN']) return true;
+      if (req.headers['x-forwarded-host'] || req.headers['x-forwarded-for']) return true;
+      const host = String(req.headers.host ?? '').trim().toLowerCase();
+      const hostWithoutPort = host.startsWith('[')
+        ? host.slice(0, host.indexOf(']') + 1)
+        : host.replace(/:\d+$/, '');
+      if (hostWithoutPort && hostWithoutPort !== '127.0.0.1' && hostWithoutPort !== 'localhost' && hostWithoutPort !== '[::1]') {
+        return true;
+      }
+      const remoteAddr = String(req.socket?.remoteAddress ?? '').trim().toLowerCase();
+      if (remoteAddr && remoteAddr !== '127.0.0.1' && remoteAddr !== '::1' && remoteAddr !== '::ffff:127.0.0.1') {
+        return true;
+      }
+      return false;
+    };
+
     if (method === 'POST' && path === '/api/chatgpt/login') {
       try {
-        const login = await (this.config.startChatgptLogin ?? startChatgptLogin)();
+        const login = await (this.config.startChatgptLogin ?? startChatgptLogin)({ remote: isRemoteOAuthRequest() });
         this.sendJson(res, 202, { ...login, url: login.authUrl });
       } catch (err) {
         this.sendJson(res, 400, { error: (err as Error).message });
@@ -16894,6 +16971,7 @@ export class GituServer {
         const loginId = typeof body['loginId'] === 'string' ? body['loginId'] : '';
         const code = typeof body['code'] === 'string' ? body['code'] : '';
         const loggedIn = await (this.config.submitChatgptLoginCode ?? submitChatgptLoginCode)(loginId, code);
+        if (loggedIn) this.modelsCatalogSnapshot = undefined;
         this.sendJson(res, 200, { ok: loggedIn, loggedIn });
       } catch (err) {
         this.sendJson(res, 400, { error: (err as Error).message });
@@ -16952,17 +17030,18 @@ export class GituServer {
     if (providerOAuthStartMatch && method === 'POST') {
       const providerId = providerOAuthStartMatch[1]!;
       try {
+        const remote = isRemoteOAuthRequest();
         const login =
           providerId === 'chatgpt'
-            ? await (this.config.startChatgptLogin ?? startChatgptLogin)()
+            ? await (this.config.startChatgptLogin ?? startChatgptLogin)({ remote })
             : providerId === 'claude-code'
-              ? await (this.config.startClaudeLogin ?? startClaudeLogin)()
+              ? await (this.config.startClaudeLogin ?? startClaudeLogin)({ remote })
               : providerId === 'github-copilot'
                 ? await (this.config.startGithubCopilotLogin ?? startGithubCopilotLogin)()
                 : providerId === 'antigravity'
-                  ? await (this.config.startAntigravityLogin ?? startAntigravityLogin)()
+                  ? await (this.config.startAntigravityLogin ?? startAntigravityLogin)({ remote })
                   : isCliHarnessId(providerId)
-                    ? await startCliHarnessLogin(providerId)
+                    ? await startCliHarnessLogin(providerId, { remote })
                     : undefined;
         if (!login) {
           this.sendJson(res, 400, { error: `Provider "${providerId}" does not use OAuth/CLI sign-in.` });
@@ -16994,6 +17073,7 @@ export class GituServer {
                   : isCliHarnessId(providerId)
                     ? await submitCliHarnessLoginCode(providerId, loginId, code)
                     : false;
+        if (loggedIn) this.modelsCatalogSnapshot = undefined;
         this.sendJson(res, 200, { ok: loggedIn, loggedIn });
       } catch (err) {
         this.sendJson(res, 400, { error: (err as Error).message });
@@ -17009,6 +17089,7 @@ export class GituServer {
         else if (providerId === 'claude-code') await (this.config.claudeLogout ?? claudeLogout)();
         else if (providerId === 'github-copilot') await (this.config.githubCopilotLogout ?? githubCopilotLogout)();
         else if (providerId === 'antigravity') await (this.config.antigravityLogout ?? antigravityLogout)();
+        this.modelsCatalogSnapshot = undefined;
         this.sendJson(res, 200, { ok: true, signedIn: false });
       } catch (err) {
         this.sendJson(res, 400, { error: (err as Error).message });
@@ -17047,7 +17128,7 @@ export class GituServer {
 
     if (method === 'POST' && path === '/api/claude-code/login') {
       try {
-        const login = await (this.config.startClaudeLogin ?? startClaudeLogin)();
+        const login = await (this.config.startClaudeLogin ?? startClaudeLogin)({ remote: isRemoteOAuthRequest() });
         this.sendJson(res, 202, { ...login, url: login.authUrl });
       } catch (err) {
         this.sendJson(res, 400, { error: (err as Error).message });
@@ -17061,6 +17142,7 @@ export class GituServer {
         const loginId = typeof body['loginId'] === 'string' ? body['loginId'] : '';
         const code = typeof body['code'] === 'string' ? body['code'] : '';
         const loggedIn = await (this.config.submitClaudeLoginCode ?? submitClaudeLoginCode)(loginId, code);
+        if (loggedIn) this.modelsCatalogSnapshot = undefined;
         this.sendJson(res, 200, { ok: loggedIn, loggedIn });
       } catch (err) {
         this.sendJson(res, 400, { error: (err as Error).message });
@@ -17076,7 +17158,7 @@ export class GituServer {
 
     if (method === 'POST' && path === '/api/antigravity/login') {
       try {
-        const login = await (this.config.startAntigravityLogin ?? startAntigravityLogin)();
+        const login = await (this.config.startAntigravityLogin ?? startAntigravityLogin)({ remote: isRemoteOAuthRequest() });
         this.sendJson(res, 202, { ...login, url: login.authUrl });
       } catch (err) {
         this.sendJson(res, 400, { error: (err as Error).message });
@@ -17090,6 +17172,7 @@ export class GituServer {
         const loginId = typeof body['loginId'] === 'string' ? body['loginId'] : '';
         const code = typeof body['code'] === 'string' ? body['code'] : '';
         const loggedIn = await (this.config.submitAntigravityLoginCode ?? submitAntigravityLoginCode)(loginId, code);
+        if (loggedIn) this.modelsCatalogSnapshot = undefined;
         this.sendJson(res, 200, { ok: loggedIn, loggedIn });
       } catch (err) {
         this.sendJson(res, 400, { error: (err as Error).message });
@@ -19775,17 +19858,51 @@ export class GituServer {
 
     this.pushEvent(session, `status Connected to ${deviceLabel} via Local Link (${peer.name})`);
 
+    const toolEventPrefix = (name: string): string => {
+      if (name === 'list_files') return 'list';
+      if (name === 'read_file') return 'read';
+      if (name === 'search_files') return 'search';
+      if (name === 'write_file') return 'write';
+      if (name === 'edit_file') return 'edit';
+      if (name === 'run_command') return '$';
+      return name;
+    };
+    const emitToolOutput = (raw: string): void => {
+      const compact = raw.replace(/\r?\n/g, ' ⏎ ').trim().slice(0, 6_000);
+      if (compact) this.pushEvent(session, `out ${compact}`);
+    };
+    const emitFileChange = (filePath: string, diff?: FileDiff, linesAdded?: number, linesRemoved?: number): void => {
+      const added = typeof linesAdded === 'number' ? linesAdded : (diff?.added ?? 0);
+      const removed = typeof linesRemoved === 'number' ? linesRemoved : (diff?.removed ?? 0);
+      if (added <= 0 && removed <= 0 && !diff?.lines?.length) return;
+      this.pushEvent(session, `lines    ${filePath} +${added}${removed > 0 ? ` -${removed}` : ''} lines`);
+      this.publishNativeEvent(session, {
+        seq: (session.nativeFrameTotal ?? session.nativeFrames.length) + 1,
+        at: nowIso(),
+        type: 'file_changed',
+        path: filePath,
+        linesAdded: added,
+        linesRemoved: removed,
+        ...(diff?.lines?.length ? { diff: diff.lines } : {}),
+      });
+    };
+
     const executeTool = async (call: LlmToolCall): Promise<string> => {
       const args = call.arguments ?? {};
       const targetLabel = String(args['path'] ?? args['query'] ?? args['command'] ?? '').slice(0, 120);
-      this.pushEvent(session, `run ${call.name} ${targetLabel}`.trim());
+      const summary = `${toolEventPrefix(call.name)} ${targetLabel || peer.name}`.trim();
+      const startedAt = Date.now();
+      const elapsed = () => Math.max(0, Date.now() - startedAt);
+      this.pushEvent(session, `run ${summary}`);
       try {
         if (call.name === 'list_files') {
           const abs = joinRemote(typeof args['path'] === 'string' ? args['path'] : undefined);
           const res = await this.localLinkHub.request('list_files', { path: abs }, { peer: peer.peerId, signal: abort.signal });
           if (!res.ok) throw new Error(res.error || 'list_files failed');
-          this.pushEvent(session, `ok ${targetLabel || peer.name}`);
-          return res.output || '(empty)';
+          const out = res.output || '(empty)';
+          this.pushEvent(session, `ok ${summary} (${elapsed()}ms)`);
+          emitToolOutput(out);
+          return out;
         }
         if (call.name === 'read_file') {
           const abs = joinRemote(String(args['path'] ?? ''));
@@ -19810,8 +19927,10 @@ export class GituServer {
           }
           const res = await this.localLinkHub.request('read_file', params, { peer: peer.peerId, signal: abort.signal });
           if (!res.ok) throw new Error(res.error || 'read_file failed');
-          this.pushEvent(session, `ok ${targetLabel}`);
-          return res.output || '';
+          const out = res.output || '';
+          this.pushEvent(session, `ok ${summary} (${elapsed()}ms)`);
+          emitToolOutput(out);
+          return out;
         }
         if (call.name === 'search_files') {
           const abs = joinRemote(typeof args['path'] === 'string' ? args['path'] : undefined);
@@ -19824,16 +19943,24 @@ export class GituServer {
             { peer: peer.peerId, signal: abort.signal },
           );
           if (!res.ok) throw new Error(res.error || 'search_files failed');
-          this.pushEvent(session, `ok ${targetLabel}`);
-          return res.output || '(no matches)';
+          const out = res.output || '(no matches)';
+          this.pushEvent(session, `ok ${summary} (${elapsed()}ms)`);
+          emitToolOutput(out);
+          return out;
         }
         if (call.name === 'write_file') {
           const abs = joinRemote(String(args['path'] ?? ''));
           const content = String(args['content'] ?? '');
           const res = await this.localLinkHub.request('write_file', { path: abs, content }, { peer: peer.peerId, signal: abort.signal });
           if (!res.ok) throw new Error(res.error || 'write_file failed');
-          this.pushEvent(session, `ok ${targetLabel}`);
-          return res.output || `Wrote ${targetLabel}`;
+          const diff = res.data?.['diff'] as FileDiff | undefined;
+          const linesAdded = typeof res.data?.['linesAdded'] === 'number' ? res.data['linesAdded'] : undefined;
+          const linesRemoved = typeof res.data?.['linesRemoved'] === 'number' ? res.data['linesRemoved'] : undefined;
+          emitFileChange(targetLabel, diff, linesAdded, linesRemoved);
+          const out = res.output || `Wrote ${targetLabel}`;
+          this.pushEvent(session, `ok ${summary} (${elapsed()}ms)`);
+          emitToolOutput(out);
+          return out;
         }
         if (call.name === 'edit_file') {
           const abs = joinRemote(String(args['path'] ?? ''));
@@ -19859,21 +19986,28 @@ export class GituServer {
             { peer: peer.peerId, signal: abort.signal },
           );
           if (!writeRes.ok) throw new Error(writeRes.error || `Could not write ${targetLabel}`);
-          this.pushEvent(session, `ok ${targetLabel}`);
-          return writeRes.output || `Edited ${targetLabel}`;
+          const diff = diffFileContents(current, updated);
+          emitFileChange(targetLabel, diff, diff.added, diff.removed);
+          const out = writeRes.output || `Edited ${targetLabel}`;
+          this.pushEvent(session, `ok ${summary} (${elapsed()}ms)`);
+          emitToolOutput(out);
+          return out;
         }
         if (call.name === 'run_command') {
           const abs = joinRemote(typeof args['cwd'] === 'string' ? args['cwd'] : undefined);
           const command = String(args['command'] ?? '').trim();
           const res = await this.localLinkHub.request('run_command', { command, cwd: abs, timeoutMs: 120_000 }, { peer: peer.peerId, signal: abort.signal, timeoutMs: 130_000 });
           if (!res.ok) throw new Error(res.error || 'run_command failed');
-          this.pushEvent(session, `ok ${command.slice(0, 80)}`);
-          return res.output || '(no output)';
+          const out = res.output || '(no output)';
+          this.pushEvent(session, `ok ${summary} (${elapsed()}ms)`);
+          emitToolOutput(out);
+          return out;
         }
         throw new Error(`Unknown tool: ${call.name}`);
       } catch (err) {
         const msg = (err as Error).message || String(err);
-        this.pushEvent(session, `err ${msg}`);
+        this.pushEvent(session, `error ${summary} (${elapsed()}ms)`);
+        emitToolOutput(msg);
         return `ERROR: ${msg}`;
       }
     };
@@ -20007,10 +20141,16 @@ export class GituServer {
         let streamedText = '';
         let emittedLen = 0;
         let xmlMuted = false;
+        const reasoningSanitizer = createReasoningStreamSanitizer();
+        const flushReasoning = () => {
+          const tail = reasoningSanitizer.flush();
+          if (isCurrent() && tail) this.pushEvent(session, `activity reasoning-delta ${JSON.stringify(tail)}`);
+        };
         const resetStream = () => {
           streamedText = '';
           emittedLen = 0;
           xmlMuted = false;
+          reasoningSanitizer.reset();
         };
         const llmOpts: LlmOptions = {
           signal: abort.signal,
@@ -20027,11 +20167,18 @@ export class GituServer {
           onActivity: (ev) => {
             if (!isCurrent()) return;
             if (ev.type === 'reasoning') this.pushEvent(session, 'activity reasoning');
-            else if (ev.type === 'content') this.pushEvent(session, 'activity content');
-            else if (ev.type === 'status' && ev.text) this.pushEvent(session, `activity status ${ev.text}`);
+            else if (ev.type === 'content') {
+              flushReasoning();
+              this.pushEvent(session, 'activity content');
+            } else if (ev.type === 'tool') {
+              flushReasoning();
+              this.pushEvent(session, 'activity tool');
+            } else if (ev.type === 'status' && ev.text) this.pushEvent(session, `activity status ${ev.text}`);
           },
           onReasoningDelta: (delta) => {
-            if (isCurrent() && delta) this.pushEvent(session, `activity reasoning-delta ${JSON.stringify(delta)}`);
+            if (!isCurrent() || !delta) return;
+            const safe = reasoningSanitizer.push(delta);
+            if (safe) this.pushEvent(session, `activity reasoning-delta ${JSON.stringify(safe)}`);
           },
           onUsage: (u) => {
             const usage = (session.usage ??= { inputTokens: 0, outputTokens: 0, cachedTokens: 0, messages: 0 });
@@ -20067,6 +20214,7 @@ export class GituServer {
         let turn: LlmTurnResult;
         try {
           turn = await requestLlmTurn(llm, messages, llmOpts, onDelta);
+          flushReasoning();
         } catch (err) {
           if (!isCurrent() || abort.signal.aborted) return;
           if (protocolMode === 'native' && !toolProtocolFallbackTried && isToolProtocolRejection(err)) {

@@ -11,7 +11,7 @@ import type { ProjectGuard } from '../guard/project-guard.js';
 import type { TaskLedger } from '../ledger/task-ledger.js';
 import { LoopDetector } from '../loop/loop-detector.js';
 import { LlmError } from '../llm/llm.js';
-import { sanitizeVisibleReasoning } from '../llm/reasoning-sanitize.js';
+import { createReasoningStreamSanitizer, sanitizeVisibleReasoning } from '../llm/reasoning-sanitize.js';
 import { reduceEffortOneLevel } from '../llm/output-budget.js';
 import type { NativeRecord, NativeTaskInput, NativeTaskResult } from '../llm/native-task.js';
 import type { MemoryStore } from '../memory/memory-store.js';
@@ -157,6 +157,7 @@ export async function runNativeCodexTask(input: {
   const repetitions = new Map<string, number>();
   const responseByItem = new Map<string, string>();
   const reasoningByItem = new Map<string, string>();
+  const reasoningSanitizerByItem = new Map<string, ReturnType<typeof createReasoningStreamSanitizer>>();
   const answers = new Map<string, Promise<NativeRecord>>();
   // Latched by the first admitted tool call. A native turn that fails before
   // this point is safe to re-enter; one that fails after it must not be, since
@@ -543,14 +544,38 @@ export async function runNativeCodexTask(input: {
       const plan = Array.isArray(params['plan']) ? params['plan'].map(object) : [];
       updatePlan(plan);
     }
+    if (method === 'item/reasoning/started') {
+      const id = String(params['itemId'] ?? '');
+      if (id) {
+        reasoningByItem.set(id, '');
+        reasoningSanitizerByItem.set(id, createReasoningStreamSanitizer());
+      }
+      emit('activity reasoning');
+      return;
+    }
+    if (method === 'item/reasoning/completed') {
+      const id = String(params['itemId'] ?? '');
+      const tail = id ? reasoningSanitizerByItem.get(id)?.flush() : '';
+      if (tail) emit(`activity reasoning-delta ${JSON.stringify(tail)}`);
+      return;
+    }
     if (method === 'item/agentMessage/delta') {
       const id = String(params['itemId']),
         text = String(params['delta'] ?? '');
+      const tail = reasoningSanitizerByItem.get(id)?.flush();
+      if (tail) emit(`activity reasoning-delta ${JSON.stringify(tail)}`);
       responseByItem.set(id, (responseByItem.get(id) ?? '') + text);
       emit('tdelta ' + text);
     }
     if (method.startsWith('item/reasoning/') && typeof params['delta'] === 'string') {
       const id = String(params['itemId']);
+      let sanitizer = reasoningSanitizerByItem.get(id);
+      if (!sanitizer) {
+        sanitizer = createReasoningStreamSanitizer();
+        reasoningSanitizerByItem.set(id, sanitizer);
+      }
+      const safeDelta = sanitizer.push(params['delta']);
+      if (safeDelta) emit(`activity reasoning-delta ${JSON.stringify(safeDelta)}`);
       const text = (reasoningByItem.get(id) ?? '') + params['delta'];
       reasoningByItem.set(id, text);
       const visible = sanitizeVisibleReasoning(text);
@@ -570,6 +595,8 @@ export async function runNativeCodexTask(input: {
     if (seenItems.has(itemKey)) return;
     seenItems.add(itemKey);
     if (item['type'] === 'agentMessage') {
+      const tail = reasoningSanitizerByItem.get(id)?.flush();
+      if (tail) emit(`activity reasoning-delta ${JSON.stringify(tail)}`);
       const text = String(item['text'] ?? responseByItem.get(id) ?? '').trim();
       if (typeof item['stopReason'] === 'string') lastStopReason = item['stopReason'];
       // The completed snapshot replaces streamed deltas; it is not another

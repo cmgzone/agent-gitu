@@ -20,10 +20,13 @@
         (authUrl ? '<a class="btn dark" data-open-signin target="_blank" rel="noopener">Open ' + esc(providerLabel) + '</a>' : '') + '</div>' +
         '<ol><li>Copy the code above.</li><li>Open ' + esc(providerLabel) + ' and paste it into the code boxes.</li><li>Approve access, then return here. We will connect automatically.</li></ol>';
     } else if (needsCode) {
-      bodyHtml += '<p>1. Open ' + esc(providerLabel) + ' to sign in and copy the authorization code or redirect URL.<br>2. Paste it below to finish connecting.</p>' +
+      var instText = (result && result.instructions)
+        ? '<p>' + esc(result.instructions) + '</p>'
+        : '<p>1. Open ' + esc(providerLabel) + ' to sign in.<br>2. If the browser ends on a <code>127.0.0.1</code> page that cannot connect, copy the full URL from the address bar (or the code shown) and paste it below.</p>';
+      bodyHtml += instText +
         (authUrl ? '<div class="chatgpt-signin-actions"><a class="btn dark" data-open-signin target="_blank" rel="noopener">Open ' + esc(providerLabel) + '</a></div>' : '') +
         '<div class="chatgpt-signin-actions" style="margin-top:10px">' +
-          '<input class="chatgpt-signin-paste" data-paste-code placeholder="Paste authorization code or redirect URL" autocomplete="off" spellcheck="false" style="flex:1;min-width:180px">' +
+          '<input class="chatgpt-signin-paste" data-paste-code placeholder="Paste authorization code or http://127.0.0.1:... callback URL" autocomplete="off" spellcheck="false" style="flex:1;min-width:180px">' +
           '<button type="button" class="btn dark" data-submit-code>Verify &amp; connect</button>' +
         '</div>';
     } else {

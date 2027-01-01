@@ -1,6 +1,7 @@
 import { runNativeTurnWithRecovery } from '../agent/task-recovery.js';
 import { nativeCodexPermissions, NATIVE_PERMISSION_PROFILE } from '../coding/native-codex-permissions.js';
 import { LlmError, type LlmClient, type LlmMessage, type LlmToolDefinition, type LlmUsage } from '../llm/llm.js';
+import { sanitizeVisibleReasoning } from '../llm/reasoning-sanitize.js';
 import type { NativeRecord, NativeTaskInput } from '../llm/native-task.js';
 import type { ToolContext } from '../tools/tools.js';
 import type { ToolResult } from '../types.js';
@@ -276,6 +277,12 @@ export async function runNativeCoworkTurn(input: {
           input.onProgress?.('', undefined, undefined, undefined, '');
           return;
         }
+        if (method === 'item/reasoning/started') {
+          reasoning = '';
+          const visible = visibleCoworkText(narration, true);
+          input.onProgress?.(visible, undefined, undefined, undefined, '');
+          return;
+        }
         if (method === 'item/agentMessage/delta') {
           const id = typeof params['itemId'] === 'string' ? params['itemId'] : undefined;
           if (id && messageId && id !== messageId) narration = '';
@@ -283,12 +290,12 @@ export async function runNativeCoworkTurn(input: {
           narration += String(params['delta'] ?? '');
           const visible = visibleCoworkText(narration, true);
           if (visible) lastCommentary = visible;
-          input.onProgress?.(visible, undefined, undefined, undefined, reasoning);
+          input.onProgress?.(visible, undefined, undefined, undefined, sanitizeVisibleReasoning(reasoning));
         }
         if (method.startsWith('item/reasoning/') && typeof params['delta'] === 'string') {
           reasoning += params['delta'];
           const visible = visibleCoworkText(narration, true);
-          input.onProgress?.(visible, undefined, undefined, undefined, reasoning);
+          input.onProgress?.(visible, undefined, undefined, undefined, sanitizeVisibleReasoning(reasoning));
         }
         if (method === 'item/started' || method === 'item/completed') {
           const item = record(params['item']);

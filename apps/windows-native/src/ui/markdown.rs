@@ -1109,6 +1109,184 @@ fn clean_prose_protocol(input: &str) -> String {
     s
 }
 
+fn is_rt_signature(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    for start in 0..len {
+        let valid_start = start == 0 || bytes[start - 1] == b'=';
+        if !valid_start || start + 5 >= len {
+            continue;
+        }
+        if !bytes[start].eq_ignore_ascii_case(&b'r') || !bytes[start + 1].eq_ignore_ascii_case(&b't') {
+            continue;
+        }
+        let mut i = start + 2;
+        let digits_start = i;
+        while i < len && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == digits_start || i >= len || bytes[i] != b'.' {
+            continue;
+        }
+        i += 1;
+        let seg_start = i;
+        while i < len && bytes[i].is_ascii_alphanumeric() {
+            i += 1;
+        }
+        if i > seg_start && i < len && bytes[i] == b'.' {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_source_file_ext(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    const EXTS: &[&str] = &[
+        ".kt", ".kts", ".java", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".json", ".md",
+        ".css", ".scss", ".html", ".xml", ".yml", ".yaml", ".toml", ".gradle", ".py", ".go", ".rs",
+        ".sh", ".ps1", ".txt", ".log",
+    ];
+    EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+fn is_normal_unix_path(s: &str) -> bool {
+    if !s.contains('/') {
+        return false;
+    }
+    let mut parts = s.split('/');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    if first.is_empty()
+        || !first
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return false;
+    }
+    let mut count = 0usize;
+    for seg in parts {
+        if seg.is_empty()
+            || !seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return false;
+        }
+        count += 1;
+    }
+    count > 0
+}
+
+fn is_pure_base64_padded(s: &str) -> bool {
+    let eq_count = s.bytes().rev().take_while(|&b| b == b'=').count();
+    if eq_count == 0 || eq_count > 2 || s.len() <= eq_count {
+        return false;
+    }
+    let body = &s[..s.len() - eq_count];
+    body.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+}
+
+/// Detect opaque/encrypted reasoning signatures (`rt1.prd1.<base64>`,
+/// `...=rt1.1.<sig>`, Fernet `gAAAA…`, or long base64 ciphertext chunks)
+/// so they are never shown inside Thinking / Reasoning UI panels.
+pub fn is_opaque_reasoning_token(token: &str) -> bool {
+    let cleaned = token.trim().trim_matches(|c: char| {
+        matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}')
+    });
+    if cleaned.is_empty() || cleaned.contains("://") {
+        return false;
+    }
+    if is_rt_signature(cleaned) && cleaned.len() >= 8 {
+        return true;
+    }
+    if cleaned.starts_with("gAAAA") && cleaned.len() >= 32 {
+        return true;
+    }
+    if cleaned.len() < 24 {
+        return false;
+    }
+    if !cleaned
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'.' | b'_' | b':' | b'-'))
+    {
+        return false;
+    }
+    let has_plus = cleaned.contains('+');
+    let has_slash = cleaned.contains('/');
+    let has_eq = cleaned.contains('=');
+    if has_source_file_ext(cleaned) && !has_plus && !has_eq {
+        return false;
+    }
+    let has_upper = cleaned.bytes().any(|b| b.is_ascii_uppercase());
+    let has_lower = cleaned.bytes().any(|b| b.is_ascii_lowercase());
+    let has_digit = cleaned.bytes().any(|b| b.is_ascii_digit());
+    if is_pure_base64_padded(cleaned) && ((has_upper && has_lower) || has_plus || has_slash) {
+        return true;
+    }
+    if cleaned.len() < 28 {
+        return false;
+    }
+    if is_normal_unix_path(cleaned) && !has_plus && !has_eq && !(has_upper && has_digit) {
+        return false;
+    }
+    if cleaned.len() >= 40
+        && (has_plus || has_slash || has_eq)
+        && has_upper
+        && has_lower
+        && (has_digit || has_plus || has_eq)
+    {
+        return true;
+    }
+    if !(has_upper && has_lower && has_digit) {
+        return false;
+    }
+    if cleaned.len() >= 64 {
+        return true;
+    }
+    if cleaned.len() >= 32 && (cleaned.ends_with('=') || has_plus) {
+        return true;
+    }
+    false
+}
+
+/// Strip opaque/encrypted reasoning signatures from thinking/reasoning traces
+/// while preserving readable prose, URLs, and source file paths.
+pub fn sanitize_visible_reasoning(raw: &str) -> String {
+    if raw.trim().is_empty() {
+        return String::new();
+    }
+    let normalized = raw.replace("\r\n", "\n");
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut prev_blank = false;
+    for line in normalized.split('\n') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if !out_lines.is_empty() && !prev_blank {
+                out_lines.push(String::new());
+                prev_blank = true;
+            }
+            continue;
+        }
+        let kept: Vec<&str> = trimmed
+            .split_whitespace()
+            .filter(|tok| !is_opaque_reasoning_token(tok))
+            .collect();
+        if !kept.is_empty() {
+            out_lines.push(kept.join(" "));
+            prev_blank = false;
+        }
+    }
+    let cleaned = out_lines.join("\n").trim().to_string();
+    if cleaned.len() >= 2 && cleaned.bytes().any(|b| b.is_ascii_alphabetic()) {
+        cleaned
+    } else {
+        String::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1218,6 +1396,25 @@ mod tests {
 
         let cleaned = strip_protocol_noise("<think>internal reasoning</think>Final answer ready.<think>trailing");
         assert_eq!(cleaned, "Final answer ready.");
+    }
+
+    #[test]
+    fn sanitizes_pikrouter_encrypted_reasoning_blobs_and_preserves_prose() {
+        let rt_blob = "rt1.prd1.UHvCWSGG0ktcRbDTRM+SpseWkk6KHQs0ltnV6XcdOw4Caw78oJF/csLXyu9guqnxwL8ulZco9WbWKfD+YhcCO3E+dlESRtzmJ6wEfW8Zvu3BOPOEOw==";
+        let b64_blob = "UUeXY2OxINMC+P/HSHaLqoXrzKETxwZMW7jXAGyfhcVGQkl7R4Dlpm5CIzQB12/qL0mRZ1pOOo9N1OKgr/JZ89nF03WQWRWY/p9F9VwKnI/HGqNDiu//YDjAMsSJs8y2BykLvOS/XY1KBkObgoNUH6MWWIWi3Y099GIHhm8Y1sQ8ttE922OITi+6Cw7hR/HQ=";
+        assert!(is_opaque_reasoning_token(rt_blob));
+        assert!(is_opaque_reasoning_token(b64_blob));
+        assert!(is_opaque_reasoning_token("dlESRtzmJ6wEfW8Zvu3BOPOEOw=="));
+        assert!(!is_opaque_reasoning_token("dist-client/assets/CloudPage-Dlkhw34K.js"));
+        assert!(!is_opaque_reasoning_token("https://pikpam.com/api/v1/models"));
+
+        assert_eq!(sanitize_visible_reasoning(rt_blob), "");
+        assert_eq!(sanitize_visible_reasoning(b64_blob), "");
+        let mixed = format!("Inspecting dist-client/assets/CloudPage-Dlkhw34K.js\n{rt_blob}\nChecking redeploy button.");
+        assert_eq!(
+            sanitize_visible_reasoning(&mixed),
+            "Inspecting dist-client/assets/CloudPage-Dlkhw34K.js\nChecking redeploy button."
+        );
     }
 
     #[test]

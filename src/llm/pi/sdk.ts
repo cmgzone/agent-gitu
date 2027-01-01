@@ -13,6 +13,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { registerLazyOAuthFlows } from '@earendil-works/pi-ai/lazy-oauth';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 
 /** pi's thinking levels, verified from `@earendil-works/pi-agent-core`. */
@@ -197,6 +198,19 @@ export interface PiSdk {
 
 let pending: Promise<PiSdk> | undefined;
 let compatPatched = false;
+let oauthFlowsRegistered = false;
+
+/**
+ * Ensure pi-ai's OAuth flow modules are registered with bundler-traceable
+ * literal imports so single-file esbuild bundles (`dist/bundle/cli.js`) can
+ * run built-in ChatGPT, Claude Code, and GitHub Copilot sign-in without
+ * hitting `ERR_MODULE_NOT_FOUND` on relative variable imports.
+ */
+export function ensurePiOAuthFlowsRegistered(): void {
+  if (oauthFlowsRegistered) return;
+  oauthFlowsRegistered = true;
+  registerLazyOAuthFlows();
+}
 
 export function patchPiAiStringCompatibility(): void {
   if (compatPatched) return;
@@ -252,6 +266,7 @@ export function patchPiAiStringCompatibility(): void {
  */
 export function loadPiSdk(): Promise<PiSdk> {
   patchPiAiStringCompatibility();
+  ensurePiOAuthFlowsRegistered();
   pending ??= import('@earendil-works/pi-coding-agent').then((module) => {
     const sdk = module as unknown as PiSdk;
     // Fail loudly at boot rather than deep inside the first turn if the pinned

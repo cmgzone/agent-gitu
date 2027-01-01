@@ -1258,6 +1258,7 @@ pub struct SaveSpecialistResponse {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProviderOAuthStartResponse {
+    pub already_signed_in: bool,
     pub login_id: Option<String>,
     pub auth_url: Option<String>,
     pub url: Option<String>,

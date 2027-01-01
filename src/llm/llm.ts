@@ -1,6 +1,7 @@
 import { outputCapabilityFor, resolveOutputBudgetTokens, type OutputBudgetCapability } from './output-budget.js';
 import type { ProviderCapabilities } from './providers.js';
 import type { NativeTaskRuntime } from './native-task.js';
+import { createReasoningStreamSanitizer, sanitizeVisibleReasoning } from './reasoning-sanitize.js';
 
 export interface LlmMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -850,6 +851,14 @@ export class OpenAiCompatClient implements LlmClient {
     let sawEvent = false;
     let streamFailed = false;
     let forwardedAnyDelta = false;
+    const reasoningSanitizer = createReasoningStreamSanitizer();
+    const flushVisibleReasoning = (): void => {
+      const tail = reasoningSanitizer.flush();
+      if (tail) {
+        opts.onReasoningDelta?.(tail);
+        opts.onActivity?.({ type: 'reasoning', text: sanitizeVisibleReasoning(reasoning) || undefined });
+      }
+    };
     // One SSE line = one `data:` event. Shared by the chunked loop and the
     // end-of-stream flush so the FINAL event is parsed even when the stream
     // closes without a trailing newline (proxies do this) — its bytes are the
@@ -870,6 +879,7 @@ export class OpenAiCompatClient implements LlmClient {
         sawEvent = true;
         const delta = extractDeltaText(json.choices?.[0]?.delta?.content ?? json.choices?.[0]?.message?.content);
         if (delta) {
+          flushVisibleReasoning();
           full += delta;
           opts.onActivity?.({ type: 'content' });
           onDelta(delta);
@@ -878,8 +888,10 @@ export class OpenAiCompatClient implements LlmClient {
         const reasonDelta = compatReasoning(json.choices?.[0]?.delta ?? json.choices?.[0]?.message);
         if (reasonDelta) {
           reasoning += reasonDelta;
-          opts.onReasoningDelta?.(reasonDelta);
-          opts.onActivity?.({ type: 'reasoning', text: reasoning });
+          const safeDelta = reasoningSanitizer.push(reasonDelta);
+          if (safeDelta) opts.onReasoningDelta?.(safeDelta);
+          const visibleSoFar = sanitizeVisibleReasoning(reasoning);
+          opts.onActivity?.({ type: 'reasoning', ...(visibleSoFar ? { text: visibleSoFar } : {}) });
         }
         const chunkUsage = parseUsage(json.usage);
         if (chunkUsage) streamUsage = chunkUsage;
@@ -903,6 +915,7 @@ export class OpenAiCompatClient implements LlmClient {
       // unterminated line if any.
       buffer += decoder.decode();
       if (buffer.trim()) handleLine(buffer);
+      flushVisibleReasoning();
     } catch {
       // The connection died mid-stream; the content we already forwarded is
       // unreliable, so retry as a single completion instead of returning a
@@ -977,6 +990,14 @@ export class OpenAiCompatClient implements LlmClient {
     let forwardedAnyDelta = false;
     let providerRequestId = res.headers.get('x-request-id') ?? undefined;
     const toolCallsMap = new Map<number, { id?: string; name?: string; arguments: string }>();
+    const reasoningSanitizer = createReasoningStreamSanitizer();
+    const flushVisibleReasoning = (): void => {
+      const tail = reasoningSanitizer.flush();
+      if (tail) {
+        opts.onReasoningDelta?.(tail);
+        opts.onActivity?.({ type: 'reasoning', text: sanitizeVisibleReasoning(reasoning) || undefined });
+      }
+    };
 
     const handleLine = (rawLine: string): void => {
       const line = rawLine.trim();
@@ -1024,11 +1045,14 @@ export class OpenAiCompatClient implements LlmClient {
         const reasonDelta = compatReasoning(choice?.delta ?? choice?.message);
         if (reasonDelta) {
           reasoning += reasonDelta;
-          opts.onReasoningDelta?.(reasonDelta);
-          opts.onActivity?.({ type: 'reasoning', text: reasoning });
+          const safeDelta = reasoningSanitizer.push(reasonDelta);
+          if (safeDelta) opts.onReasoningDelta?.(safeDelta);
+          const visibleSoFar = sanitizeVisibleReasoning(reasoning);
+          opts.onActivity?.({ type: 'reasoning', ...(visibleSoFar ? { text: visibleSoFar } : {}) });
         }
         const textDelta = extractDeltaText(choice?.delta?.content ?? choice?.message?.content);
         if (textDelta) {
+          flushVisibleReasoning();
           full += textDelta;
           opts.onActivity?.({ type: 'content' });
           onDelta(textDelta);
@@ -1039,6 +1063,7 @@ export class OpenAiCompatClient implements LlmClient {
 
         const toolCalls = choice?.delta?.tool_calls ?? choice?.message?.tool_calls;
         if (Array.isArray(toolCalls) && toolCalls.length > 0) {
+          flushVisibleReasoning();
           opts.onActivity?.({ type: 'tool' });
           for (let i = 0; i < toolCalls.length; i++) {
             const tc = toolCalls[i]!;
@@ -1075,6 +1100,7 @@ export class OpenAiCompatClient implements LlmClient {
       }
       buffer += decoder.decode();
       if (buffer.trim()) handleLine(buffer);
+      flushVisibleReasoning();
     } catch {
       streamFailed = true;
     }

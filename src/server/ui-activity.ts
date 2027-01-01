@@ -23,13 +23,20 @@ export const ACTIVITY_CSS = String.raw`
 export const REASONING_STREAM_JS = String.raw`
   function isOpaqueReasoningToken(tok) {
     var t = String(tok || '').trim().replace(/^["',;()[\]{}]+|["',;()[\]{}]+$/g, '');
-    if (t.length < 28 || t.indexOf('://') >= 0) return false;
-    if (/=rt\d+\.\d+\./.test(t)) return true;
+    if (!t || t.indexOf('://') >= 0) return false;
+    if (/(?:^|=)rt\d+\.[a-z0-9]+\./i.test(t) && t.length >= 8) return true;
     if (t.indexOf('gAAAA') === 0 && t.length >= 32) return true;
+    if (t.length < 24) return false;
     if (!/^[A-Za-z0-9+/=._:-]+$/.test(t)) return false;
     if (/\.(?:kt|kts|java|ts|tsx|js|mjs|cjs|jsx|json|md|css|scss|html|xml|yml|yaml|toml|gradle|py|go|rs|sh|ps1|txt|log)$/i.test(t) && !/[+=]/.test(t)) return false;
-    var mixed = /[A-Z]/.test(t) && /[a-z]/.test(t) && /\d/.test(t);
-    return (t.length >= 40 && mixed && /[+/=]/.test(t)) || (t.length >= 64 && mixed) || (t.length >= 32 && mixed && (t.slice(-1) === '=' || t.indexOf('+') >= 0));
+    var hasUpper = /[A-Z]/.test(t), hasLower = /[a-z]/.test(t), hasDigit = /\d/.test(t);
+    var hasPlus = t.indexOf('+') >= 0, hasSlash = t.indexOf('/') >= 0, hasEq = t.indexOf('=') >= 0;
+    if (/^[A-Za-z0-9+/]+={1,2}$/.test(t) && ((hasUpper && hasLower) || hasPlus || hasSlash)) return true;
+    if (t.length < 28) return false;
+    if (/^[a-z0-9._-]+(?:\/[a-zA-Z0-9._-]+)+$/.test(t) && !hasPlus && !hasEq && !(hasUpper && hasDigit)) return false;
+    if (t.length >= 40 && (hasPlus || hasSlash || hasEq) && hasUpper && hasLower && (hasDigit || hasPlus || hasEq)) return true;
+    var mixed = hasUpper && hasLower && hasDigit;
+    return (t.length >= 64 && mixed) || (t.length >= 32 && mixed && (t.slice(-1) === '=' || hasPlus));
   }
   function sanitizeReasoningText(raw) {
     var s = String(raw || '').replace(/\r\n/g, '\n');

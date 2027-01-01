@@ -30,7 +30,8 @@ use crate::ui::lang_icons::{
     detect_lang_from_command, detect_lang_from_path, paint_lang_icon_mono, LangKind,
 };
 use crate::ui::markdown::{
-    measure_markdown_width, render_rich_markdown, strip_protocol_noise, MarkdownStyle,
+    measure_markdown_width, render_rich_markdown, sanitize_visible_reasoning, strip_protocol_noise,
+    MarkdownStyle,
 };
 use crate::ui::mascots::{effective_avatar_for_agent, paint_agent_avatar};
 use crate::ui::voice::{show_voice_stage, VoiceAction, VoiceState};
@@ -1256,7 +1257,12 @@ pub fn show_chat(
                                             dispatch_preview_actions(state, &mut action, p_actions);
                                         }
 
-                                        if let Some(reason) = prog.reasoning.as_deref().filter(|s| !s.trim().is_empty()) {
+                                        if let Some(reason) = prog
+                                            .reasoning
+                                            .as_deref()
+                                            .map(sanitize_visible_reasoning)
+                                            .filter(|s| !s.is_empty())
+                                        {
                                             if ui
                                                 .add(egui::Button::new(egui::RichText::new(if state.show_reasoning { "Hide reasoning" } else { "Show reasoning" }).font(regular_font(12.0)).color(COWORK_MUTED())).frame(false))
                                                 .clicked()
